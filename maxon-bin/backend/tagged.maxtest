@@ -1,0 +1,143 @@
+// The code of a union's tagged word (ir.Opcode.opTagWord, opUntagWord and opWordTag) on every architecture: the key is put
+// in and taken out by one instruction of an immediate, and the empty case's word is the key alone.
+
+// The /digit of x64's group 1 instructions of an 8-bit immediate, which the ModRM's register field holds.
+let x64OrDigit = 1 as Count
+
+let x64AndDigit = 4 as Count
+
+let x64SubDigit = 5 as Count
+
+// arm64's add, sub and and of an immediate with no registers, and its movz of a 16-bit immediate, with the bits of the
+// instruction that name the operation and the immediate, and not its registers.
+let arm64ImmediateMask = 0xFFFFFC00 as Count
+
+let arm64MovzMask = 0xFFFFFFE0 as Count
+
+let arm64AddThree = 0x91000C00 as Count
+
+let arm64AddFive = 0x91001400 as Count
+
+let arm64SubThree = 0xD1000C00 as Count
+
+let arm64AndSeven = 0x92400800 as Count
+
+let arm64MovzFive = 0xD28000A0 as Count
+
+// The bytes of wasm's i64.const, i64.or, i64.sub and i64.and.
+let wasmI64Const = 0x42 as Count
+
+let wasmI64Or = 0x84 as Count
+
+let wasmI64Sub = 0x7D as Count
+
+let wasmI64And = 0x83 as Count
+
+// taggedParam is the tagged word, under the key 3, of the address that is the parameter 0 of the function b builds.
+function taggedParam(mutates b ir.FnBuilder) returns ir.Reg
+	let payload = b.f.newReg(ir.IrKind.kindManaged)
+	b.emit(ir.newLoadParam(payload, param: 0))
+	let word = b.f.newReg(ir.IrKind.kindTagged)
+	b.emit(ir.newTagWord(word, payload: payload, key: 3))
+	return word
+end 'taggedParam'
+
+// taggedRound puts the key 3 on the address it is given and takes it off again.
+function taggedRound(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "round", paramCount: 1)
+	let word = taggedParam(b)
+	let back = b.f.newReg(ir.IrKind.kindManaged)
+	b.emit(ir.newUntagWord(back, word: word, key: 3))
+	b.finish(ir.newRet(back))
+	return b.f
+end 'taggedRound'
+
+// taggedKeys adds the keys of the tagged word of its address under the key 3 and of the empty case of the key 5.
+function taggedKeys(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "keys", paramCount: 1)
+	let word = taggedParam(b)
+	let zero = b.f.newReg(ir.IrKind.kindManaged)
+	b.emit(ir.newConst(zero, value: 0))
+	let empty = b.f.newReg(ir.IrKind.kindTagged)
+	b.emit(ir.newTagWord(empty, payload: zero, key: 5))
+	let held = b.reg()
+	b.emit(ir.newWordTag(held, word: word))
+	let emptyKey = b.reg()
+	b.emit(ir.newWordTag(emptyKey, word: empty))
+	let sum = b.add(held, right: emptyKey)
+	b.finish(ir.newRet(sum))
+	return b.f
+end 'taggedKeys'
+
+// taggedCode is the code of the two functions on the target.
+function taggedCode(target ast.Target, keys bool) returns ByteArray
+	var p = ir.irProject(target: target)
+	let id = addFunction(p, name: "tagged", errTy: ast.noType)
+	let f = taggedKeys(id) if keys else taggedRound(id)
+	return unitOf(p, f: f).asm.code.clone()
+end 'taggedCode'
+
+// x64Group1Count is how many x64 instructions of code are the group 1 instruction of the digit on a register with the 8-bit
+// immediate imm.
+function x64Group1Count(code ByteArray, digit Count, imm Count) returns Count
+	var found = 0 as Count
+	for at in 0 upto code.count() 'bytes'
+		if target.sum(at, b: 4) > code.count() then break 'bytes'
+		let rex = codeByte(code, at: at)
+		if rex < x64RexFirst or rex > x64RexLast or codeByte(code, at: target.sum(at, b: 1)) != x64Group1Imm8 then continue 'bytes'
+		let modrm = codeByte(code, at: target.sum(at, b: 2))
+		if modrm shr x64ModeShift != x64RegisterMode or ((modrm shr x64RegShift) and x64RmField) != digit then continue 'bytes'
+		if codeByte(code, at: target.sum(at, b: 3)) == imm then found = table.successor(found)
+	end 'bytes'
+	return found
+end 'x64Group1Count'
+
+// wasmOpCount is how many times code holds an i64.const of the one byte imm followed by the operation op.
+function wasmOpCount(code ByteArray, imm Count, op Count) returns Count
+	var found = 0 as Count
+	for at in 0 upto code.count() 'bytes'
+		if target.sum(at, b: 3) > code.count() then break 'bytes'
+		if codeByte(code, at: at) == wasmI64Const and codeByte(code, at: target.sum(at, b: 1)) == imm and codeByte(code, at: target.sum(at, b: 2)) == op then found = table.successor(found)
+	end 'bytes'
+	return found
+end 'wasmOpCount'
+
+function expectTagged(label String, got Count, wanted Count)
+	if got != wanted then panic("{label}: {got} instructions, not {wanted}")
+end 'expectTagged'
+
+test 'a tagged word is made and taken apart by one instruction each on x64'
+	for target in [ast.Target.windowsX64(), ast.Target.linuxX64()] 'targets'
+		let round = taggedCode(target, keys: false)
+		expectTagged("tag", got: x64Group1Count(round, digit: x64OrDigit, imm: 3), wanted: 1)
+		expectTagged("untag", got: x64Group1Count(round, digit: x64SubDigit, imm: 3), wanted: 1)
+		let keys = taggedCode(target, keys: true)
+		expectTagged("tag of a payload", got: x64Group1Count(keys, digit: x64OrDigit, imm: 3), wanted: 1)
+		expectTagged("tag of the empty case", got: x64Group1Count(keys, digit: x64OrDigit, imm: 5), wanted: 0)
+		expectTagged("keys", got: x64Group1Count(keys, digit: x64AndDigit, imm: 7), wanted: 2)
+	end 'targets'
+end 'a tagged word is made and taken apart by one instruction each on x64'
+
+test 'a tagged word is made and taken apart by one instruction each on arm64'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+		let target = ast.Target.make(ast.TargetArch.arm64, system: system)
+		let round = taggedCode(target, keys: false)
+		expectTagged("tag", got: arm64InstructionsOf(round, mask: arm64ImmediateMask, bits: arm64AddThree), wanted: 1)
+		expectTagged("untag", got: arm64InstructionsOf(round, mask: arm64ImmediateMask, bits: arm64SubThree), wanted: 1)
+		let keys = taggedCode(target, keys: true)
+		expectTagged("tag of a payload", got: arm64InstructionsOf(keys, mask: arm64ImmediateMask, bits: arm64AddThree), wanted: 1)
+		expectTagged("tag of the empty case", got: arm64InstructionsOf(keys, mask: arm64ImmediateMask, bits: arm64AddFive), wanted: 0)
+		expectTagged("the key of the empty case", got: arm64InstructionsOf(keys, mask: arm64MovzMask, bits: arm64MovzFive), wanted: 1)
+		expectTagged("keys", got: arm64InstructionsOf(keys, mask: arm64ImmediateMask, bits: arm64AndSeven), wanted: 2)
+	end 'systems'
+end 'a tagged word is made and taken apart by one instruction each on arm64'
+
+test 'a tagged word is made and taken apart by an or, a sub and an and on wasm'
+	let target = ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)
+	let round = taggedCode(target, keys: false)
+	expectTagged("tag", got: wasmOpCount(round, imm: 3, op: wasmI64Or), wanted: 1)
+	expectTagged("untag", got: wasmOpCount(round, imm: 3, op: wasmI64Sub), wanted: 1)
+	let keys = taggedCode(target, keys: true)
+	expectTagged("tag of the empty case", got: wasmOpCount(keys, imm: 5, op: wasmI64Or), wanted: 1)
+	expectTagged("keys", got: wasmOpCount(keys, imm: 7, op: wasmI64And), wanted: 2)
+end 'a tagged word is made and taken apart by an or, a sub and an and on wasm'

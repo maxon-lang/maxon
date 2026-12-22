@@ -399,6 +399,25 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 		vm.setNum(x.dst, n: niche)
 	end 'visitIsStrNiche'
 
+	// A tagged word is the handle of its payload's object, which the empty case has as the object of kindNone, and the key in
+	// the number: it is no object of its own, so the objects and the owners are those of the same program held as boxes.
+	function visitTagWord(mutates self, f ir.IrFunction, x ir.Instr)
+		let at = vm.regAt(ir.tagWordPayload(x))
+		let key = try ir.tagWordKey(x) as ir.Word otherwise panic("interp: a key past a word")
+		vm.setWordsAt(vm.regAt(x.dst), n: key, w: vm.regRAt(at), lent: vm.regLentAt(at))
+	end 'visitTagWord'
+
+	function visitUntagWord(mutates self, f ir.IrFunction, x ir.Instr)
+		let at = vm.regAt(ir.untagWordWord(x))
+		let key = try ir.untagWordKey(x) as ir.Word otherwise panic("interp: a key past a word")
+		if vm.regNAt(at) != key then panic("interp: untagword of the key {key} reads a word of the key {vm.regNAt(at)}")
+		vm.setWordsAt(vm.regAt(x.dst), n: 0, w: vm.regRAt(at), lent: vm.regLentAt(at))
+	end 'visitUntagWord'
+
+	function visitWordTag(mutates self, f ir.IrFunction, x ir.Instr)
+		vm.setNum(x.dst, n: vm.num(ir.wordTagWord(x)))
+	end 'visitWordTag'
+
 	// Only a native build's optimizer makes an elemAt (maxon-bin/opt/licm.maxon), which the IR the interpreter runs never holds.
 	function visitElemAt(mutates self, f ir.IrFunction, x ir.Instr)
 		panic("interp: an elemAt, which only the native optimizer makes")
@@ -470,7 +489,7 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitIsType'
 
 	function visitDrop(mutates self, f ir.IrFunction, x ir.Instr)
-		try execDrop(vm, x: x) otherwise ignore
+		try execDrop(vm, f: f, x: x) otherwise ignore
 	end 'visitDrop'
 
 	function visitDropSlot(mutates self, f ir.IrFunction, x ir.Instr)
@@ -490,7 +509,7 @@ type Executor implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitMoveAt'
 
 	function visitCopy(mutates self, f ir.IrFunction, x ir.Instr)
-		try execCopy(vm, x: x) otherwise ignore
+		try execCopy(vm, f: f, x: x) otherwise ignore
 	end 'visitCopy'
 
 	function visitJump(mutates self, f ir.IrFunction, t ir.Term)
@@ -624,14 +643,15 @@ end 'requireLent'
 // a branch on the register reads as an error.
 let managedErrorMark = 1 as ir.Word
 
-// execThrow hands the error to the caller: a case plus 1, or the box of an error union, which the caller then owns.
+// execThrow hands the error to the caller: a case plus 1, or the box of an error union or its tagged word, which the caller
+// then owns. A tagged word's number is its key, which is never 0 and is how its case is read, so it takes no mark.
 function execThrow(mutates vm Vm, f ir.IrFunction, t ir.Term) throws Halt
 	endWindows(vm)
 	let src = ir.throwErr(t)
 	var err = vm.num(src)
 	if isManaged(f, r: src) 'managed'
 		try requireHandedOn(vm, src: src, verb: "throws")
-		err = managedErrorMark
+		if f.kindAt(src) != ir.IrKind.kindTagged then err = managedErrorMark
 	end 'managed'
 	try requireSlotsDropped(vm, f: f)
 	let errRef = vm.regRAt(vm.regAt(src))

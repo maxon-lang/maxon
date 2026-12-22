@@ -85,13 +85,15 @@ function machoRebasedProgram(image Image) returns ByteArray
 	return code
 end 'machoRebasedProgram'
 
-// The data of the rebased program: a pointer to the message and one to the exit code on the first page, and two more on
-// the second, so that each of the pages has a chain of two rebases.
+// The data of the rebased program: a pointer to the message and one to the exit code on the first page, and three more on
+// the second, the last with the addend of a tagged word's key, so that the pages have chains of rebases.
 let machoExitCodeAt = 24 as Count
 
 let machoMessageAt = 32 as Count
 
 let machoSecondPageAt = 16384 as Count
+
+let machoTaggedKey = 5 as Count
 
 function machoRebasedData() returns ByteArray
 	var data = ByteArray.create(target.sum(machoSecondPageAt, b: 32))
@@ -102,10 +104,11 @@ end 'machoRebasedData'
 
 function machoRebasedPointers() returns DataPointerList
 	var pointers = DataPointerList.create(0)
-	pointers.push(DataPointer.make(0, target: machoMessageAt))
-	pointers.push(DataPointer.make(wordBytes, target: machoExitCodeAt))
-	pointers.push(DataPointer.make(machoSecondPageAt, target: 0))
-	pointers.push(DataPointer.make(target.sum(machoSecondPageAt, b: 16), target: machoExitCodeAt))
+	pointers.push(DataPointer.make(0, target: machoMessageAt, addend: 0))
+	pointers.push(DataPointer.make(wordBytes, target: machoExitCodeAt, addend: 0))
+	pointers.push(DataPointer.make(machoSecondPageAt, target: 0, addend: 0))
+	pointers.push(DataPointer.make(target.sum(machoSecondPageAt, b: 16), target: machoExitCodeAt, addend: 0))
+	pointers.push(DataPointer.make(target.sum(machoSecondPageAt, b: 24), target: machoExitCodeAt, addend: machoTaggedKey))
 	return pointers
 end 'machoRebasedPointers'
 
@@ -454,7 +457,7 @@ function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataO
 				binds.push(ordinal)
 			end 'bind' else 'rebase'
 				let target = word and (dyldChainedRebaseTargetLimit - 1)
-				rebases.push(DataPointer.make(try at - dataOffset otherwise panic("a rebase before __DATA"), target: try target - image.dataRva otherwise panic("a rebase before the data")))
+				rebases.push(DataPointer.make(try at - dataOffset otherwise panic("a rebase before __DATA"), target: try target - image.dataRva otherwise panic("a rebase before the data"), addend: 0))
 			end 'rebase'
 			at = target.sum(at, b: target.product(next, b: dyldChainedNextStride))
 		end 'chain'
@@ -466,7 +469,8 @@ function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataO
 	expectValue(rebases.count(), expected: pointers.count(), label: "rebases")
 	for i in 0 upto rebases.count() 'rebases'
 		expectValue(rebases.get(i).pos, expected: (try pointers.get(i) otherwise panic("pointers: index out of range")).pos, label: "rebase {i}'s place")
-		expectValue(rebases.get(i).target, expected: (try pointers.get(i) otherwise panic("pointers: index out of range")).target, label: "rebase {i}'s target")
+		let pointer = (try pointers.get(i) otherwise panic("pointers: index out of range")).clone()
+		expectValue(rebases.get(i).target, expected: target.sum(pointer.target, b: pointer.addend), label: "rebase {i}'s target and addend")
 	end 'rebases'
 end 'checkChainedFixups'
 

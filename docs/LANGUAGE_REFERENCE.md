@@ -2961,14 +2961,18 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 ### Representation
 
-A union with no payload is a bare tag. A union with at most seven payload cases and at most 32767
-cases in all, whose every case carries no payload or exactly one heap record (a `String`, a `Character`, a
-struct, or an array, map or other generic-instance record), and that declares no `implements`, in its header
-or in an `extension`, is one machine word: the payload's address with the case key in its low three bits. Constructing one allocates nothing beyond the
-payload, and dropping one releases the payload it holds. Every other union with a payload is a heap box
-holding the tag and one slot per payload field, and a union that declares `implements` is always a box. The
-two forms behave alike: the same ownership, the same `match`, the same diagnostics. The word layout is
-described in `docs/MEMORY_MANAGEMENT.md`.
+A union with no payload is a bare tag. A union of two cases, one that carries a value and one that carries
+nothing, is that value alone where the value's type has a bit pattern that no value of it has (a record, an
+array, a `String`, an integer with room below its range, an enum or a `bool`, among others): the pattern stands
+for the empty case, as in `Option with Point`. Otherwise, a union of at most seven cases, each with no payload
+or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
+service handle or a promise), is one machine word: the payload's address with the case's key in its low three
+bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
+and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
+holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or
+one with a payload that is a number, a `bool`, an enum, a `String`, a `Character` or another union. An
+instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the
+same `match`, the same diagnostics.
 
 ### Union Interface Conformance
 
@@ -4257,7 +4261,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-**Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`:
+**Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`. It and
+`drain()` are forms of the `for` over a value; written on a type's name, each calls the type's static function.
 
 ```maxon fragment
 let names = ["Alice", "Bob", "Charlie"]
@@ -6002,6 +6007,8 @@ Output: `21`. Neither message waits: `Desk.ask` returns as soon as it has sent, 
   fails the sender's `await` with `ReplyStopped.serviceStopped`.
 - `reply.later()` anywhere else (inside an `if`, a loop or a closure, twice in one message, in a message that does not
   reply, in a `type`) is **E3222**.
+- A parameter, a local, a field, a constant or a type named `reply` takes the name: `reply.later()` then calls its
+  `later` and defers nothing.
 
 ### Frozen Values — `freeze`, `share` and `thaw`
 
@@ -6310,8 +6317,8 @@ read of `a.x` after `var b = a` is **E3102** (`use of moved value 'a'`).
 
 ### Copies: `clone()`
 
-`x.clone()` is a deep copy that every `Copyable` type has: a new box for each record and union inside `x` and a new
-buffer for each string, so the copy has an owner of its own and changes alone. No type declares a method named
+`x.clone()` is a deep copy that every `Copyable` type has: a new box for each record inside `x`, and each union
+held in a box ([Representation](#representation)), and a new buffer for each string, so the copy has an owner of its own and changes alone. No type declares a method named
 `clone`. A value whose type is not `Copyable` has no `clone()` (**E3918**).
 
 ```maxon
@@ -6837,7 +6844,8 @@ stepped by one atomic add.
   own, and a view's in another string's.
 - **A record of words**, whose every field is a scalar or such a record and which has no destructor, is held in place:
   as a local, a parameter, a result, a field or an array element it allocates nothing.
-- **Other records, unions with payloads and collections** live in a heap box that their one owner frees.
+- **Other records, collections and unions held in a box** live in a heap box that their one owner frees. A union
+  held as one word ([Representation](#representation)) has no box of its own: its owner frees the payload it holds.
 - **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
   the function's frame and allocates nothing.
 

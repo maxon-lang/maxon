@@ -33,14 +33,15 @@ end 'putWords'
 // the block it goes to in failTo.
 
 // execConst gives a number, or, in a managed register, the empty case of a union held as its payload's address: lowering
-// writes no other constant there.
+// writes no other constant there. A tagged register's is the vacant word, 0.
 function execConst(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	if isManaged(f, r: x.dst) 'none'
+	if zeroIsNone(f, r: x.dst) 'none'
 		if x.imm != 0 then panic("interp: a managed register is given the number {x.imm}")
 		let none = noneObject(vm)
 		vm.setRef(x.dst, o: none)
 		return
 	end 'none'
+	if isManaged(f, r: x.dst) and x.imm != 0 then panic("interp: a tagged register is given the number {x.imm}")
 	vm.setNum(x.dst, n: x.imm)
 end 'execConst'
 
@@ -58,7 +59,7 @@ function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let slot = ir.loadSlotSlot(x)
 	let c = slotCell(vm, slot: slot)
 	raceCell(vm, c: c, write: false)
-	if ir.owning(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
+	if holdsObject(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
 	copyToReg(vm, dst: x.dst, c: c)
 end 'execLoadSlot'
 
@@ -75,8 +76,7 @@ function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'borrow'
 	try changed(vm, c: c, o: 0)
-	let o = vm.ref(src)
-	try adopt(vm, c: c, o: o, what: "the store")
+	try adoptRegister(vm, f: f, c: c, src: src, what: "the store")
 end 'execStoreSlot'
 
 function execSlotAddr(mutates vm Vm, x ir.Instr)
@@ -299,7 +299,8 @@ function execWhen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try schedule(vm, f: f, x: x)
 end 'execWhen'
 
-function execDrop(mutates vm Vm, x ir.Instr) throws Halt
+function execDrop(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if holdsVacant(vm, f: f, r: x.a) then return
 	// A register is written before it is dropped on every path, so one that holds nothing is a drop of a value that was never
 	// made: a native frame does not zero its registers, and would free whatever they held.
 	let o = vm.ref(x.a)
@@ -309,10 +310,15 @@ function execDrop(mutates vm Vm, x ir.Instr) throws Halt
 	try drop(vm, o: o)
 end 'execDrop'
 
-function execCopy(mutates vm Vm, x ir.Instr) throws Halt
+function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if holdsVacant(vm, f: f, r: ir.copySrc(x)) 'vacant'
+		vm.setWords(x.dst, n: 0, w: 0)
+		return
+	end 'vacant'
 	let o = try live(vm, o: vm.ref(ir.copySrc(x)), what: "a copy")
 	let copy = try copyObject(vm, o: o)
-	vm.setRef(x.dst, o: copy)
+	let key = keyOf(vm, f: f, r: ir.copySrc(x))
+	vm.setWords(x.dst, n: key, w: handleWord(copy))
 end 'execCopy'
 
 function execDropSlot(mutates vm Vm, x ir.Instr) throws Halt

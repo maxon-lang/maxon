@@ -58,6 +58,7 @@ A value of a record, union, `String` or type-parameter type has one owner. Every
 |------|----------------|
 | Primitives (`int`, `bool`, `float`, `Byte`), enums without payloads | In registers, stack slots and fields; never dropped |
 | A record of words that has no destructor | Held in place by a function (no allocation): a literal, a `.clone()`, a local, a parameter, a result, an array element and a field of a record allocate nothing |
+| A union whose cases carry nothing or one heap value | Often one word, with no box of its own ([Representation](LANGUAGE_REFERENCE.md#representation)) |
 | Other records and unions | A box on the heap, freed by its owner's drop |
 | `String` | Two words in place (see [Strings](#strings)) |
 | `Array with T` | A header and a buffer of elements; an array that a function only reads and writes, and lends no further than calls that leave it where it is, lives in the function's frame |
@@ -126,7 +127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`clone()` is a deep copy that every type has, so no type declares a method `clone`: it allocates a new box for each record or union inside the value and a new string for each string that is not a literal, so every value has an owner of its own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`). A call that stores its argument moves it in: `Array.append(other)` consumes `other`, and a `Map` or `Set` insert consumes the key, the value and the element; a caller that goes on using them writes `.clone()`. `maxon fix` writes the missing copies.
+`clone()` is a deep copy that every type has, so no type declares a method `clone`: it allocates a new box for each record inside the value, and each union held in a box, and a new string for each string that is not a literal, so every value has an owner of its own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`). A call that stores its argument moves it in: `Array.append(other)` consumes `other`, and a `Map` or `Set` insert consumes the key, the value and the element; a caller that goes on using them writes `.clone()`. `maxon fix` writes the missing copies.
 
 ### Containers
 
@@ -157,7 +158,7 @@ Lowering emits a drop wherever the ownership rules free a value:
 - an assignment drops the value the variable held, a field or an element that is assigned drops its old value, and a value that is discarded or removed without a new owner is dropped at once;
 - a value that moved is gone from its place, and a drop of an empty place does nothing, so one drop at the end of a scope serves every path to it.
 
-A drop routine is generated for each concrete type: it drops the fields of a record, the payload of a union and each element of an array, then frees the box. A type that contains itself through an array, an interface value or a generic container (a tree) is a routine that calls itself down the tree. A record that owns nothing needs no routine; a scalar and an enum are never dropped.
+A drop routine is generated for each concrete type: it drops the fields of a record, the payload of the case a union holds and each element of an array, then frees the box, where the value has one of its own. A type that contains itself through an array, an interface value or a generic container (a tree) is a routine that calls itself down the tree. A record that owns nothing needs no routine; a scalar and an enum are never dropped.
 
 ### Destructors
 

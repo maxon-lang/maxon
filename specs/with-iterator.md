@@ -471,3 +471,50 @@ end 'main'
 ```exitcode
 13
 ```
+
+<!-- test: a-static-function-named-enumerated-or-drain-is-called-by-a-for -->
+`enumerated()` and `drain()` are forms of the `for` over a value. Written on a type's name each is a call of that type's static function, whose result the loop walks.
+```maxon
+typealias Num = int(0 to 1000)
+
+typealias Numbers = Array with Num
+
+type Source
+	static function enumerated() returns Numbers
+		return [1, 2]
+	end 'enumerated'
+
+	static function drain() returns Numbers
+		return [3, 4]
+	end 'drain'
+end 'Source'
+
+extension int
+	static function drain() returns Numbers
+		return [5]
+	end 'drain'
+end 'int'
+
+function main() returns ExitCode
+	for x in Source.enumerated() 'listed'
+		print("{x};")
+	end 'listed'
+	for x in Source.drain() 'drained'
+		print("{x};")
+	end 'drained'
+	for x in int.drain() 'primitive'
+		print("{x};")
+	end 'primitive'
+	for (i, x) in Source.drain().enumerated() 'both'
+		print("{i}:{x};")
+	end 'both'
+	print("\n")
+	return 0
+end 'main'
+```
+```stdout
+1;2;3;4;5;0:3;1:4;
+```
+```exitcode
+0
+```

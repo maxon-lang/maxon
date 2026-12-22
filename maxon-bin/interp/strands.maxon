@@ -480,7 +480,7 @@ end 'requireFinished'
 // kept from starting gave none, which a managed register holds as the empty object, as native code holds it as 0.
 function giveValue(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count)
 	if x.dst == ir.noReg then return
-	if not vm.promises.startedAt(row) and isManaged(f, r: x.dst) 'none'
+	if not vm.promises.startedAt(row) and zeroIsNone(f, r: x.dst) 'none'
 		let none = noneObject(vm)
 		vm.setRef(x.dst, o: none)
 		return
@@ -1458,8 +1458,9 @@ function setPromiseValue(mutates vm Vm, row Count, r ir.Reg)
 	try vm.promises.valueR.set(row, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.valueR: an index past the end")
 end 'setPromiseValue'
 
-// entryReplyGive finishes a reply with what the handler returned and failed with, each handed on to the reply. The sender
-// owns the cell, which the message reaches as the runtime's message reaches its green thread's record.
+// entryReplyGive finishes a reply with what the handler returned or, where the number of its error is not 0, failed with,
+// which is handed on to the reply; the other of the two holds nothing. The sender owns the cell, which the message reaches as
+// the runtime's message reaches its green thread's record.
 function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = argRef(vm, f: f, x: x, i: 0)
 	try requireLive(vm, o: o, what: "a reply")
@@ -1468,8 +1469,8 @@ function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.promises.finishedAt(row) then panic("interp: a reply given twice")
 	let value = ir.callRuntimeArg(f, x: x, i: 1)
 	let err = ir.callRuntimeArg(f, x: x, i: 2)
-	if isManaged(f, r: value) then try requireHandedOn(vm, src: value, verb: "replies with")
-	if isManaged(f, r: err) then try requireHandedOn(vm, src: err, verb: "replies with")
+	let given = value if vm.num(err) == 0 else err
+	if isManaged(f, r: given) then try requireHandedOn(vm, src: given, verb: "replies with")
 	let e = vm.regAt(err)
 	setPromiseValue(vm, row: row, r: value)
 	try vm.promises.errN.set(row, value: try vm.regN.get(e) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.errN: an index past the end")
@@ -1760,10 +1761,11 @@ function messageBox(mutates vm Vm, b Count) returns Count throws Halt
 	for k in messageCapture + 1 upto past 'args'
 		let c = vm.h.field(message, i: at)
 		let r = try vm.behaviours.capturesRAt(b).get(k) otherwise panic("capturesRAt: index out of range")
+		let n = try vm.behaviours.capturesNAt(b).get(k) otherwise panic("capturesNAt: index out of range")
 		if r > 0 'held'
-			try adopt(vm, c: c, o: r as Count, what: "a view's message")
+			try adopt(vm, c: c, o: r as Count, n: n, what: "a view's message")
 		end 'held' else 'word'
-			vm.h.cellWords.set(c, n: try vm.behaviours.capturesNAt(b).get(k) otherwise panic("capturesNAt: index out of range"), r: r, lent: false)
+			vm.h.cellWords.set(c, n: n, r: r, lent: false)
 		end 'word'
 		at = try at + capturedWords(vm, b: b, k: k) otherwise panic("interp: a message past memory")
 	end 'args'

@@ -2485,8 +2485,9 @@ are hashed by their name and bounds. A function, a method and an instance of a g
 
 ### Allocation
 
-In compiled Maxon every record, union and `String` value is a heap box and an `Array` holds words, so a copy allocates and the
-compiler's own data is laid out to keep copies down (`.claude/skills/write-self` has the measurements):
+In compiled Maxon a record, a union held in a box and the bytes a `String` owns are heap allocations and an `Array` holds
+words, so a copy allocates and the compiler's own data is laid out to keep copies down (`.claude/skills/write-self` has
+the measurements):
 
 - A module's nodes are small fixed-size `Record`s in one `Array` and its list words in another, referenced by index, and the
   text of a name or a string is a part of the module's buffer that the node points at, not a copy. A list in the grammar
@@ -3249,7 +3250,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type), a union held as a word
   that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), a union
   held as its payload's String words those words (`unionString`, minimaxon's, its cases at their case indexes, which a reader
-  tells apart by the String niche), an enum
+  tells apart by the String niche), a union held as a tagged word that word (`unionTagged`, minimaxon's, each case at its key, the
+  low bits of the word, as its offset: a reader reads the payload of a case that carries one from the word less its key), an enum
   its case index (its cases' offsets), an integer alias 8 bytes and signed when its range is, a bool one byte. **The layout
   table is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
   table asks `ir.holding` (`maxon-bin/ir/layouts.maxon`) for a value of a type in a holder (`ir.Holder`: a variable, a field, an
@@ -3264,7 +3266,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
   variable of its type holds an address, and `byRef` (minimaxon's flag) when it is a parameter taken by `mutates` or `sets`,
   whose location holds the address of the caller's place that holds the value.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 14: a 160-byte header (the target, the
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 15: a 160-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -4344,8 +4346,23 @@ it, and the handler that names the error takes the union out and frees it. The c
 constant (the null form's 0, the String niche), is thrown in the one box of the data that holds it (`ir.emptyErrorDatum`,
 the datums `error null` and `error niche`): the throw tests for that case and copies the box, whose copy is itself and whose
 drop frees nothing (the error box's routines compare its address with the datum's, `ir.staticErrorBox`), and the handler
-makes the case anew rather than move it out, so the throw allocates nothing. Otherwise a union is held as a box: a payload
-that is a union or an unbound type parameter has no niche, so an `Option with Option with String` is a box. A union held as a word holds nothing to drop, so it is a
+makes the case anew rather than move it out, so the throw allocates nothing.
+
+A union of none of the shapes above, of at most seven cases
+(`ast.mostTaggedCases`) each with no payload or one payload that `taggedPayload` takes, is one tagged word
+(`ast.UnionForm.unionTagged`): the case's key, its declaration index and 1 (`ast.taggedKeyOf`), added to the payload's
+address, or the key alone for a case without a payload. A key fits the low three bits, which are 0 in every payload it
+takes: a record, an array, a map's groups, a cursor, a frozen value, a promise, a service handle, a function value and an
+interface value, each the address of a box that begins on a word. The other payloads are left out, being no box or having
+0 as a value: a number, a `bool`, an enum, a String kind, another union, a type parameter and a Reply, whose dropped
+deferred reply is the word 1. The word 0 is never a value: it is an empty place, which a drop and a copy leave alone.
+An instance of a generic union is judged by its type arguments, and a union of one case that carries a box is such a
+word, so `AesBacking` has no box of its own. The union's one routine (`backend.RoutineShape.taggedUnion`) reads the key
+and drops or copies the payload at the word less the key. It is a managed value, so it is moved, stored and passed as one
+word and thrown as that word, with no bias; the handler that names it owns it. Otherwise a union is held as a box: a
+message union, one with a payload case among more than seven, one with a case of two payloads, and one with a payload that
+no form above takes (a union or an unbound type parameter has no niche, so an `Option with Option with String` is a box).
+A union held as its case index or a niche holds nothing to drop, so it is a
 scalar of the IR: `Option.none` and an Option of a number allocate nothing, an array of them is an array of words, and a
 match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
 enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
@@ -4353,7 +4370,7 @@ the word that stands for it.
 
 Code that depends on a union's form matches on every member of `ast.UnionForm`, with no default arm, or asks the one
 predicate of its question: `ast.heldAsBox` (a box of its case index and payload), `ast.heldAsPayload` (its payload's own
-value, which a match binds whole and which drops as the payload), `ir.emptyMarker` (the word of its empty case, which the
+value, which a match binds whole and which drops as the payload), `ast.heldAsTagged` (a tagged word), `ir.emptyMarker` (the word of its empty case, which the
 String form has not) and
 `ir.errorWrapped` (a thrown error in a box of its own), so a new form fails the build wherever it is not yet decided. A
 question of how a value is held asks its form (`ast.valueForm`, `ast.heldAsString` for a String's two words), never what its
@@ -4439,7 +4456,8 @@ parameters bound to the arguments. An empty or fixed-length array that a module-
 literal (`Names{}`), and a case of a union with a payload (`Op.add(1)`, `Hold.owned(9)`) are static data too, as maxon's
 initializer may make them: neither calls a function the program or the library declares, so the array is laid out as
 lowering would make it (a count of zero elements, or of copies of the value, each laid out again; `create(n, zeroed: false)` is
-the empty array with room for `n`, zeros in the data, so its `capacity()` is `n`) and the case as its box, with nothing run
+the empty array with room for `n`, zeros in the data, so its `capacity()` is `n`) and the case as its form holds it (its
+box, or a tagged word of its payload's box), with nothing run
 before `main`. Everything else is built where it is read, as before: a number, a string or a function value
 as the whole constant (a number is a constant of the code and a string a literal already), and a constant that holds an
 interpolated string, a map or a list, a function value or a closure, a value boxed into an interface, a
@@ -4464,7 +4482,8 @@ says. How a constant is held is one decision, `ast.ConstForm` (built where it is
 assumed), made by one walk (`ast.checkedForm`) that the checker runs when it types each constant and keeps in
 `ConstValue.form`, so a module that reads another's constant knows it from that module's tables; lowering lays out a
 datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumWord`) decides nothing. A union held
-in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0). A field's
+in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0), and a tagged
+word is a datum part that names the payload's box and adds the key, or holds the key alone. A field's
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is
 assumed: lowering walks it again over every module's typing and body, and may build it where it is read after all, so a
 binding keeps what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`,
@@ -4750,7 +4769,7 @@ nothing.
   once for the program, for each concrete type (after monomorphization) that the code drops or copies and each type those reach
   (`backend.emitTypeRoutines`); the link drops a routine that only unreachable code calls. A drop routine takes the value (0 does
   nothing) and drops each managed word of it by the routine of its type, then frees the box: a record drops its managed fields,
-  a union switches on its case index and drops the managed words of that payload, an array drops each element, then frees the
+  a union held in a box switches on its case index and drops the managed words of that payload, a union held as one tagged word switches on the key and drops the payload at the word less the key, with no box of its own, an array drops each element, then frees the
   element buffer and the header, a string frees its bytes when its word says it owns them. A copy routine allocates the box the way
   lowering sizes it, and copies each word, a managed one by the copy routine of its type. A routine calls the routines of its
   parts and nothing is inlined, so a type that contains itself through an array (a tree) is a routine that calls itself. A drop
@@ -4771,6 +4790,13 @@ nothing.
   `strmake` take a String apart and make one of its two words, which only the runtime's String intrinsics write. `strniche`
   and `isstrniche` make and test the String niche, two words that no String has, which a union held as its payload's String
   words stands its empty case for (see the layout table under "The IR").
+- **A tagged word is a kindTagged register**, a union held as one word (`UnionForm.unionTagged`): its payload's 8-aligned address
+  with the case's key, 1 to 7, in the low three bits, or the key alone for a case with no payload. `tagword` makes one from a
+  payload and a key (the empty case's payload is the constant 0 of a managed register), `untagword` gives the payload address of
+  a word of a key, and `wordtag` gives the key, 0 for a vacant place. They select to `or`, `sub` and `and` (arm64 adds the key,
+  since `orr`'s immediates do not hold 5). The verifier lets only what moves the word whole, a call's argument and a drop or
+  copy read a tagged word besides these. The interpreter holds a tagged word as its payload's object and its key, with no
+  object of its own.
 - **A String of 1 to 15 bytes holds them in its two words** (`stringInlineBytes`, `runtime/inline.maxon`): the first eight
   in the first word, the lowest first, the rest in the second between `stringLengthShift` and `stringCountShift`, their count
   in the four bits above, and its top bit (`stringInlineShift`) set, which no length reaches, so the word is negative. Neither

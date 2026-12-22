@@ -1,6 +1,7 @@
 // ConstForm is how the value of a constant is held before the program runs, the one decision that the checker's ownership
 // pass and the data's layout (ir.datumOf) both read: built where it is read, a word (a number, a bool, a case of an enum, a
-// plain string, a union held in no box as its word), or a box of the executable's data. assumed is a box whose parts include
+// plain string, a case of a union held in no box that holds none), or a box of the executable's data, whose address a union
+// held in no box of its own is, a tagged word's key added. assumed is a box whose parts include
 // what the checker cannot see when it types the constant, a literal factory's body or a field's default: the checker holds
 // such a constant as either, and lowering resolves it (constantForm) to a box or built.
 export enum ConstForm
@@ -154,21 +155,23 @@ function inNoBox(p Project, ms ModuleState, t TypeID) returns bool
 end 'inNoBox'
 
 // callForm is the form of a call in a value: a copy is its receiver's, a case of a union with a payload a box of its values
-// or the word of a union held in no box, `create` of an array a box where what it is given is known, and a literal factory
+// or, of a union held in no box, its payload's, `create` of an array a box where what it is given is known, and a literal factory
 // the record literal its body returns.
 function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns ConstForm
 	if not typing.calls.has(e as Count) then return ConstForm.built
 	let info = typing.calls.expect(e as Count, what: "call")
 	if info.kind == CallKind.callCopy then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: info.kind))
 	if info.kind == CallKind.callUnionCtor 'ctor'
+		if inNoBox(p, ms: ms, t: ty) 'payload'
+			// The value is its one payload's, whose key a tagged word adds, or the word of a case without one.
+			if info.ordered.count() == 0 then return ConstForm.word
+			return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: info.ordered.get(0))
+		end 'payload'
 		var form = ConstForm.box
 		for value in info.ordered 'each'
-			if value == 0 then return ConstForm.built
 			form = boxWith(form, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value))
 		end 'each'
-		if not inNoBox(p, ms: ms, t: ty) then return form
-		if heldAsPayload(ms.types, reads: p.types, t: ty) and info.ordered.count() > 0 then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: info.ordered.get(0))
-		return ConstForm.word
+		return form
 	end 'ctor'
 	if info.kind != CallKind.callStatic or info.fn == noFunc then return ConstForm.built
 	let op = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic

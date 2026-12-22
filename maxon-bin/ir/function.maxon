@@ -2,15 +2,19 @@
 // printer puts together.
 
 // IrKind is what a register or a slot holds: a word that owns nothing, a word that may own what it points at (a box, or
-// 0 for nothing), a String, two words (docs/COMPILER.md, "The IR") whose bytes it may own, a 128-bit vector of the runtime's
-// source, or a 256-bit one of x64's AVX2 (a kind of its own, so that the verifier holds the operands of a vector operation
-// to one width), which own nothing and which only the vector operations read and write.
+// 0 for nothing), a String, two words (docs/COMPILER.md, "The IR") whose bytes it may own, a 128-bit vector of the
+// runtime's source, or a 256-bit one of x64's AVX2 (a kind of its own, so that the verifier holds the operands of a
+// vector operation to one width), which own nothing and which only the vector operations read and write, or a union's
+// tagged word (ast.UnionForm.unionTagged): a case's key alone or added to the address of its payload's box, which owns
+// that box but is no address, so no pass may take it for one, make it slots or count it, and the verifier holds what
+// may read it.
 export enum IrKind
 	kindScalar
 	kindManaged
 	kindString
 	kindVector
 	kindVector256
+	kindTagged
 end 'IrKind'
 
 export typealias IrKindList = Array with IrKind
@@ -29,16 +33,19 @@ function kindName(k IrKind) returns String
 		kindString gives "string"
 		kindVector gives "vector"
 		kindVector256 gives "vector256"
+		kindTagged gives "tagged"
 	end 'k'
 end 'kindName'
 
-// owning is whether a register or a slot of the kind may own a value, which a drop then frees: a managed word or a String.
+// owning is whether a register or a slot of the kind may own a value, which a drop then frees: a managed word, a String
+// or a tagged word.
 export function owning(k IrKind) returns bool
 	return match k 'k'
-		kindManaged gives true
-		kindString gives true
-		kindScalar gives false
-		kindVector gives false
+		kindManaged or
+		kindString or
+		kindTagged gives true
+		kindScalar or
+		kindVector or
 		kindVector256 gives false
 	end 'k'
 end 'owning'
@@ -51,7 +58,8 @@ export function isVectorKind(k IrKind) returns bool
 		kindVector256 gives true
 		kindScalar or
 		kindManaged or
-		kindString gives false
+		kindString or
+		kindTagged gives false
 	end 'k'
 end 'isVectorKind'
 

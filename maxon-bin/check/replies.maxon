@@ -25,26 +25,58 @@ function isReplyLaterShape(tree ast.Tree, call ast.NodeID) returns bool
 	return tree.kindOf(obj) == ast.NodeKind.nameExpr and ast.nameExprName(tree, id: obj) == replyLaterBase and tree.listLen(ast.callExprArgsRef(tree, id: call)) == 0
 end 'isReplyLaterShape'
 
-// isReplyLater is whether the call is `reply.later()` where no local named reply stands for the name.
+// isReplyLater is whether the call is `reply.later()` where nothing named reply stands for the name.
 function isReplyLater(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
-	return isReplyLaterShape(ms.tree(), call: call) and lookupLocal(c, name: replyLaterBase) == ast.noLocal
+	if not isReplyLaterShape(ms.tree(), call: call) or lookupLocal(c, name: replyLaterBase) != ast.noLocal then return false
+	return not replyIsDeclared(p, ms: ms, fid: c.fn, call: call)
 end 'isReplyLater'
 
-// replyLaterLet is the index among the statements of the body of the first-level `let` whose whole initializer is
-// `reply.later()`, the first of them, or none.
-function replyLaterLet(tree ast.Tree, body diag.U32) returns Option with Count
+// replyIsDeclared is whether a parameter of the function fid, a field of its type or a declaration that is no function
+// is named reply, so that the call `reply.later()` is a method of it. A local of the body is the caller's to see.
+function replyIsDeclared(p ast.Project, ms ast.ModuleState, fid ast.FuncID, call ast.NodeID) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramRoster().contains(replyLaterBase) then return true
+	if isSelfFieldName(p, ms: ms, fn: fid, name: replyLaterBase) then return true
+	let base = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
+	return match consumes ast.nodeDecl(p, ms: ms, node: base as Count) 'bound'
+		some(ref) gives ast.declKindOf(p, ref: ref) != ast.DeclKind.funcDecl
+		none gives false
+	end 'bound'
+end 'replyIsDeclared'
+
+// replyLaterLet is the call of the first first-level `let` of the body whose whole initializer is `reply.later()`, or none,
+// also where a local named reply is declared before it.
+function replyLaterLet(tree ast.Tree, body diag.U32) returns Option with ast.NodeID
 	for i in 0 upto tree.listLen(body) 'statements'
 		let s = tree.listAt(body, index: i) as ast.NodeID
 		if tree.kindOf(s) == ast.NodeKind.letStmt and isReplyLaterShape(tree, call: ast.letStmtInit(tree, id: s)) 'deferring'
-			return Option.some(i)
+			return Option.some(ast.letStmtInit(tree, id: s))
 		end 'deferring'
+		if declaresReplyLocal(tree, s: s) then break
 	end 'statements'
 	return Option.none
 end 'replyLaterLet'
 
+// declaresReplyLocal is whether the statement s declares a local named reply in the block that holds it.
+function declaresReplyLocal(tree ast.Tree, s ast.NodeID) returns bool
+	if ast.bindsName(tree, node: s, name: replyLaterBase) then return true
+	let k = tree.kindOf(s)
+	var parts as diag.U32
+	if k == ast.NodeKind.destructStmt 'destruct'
+		parts = ast.destructStmtNamesRef(tree, id: s)
+	end 'destruct' else if k == ast.NodeKind.tupleAssignStmt 'targets'
+		parts = ast.tupleAssignStmtTargetsRef(tree, id: s)
+	end 'targets' else 'other'
+		return false
+	end 'other'
+	for i in 0 upto tree.listLen(parts) 'each'
+		if ast.bindsName(tree, node: tree.listAt(parts, index: i) as ast.NodeID, name: replyLaterBase) then return true
+	end 'each'
+	return false
+end 'declaresReplyLocal'
+
 // defersReply is whether the function f, fid, declared in the type nt with the reply type ret, defers its reply: a method of a type
 // that is not generic, whose header returns a value that is no interface value, and a first-level `let` of whose body is
-// `reply.later()`. A parameter named reply would be what the name stands for.
+// `reply.later()`, where nothing named reply stands for the name.
 function defersReply(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, ret ast.TypeID) returns bool
 	if nt == ast.noType or f.isStatic or ret == p.builtins.voidTy or ast.typeKind(ms.types, reads: p.types, t: ret) == ast.TypeKind.interfaceTy 'cannot'
 		return false
@@ -52,8 +84,10 @@ function defersReply(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 	if ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.record or ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 'generic'
 		return false
 	end 'generic'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramRoster().contains(replyLaterBase) then return false
-	return replyLaterLet(ms.tree(), body: f.body).isSome()
+	return match consumes replyLaterLet(ms.tree(), body: f.body) 'let'
+		some(call) gives not replyIsDeclared(p, ms: ms, fid: fid, call: call)
+		none gives false
+	end 'let'
 end 'defersReply'
 
 // requireResultHoldsNoReply refuses a function whose result, a message's reply among them, can hold a Reply. A static function

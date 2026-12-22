@@ -741,12 +741,12 @@ let createIteratorMethod = "createIterator"
 // returns, or lends it where current() returns borrowed.
 function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let source = ast.forStmtFrom(ms.tree(), id: s)
-	let receiver = enumeratedReceiver(ms.tree(), source: source)
+	let receiver = formReceiver(c, p: p, ms: ms, source: source, method: enumeratedMethod)
 	if receiver != 0 'enumerated'
 		checkEnumerated(c, p: p, ms: ms, s: s, receiver: receiver, errs: errs)
 		return
 	end 'enumerated'
-	let drained = formReceiver(ms.tree(), source: source, method: drainMethod)
+	let drained = formReceiver(c, p: p, ms: ms, source: source, method: drainMethod)
 	if drained != 0 and ast.forStmtIsParallel(ms.tree(), id: s) 'parallelDrain'
 		refuseParallelSource(c, p: p, ms: ms, s: s, what: "moves the elements of an array out", errs: errs)
 		return
@@ -818,22 +818,19 @@ end 'forElement'
 // (docs/DIFFERENCES.md, "Where it differs from Maxon").
 let enumeratedMethod = "enumerated"
 
-// enumeratedReceiver is the collection of a for whose source is the call `xs.enumerated()`, or 0 when it is no such call.
-function enumeratedReceiver(tree ast.Tree, source ast.NodeID) returns ast.NodeID
-	return formReceiver(tree, source: source, method: enumeratedMethod)
-end 'enumeratedReceiver'
-
-// formReceiver is the receiver of a for whose source is the call `xs.method()` with no arguments, a form of the for, or 0
-// when it is no such call.
-function formReceiver(tree ast.Tree, source ast.NodeID, method String) returns ast.NodeID
-	if tree.kindOf(source) != ast.NodeKind.callExpr or tree.listLen(ast.callExprArgsRef(tree, id: source)) != 0 'notCall'
+// formReceiver is the receiver of a for whose source is the call `xs.method()` with no arguments on a value, a form of
+// the for, or 0 when it is no such call: on a type's name it is a call of the type's static function.
+function formReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, source ast.NodeID, method String) returns ast.NodeID
+	if ms.tree().kindOf(source) != ast.NodeKind.callExpr or ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: source)) != 0 'notCall'
 		return 0 as ast.NodeID
 	end 'notCall'
-	let callee = ast.callExprCallee(tree, id: source)
-	if tree.kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(tree, id: callee) != method 'notForm'
+	let callee = ast.callExprCallee(ms.tree(), id: source)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(ms.tree(), id: callee) != method 'notForm'
 		return 0 as ast.NodeID
 	end 'notForm'
-	return ast.memberExprObj(tree, id: callee)
+	let receiver = ast.memberExprObj(ms.tree(), id: callee)
+	if namesTypeHead(c, p: p, ms: ms, e: receiver) then return 0 as ast.NodeID
+	return receiver
 end 'formReceiver'
 
 // drainMethod is the form of the for that walks an array by moving its elements out, `for x in xs.drain()`, which leaves

@@ -16,10 +16,6 @@
 // knownEmpty is what renaming holds for a slot that holds nothing on every path to the point it is at.
 let knownEmpty = ir.noReg
 
-// entryZeroConsts is the most constants compact writes at the entry: a zero scalar, a zero managed value and an empty
-// String.
-let entryZeroConsts = 3 as Count
-
 // maxBlockPhiArgs caps total non-pinned edge arguments at a multi-phi join so high-fan-in ladders stay linear.
 let maxBlockPhiArgs = 64 as Count
 
@@ -79,10 +75,9 @@ export type Ssa
 	var stack as Array with Count
 	var cursor as Array with Count
 	var heights as Array with Count
-	// The registers that hold 0 for a read of an empty slot of each kind, ir.noReg until one is needed.
-	var zeroScalar as ir.Reg
-	var zeroManaged as ir.Reg
-	var zeroString as ir.Reg
+	// By the ordinal of an IrKind that zeroKind gives: the register that holds 0 for a read of an empty slot of that
+	// kind, ir.noReg until one is needed.
+	var zeros as ir.RegList
 	// rebuildTerm sends an edge to retargetFrom to retargetTo instead, and, when extending, gives it an argument for each
 	// parameter placed at its target; edgeStart and edgeCount are the arguments of the edge it last made.
 	var retargetFrom as ir.BlockID
@@ -111,7 +106,7 @@ export type Ssa
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
 	function watchSplit(mutates self, block Count, slot Count, binding Count)
@@ -533,9 +528,10 @@ export type Ssa
 		stack.clear()
 		cursor.clear()
 		heights.clear()
-		zeroScalar = ir.noReg
-		zeroManaged = ir.noReg
-		zeroString = ir.noReg
+		zeros.clear()
+		for _ in ir.IrKind.allCases 'kinds'
+			zeros.push(ir.noReg)
+		end 'kinds'
 		retargetFrom = ir.noBlock
 		retargetTo = ir.noBlock
 		extending = true
@@ -730,6 +726,9 @@ export type Ssa
 			opStrMake or
 			opStrNiche or
 			opIsStrNiche or
+			opTagWord or
+			opUntagWord or
+			opWordTag or
 			opAlloc or
 			opCall or
 			opCallRuntime or
@@ -789,25 +788,12 @@ export type Ssa
 	function valueOf(mutates self, mutates f ir.IrFunction, v Count) returns ir.Reg
 		let r = try cur.get(v) otherwise panic("cur: index out of range")
 		if r != knownEmpty then return r
-		if f.slotAt(v) == ir.IrKind.kindString 'string'
-			if zeroString == ir.noReg 'make'
-				let r = self.newReg(f, kind: ir.IrKind.kindString)
-				zeroString = r
-			end 'make'
-			return zeroString
-		end 'string'
-		if ir.owning(f.slotAt(v)) 'managed'
-			if zeroManaged == ir.noReg 'make'
-				let r = self.newReg(f, kind: ir.IrKind.kindManaged)
-				zeroManaged = r
-			end 'make'
-			return zeroManaged
-		end 'managed'
-		if zeroScalar == ir.noReg 'make'
-			let r = self.newReg(f, kind: ir.IrKind.kindScalar)
-			zeroScalar = r
-		end 'make'
-		return zeroScalar
+		let kind = zeroKind(f.slotAt(v))
+		let zero = table.itemAt(zeros, at: kind.ordinal)
+		if zero != ir.noReg then return zero
+		let made = self.newReg(f, kind: kind)
+		table.setItemAt(zeros, at: kind.ordinal, value: made)
+		return made
 	end 'valueOf'
 
 	// passesToParams is whether an edge of the terminator of block b goes to a block that was given parameters.
@@ -901,7 +887,7 @@ export type Ssa
 	// compact lays the instructions that stay out block after block, the registers that hold 0 first, gives each block its
 	// parameters, and keeps only the slots that stay in the frame. order lists them, and the others are dropped.
 	function compact(mutates self, mutates f ir.IrFunction)
-		let count = f.instrs.count() + entryZeroConsts
+		let count = f.instrs.count() + zeros.count()
 		f.instrs.reserve(count)
 		order.clear()
 		order.reserve(count)
@@ -912,9 +898,9 @@ export type Ssa
 		for b in 0 upto f.blocks.count() 'blocks'
 			let first = order.count()
 			if b == 0 'entry'
-				if zeroScalar != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroScalar)
-				if zeroManaged != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroManaged)
-				if zeroString != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroString)
+				for zero in zeros 'zeros'
+					if zero != ir.noReg then placeZero(order, spans: spans, f: f, r: zero)
+				end 'zeros'
 			end 'entry'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if anchored then moves.reachAt(b, k: k, block: b, to: try order.count() - first otherwise panic("opt: an instruction before its block"))
@@ -964,3 +950,16 @@ function placeZero(mutates order Array with Count, mutates spans ir.SpanList, mu
 	f.instrs.push(ir.newConst(r, value: 0))
 	ir.addSpan(spans, f: f, span: ir.noSpan)
 end 'placeZero'
+
+// zeroKind is the kind of the register that a read of an empty slot of the kind k gives: the slot's own where it may
+// own something, which the edges it is passed on hold to that kind, and a scalar's for a slot that owns nothing.
+function zeroKind(k ir.IrKind) returns ir.IrKind
+	return match k 'kind'
+		kindManaged or
+		kindString or
+		kindTagged gives k
+		kindScalar or
+		kindVector or
+		kindVector256 gives ir.IrKind.kindScalar
+	end 'kind'
+end 'zeroKind'

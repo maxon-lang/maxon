@@ -75,6 +75,7 @@ function arrayNewWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box 
 		heldWord gives wordBytes
 		heldBox gives wordBytes
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		heldTagged gives wordBytes
 	end 'way'
 	if bytes == 0 then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewWith, kind: IrKind.kindManaged, args: argsOf1(count))
 	return newArrayOf(l, p: p, site: box.site, count: count, bytes: try bytes as Word otherwise panic("lower: an element past a word"))
@@ -93,7 +94,8 @@ function arrayReserve(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box 
 		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsReserve, arr: arr, n: count, words: words)
 		heldString then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsReserve, args: argsOf2(arr, b: count))
 		heldWord or
-		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayReserve, args: argsOf2(arr, b: count))
+		heldBox or
+		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayReserve, args: argsOf2(arr, b: count))
 		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesReserve, args: argsOf2(arr, b: count))
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
@@ -108,7 +110,8 @@ function arrayFill(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box Arr
 		heldInline(_) panic("lower: a fill of an array of records held in place with a value, whose element is no word")
 		heldString panic("lower: a fill of an array of strings with a value, whose element is no word")
 		heldWord or
-		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: v))
+		heldBox or
+		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: v))
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayFill'
@@ -123,7 +126,8 @@ function arrayFillZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box
 		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsFill, arr: arr, n: count, words: words)
 		heldString then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsFill, args: argsOf2(arr, b: count))
 		heldWord or
-		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: zero))
+		heldBox or
+		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: zero))
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayFillZero'
@@ -139,6 +143,7 @@ function fillsInOneCall(p ast.Project, ms ast.ModuleState, box ArrayBox) returns
 		heldString gives false
 		heldInline(_) gives false
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		heldTagged gives false
 	end 'way'
 end 'fillsInOneCall'
 
@@ -155,7 +160,8 @@ function arrayInsert(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box A
 		heldInline(words) then insertWords(l, p: p, box: box, arr: arr, index: index, v: v, words: words)
 		heldString then insertString(l, p: p, box: box, arr: arr, index: index, v: v)
 		heldWord or
-		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayInsert, args: argsOf3(arr, b: index, c: v))
+		heldBox or
+		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayInsert, args: argsOf3(arr, b: index, c: v))
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayInsert'
@@ -180,6 +186,7 @@ function arrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		heldString gives removeString(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		heldWord gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		heldBox gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldTagged gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayRemove'
@@ -193,6 +200,7 @@ function arrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		heldString gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
 		heldWord gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
 		heldBox gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
+		heldTagged gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
 		heldPacked gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
@@ -254,7 +262,7 @@ end 'emptySlotMessage'
 // zero value is no value of the element's type (zeroIsEmpty), and is a value otherwise.
 function requireFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, elem ast.TypeID, element Reg, index Reg, read SlotRead)
 	if not zeroIsEmpty(ms.types, reads: p.types, t: elem) then return
-	let filled = notZero(l, p: p, ms: ms, elem: elem, element: element)
+	let filled = notZero(l, element: element)
 	match read 'read'
 		slotFailing then failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
 		slotLent then panicUnlessFilled(l, p: p, site: site, filled: filled, index: index)
@@ -262,27 +270,46 @@ function requireFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'requireFilled'
 
 // notZero is whether an element loaded from a slot of a word or a String is not the slot's zero, the empty slot.
-function notZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, element Reg) returns Reg
-	let word = slotWord(l, p: p, ms: ms, elem: elem, element: element)
+function notZero(mutates l Lowerer, element Reg) returns Reg
+	let word = slotWord(l, element: element)
 	return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
 end 'notZero'
 
-// slotWord is a word that is 0 exactly where an element loaded from a slot of a word or a String is the empty slot.
-function slotWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, element Reg) returns Reg
+// slotWord is a word that is 0 exactly where an element loaded from a slot of a word or a String is the empty slot, or where
+// the register that receives an error holds none.
+function slotWord(mutates l Lowerer, element Reg) returns Reg
 	var made = InstrList.create(0)
-	let word = emptySlotWord(l.b.f, made: made, element: element, string: ast.heldAsString(ms.types, reads: p.types, t: elem))
+	let word = emptySlotWord(l.b.f, made: made, element: element)
 	for x in made.drain() 'made'
 		emit(l, i: x)
 	end 'made'
 	return word
 end 'slotWord'
 
-// emptySlotWord is a word that is 0 exactly where element, loaded from a slot of a word or, where string, of a String, is the
-// empty slot, and what computes it, written to made: the one test of an empty slot, a lent read's and --sanitize's of a
-// filled read (opt.sanitize).
-export function emptySlotWord(mutates f IrFunction, mutates made InstrList, element Reg, string bool) returns Reg
-	if not string then return element
-	// A String that holds its bytes in its words may have a first word of 0, but never a word of 0 then.
+// emptySlotWord is a word that is 0 exactly where element, loaded from a slot of a word or of a String, is the empty slot, and
+// what computes it, written to made: the one test of an empty slot, a lent read's and --sanitize's of a filled read
+// (opt.sanitize).
+export function emptySlotWord(mutates f IrFunction, mutates made InstrList, element Reg) returns Reg
+	return match f.kindAt(element) 'kind'
+		kindScalar or
+		kindManaged gives element
+		kindTagged gives emptyTaggedWord(f, made: made, element: element)
+		kindString gives emptyStringWord(f, made: made, element: element)
+		kindVector or
+		kindVector256 gives panic("ir: a vector loaded from a slot of an array")
+	end 'kind'
+end 'emptySlotWord'
+
+// emptyTaggedWord is emptySlotWord of a tagged word: its key, which no case has 0 for.
+function emptyTaggedWord(mutates f IrFunction, mutates made InstrList, element Reg) returns Reg
+	let key = f.newReg(IrKind.kindScalar)
+	made.push(newWordTag(key, word: element))
+	return key
+end 'emptyTaggedWord'
+
+// emptyStringWord is emptySlotWord of a String: one that holds its bytes in its words may have a first word of 0, but never a
+// word of 0 then.
+function emptyStringWord(mutates f IrFunction, mutates made InstrList, element Reg) returns Reg
 	let first = f.newReg(IrKind.kindScalar)
 	made.push(newStrPtr(first, src: element))
 	let second = f.newReg(IrKind.kindScalar)
@@ -290,7 +317,7 @@ export function emptySlotWord(mutates f IrFunction, mutates made InstrList, elem
 	let word = f.newReg(IrKind.kindScalar)
 	made.push(newBin(word, op: BinOp.binOr, left: first, right: second, unsigned: true, fail: noBlock))
 	return word
-end 'emptySlotWord'
+end 'emptyStringWord'
 
 // panicUnlessFilled goes on when the slot is filled, and panics with maxon's message of the slot otherwise.
 function panicUnlessFilled(mutates l Lowerer, p ast.Project, site diag.Site, filled Reg, index Reg)
@@ -313,6 +340,7 @@ function arrayRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldString gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
 		heldWord gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
 		heldBox gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
+		heldTagged gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayRead'
@@ -348,7 +376,8 @@ function arrayClearSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		heldPacked then clearByte(l, p: p, ms: ms, box: box, arr: arr, index: index)
 		heldString or
 		heldWord or
-		heldBox then clearFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		heldBox or
+		heldTagged then clearFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index)
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayClearSlot'
@@ -376,7 +405,8 @@ function arrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldInline(_) gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		heldString or
 		heldWord or
-		heldBox gives lendFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldBox or
+		heldTagged gives lendFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayLend'
@@ -404,7 +434,8 @@ function arrayFillSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: true)
 		heldString or
 		heldWord or
-		heldBox then fillFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
+		heldBox or
+		heldTagged then fillFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayFillSlot'
@@ -415,7 +446,7 @@ function fillFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let elem = arrayElem(p, ms: ms, box: box)
 	if zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayHold'
 		let held = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: elem))
-		let word = slotWord(l, p: p, ms: ms, elem: elem, element: held)
+		let word = slotWord(l, element: held)
 		let empty = compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: true)
 		requireOrTrap(l, cond: empty, message: fillSlotMessage)
 	end 'mayHold'
@@ -440,6 +471,7 @@ function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		heldString gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
 		heldWord gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
 		heldBox gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
+		heldTagged gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayMoveOut'
@@ -467,7 +499,7 @@ function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let kind = kindOf(l, p: p, ms: ms, t: elem)
 	if not fillsEvery and zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayBeEmpty'
 		let held = lentWordAt(l, addr: addr, kind: kind)
-		let filled = notZero(l, p: p, ms: ms, elem: elem, element: held)
+		let filled = notZero(l, element: held)
 		failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
 	end 'mayBeEmpty'
 	if owning(kind) 'owned'
@@ -495,7 +527,8 @@ function swapElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		heldInline(words) then swapWords(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j, words: words)
 		heldString or
 		heldWord or
-		heldBox then swapForms(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
+		heldBox or
+		heldTagged then swapForms(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'swapElements'
@@ -554,7 +587,8 @@ function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: checked)
 		heldString or
 		heldWord or
-		heldBox then writeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
+		heldBox or
+		heldTagged then writeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayWrite'
@@ -589,6 +623,7 @@ function arrayAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box 
 		heldString gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
 		heldWord gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
 		heldBox gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
+		heldTagged gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayAddress'
@@ -602,6 +637,7 @@ function arrayPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldString gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 		heldWord gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 		heldBox gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		heldTagged gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 		heldPacked gives bytePlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
@@ -673,6 +709,7 @@ function elementSpanBytes(p ast.Project, ms ast.ModuleState, box ArrayBox) retur
 		heldWord gives wordBytes
 		heldBox gives wordBytes
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		heldTagged gives wordBytes
 	end 'way'
 end 'elementSpanBytes'
 
@@ -721,6 +758,7 @@ function arrayPacked(p ast.Project, ms ast.ModuleState, box ArrayBox) returns bo
 		heldWord gives false
 		heldBox gives false
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		heldTagged gives false
 	end 'way'
 end 'arrayPacked'
 
@@ -810,7 +848,8 @@ function shrinkWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box Ar
 		heldPacked or
 		heldString or
 		heldWord or
-		heldBox then shrinkForms(l, p: p, ms: ms, box: box, arr: arr, keep: keep, drop: drop)
+		heldBox or
+		heldTagged then shrinkForms(l, p: p, ms: ms, box: box, arr: arr, keep: keep, drop: drop)
 		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'shrinkWith'

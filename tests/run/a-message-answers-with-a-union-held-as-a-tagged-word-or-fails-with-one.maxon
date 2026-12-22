@@ -1,0 +1,111 @@
+// A message whose result is a union held as a tagged word answers with each of its cases, or fails with each case of an error
+// held as one, and then its reply holds the error and no value. The words are sent, kept in the service's state, lent frozen
+// and freed once.
+//> empty,empty,empty;body 1 1,body 1 1,body 1 1;masses 2,masses 2,masses 2;lost,lost,lost;
+//> full;heavy1;many 3;lost;empty;body 5 5;
+typealias Mass = int(0 to 1000)
+
+type Body
+	export var mass as Mass
+	export var name as String
+
+	static function create(mass Mass, name String) returns Self
+		return Self{mass: mass, name: name.clone()}
+	end 'create'
+end 'Body'
+
+typealias Masses = Array with Mass
+
+union Load
+	empty
+	body(b Body)
+	masses(m Masses)
+	lost
+end 'Load'
+
+typealias Loads = Array with Load
+
+union Refused implements Error
+	full
+	heavy(b Body)
+	many(m Masses)
+end 'Refused'
+
+function text(load Load) returns String
+	return match load 'load'
+		empty gives "empty"
+		body(b) gives "{b.name}{b.mass}"
+		masses(m) gives "masses {m.count()}"
+		lost gives "lost"
+	end 'load'
+end 'text'
+
+function make(i Mass) returns Load
+	return match i mod 4 'kind'
+		0 gives Load.empty
+		1 gives Load.body(Body.create(i, name: "body {i} "))
+		2 gives Load.masses([i, i])
+		default gives Load.lost
+	end 'kind'
+end 'make'
+
+service Depot
+	var kept as Loads
+	var last as Load
+
+	static function create() returns Self
+		return Self{kept: Loads.create(0), last: Load.empty}
+	end 'create'
+
+	export function store(mutates self, consumes load Load) returns String
+		self.last = load.clone()
+		self.kept.push(load)
+		return text(self.last)
+	end 'store'
+
+	export function read(load frozen with Load) returns String
+		return text(load)
+	end 'read'
+
+	export function take(mutates self, i Mass) returns Load throws Refused
+		if i == 0 then throw Refused.full
+		if i == 1 then throw Refused.heavy(Body.create(i, name: "heavy"))
+		if i == 2 then throw Refused.many([i, i, i])
+		return make(i)
+	end 'take'
+end 'Depot'
+
+function refusedText(e Refused) returns String
+	return match e 'refused'
+		full gives "full"
+		heavy(b) gives "{b.name}{b.mass}"
+		many(m) gives "many {m.count()}"
+	end 'refused'
+end 'refusedText'
+
+function main() returns ExitCode
+	let h = spawn Depot.create()
+	for i in 0 upto 4 'stored'
+		let answer = try await h.store(make(i as Mass)) otherwise "stopped"
+		let ice = freeze(make(i as Mass))
+		let lent = try await h.read(ice.clone()) otherwise "stopped"
+		print("{answer},{lent},{text(ice)};")
+	end 'stored'
+	print("\n")
+	for i in 0 upto 6 'taken'
+		let promise = try h.take(i as Mass) otherwise panic("stopped")
+		let got = try await promise otherwise (e) 'refused'
+			print("{refusedText(e)};")
+			continue 'taken'
+		end 'refused'
+		print("{text(got)};")
+		let again = try h.take(i as Mass) otherwise panic("stopped")
+		_ = try await again otherwise Load.empty
+	end 'taken'
+	print("\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

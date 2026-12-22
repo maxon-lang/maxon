@@ -2,11 +2,13 @@
 // call passes for it. The layout table (ir's layouts) builds every way a holder keeps a value on these answers, and the
 // checker counts what an async call passes with them, so the two never disagree about a call's words.
 
-// ValueForm is how a value is held.
+// ValueForm is how a value is held. A tagged word is a union's (UnionForm.unionTagged): it owns what it holds as a
+// managed word does, but it is no address, so nothing that counts, frees or reads through a managed word takes it.
 export enum ValueForm
 	formScalar
 	formManaged
 	formString
+	formTagged
 end 'ValueForm'
 
 // Niche is the spare bit pattern of a value's form that no value of the type has, which a layout may give a meaning of its
@@ -22,19 +24,33 @@ export enum Niche
 end 'Niche'
 
 // UnionForm is how a value of a union is held: the address of a box of its case index and its payload; its case index
-// alone, where no case carries a payload; where one case carries one integer, enum or bool that has a niche and the only
-// other case carries nothing, that payload, with the niche standing for the other case; where that one payload is a
-// managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case; or, where
-// that one payload is held as a String's two words, those words, with the String niche standing for the other case. The two
-// word forms hold nothing to drop, and the null and the String form drop as their payload, so Option.none and an Option of
-// a number, of a box or of a String allocate nothing.
+// alone, where no case carries a payload; where one case carries one integer, enum or bool that has a niche and the
+// only other case carries nothing, that payload, with the niche standing for the other case; where that one payload is
+// a managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case; or,
+// where that one payload is held as a String's two words, those words, with the String niche standing for the other
+// case; or, where every case carries nothing or one box's address (taggedPayload), one tagged word: the case's key,
+// its index plus 1, alone for a case that carries nothing and added to its payload's address otherwise, which the
+// address's low bits leave room for. The two word forms hold nothing to drop, the null and the String form drop as
+// their payload and the tagged form as its case's payload, so Option.none and an Option of a number, of a box or of a
+// String allocate nothing.
 export enum UnionForm
 	unionBoxed
 	unionCases
 	unionNiche
 	unionNull
 	unionString
+	unionTagged
 end 'UnionForm'
+
+// mostTaggedCases is how many cases a union held as a tagged word has at most: every key, 1 up, fits taggedKeyMask, the
+// bits below the alignment of a box (taggedPayload), and a word of 0 is an empty place, never a key.
+let mostTaggedCases = taggedKeyMask
+
+// taggedKeyOf is the key of the case at declaration index caseIndex of a union held as a tagged word: the index and 1.
+export function taggedKeyOf(caseIndex Count) returns Count
+	if caseIndex >= mostTaggedCases then panic("ast: a case past the keys of a tagged word")
+	return table.successor(caseIndex)
+end 'taggedKeyOf'
 
 // stringWords is how many words a String takes where it is held.
 let stringWords = stringValueBytes / wordBytes
@@ -57,6 +73,7 @@ export function valueForm(tt TypeSlot, reads TypeTable, t TypeID) returns ValueF
 			unionString gives ValueForm.formString
 			unionBoxed or
 			unionNull gives ValueForm.formManaged
+			unionTagged gives ValueForm.formTagged
 		end 'form'
 	end 'union'
 	if isServiceWord(tt, reads: reads, t: t) then return ValueForm.formScalar
@@ -71,15 +88,18 @@ export function heldAsString(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 	return match valueForm(tt, reads: reads, t: t) 'form'
 		formString gives true
 		formScalar or
-		formManaged gives false
+		formManaged or
+		formTagged gives false
 	end 'form'
 end 'heldAsString'
 
-// holdsManaged is whether a value of the type holds something to drop and to copy: a managed word or a String.
+// holdsManaged is whether a value of the type holds something to drop and to copy: a managed word, a String or a tagged
+// word.
 export function holdsManaged(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return match valueForm(tt, reads: reads, t: t) 'form'
 		formManaged or
-		formString gives true
+		formString or
+		formTagged gives true
 		formScalar gives false
 	end 'form'
 end 'holdsManaged'
@@ -92,7 +112,8 @@ export function heldAsBox(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 		unionCases or
 		unionNiche or
 		unionNull or
-		unionString gives false
+		unionString or
+		unionTagged gives false
 	end 'form'
 end 'heldAsBox'
 
@@ -105,9 +126,23 @@ export function heldAsPayload(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 		unionNull or
 		unionString gives true
 		unionBoxed or
-		unionCases gives false
+		unionCases or
+		unionTagged gives false
 	end 'form'
 end 'heldAsPayload'
+
+// heldAsTagged is whether t is a union held as one tagged word, its case's key alone or added to its payload's address.
+export function heldAsTagged(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return false
+	return match unionForm(tt, reads: reads, t: t) 'form'
+		unionTagged gives true
+		unionBoxed or
+		unionCases or
+		unionNiche or
+		unionNull or
+		unionString gives false
+	end 'form'
+end 'heldAsTagged'
 
 // heldInPlace is whether a value of the type t is held in place where a function holds it: a record with no destructor
 // whose every field is a word of nothing to drop or a record held in place, whose words its own words hold. Its value in a
@@ -193,7 +228,8 @@ function hasWordBelow(entry TypeEntry) returns bool
 end 'hasWordBelow'
 
 // unionForm is how a value of the union t is held. A case that carries more than one value, or one value in a union of
-// more cases than two, makes it a box at once, so most unions are decided by their first cases.
+// more cases than a tagged word has keys, makes it a box at once. A union of nicheCases cases one of which carries a value is
+// held as that value where it can be, before the tagged word, so that an Option of a box stays that box's address.
 // A message union is always a box, laid out as the words a message's behaviour holds after its case, so that a policy is
 // lent the queued message where it lies (docs/SUBSET.md, "Overload policies").
 export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionForm
@@ -201,15 +237,19 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionF
 	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
 	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
 	var carrier = cases
+	var carriers = 0 as Count
 	for c in 0 upto cases 'cases'
 		let payloads = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
-		if payloads > 1 or (payloads == 1 and cases != 2) then return UnionForm.unionBoxed
+		if payloads > 1 or (payloads == 1 and cases > mostTaggedCases) then return UnionForm.unionBoxed
 		if payloads == 1 'one'
-			if carrier != cases then return UnionForm.unionBoxed
 			carrier = c
+			carriers = table.successor(carriers)
 		end 'one'
 	end 'cases'
-	if carrier == cases then return UnionForm.unionCases
+	if carriers == 0 then return UnionForm.unionCases
+	if cases != nicheCases or carriers != 1 'tagged'
+		return UnionForm.unionTagged if taggedPayloads(tt, reads: reads, t: t, origin: origin) else UnionForm.unionBoxed
+	end 'tagged'
 	let declared = typeEntry(tt, reads: reads, t: origin).caseAt(carrier).payloadAt(0).ty
 	return match nicheOf(tt, reads: reads, t: boundType(tt, reads: reads, owner: t, declared: declared)) 'niche'
 		nicheNull gives UnionForm.unionNull
@@ -220,6 +260,69 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionF
 		nicheNone gives UnionForm.unionBoxed
 	end 'niche'
 end 'unionForm'
+
+// nicheCases is how many cases a union held as its one payload's value has: the case that carries it and the case its
+// niche stands for.
+let nicheCases = 2 as Count
+
+// taggedPayloads is whether every case of the union t, declared as origin, carries nothing or a taggedPayload.
+function taggedPayloads(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID) returns bool
+	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
+		if case.payload.count() == 0 then continue 'cases'
+		if not taggedPayload(tt, reads: reads, t: boundType(tt, reads: reads, owner: t, declared: case.payloadAt(0).ty)) then return false
+	end 'cases'
+	return true
+end 'taggedPayloads'
+
+// taggedPayload is whether every value of the type t, held as a payload, is the address of a box whose low bits below
+// wordBytes are 0, which a tagged word adds its case's key to (UnionForm.unionTagged). It is a word whose 0 no value is
+// (nicheOf's null niche: no union, type parameter, String kind or service word), of a kind whose words are all such
+// boxes:
+// - a heap box: the runtime's heap carves a slot from page-aligned chunks in steps of classStepBytes, a word, and the
+//   box follows its header word; a large box lies largeBoxPadBytes, two words, into a page-aligned run. A record, an
+//   array or groups' box, a cursor, a frozen box, a closure and an interface value are made there, and a --sanitize
+//   build allocates from the same heap;
+// - a constant's box (a record or an array): each starts a piece of the data that begins on a word
+//   (DataSection.startPiece) and that the link places on linkDataAlignment, after boxes of whole words;
+// - a frame box (an interface value) or an array in the frame: words of a frame whose base is aligned to a word;
+// - a promise: a green thread's record, carved in whole words (greenBytes) from page-aligned blocks.
+// A Reply is left out: a deferred reply whose sender dropped it is the word 1 (the runtime's noCell), no box.
+function taggedPayload(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if nicheOf(tt, reads: reads, t: t) != Niche.nicheNull then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	return match kind 'kind'
+		record or
+		builtinArray or
+		builtinGroups or
+		builtinCursor or
+		builtinFrozen or
+		builtinPromise or
+		builtinService or
+		funcTy or
+		interfaceTy gives true
+		builtinReply gives false
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		constFloat or
+		enumTy or
+		unionTy or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinView or
+		builtinOwner or
+		typeParam gives panic("ast: a type of kind {kind} has the null niche, which only a managed word has")
+	end 'kind'
+end 'taggedPayload'
 
 // nicheOf is the niche of a value of the type t that a union whose one payload it is may stand its other case for: a
 // managed word's 0, which no box, closure, interface value, frozen value, cursor, promise or deferred reply is, a scalar's
@@ -233,6 +336,7 @@ function nicheOf(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
 		formManaged gives Niche.nicheNull
 		formString gives Niche.nicheString
 		formScalar gives scalarNiche(tt, reads: reads, t: t)
+		formTagged gives panic("ast: a tagged word asked for its niche, which only a union is, and a union has none here")
 	end 'form'
 end 'nicheOf'
 

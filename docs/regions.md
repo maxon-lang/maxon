@@ -157,8 +157,8 @@ Where this document was open, minimaxon does the following. Hylo's rules decide 
 - **Mutation needs a mutable path.** Assignment and a `mutates` argument need a `var`, a `mutates` or `sets`
   parameter, or `mutates self` as the root, and a `var` field at every step. A `let` field blocks the whole path
   below it. A `mutates` argument must name a place; a temporary cannot be mutated.
-- **`clone()`.** A built-in method on every type, taking nothing. It is deep: a record or union is allocated again,
-  and its fields copied in turn. A string that is not a literal is allocated again; a literal lives in the executable, is never freed, and
+- **`clone()`.** A built-in method on every type, taking nothing. It is deep: a record, or a union held in a box, is allocated
+  again, and its fields or payload are copied in turn. A string that is not a literal is allocated again; a literal lives in the executable, is never freed, and
   is its own copy.
 
 ### Immutable values

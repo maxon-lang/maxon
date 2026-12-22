@@ -306,10 +306,13 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 	return try objects.get(d.root) otherwise panic("objects: index out of range")
 end 'constantObject'
 
-// constantWordNum is the number a cell of a constant holds: the word itself for a scalar, 0 for a reference.
+// constantWordNum is the number a cell of a constant holds: the word itself for a scalar, the key of a tagged word, 0 for a
+// reference.
 function constantWordNum(word ir.DatumWord) returns ir.Word
 	return match word.part 'part'
 		scalar gives word.value
+		taggedBox or
+		taggedEmpty gives try ir.datumTaggedKey(word) as ir.Word otherwise panic("interp: a key past a word")
 		text or
 		box or
 		stringNiche or
@@ -318,12 +321,15 @@ function constantWordNum(word ir.DatumWord) returns ir.Word
 end 'constantWordNum'
 
 // constantWordRef is the object a cell of a constant holds: a string literal, another box of the constant, the object of
-// kindNone for the empty case of a union held as its payload's String words or address, or 0 for a scalar.
+// kindNone for the empty case of a union held as its payload's String words or address and for that of a tagged word, which
+// the interpreter holds as its key beside the handle of its payload's box, or 0 for a scalar.
 function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects project.CountList) returns ir.Word
 	let o = match word.part 'part'
 		scalar gives 0 as Count
 		text gives literal(vm, text: d.textAt(try word.value as Count otherwise panic("interp: a string of a constant that is not one")))
-		box gives (try objects.get(try word.value as Count otherwise panic("interp: a box of a constant that is not one")) otherwise panic("objects: index out of range"))
+		box or
+		taggedBox gives (try objects.get(try word.value as Count otherwise panic("interp: a box of a constant that is not one")) otherwise panic("objects: index out of range"))
+		taggedEmpty or
 		stringNiche or
 		nullNiche gives noneObject(vm)
 	end 'part'
@@ -373,8 +379,9 @@ end 'ownsLive'
 
 // adopt stores an object into a place that owns what it holds. The value must be in flight, owned by no one: a value that has
 // an owner is moved first, and one that is stored twice would be freed twice. What the place held must be gone already, or it
-// is leaked.
-function adopt(mutates vm Vm, c Count, o Count, what String) throws Halt
+// is leaked. n is the number the place keeps beside the object: a tagged word's key, which every move of the word from
+// one place to another carries, and 0 otherwise.
+function adopt(mutates vm Vm, c Count, o Count, n ir.Word, what String) throws Halt
 	let old = vm.h.refOf(c)
 	if ownsLive(vm, c: c, o: old) 'lost'
 		let message = "{what} overwrites {objectText(vm, o: old)}, which {cellText(vm, c: c)} still owns: the old value is lost without being dropped"
@@ -396,20 +403,55 @@ function adopt(mutates vm Vm, c Count, o Count, what String) throws Halt
 			try vm.h.oOwner.set(o, value: c) otherwise panic("Heap.oOwner: an index past the end")
 		end 'owned'
 	end 'mortal'
-	vm.h.cellWords.set(c, n: 0, r: handleWord(o), lent: false)
+	vm.h.cellWords.set(c, n: n, r: handleWord(o), lent: false)
 end 'adopt'
 
 // isManaged is whether a register holds an object, as against a scalar or an address.
 function isManaged(f ir.IrFunction, r ir.Reg) returns bool
-	return ir.owning(f.regAt(try r as Count otherwise panic("interp: a register that does not exist")))
+	return holdsObject(f.regAt(try r as Count otherwise panic("interp: a register that does not exist")))
 end 'isManaged'
+
+// holdsObject is whether a register or a slot of the kind k holds an object's handle. A tagged word holds its payload's, with
+// its key in the number beside it.
+function holdsObject(k ir.IrKind) returns bool
+	return match k 'kind'
+		kindManaged or
+		kindString or
+		kindTagged gives true
+		kindScalar or
+		kindVector or
+		kindVector256 gives false
+	end 'kind'
+end 'holdsObject'
+
+// zeroIsNone is whether a register that holds an object holds the empty object where native code holds 0: the empty case
+// of a union held as its payload's address. A tagged word's 0 is a vacant place, which holds no object.
+function zeroIsNone(f ir.IrFunction, r ir.Reg) returns bool
+	return isManaged(f, r: r) and f.kindAt(r) != ir.IrKind.kindTagged
+end 'zeroIsNone'
+
+// keyOf is the number that a register that holds an object keeps beside it: a tagged word's key, and 0 for any other.
+function keyOf(vm Vm, f ir.IrFunction, r ir.Reg) returns ir.Word
+	return vm.num(r) if f.kindAt(r) == ir.IrKind.kindTagged else 0 as ir.Word
+end 'keyOf'
+
+// holdsVacant is whether the register r holds the vacant tagged word, 0, which the drop and the copy routine of its union pass
+// over. Any other register that holds no object holds a value that was never made or is gone.
+function holdsVacant(vm Vm, f ir.IrFunction, r ir.Reg) returns bool
+	return f.kindAt(r) == ir.IrKind.kindTagged and vm.ref(r) == 0
+end 'holdsVacant'
+
+// adoptRegister stores the value of the managed or tagged register src in the place c, which owns it.
+function adoptRegister(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String) throws Halt
+	let key = keyOf(vm, f: f, r: src)
+	try adopt(vm, c: c, o: vm.ref(src), n: key, what: what)
+end 'adoptRegister'
 
 // store puts a register's value in a place, as an owner when the register is managed.
 function store(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String) throws Halt
 	try requireWritable(vm, c: c, what: what)
 	if isManaged(f, r: src) 'managed'
-		let o = vm.ref(src)
-		try adopt(vm, c: c, o: o, what: what)
+		try adoptRegister(vm, f: f, c: c, src: src, what: what)
 		return
 	end 'managed'
 	copyFromReg(vm, c: c, src: src)

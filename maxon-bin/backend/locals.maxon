@@ -2556,7 +2556,7 @@ end 'LocalFold'
 
 typealias LocalFolds = Array with Option with LocalFold
 
-// LocalConstants is, by IR register of f, the instruction that makes it from a constant (a Const or a Datum), and what such
+// LocalConstants is, by IR register of f, the instruction that makes it from constants (constantDefinitions), and what such
 // a register holds (foldOf), found the first time a local's definition asks for it: a datum's words go into the unit's pool.
 // The harvest keeps one for all the functions it describes, so its lists keep their room (reset).
 type LocalConstants
@@ -2583,7 +2583,7 @@ type LocalConstants
 	function foldFor(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, v Count) returns Option with LocalFold
 		if f.debugAt(binding).piece != ir.noPiece and v < defAt.count() 'piece'
 			let k = table.itemAt(defAt, at: v)
-			if k == notPlaced or f.instrAt(k).op != ir.Opcode.opConst then return Option.none
+			if k == notPlaced or f.instrAt(k).op == ir.Opcode.opDatum then return Option.none
 		end 'piece'
 		return self.foldAt(u, f: f, v: v)
 	end 'foldFor'
@@ -2629,7 +2629,8 @@ function foldsOf(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalCon
 	return folds
 end 'foldsOf'
 
-// constantDefinitions sets defAt, by register of f, to the instruction that makes it from a constant, or notPlaced.
+// constantDefinitions sets defAt, by register of f, to the instruction that makes it from constants, or notPlaced: a Const,
+// a Datum, or the TagWord of a case with no payload, whose word is its key.
 function constantDefinitions(f ir.IrFunction, mutates defAt project.CountList)
 	let n = f.regs.count()
 	defAt.clear()
@@ -2640,16 +2641,30 @@ function constantDefinitions(f ir.IrFunction, mutates defAt project.CountList)
 	for k in 0 upto f.instrs.count() 'instrs'
 		if madeFromConstant(f.instrAt(k)) then table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).dst), value: k)
 	end 'instrs'
+	// A second pass, as the array's order need not put a TagWord after the instruction that defines its payload.
+	for k in 0 upto f.instrs.count() 'words'
+		if isEmptyTagWord(f, defAt: defAt, x: f.instrAt(k)) then table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).dst), value: k)
+	end 'words'
 end 'constantDefinitions'
 
 function madeFromConstant(x ir.Instr) returns bool
 	return x.op == ir.Opcode.opConst or x.op == ir.Opcode.opDatum
 end 'madeFromConstant'
 
-// foldOf is the value the instruction x makes, which is a Const or a Datum: a number (constantFold), or the words of a
-// constant's box where every one is plain (plainBits), none where one is an address, which is where the link puts it.
+// isEmptyTagWord is whether x is a TagWord whose payload is the constant 0, as defAt has its definition.
+function isEmptyTagWord(f ir.IrFunction, defAt project.CountList, x ir.Instr) returns bool
+	if x.op != ir.Opcode.opTagWord then return false
+	let k = table.itemAt(defAt, at: ir.regIndex(ir.tagWordPayload(x)))
+	if k == notPlaced then return false
+	let payload = f.instrAt(k)
+	return payload.op == ir.Opcode.opConst and ir.bitsOfWord(ir.constValue(payload)) == 0
+end 'isEmptyTagWord'
+
+// foldOf is the value the instruction x of constantDefinitions makes: a number (constantFold), or the words of a constant's
+// box where every one is plain (plainBits), none where one is an address, which is where the link puts it.
 function foldOf(mutates u CodeUnit, f ir.IrFunction, x ir.Instr) returns Option with LocalFold
 	if x.op == ir.Opcode.opConst then return Option.some(constantFold(u, bits: ir.bitsOfWord(ir.constValue(x))))
+	if x.op == ir.Opcode.opTagWord then return Option.some(constantFold(u, bits: ir.tagWordKey(x)))
 	let d = try f.datums.get(ir.datumItem(x)) otherwise panic("backend: a Datum of a datum the function does not hold")
 	let root = (try d.boxes.get(d.root) otherwise panic("backend: a datum whose root is past its boxes")).clone()
 	if root.shape != ir.DatumShape.words then return Option.none

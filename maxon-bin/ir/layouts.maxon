@@ -38,11 +38,12 @@ export union Holder
 	inCapture
 end 'Holder'
 
-// Holding is the way a holder keeps a value of a type, the one answer that the code a function lowers to and the debug info
-// both take, each matching on every case: a word of nothing to drop (heldWord); a String's two words (heldString); the
-// address of a box the holder owns (heldBox); the address of words kept somewhere else, a frame area or the caller's
-// place, which is what a variable holds of a value held in place (heldAddress, with its words); the words of a value held
-// in place among the holder's own (heldInline, with its words); a byte of an array's buffer (heldPacked).
+// Holding is the way a holder keeps a value of a type, the one answer that the code a function lowers to and the debug
+// info both take, each matching on every case: a word of nothing to drop (heldWord); a String's two words (heldString);
+// the address of a box the holder owns (heldBox); the address of words kept somewhere else, a frame area or the
+// caller's place, which is what a variable holds of a value held in place (heldAddress, with its words); the words of a
+// value held in place among the holder's own (heldInline, with its words); a byte of an array's buffer (heldPacked); a
+// union's tagged word (heldTagged), which owns its case's payload but is no address.
 export union Holding
 	heldWord
 	heldString
@@ -50,6 +51,7 @@ export union Holding
 	heldAddress(words Count)
 	heldInline(words Count)
 	heldPacked
+	heldTagged
 end 'Holding'
 
 // packedBytes is what an element held as heldPacked takes in an array's buffer.
@@ -71,10 +73,11 @@ end 'holding'
 // holdingBytes is the bytes a value takes where it is held as h: an array's stride when h is how its buffer keeps an element.
 export function holdingBytes(h Holding) returns Count
 	return match h 'holding'
-		heldWord gives wordBytes
-		heldString gives stringValueBytes
-		heldBox gives wordBytes
+		heldWord or
+		heldBox or
+		heldTagged gives wordBytes
 		heldAddress(_) gives wordBytes
+		heldString gives stringValueBytes
 		heldInline(words) gives wordOffset(words)
 		heldPacked gives packedBytes
 	end 'holding'
@@ -86,6 +89,7 @@ function formHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns
 		formScalar gives Holding.heldWord
 		formManaged gives Holding.heldBox
 		formString gives Holding.heldString
+		formTagged gives Holding.heldTagged
 	end 'form'
 end 'formHolding'
 
@@ -113,10 +117,11 @@ end 'fieldHolding'
 // holdingWords is how many words a value takes where it is held as h among a box's words or a frame area's.
 function holdingWords(h Holding) returns Count
 	return match h 'holding'
-		heldWord gives 1
-		heldString gives stringValueBytes / wordBytes
-		heldBox gives 1
+		heldWord or
+		heldBox or
+		heldTagged gives 1
 		heldAddress(_) gives 1
+		heldString gives stringValueBytes / wordBytes
 		heldInline(words) gives words
 		heldPacked gives panic("ir: a byte of a buffer among a box's words")
 	end 'holding'
@@ -131,17 +136,19 @@ function elementHolding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t 
 	return formHolding(tt, reads: reads, t: t)
 end 'elementHolding'
 
-// plainElementBytes is the bytes an element of the type t takes in an array's buffer where its copy is those bytes as they
-// are: a byte, a word of nothing to drop, or the words of a record held in place, whose fields are such words; 0 for an
-// element whose copy is its own, a String's or a box's. A copy of a span of such elements (an array's slice, append and
-// clone) is then one copy of the span's bytes; any other is a copy of each element. Every one of them asks it here.
+// plainElementBytes is the bytes an element of the type t takes in an array's buffer where its copy is those bytes as
+// they are: a byte, a word of nothing to drop, or the words of a record held in place, whose fields are such words; 0
+// for an element whose copy is its own, a String's, a box's or a tagged word's. A copy of a span of such elements (an
+// array's slice, append and clone) is then one copy of the span's bytes; any other is a copy of each element. Every one
+// of them asks it here.
 export function plainElementBytes(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns Count
 	return match elementHolding(tt, reads: reads, b: b, t: t) 'way'
 		heldPacked gives packedBytes
 		heldWord gives wordBytes
 		heldInline(words) gives wordOffset(words)
-		heldString gives 0
-		heldBox gives 0
+		heldString or
+		heldBox or
+		heldTagged gives 0
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'plainElementBytes'
@@ -152,15 +159,16 @@ export function valueWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) r
 	return 1
 end 'valueWords'
 
-// zeroIsEmpty is whether the value whose words are all 0 is no value of the type, so that an empty slot of an array, which
-// is zeroed, can be told from a filled one: true of a managed word, a String and a union held as its payload's String words,
-// whose empty case is the String niche, false of a scalar, whose 0 is a value, and of a union in the null form, whose 0 is
-// its case without a payload.
+// zeroIsEmpty is whether the value whose words are all 0 is no value of the type, so that an empty slot of an array,
+// which is zeroed, can be told from a filled one: true of a managed word, a String, a union held as its payload's
+// String words, whose empty case is the String niche, and a tagged word, whose every case has a key of 1 up, false of a
+// scalar, whose 0 is a value, and of a union in the null form, whose 0 is its case without a payload.
 function zeroIsEmpty(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.unionTy then return ast.holdsManaged(tt, reads: reads, t: t)
 	return match ast.unionForm(tt, reads: reads, t: t) 'form'
 		unionBoxed or
-		unionString gives true
+		unionString or
+		unionTagged gives true
 		unionCases or
 		unionNiche or
 		unionNull gives false
@@ -227,17 +235,18 @@ export function emptyMarker(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) 
 		unionNull gives 0 as Word
 		unionString gives panic("ir: a union held as String words has no empty marker, but the String niche")
 		unionBoxed or
-		unionCases gives panic("ir: a union not held as its payload has no empty marker")
+		unionCases or
+		unionTagged gives panic("ir: a union not held as its payload has no empty marker")
 	end 'form'
 end 'emptyMarker'
 
-// errorInBox is whether a thrown error of the type t is the address of a box, which the failure hands to its caller to own:
-// a union held in a box, or the box that holds a union of no box of its own (errorWrapped). Any other error is a word plus
-// its errorBias.
-export function errorInBox(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+// errorOwned is whether a thrown error of the type t is a value that the failure hands to its caller to own: the box of a
+// union held in one, the tagged word of a union held as one, or the box that holds any other union that owns heap
+// (errorWrapped). Any other error is a word plus its errorBias.
+export function errorOwned(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	if not ast.isUnionError(tt, reads: reads, t: t) then return false
-	return ast.heldAsBox(tt, reads: reads, t: t) or errorWrapped(tt, reads: reads, t: t)
-end 'errorInBox'
+	return ast.heldAsBox(tt, reads: reads, t: t) or ast.heldAsTagged(tt, reads: reads, t: t) or errorWrapped(tt, reads: reads, t: t)
+end 'errorOwned'
 
 // errorWrapped is whether a thrown error of the type t is held in a box of its own: a one-element tuple of a union in the
 // null form, whose 0 would say no failure, or held as String words, which are wider than the one word a failure hands on.
@@ -250,7 +259,8 @@ function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) return
 		unionString gives true
 		unionBoxed or
 		unionCases or
-		unionNiche gives false
+		unionNiche or
+		unionTagged gives false
 	end 'form'
 end 'errorWrapped'
 
@@ -263,17 +273,19 @@ export function staticErrorBox(tt ast.TypeSlot, reads ast.TypeTable, box ast.Typ
 	return errorWrapped(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: box).typeArgAt(0))
 end 'staticErrorBox'
 
-// errorBias is what a thrown error of the union or enum t adds to its word, so that the word a failure hands on is never 0,
-// which says no failure: 1 for a case index, and past the least word of a union held as a word. It is 0 for a union held in
-// a box and one an error box wraps (errorWrapped), whose address is never 0.
+// errorBias is what a thrown error of the union or enum t adds to its word, so that the word a failure hands on is
+// never 0, which says no failure: 1 for a case index, and past the least word of a union held as a word. It is 0 for a
+// union held in a box, one an error box wraps (errorWrapped), whose address is never 0, and one held as a tagged word,
+// whose key is never 0.
 function errorBias(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
 	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.unionTy then return 1
 	return match ast.unionForm(tt, reads: reads, t: t) 'form'
-		unionBoxed gives 0 as Word
 		unionCases gives 1 as Word
 		unionNiche gives try 1 - leastWord(tt, reads: reads, t: nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t))) otherwise panic("ir: an error bias past a word")
+		unionBoxed or
 		unionNull or
-		unionString gives 0 as Word
+		unionString or
+		unionTagged gives 0 as Word
 	end 'form'
 end 'errorBias'
 
@@ -410,8 +422,9 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 		let managed = match held 'holding'
 			heldInline(_) gives false
 			heldWord gives false
-			heldString gives true
-			heldBox gives true
+			heldString or
+			heldBox or
+			heldTagged gives true
 			heldAddress(_) gives panic("ir: a field held as the address of words elsewhere or a byte of a buffer")
 			heldPacked gives panic("ir: a field held as the address of words elsewhere or a byte of a buffer")
 		end 'holding'

@@ -138,10 +138,11 @@ end 'borrowPayloads'
 
 // takeApart is the start of an arm of a match that consumes its subject: each payload the arm names moves out of the box
 // into a local that owns it, which leaves the field empty, and then the box is dropped, which skips the empty fields and
-// drops the payloads the arm does not name.
+// drops the payloads the arm does not name. A union held in no box of its own is given up for its payload whole.
 function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID)
 	let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
-	// A union held as its payload is that payload, which a binding takes whole, leaving nothing to drop.
+	// The payload of a union held in no box of its own is all it owns: a binding takes it, leaving nothing to drop, but one
+	// held in place copies the words out of its box, which the subject's drop frees.
 	var taken = false
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'patterns'
 		let pat = p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID
@@ -151,8 +152,9 @@ function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 				let local = localEntry(p, module: l.fnModule, id: info.bindings.get(j))
 				let kind = declarePayload(l, p: p, ms: ms, local: local)
 				let applied = applyType(l, p: p, ms: ms, t: st)
-				if ast.heldAsPayload(ms.types, reads: p.types, t: applied) 'whole'
-					emit(l, i: newStoreSlot(slotOf(local), src: subject, borrow: false))
+				if not ast.heldAsBox(ms.types, reads: p.types, t: applied) 'whole'
+					let whole = unionPayload(l, p: p, ms: ms, t: st, v: subject, caseIndex: info.caseIdx, index: j, kind: kind)
+					emit(l, i: newStoreSlot(slotOf(local), src: whole, borrow: false))
 					ownLocal(l, p: p, ms: ms, slot: slotOf(local), t: local.ty)
 					taken = owning(kind)
 					continue 'bindings'

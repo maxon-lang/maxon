@@ -198,11 +198,10 @@ union TestOp
 end 'TestOp'
 
 // Read the struct-backing metadata off a RUNTIME union value (a parameter),
-// not a constant case. A payload-bearing union is heap-boxed, so its i64 tag
-// lives at offset 0 of the box; the boxed-union `.rawValue` lowering must load
-// that tag before the per-case select-chain compares it against each case
-// ordinal. Without the load the box pointer was compared instead, no case
-// matched, and `.rawValue.latency` summed to 0 for every input.
+// not a constant case. A case of two payloads makes `TestOp` a heap box, so its
+// i64 tag lives at offset 0 of the box; the `.rawValue` lowering loads that tag
+// before the per-case select-chain compares it against each case ordinal, never
+// comparing the box pointer.
 function latencyOf(op TestOp) returns Latency
 	return op.rawValue.latency
 end 'latencyOf'

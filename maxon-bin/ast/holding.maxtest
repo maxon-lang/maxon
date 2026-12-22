@@ -1,0 +1,89 @@
+// recordOf is a record named name of one field, a Count.
+function recordOf(mutates p Project, consumes name String) returns TypeID
+	var entry = TypeEntry.make(TypeKind.record, name: name)
+	entry.addField("n", ty: p.builtins.countTy, isVar: true, exported: true)
+	return makeType(p, module: p.rootModule, e: entry)
+end 'recordOf'
+
+// unionOf is a union named name whose cases carry, each in turn, the payloads, noType for a case that carries nothing.
+function unionOf(mutates p Project, consumes name String, payloads TypeIDList) returns TypeID
+	var entry = TypeEntry.make(TypeKind.unionTy, name: name)
+	for (i, payload) in payloads.enumerated() 'cases'
+		var fields = CaseFieldList.create(0)
+		if payload != noType then fields.push(CaseFieldInfo.make("v", ty: payload))
+		entry.cases.push(CaseInfo.make("c{i}", payload: fields, hasRaw: false, rawValue: I128.zero()))
+	end 'cases'
+	return makeType(p, module: p.rootModule, e: entry)
+end 'unionOf'
+
+// instanceOf is the instance of the built-in type origin for args.
+function instanceOf(mutates p Project, origin TypeID, args TypeIDList) returns TypeID
+	var shared = lendProject(p)
+	let ty = instantiateType(shared.types, reads: p.types, origin: origin, args: args)
+	giveBack(p, ms: shared)
+	return ty
+end 'instanceOf'
+
+// functionOf is the type of a function of no parameter that gives a Count.
+function functionOf(mutates p Project) returns TypeID
+	var shared = lendProject(p)
+	let ty = internFuncType(shared.types, reads: p.types, params: TypeIDList.create(0), shape: FuncShape.make(ConventionList.create(0), mutatesCaptures: false), result: p.builtins.countTy)
+	giveBack(p, ms: shared)
+	return ty
+end 'functionOf'
+
+function expectPayload(p Project, t TypeID, label String, want bool)
+	let got = taggedPayload(TypeSlot.none(), reads: p.types, t: t)
+	if got != want then panic("taggedPayload of {label} is {got}, not {want}")
+end 'expectPayload'
+
+// expectForm declares the union name whose cases carry payloads, as unionOf does, and holds the form it is held in to form.
+function expectForm(mutates p Project, consumes name String, payloads TypeIDList, form UnionForm)
+	let t = unionOf(p, name: name.clone(), payloads: payloads)
+	let held = unionForm(TypeSlot.none(), reads: p.types, t: t)
+	if held != form then panic("{name} is held as {held.name}, not {form.name}")
+end 'expectForm'
+
+test 'a tagged payload is a box that a word aligns'
+	var p = moduleProject("holding")
+	let count = p.builtins.countTy
+	let record = recordOf(p, name: "Point")
+	let array = instanceOf(p, origin: p.builtins.arrayOrigin, args: TypeIDList from [count])
+	let frozen = instanceOf(p, origin: p.builtins.frozenOrigin, args: TypeIDList from [record])
+	let promise = instanceOf(p, origin: p.builtins.promiseOrigin, args: TypeIDList from [count, record])
+	let closure = functionOf(p)
+	let shape = makeType(p, module: p.rootModule, e: TypeEntry.make(TypeKind.interfaceTy, name: "Shape"))
+	let reply = instanceOf(p, origin: p.builtins.replyOrigin, args: TypeIDList from [count])
+	let either = unionOf(p, name: "Either", payloads: TypeIDList from [record, noType, noType])
+	expectPayload(p, t: record, label: "a record", want: true)
+	expectPayload(p, t: array, label: "an array", want: true)
+	expectPayload(p, t: frozen, label: "a frozen record", want: true)
+	expectPayload(p, t: promise, label: "a promise", want: true)
+	expectPayload(p, t: p.builtins.stringCursorTy, label: "a cursor", want: true)
+	expectPayload(p, t: closure, label: "a function", want: true)
+	expectPayload(p, t: shape, label: "an interface value", want: true)
+	expectPayload(p, t: reply, label: "a reply", want: false)
+	expectPayload(p, t: count, label: "a Count", want: false)
+	expectPayload(p, t: p.builtins.stringTy, label: "a String", want: false)
+	expectPayload(p, t: either, label: "a union", want: false)
+end 'a tagged payload is a box that a word aligns'
+
+test 'a union of a few cases that carry nothing or one box is held as a tagged word'
+	var p = moduleProject("holding")
+	let count = p.builtins.countTy
+	let text = p.builtins.stringTy
+	let record = recordOf(p, name: "Point")
+	let array = instanceOf(p, origin: p.builtins.arrayOrigin, args: TypeIDList from [count])
+	let inner = unionOf(p, name: "Inner", payloads: TypeIDList from [record, noType, noType])
+	expectForm(p, name: "One", payloads: TypeIDList from [record], form: UnionForm.unionTagged)
+	expectForm(p, name: "Either", payloads: TypeIDList from [record, array], form: UnionForm.unionTagged)
+	expectForm(p, name: "Maybe", payloads: TypeIDList from [record, noType], form: UnionForm.unionNull)
+	expectForm(p, name: "Mixed", payloads: TypeIDList from [noType, record, array], form: UnionForm.unionTagged)
+	expectForm(p, name: "Plain", payloads: TypeIDList from [noType, noType, noType], form: UnionForm.unionCases)
+	expectForm(p, name: "Seven", payloads: TypeIDList from [record, noType, noType, noType, noType, noType, noType], form: UnionForm.unionTagged)
+	expectForm(p, name: "Eight", payloads: TypeIDList from [record, noType, noType, noType, noType, noType, noType, noType], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Named", payloads: TypeIDList from [text, noType, noType], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Counted", payloads: TypeIDList from [count, noType, noType], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Outer", payloads: TypeIDList from [inner, noType, noType], form: UnionForm.unionBoxed)
+	expectForm(p, name: nestedAliasName("Mailbox", name: "Message"), payloads: TypeIDList from [record, noType, noType], form: UnionForm.unionBoxed)
+end 'a union of a few cases that carry nothing or one box is held as a tagged word'

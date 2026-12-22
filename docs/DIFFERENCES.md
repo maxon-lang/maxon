@@ -872,7 +872,7 @@
   read or a write of any length, a window of its scratch region at a time, where maxon's refuses one past 512 bytes. It holds
   a thread it suspends by the thread's id, never by the value of the handle that named it, and `resumeAll` lets every one go.
 - **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
-  is maxon's format, version 14. A `--coverage` build fills its coverage points, where a point that no code carries is
+  is maxon's format, version 15. A `--coverage` build fills its coverage points, where a point that no code carries is
   eliminated only while code of its function is live: a function that no code is left of reads as never run, where maxon's
   read it as eliminated. The globals are this runtime's words
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target

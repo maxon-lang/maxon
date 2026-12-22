@@ -173,11 +173,9 @@ end 'Shape'
 
 // `.name` / `.rawValue` / `.ordinal` read off a RUNTIME payload-bearing union
 // value (a parameter) — distinct from the compile-time companion access
-// (`Shape.unionCases.circle`). The value is a heap box whose i64 tag sits at
-// offset 0, so the accessor must load that tag before its ordinal-keyed
-// lookup. Without the load the box pointer was used as the ordinal: `.name`
-// fell through to the last case ("point") for every input and `.rawValue` /
-// `.ordinal` returned the pointer.
+// (`Shape.unionCases.circle`). `Shape`'s payloads are numbers, so the value is
+// a heap box whose i64 tag sits at offset 0, and the accessor loads that tag
+// before its ordinal-keyed lookup, never using the box pointer as the ordinal.
 function nameOf(sh Shape) returns String
 	return sh.name
 end 'nameOf'
@@ -512,4 +510,103 @@ end 'main'
 ```
 ```exitcode
 42
+```
+
+<!-- test: a-case-named-handle-is-a-case-and-not-an-owners-handle -->
+A case of an enum or a union may be named `handle`: it is read from the type, so it is returned, bound, passed, kept in a field and stored in an array as any case is. `handle` of an owner of a service is a new handle of it, which is kept here in a union while the owner is ended.
+```maxon
+typealias Tally = int(0 to 1000)
+
+enum Grip
+	handle
+	blade
+end 'Grip'
+
+union Part
+	handle
+	blade(length Tally)
+end 'Part'
+
+typealias Grips = Array with Grip
+
+typealias Parts = Array with Part
+
+service Clerk
+	var served as Tally
+
+	static function create() returns Self
+		return Self{served: 0}
+	end 'create'
+
+	export function ask(mutates self) returns Tally
+		self.served = try self.served + 1 otherwise 0
+		return self.served
+	end 'ask'
+end 'Clerk'
+
+union Line
+	cut
+	to(clerk Clerk.handle)
+end 'Line'
+
+type Drawer
+	export var grip as Grip
+	export var part as Part
+
+	static function create() returns Self
+		return Self{grip: Grip.handle, part: Part.handle}
+	end 'create'
+end 'Drawer'
+
+function grip() returns Grip
+	return Grip.handle
+end 'grip'
+
+function part() returns Part
+	return Part.handle
+end 'part'
+
+function text(p Part) returns String
+	return match p 'part'
+		handle gives "handle"
+		blade(n) gives "blade {n}"
+	end 'part'
+end 'text'
+
+function main() returns ExitCode
+	let g = Grip.handle
+	let p = Part.handle
+	var grips = Grips.create(0)
+	grips.push(Grip.handle)
+	var parts = Parts.create(0)
+	parts.push(Part.handle)
+	parts.push(Part.blade(3))
+	let drawer = Drawer.create()
+	for held in grips 'held'
+		print("{held} ")
+	end 'held'
+	print("{g} {grip()} {drawer.grip}\n")
+	print("{text(p)} {text(part())} {text(Part.handle)} {text(drawer.part)}")
+	for each in parts 'each'
+		print(" {text(each)}")
+	end 'each'
+	print("\n")
+	let clerk = spawn Clerk.create()
+	let kept = Line.to(clerk.handle)
+	match kept 'kept'
+		cut then print("cut\n")
+		to(h) then print("{try await h.ask() otherwise 9}\n")
+	end 'kept'
+	clerk.handle.shutdown()
+	clerk.wait()
+	return 0
+end 'main'
+```
+```stdout
+handle handle handle handle
+handle handle handle handle handle blade 3
+1
+```
+```exitcode
+0
 ```

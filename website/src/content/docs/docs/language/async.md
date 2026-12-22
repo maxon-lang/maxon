@@ -632,6 +632,8 @@ Output: `21`. Neither message waits: `Desk.ask` returns as soon as it has sent, 
   fails the sender's `await` with `ReplyStopped.serviceStopped`.
 - `reply.later()` anywhere else (inside an `if`, a loop or a closure, twice in one message, in a message that does not
   reply, in a `type`) is **E3222**.
+- A parameter, a local, a field, a constant or a type named `reply` takes the name: `reply.later()` then calls its
+  `later` and defers nothing.
 
 ## Frozen Values — `freeze`, `share` and `thaw`
 

@@ -60,6 +60,9 @@ release's version as its heading when the release is cut.
   it by its type's declaration does: a write through what a call of it gives is `E2013`, where 0.6.0 compiled it, and
   0.6.0 gave a wrong value or stopped when such a method was reached through the interface.
   Fix: change the field where it is held, or declare a `mutates self` method that lends it to be changed.
+- A field, a constant or a type named `reply` is what `reply.later()` reads, as a parameter or a local of that name is:
+  in a `service` that has one, `reply.later()` calls its `later` and no longer defers the message's reply.
+  Fix: give the field, the constant or the type another name.
 - The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
   an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
   Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.

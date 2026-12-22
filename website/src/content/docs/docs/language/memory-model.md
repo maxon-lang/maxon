@@ -41,7 +41,8 @@ stepped by one atomic add.
   own, and a view's in another string's.
 - **A record of words**, whose every field is a scalar or such a record and which has no destructor, is held in place:
   as a local, a parameter, a result, a field or an array element it allocates nothing.
-- **Other records, unions with payloads and collections** live in a heap box that their one owner frees.
+- **Other records, collections and unions held in a box** live in a heap box that their one owner frees. A union
+  held as one word ([Representation](/docs/language/enums-unions/#representation)) has no box of its own: its owner frees the payload it holds.
 - **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
   the function's frame and allocates nothing.
 

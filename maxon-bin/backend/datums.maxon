@@ -17,7 +17,9 @@ function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	let at = data.startPiece(false)
 	var boxAt = project.CountList.create(0)
 	var next = at
+	if at mod wordBytes != 0 then panic("backend: the constant {d.symbol} starts a piece that is not aligned to a word")
 	for i in 0 upto d.boxes.count() 'boxes'
+		if next mod wordBytes != 0 then panic("backend: a box of the constant {d.symbol} is not aligned to a word, which a tagged word's key needs")
 		boxAt.push(next)
 		next = try next + datumBoxBytes(d, box: d.boxes.get(i)) otherwise panic("backend: a constant past memory")
 	end 'boxes'
@@ -42,7 +44,7 @@ function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 			// An array that never grew has no buffer, as a new one on the heap has none.
 			target.pushU64(data.bytes, v: 0)
 		end 'empty' else 'buffer'
-			pushPointer(data, address: buffer)
+			pushPointer(data, address: buffer, addend: 0)
 		end 'buffer'
 		if box.shape == ir.DatumShape.array 'array'
 			for w in box.first upto finish 'each'
@@ -73,10 +75,16 @@ function pushDatumWord(mutates data DataSection, d ir.Datum, w Count, boxAt proj
 		scalar or
 		nullNiche then target.pushU64(data.bytes, v: ir.bitsOfWord(word.value))
 		text then pushText(data, d: d, index: textIndexOf(word), textAt: textAt)
-		box then pushPointer(data, address: try boxAt.get(try word.value as Count otherwise panic("backend: a box of a constant that is not one")) otherwise panic("boxAt: index out of range"))
+		box then pushPointer(data, address: boxAddress(word, boxAt: boxAt), addend: 0)
+		taggedBox then pushPointer(data, address: boxAddress(word, boxAt: boxAt), addend: ir.datumTaggedKey(word))
+		taggedEmpty then target.pushU64(data.bytes, v: ir.datumTaggedKey(word))
 		stringNiche then pushStringNiche(data)
 	end 'part'
 end 'pushDatumWord'
+
+function boxAddress(word ir.DatumWord, boxAt project.CountList) returns Count
+	return try boxAt.get(try word.value as Count otherwise panic("backend: a box of a constant that is not one")) otherwise panic("boxAt: index out of range")
+end 'boxAddress'
 
 // pushStringNiche writes the two words of the String niche.
 function pushStringNiche(mutates data DataSection)
@@ -113,7 +121,9 @@ function plainBits(d ir.Datum, w Count) returns Option with project.CountList
 		nullNiche gives Option.some([ir.bitsOfWord(word.value)] as project.CountList)
 		stringNiche gives Option.some(stringNicheBits())
 		text gives inlineTextBits(d.textAt(textIndexOf(word)))
-		box gives Option.none
+		taggedEmpty gives Option.some([ir.datumTaggedKey(word)] as project.CountList)
+		box or
+		taggedBox gives Option.none
 	end 'part'
 end 'plainBits'
 
@@ -130,7 +140,7 @@ function pushLiteral(mutates data DataSection, text String, bytesAt Count)
 		pushWords(data.bytes, words: inline.clone().unwrap())
 		return
 	end 'inline'
-	pushPointer(data, address: bytesAt)
+	pushPointer(data, address: bytesAt, addend: 0)
 	target.pushU64(data.bytes, v: try literalWord(text) as Count otherwise panic("backend: a literal's word past a word"))
 end 'pushLiteral'
 
@@ -143,8 +153,10 @@ function layOutText(mutates data DataSection, text String) returns Count
 	return at
 end 'layOutText'
 
-// pushPointer writes a word that the link fills in with the address of target, an offset of the data.
-function pushPointer(mutates data DataSection, address Count)
-	data.pointers.push(DataPointer.make(data.bytes.count(), target: address))
+// pushPointer writes a word that the link fills in with the address of target, an offset of the data, and addend added.
+function pushPointer(mutates data DataSection, address Count, addend Count)
+	let pointer = DataPointer.make(data.bytes.count(), target: address, addend: addend)
+	pointer.checkAddendRoom(address)
+	data.pointers.push(pointer)
 	target.pushU64(data.bytes, v: 0)
 end 'pushPointer'

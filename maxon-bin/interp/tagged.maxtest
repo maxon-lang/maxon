@@ -1,0 +1,162 @@
+// The tagged word of a union (ir.Opcode.opTagWord, opUntagWord and opWordTag) as the interpreter holds it: its payload's
+// object and its key, with no object of its own.
+
+// taggedBox is a tagged register that holds a new box of one word under the key.
+function taggedBox(mutates b Fn, key Count) returns ir.Reg
+	let box = b.alloc(1)
+	return b.tag(box, key: key)
+end 'taggedBox'
+
+// movedThrough stores word in a new slot and moves it out again, and gives the register it moved to.
+function movedThrough(mutates b Fn, word ir.Reg) returns ir.Reg
+	let slot = b.slot(ir.IrKind.kindTagged)
+	b.store(slot, v: word)
+	let moved = b.reg(ir.IrKind.kindTagged)
+	b.emit(ir.newMoveSlot(moved, slot: slot))
+	return moved
+end 'movedThrough'
+
+// holdingNothing is a register of the kind that holds 0.
+function holdingNothing(mutates b Fn, kind ir.IrKind) returns ir.Reg
+	let nothing = b.reg(kind)
+	b.emit(ir.newConst(nothing, value: 0))
+	return nothing
+end 'holdingNothing'
+
+// copiedKey copies the tagged word, drops both and gives the key of the copy.
+function copiedKey(mutates b Fn, word ir.Reg) returns ir.Reg
+	let copy = copyOf(b, src: word)
+	let key = b.wordTag(copy)
+	b.drop(word)
+	b.drop(copy)
+	return key
+end 'copiedKey'
+
+test 'a tagged word keeps its key through a slot, and its payload is the box it was made of'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let word = taggedBox(b, key: 3)
+	let moved = movedThrough(b, word: word)
+	let key = b.wordTag(moved)
+	let payload = b.reg(ir.IrKind.kindManaged)
+	b.emit(ir.newUntagWord(payload, word: moved, key: 3))
+	b.drop(payload)
+	expectClean("a tagged box", out: runMain(p, main: b.ret(key)), exit: 3)
+end 'a tagged word keeps its key through a slot, and its payload is the box it was made of'
+
+test 'the tagged word of an empty case holds its key and no box'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let nothing = holdingNothing(b, kind: ir.IrKind.kindManaged)
+	let word = b.tag(nothing, key: 5)
+	let moved = movedThrough(b, word: word)
+	let key = b.wordTag(moved)
+	b.drop(moved)
+	expectClean("an empty case", out: runMain(p, main: b.ret(key)), exit: 5)
+end 'the tagged word of an empty case holds its key and no box'
+
+test 'the vacant tagged word has the key 0'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let vacant = holdingNothing(b, kind: ir.IrKind.kindTagged)
+	let key = b.wordTag(vacant)
+	expectClean("a vacant word", out: runMain(p, main: b.ret(key)), exit: 0)
+end 'the vacant tagged word has the key 0'
+
+// The routines of the union pass over the vacant word, so native code goes on where a register of any other kind that holds
+// no object holds a value that is gone.
+test 'the vacant tagged word is dropped and copied as nothing'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let vacant = holdingNothing(b, kind: ir.IrKind.kindTagged)
+	let key = copiedKey(b, word: vacant)
+	expectClean("a dropped vacant word", out: runMain(p, main: b.ret(key)), exit: 0)
+end 'the vacant tagged word is dropped and copied as nothing'
+
+test 'the copy of a tagged word keeps its key and owns a box of its own'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let word = taggedBox(b, key: 4)
+	let key = copiedKey(b, word: word)
+	expectClean("a copied tagged box", out: runMain(p, main: b.ret(key)), exit: 4)
+end 'the copy of a tagged word keeps its key and owns a box of its own'
+
+test 'a slot that still holds a tagged box when the function returns is a leak'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let slot = b.slot(ir.IrKind.kindTagged)
+	let word = taggedBox(b, key: 2)
+	b.store(slot, v: word)
+	expectViolation("tagged leak", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("slot s0 still owns", b: "", c: "", d: ""))
+end 'a slot that still holds a tagged box when the function returns is a leak'
+
+test 'a thrown tagged word keeps its key'
+	var p = ir.irProject()
+	var fail = Fn.new(p, name: "fail", convs: ir.convs0())
+	let word = taggedBox(fail, key: 6)
+	fail.b.terminate(fail.cur, t: ir.newThrow(word))
+	let thrower = fail.b.finish()
+	var b = Fn.main(p)
+	let err = b.reg(ir.IrKind.kindTagged)
+	let called = b.b.call(ir.noReg, target: fail.decl, args: ir.RegList.create(0), area: ir.noReg, err: err, sig: ir.FloatSignature.words())
+	b.emit(called)
+	let key = b.wordTag(err)
+	b.drop(err)
+	expectClean("a thrown tagged word", out: runAlone(p, main: b.ret(key), other: thrower), exit: 6)
+end 'a thrown tagged word keeps its key'
+
+// The chunk throws the tagged word of an empty case, which the loop hands to main as the failed loop's error.
+test 'the tagged error of a parallel loop keeps its key'
+	var p = ir.irProject()
+	var chunk = Fn.new(p, name: "chunk", convs: ir.convs0())
+	let zero = chunk.reg(ir.IrKind.kindManaged)
+	chunk.emit(ir.newConst(zero, value: 0))
+	let word = chunk.tag(zero, key: 5)
+	let body = chunk.ret(word)
+	var b = Fn.main(p)
+	let at = b.b.body(body)
+	let code = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newBodyAddress(code, body: at))
+	let part = b.reg(ir.IrKind.kindScalar)
+	let area = b.b.frameArea(part, words: ir.partBytes / wordBytes)
+	b.emit(area)
+	let none = b.konst(0)
+	var args = ir.regs2(code, b: none)
+	args.push(b.konst(1))
+	args.push(none)
+	args.push(part)
+	let failed = b.runtime(ir.Rt.rtParallelRun, kind: ir.IrKind.kindScalar, args: args)
+	expectClean("a failed loop", out: runMain(p, main: b.ret(failed)), exit: 5)
+end 'the tagged error of a parallel loop keeps its key'
+
+test 'a copied record keeps the key of the tagged word in its field'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let record = b.alloc(1)
+	let word = taggedBox(b, key: 6)
+	b.emit(ir.newStoreField(record, offset: 0, src: word, borrow: false))
+	let copy = copyOf(b, src: record)
+	let held = b.reg(ir.IrKind.kindTagged)
+	b.emit(ir.newLoadField(held, obj: copy, offset: 0))
+	let key = b.wordTag(held)
+	b.drop(record)
+	b.drop(copy)
+	expectClean("a copied record", out: runMain(p, main: b.ret(key)), exit: 6)
+end 'a copied record keeps the key of the tagged word in its field'
+
+test 'a tagged word that an append moves keeps its key'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let source = b.newArray()
+	let into = b.newArray()
+	let word = taggedBox(b, key: 2)
+	b.insertFront(source, v: word)
+	_ = b.runtime(ir.Rt.rtArrayAppendMoved, kind: ir.IrKind.kindScalar, args: ir.regs2(into, b: source))
+	let zero = b.konst(0)
+	let moved = b.runtime(ir.Rt.rtArrayRemove, kind: ir.IrKind.kindTagged, args: ir.regs2(into, b: zero))
+	let key = b.wordTag(moved)
+	b.drop(moved)
+	b.drop(source)
+	b.drop(into)
+	expectClean("an appended tagged word", out: runMain(p, main: b.ret(key)), exit: 2)
+end 'a tagged word that an append moves keeps its key'

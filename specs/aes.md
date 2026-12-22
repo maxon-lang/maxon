@@ -926,7 +926,6 @@ end 'main'
 ```
 
 <!-- test: aes.hardware-key-setup-allocates-the-schedule-and-the-cipher-and-no-backing-box -->
-<!-- skip: a union whose cases each carry one managed pointer is held as a box (maxon-lang/maxon#814) -->
 On a host with AES instructions the key schedule of a 128-bit key is a fixed array of 352 bytes, held in `AesBacking`, a
 union of one record per implementation, which is a word and no box. So `Aes.create` allocates the schedule, whose 352
 bytes are past the 232 a box holds its buffer in and so are a box and a buffer, and the `Aes` record: three allocations

@@ -51,7 +51,8 @@ uses a function-stamped open-addressed table for expression lookup, hashed throu
 | `unionNull` | 2-case union: one payload-free case, one managed pointer payload | Single word (0 for the empty case) |
 | `unionNiche` | 2-case union: one payload-free case, one scalar payload with an immediate-reachable niche (ranged int, enum, or `bool`) | Single word using the niche value |
 | `unionString` | 2-case union: one payload-free case, one `String`, `Character`, or `cstring` payload | Two-word `String` using the string niche |
-| `unionBoxed` | Message unions, unions with >2 cases carrying a payload, two payload cases, multi-field payload cases, or a payload with no niche | Heap box holding the case index and payload |
+| `unionTagged` | 1 to 7 cases, not one of the forms above: every case carries no payload or one value that is a box's address (record, array, map groups, cursor, frozen, promise, service handle, function or interface value) | Single word: the payload's address with the case's key (declaration index + 1) in its low three bits, or the key alone |
+| `unionBoxed` | Message unions, a payload case in a union of more than 7 cases, a case with several payloads, or a payload no form above takes | Heap box holding the case index and payload |
 
 Flat records without destructors are held in place (`heldInPlace`) up to nesting depth 16
 (`maxon-bin/ast/holding.maxon`).

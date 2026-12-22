@@ -88,7 +88,8 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 					heldAddress(words) then placeLocal(l, slot: slotOf(loc), words: words)
 					heldWord or
 					heldString or
-					heldBox then continue 'each'
+					heldBox or
+					heldTagged then continue 'each'
 					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 				end 'holding'
@@ -182,7 +183,8 @@ function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldAddress(_) then return indexOf(adoptPlaced(l, p: p, ms: ms, index: index, t: t))
 		heldWord or
 		heldString or
-		heldBox then break
+		heldBox or
+		heldTagged then break
 		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
@@ -277,6 +279,7 @@ function fieldPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldBox gives addr
 		heldAddress(_) gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		heldTagged gives addr
 	end 'holding'
 end 'fieldPlace'
 
@@ -595,6 +598,7 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			heldWord gives wordPlace(l, p: p, ms: ms, e: value)
 			heldString gives address(l, p: p, ms: ms, e: value)
 			heldBox gives address(l, p: p, ms: ms, e: value)
+			heldTagged gives address(l, p: p, ms: ms, e: value)
 			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
@@ -730,7 +734,8 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 					heldAddress(words) then copyToPlace(l, addr: addr, v: v, words: words)
 					heldWord or
 					heldString or
-					heldBox then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: loc.ty)
+					heldBox or
+					heldTagged then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: loc.ty)
 					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 				end 'holding'
@@ -1135,12 +1140,14 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 			heldWord gives 0
 			heldString gives 0
 			heldBox gives 0
+			heldTagged gives 0
 			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'factory'
 	let placed = words > 0
-	let cursor = l.b.f.newSlot(IrKind.kindScalar if placed else IrKind.kindManaged)
+	let kind = IrKind.kindScalar if placed else cursorKind(l, p: p, ms: ms, s: s, info: info)
+	let cursor = l.b.f.newSlot(kind)
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
@@ -1148,7 +1155,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	if info.hasFactory 'factory'
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
 		if placed then placeLocal(l, slot: cursor, words: words)
-		let fresh = newReg(l, kind: IrKind.kindScalar if placed else IrKind.kindManaged)
+		let fresh = newReg(l, kind: kind)
 		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, text: noReg, dst: fresh, resultTy: info.cursorTy, exit: exit)
 		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
 		if not placed 'owned'
@@ -1177,6 +1184,15 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	goTo(l, target: body)
 	l.cur = exit
 end 'visitForCursor'
+
+// cursorKind is the kind of the cursor that the for statement s walks with, one not held in place: the one its collection's
+// factory makes, or the collection itself, which has none.
+function cursorKind(l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.IterationInfo) returns IrKind
+	var cursorTy = info.cursorTy
+	if not info.hasFactory then cursorTy = ast.contentType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+	let applied = applyType(l, p: p, ms: ms, t: cursorTy)
+	return IrKind.kindTagged if ast.heldAsTagged(ms.types, reads: p.types, t: applied) else IrKind.kindManaged
+end 'cursorKind'
 
 // protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, or the
 // register of an operation that a built-in iterator's method lowers to in place. One that throws goes to exit when it

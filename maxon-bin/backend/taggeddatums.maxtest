@@ -1,0 +1,145 @@
+// A constant that holds a union's tagged word lays it out as the key alone, or as the address of its payload's box with the
+// key as the addend of the pointer, which every writer of an executable applies.
+
+// The words the tests look for, which no other bytes of an image spell: the first of the root box and the one of the box the
+// tagged word points at.
+let taggedRootMark = 0x1BADB002DEADBEE1 as ir.Word
+
+let taggedBoxMark = 0x2BADB002DEADBEE2 as ir.Word
+
+let taggedPayloadKey = 3 as Count
+
+let taggedEmptyKey = 2 as Count
+
+let taggedDatumSymbol = "tagged words"
+
+// The places of the root box's words, in words: the mark, the untagged address of the second box, the tagged word of its
+// payload, the tagged word of an empty case, and after them the second box's one word.
+let taggedUntaggedAt = 1 as Count
+
+let taggedPayloadAt = 2 as Count
+
+let taggedEmptyAt = 3 as Count
+
+let taggedSecondBoxAt = 4 as Count
+
+// taggedDatumMain reads the untagged address of the constant and returns it, which is no plain word that the code could hold
+// instead of reading the data.
+function taggedDatumMain(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let root = b.regOf(ir.IrKind.kindManaged)
+	let item = b.f.datumIndex(ir.taggedFixture(taggedDatumSymbol.clone(), rootMark: taggedRootMark, boxMark: taggedBoxMark, payloadKey: taggedPayloadKey, emptyKey: taggedEmptyKey))
+	b.emit(ir.newDatum(root, item: item))
+	let address = b.reg()
+	b.emit(ir.newLoadField(address, obj: root, offset: wordPlace(0, word: taggedUntaggedAt)))
+	b.finish(ir.newRet(address))
+	return b.f
+end 'taggedDatumMain'
+
+function taggedUnit() returns CodeUnit
+	var p = ir.irProject()
+	let mainId = addFunction(p, name: "main", errTy: ast.noType)
+	return unitOf(p, f: taggedDatumMain(mainId))
+end 'taggedUnit'
+
+function wordOfUnit(u CodeUnit, at Count) returns Count
+	return target.readLittle(u.data.bytes, at: at, width: wordBytes)
+end 'wordOfUnit'
+
+function taggedDatumStart(u CodeUnit) returns Count
+	for def in u.dataSymbols 'symbols'
+		if def.symbol == taggedDatumSymbol then return def.offset
+	end 'symbols'
+	panic("the unit holds no datum {taggedDatumSymbol}")
+end 'taggedDatumStart'
+
+function wordPlace(start Count, word Count) returns Count
+	return target.sum(start, b: target.product(word, b: wordBytes))
+end 'wordPlace'
+
+function expectPointer(u CodeUnit, pos Count, reaches Count, addend Count)
+	for pointer in u.data.pointers 'pointers'
+		if pointer.pos != pos then continue 'pointers'
+		expectValue(pointer.target, expected: reaches, label: "the target of the pointer at {pos}")
+		expectValue(pointer.addend, expected: addend, label: "the addend of the pointer at {pos}")
+		return
+	end 'pointers'
+	panic("no pointer at {pos}")
+end 'expectPointer'
+
+function expectTaggedLayout(u CodeUnit)
+	let start = taggedDatumStart(u)
+	let second = wordPlace(start, word: taggedSecondBoxAt)
+	expectValue(wordOfUnit(u, at: start), expected: ir.bitsOfWord(taggedRootMark), label: "the root's first word")
+	expectValue(wordOfUnit(u, at: wordPlace(start, word: taggedPayloadAt)), expected: 0, label: "the word the link writes")
+	expectValue(wordOfUnit(u, at: wordPlace(start, word: taggedEmptyAt)), expected: taggedEmptyKey, label: "the empty case's key")
+	expectValue(wordOfUnit(u, at: second), expected: ir.bitsOfWord(taggedBoxMark), label: "the second box")
+	expectPointer(u, pos: wordPlace(start, word: taggedUntaggedAt), reaches: second, addend: 0)
+	expectPointer(u, pos: wordPlace(start, word: taggedPayloadAt), reaches: second, addend: taggedPayloadKey)
+end 'expectTaggedLayout'
+
+test 'a tagged word of a constant is its key, or a pointer to its box with the key as addend'
+	expectTaggedLayout(taggedUnit())
+end 'a tagged word of a constant is its key, or a pointer to its box with the key as addend'
+
+test 'a kept unit keeps the addend of a pointer'
+	expectTaggedLayout(keptUnit(taggedUnit()))
+end 'a kept unit keeps the addend of a pointer'
+
+// PE and static ELF hold the address in the image at its base, the addend added to it.
+test 'the pe and elf writers add a pointer\'s addend to its address'
+	let reaches = 32 as Count
+	var pointers = DataPointerList.create(0)
+	pointers.push(DataPointer.make(wordBytes, target: reaches, addend: taggedPayloadKey))
+	for system in [ast.TargetSystem.windows, ast.TargetSystem.linux] 'systems'
+		var data = ByteArray.create(40, zeroed: true)
+		let layout = testLayout(1, dataBytes: data.count(), pointers: pointers.clone())
+		let image = buildImage(ast.Target.make(ast.TargetArch.x64, system: system), layout: layout, imports: NameList.create(0), stamp: ImageStamp.unnamed())
+		writePointers(system, image: image, data: data, pointers: pointers)
+		let expected = target.sum(target.sum(image.base, b: image.dataRva), b: target.sum(reaches, b: taggedPayloadKey))
+		expectValue(target.readLittle(data, at: wordBytes, width: wordBytes), expected: expected, label: "{system.name}: the word")
+	end 'systems'
+end 'the pe and elf writers add a pointer\'s addend to its address'
+
+// findWord is the offset of the first place of bytes that holds the word.
+function findWord(bytes ByteArray, word ir.Word, label String) returns Count
+	let wanted = ir.bitsOfWord(word)
+	for at in 0 upto try bytes.count() - wordBytes + 1 otherwise panic("an image shorter than a word") 'places'
+		if target.readLittle(bytes, at: at, width: wordBytes) == wanted then return at
+	end 'places'
+	panic("{label}: no place of the {bytes.count()} bytes holds the word {wanted}")
+end 'findWord'
+
+// taggedImage is the program that reads the constant, linked for the target of p, a WebAssembly component or an executable.
+function taggedImage(mutates p ast.Project) returns Linked
+	let mainId = addFunction(p, name: "main", errTy: ast.noType)
+	return linkIr(p, fns: ir.oneFunction(taggedDatumMain(mainId)), entry: mainId, count: false)
+end 'taggedImage'
+
+// expectTaggedImage holds the linked words to the second box's address, untagged and with the key added, and the empty case
+// to its key. It gives the address the image's words say the second box is at.
+function expectTaggedImage(file ByteArray) returns Count
+	let root = findWord(file, word: taggedRootMark, label: "root")
+	let untagged = target.readLittle(file, at: wordPlace(root, word: taggedUntaggedAt), width: wordBytes)
+	let tagged = target.readLittle(file, at: wordPlace(root, word: taggedPayloadAt), width: wordBytes)
+	expectValue(untagged mod wordBytes, expected: 0, label: "the box's alignment")
+	expectValue(tagged, expected: target.sum(untagged, b: taggedPayloadKey), label: "the tagged word")
+	expectValue(target.readLittle(file, at: wordPlace(root, word: taggedEmptyAt), width: wordBytes), expected: taggedEmptyKey, label: "the empty case's key")
+	expectValue(findWord(file, word: taggedBoxMark, label: "second box"), expected: wordPlace(root, word: taggedSecondBoxAt), label: "the second box's place")
+	return untagged
+end 'expectTaggedImage'
+
+test 'a tagged word of a constant is linked as the address of its box and its key'
+	let targets = [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows), ast.Target.linuxX64()]
+	for machine in targets 'executables'
+		var p = ir.irProject(target: machine.clone())
+		let linked = taggedImage(p)
+		let second = findWord(linked.image.file, word: taggedBoxMark, label: machine.system.name.clone())
+		let inData = try second - linked.image.dataOffset otherwise panic("the constant is before the data")
+		let address = target.sum(target.sum(linked.image.base, b: linked.image.dataRva), b: inData)
+		expectValue(expectTaggedImage(linked.image.file), expected: address, label: "{machine.system.name}: the second box's address")
+	end 'executables'
+	var wasm = wasmProject()
+	let inMemory = expectTaggedImage(taggedImage(wasm).image.file)
+	if inMemory < wasmDataBase then panic("wasm: the second box is at {inMemory}, below the data of the program")
+end 'a tagged word of a constant is linked as the address of its box and its key'

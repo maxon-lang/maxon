@@ -227,19 +227,30 @@ function renderSplitLocal(mutates tree ValueTree, reader mxdbg.MxdbgReader, host
 	return node
 end 'renderSplitLocal'
 
+// renderParent is renderSplitLocal for a value that has children.
+function renderParent(mutates tree ValueTree, reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, children Count) returns Count
+	let node = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: name, display: display)
+	if tree.nodeAt(node).children.count() != children then panic("{name} has {tree.nodeAt(node).children.count()} children, not {children}")
+	return node
+end 'renderParent'
+
 function expectSplitRecord(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, regDisplay String, regUnavailable String)
 	var tree = ValueTree.new()
-	let rec = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: "rec", display: structDisplay)
-	if tree.nodeAt(rec).children.count() != 5 then panic("rec has {tree.nodeAt(rec).children.count()} children")
+	let rec = renderParent(tree, reader: reader, host: host, reading: reading, name: "rec", display: structDisplay, children: 5)
 	expectNode(tree, index: childAt(tree, parent: rec, index: 0), display: regDisplay, unavailable: regUnavailable)
 	expectNode(tree, index: childAt(tree, parent: rec, index: 1), display: "22", unavailable: "")
 	expectNode(tree, index: childAt(tree, parent: rec, index: 2), display: "\"hi\" (len=2)", unavailable: "")
-	let pt = childAt(tree, parent: rec, index: 3)
-	expectNode(tree, index: pt, display: structDisplay, unavailable: "")
-	expectNode(tree, index: childAt(tree, parent: pt, index: 0), display: "44", unavailable: "")
-	expectNode(tree, index: childAt(tree, parent: pt, index: 1), display: "55", unavailable: "")
+	expectStruct(tree, node: childAt(tree, parent: rec, index: 3), fields: ["44", "55"])
 	expectNode(tree, index: childAt(tree, parent: rec, index: 4), display: "", unavailable: optimizedOutReason)
 end 'expectSplitRecord'
+
+// expectStruct holds the node to a record whose fields, in their order, show each of fields.
+function expectStruct(tree ValueTree, node Count, fields StringArray)
+	expectNode(tree, index: node, display: structDisplay, unavailable: "")
+	for i in 0 upto fields.count() 'fields'
+		expectNode(tree, index: childAt(tree, parent: node, index: i), display: fields.get(i), unavailable: "")
+	end 'fields'
+end 'expectStruct'
 
 function expectSplitUnion(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, payload Option with String)
 	var tree = ValueTree.new()
@@ -305,3 +316,60 @@ test 'paths and breakpoint conditions read split fields and treat dead or regist
 	if splitVerdict(host, reader: reader, reading: outer, spelled: "rec.regField == 11") != ConditionVerdict.unreadable then panic("register piece in outer frame is not unreadable")
 	if splitVerdict(host, reader: reader, reading: outer, spelled: "rec.pt.x == 44") != ConditionVerdict.holds then panic("spilled split field in outer frame did not hold")
 end 'paths and breakpoint conditions read split fields and treat dead or register-only fields as unreadable'
+
+let taggedBoxAddress = 0x1000 as Count
+
+// taggedSidecar describes main with unions held as a tagged word (Either, whose case empty carries nothing, and whose cases
+// first and second each carry a Pair, a box) and the locals that hold each of its cases, a case no field names and the word 0.
+function taggedSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	addStructType(w, name: "Pair", size: 16, inPlace: false)
+	w.addField("a", offset: 0, typeId: 0)
+	w.addField("b", offset: 8, typeId: 0)
+	w.addType("Either", kind: mxdbg.MxdbgTypeKindUnionTagged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("empty", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: 3)
+	w.addField("first", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(1)), typeId: 1)
+	w.addField("second", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(2)), typeId: 1)
+	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	addOverMain(w, name: "none", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: 2, flags: 0)
+	addOverMain(w, name: "one", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(plus(taggedBoxAddress, by: ast.taggedKeyOf(1))), typeId: 2, flags: 0)
+	addOverMain(w, name: "two", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(plus(taggedBoxAddress, by: ast.taggedKeyOf(2))), typeId: 2, flags: 0)
+	addOverMain(w, name: "vacant", kind: mxdbg.MxdbgLocKind.constant, value: 0, typeId: 2, flags: 0)
+	addOverMain(w, name: "unnamed", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(ast.taggedKeyMask), typeId: 2, flags: 0)
+	return readSidecar(w)
+end 'taggedSidecar'
+
+function taggedMemory() returns WordMemory
+	return WordMemory.of(taggedBoxAddress, words: [10, 20])
+end 'taggedMemory'
+
+test 'a union held as a tagged word renders its case from the word masked, and its payload from the box the rest addresses'
+	let reader = taggedSidecar()
+	let host = taggedMemory()
+	let reading = Reading.make(Option.none, fp: 0)
+	for (name, display) in [("one", "first"), ("two", "second")] 'cases'
+		var tree = ValueTree.new()
+		let node = renderParent(tree, reader: reader, host: host, reading: reading, name: name, display: display, children: 1)
+		expectStruct(tree, node: childAt(tree, parent: node, index: 0), fields: ["10", "20"])
+	end 'cases'
+end 'a union held as a tagged word renders its case from the word masked, and its payload from the box the rest addresses'
+
+test 'a union held as a tagged word renders a case with no payload by its name, the word 0 as no case, and an unnamed key as the tag it is'
+	let reader = taggedSidecar()
+	for (name, display) in [("none", "empty"), ("vacant", nullDisplay), ("unnamed", "<tag {ast.taggedKeyMask}>")] 'locals'
+		var tree = ValueTree.new()
+		let node = renderedNamed(tree, reader: reader, name: name)
+		expectNode(tree, index: node, display: display, unavailable: "")
+		expectNoChildren(name, count: tree.nodeAt(node).children.count())
+	end 'locals'
+end 'a union held as a tagged word renders a case with no payload by its name, the word 0 as no case, and an unnamed key as the tag it is'
+
+test 'a path steps into the payload of the case a tagged word holds, and into no other'
+	let reader = taggedSidecar()
+	let host = taggedMemory()
+	let reading = Reading.make(Option.none, fp: 0)
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["one.first.a", "one.first.b", "two.second.b"], wanted: ["10|", "20|", "20|"])
+	for path in ["one.second", "two.first", "none.first", "none.empty", "vacant.first"] 'refused'
+		if splitPathSummary(host, reader: reader, reading: reading, path: path).isSome() then panic("{path} resolved")
+	end 'refused'
+end 'a path steps into the payload of the case a tagged word holds, and into no other'

@@ -442,9 +442,11 @@ end 'forms'
 - An error comes back from the call as a value: the function returns it beside its result, its case plus 1 in a
   register and 0 for none (`rdx` in the executable), and the call is followed by one branch on it. There are no unwind
   tables and nothing is allocated for an error of an enum; a failure drops what it leaves as any other exit does.
-- A union error is a heap box like any union value, and the register holds the box, which 0 means none: a `throw` of a
-  value moves it out of the function, and the caller owns it from the call. A handler that names it (`(e)`) owns the
-  box as a local of its block, which it may `match` on (the payloads are borrowed there), pass on, wrap
+- An error of a union that carries payloads comes back in that register as the union's value, where 0 means none: the
+  address of its box, or its tagged word (a union whose value is its one payload's is thrown in a box of its own, since
+  0 would say no failure or its two words do not fit; see "The IR" in COMPILER.md). A `throw` of a value moves it out of
+  the function, and the caller owns it from the call. A handler that names it (`(e)`) owns the
+  value as a local of its block, which it may `match` on (the payloads are borrowed there), pass on, wrap
   (`throw Outer.wrapped(e)`) or `throw e` again; every other handler (`otherwise 0`, `ignore`, a `try` block with no name,
   an `if try` with no binding) drops it where the failure leaves. `throw` moves its value, as `return` does, so throwing a
   field that stays in use needs `.clone()`.
@@ -715,7 +717,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   by calling a destructor, which moves the receiver in, or moved on; ending a scope, overwriting it or discarding it
   without either is `E3919` (see "Generics": Copyable and Droppable).
 - **`x.clone()`** is a deep copy that every type has, so no type may declare a method `clone`. It allocates a new
-  box for each record or union inside `x`, and a new string for each string, so that every value has an owner of its
+  box for each record inside `x`, and each union held in a box, and a new string for each string, so that every value has an owner of its
   own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`).
 -  **Conventions.** A parameter takes its argument as `let` (no marker: an immutable borrow), `mutates` (a mutable
   borrow; the caller sees the change and passes no marker), `consumes` (the callee owns it) or `sets` (the callee
@@ -2275,7 +2277,8 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `for x in a.clone()` is the fix. The lowering is a loop over the indexes, reading the element in place.
   `for (i, x) in a.enumerated()` walks it the same way and also binds each element's index, an `ElementIndex`, to `i`
   (`_` for the one the body does not use): the loop is the one over `a` with the index it counts given to `i`, so no
-  pair and no iterator is made. `enumerated()` is a form of the `for` and not a method, and it walks whatever a `for`
+  pair and no iterator is made. `enumerated()` is a form of the `for` over a value and not a method (on a type's name,
+  `T.enumerated()`, as `T.drain()`, calls the type's static function), and it walks whatever a `for`
   walks, each the way its own loop does: a `List`, a `String`, a `Map`, a `Set`, a range value and anything else with the
   iteration protocol, also through a type parameter's bounds or an interface value. There `i` counts the passes from 0,
   in a variable the loop adds one to as each pass ends. With one name it is `E2015`.
@@ -3556,7 +3559,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   message, with replies of a kept and of a shed kind pending.
 - **Deferred replies** (`maxon-bin/check/replies.maxon`, `lowerReplyLater` and `lowerReplyAnswer` in `maxon-bin/ir/services.maxon`,
   "Deferred reply" in `runtime/service.maxon`, `stdlib/services/Reply.maxon`), maxon's (`specs/deferred-reply.md`): written as
-  the whole initializer of a first-level `let` of a message's body, `let pending = reply.later()` takes the message's reply as a
+  the whole initializer of a first-level `let` of a message's body, where no parameter, local, field, constant or type is named
+  `reply`, `let pending = reply.later()` takes the message's reply as a
   `Reply with T`, `T` its reply type, which the message parks in its state, a container or a message argument to another
   service, and which some message answers later with `pending.answer(value)`, which consumes it and never waits: a handler that
   needs another service's answer hands it its Reply rather than awaiting (`E3221`). A message that defers declares

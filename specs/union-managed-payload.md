@@ -18,7 +18,7 @@ Ownership is single-owner, exactly as for a `String` or a struct binding:
 - **A `match` LENDS the union.** It never consumes it, so a second `match` of the same union, in a sibling arm, in a
   nested arm or after the first, reads it again. A payload binding is a borrow of the payload for the arm, and it is
   released with the arm however the arm ends: falling out, `return`, `break`, `continue`, `throw`, or a `break` out of the
-  match. A discard `_`, an unbound tag-only arm and a payload-free arm bind nothing and leave the box whole.
+  match. A discard `_`, an unbound tag-only arm and a payload-free arm bind nothing and leave the union whole.
 - **A payload that leaves its arm is a value of its own.** A `gives` or `return` of a lent payload, or a store of it
   into a struct field or another union's payload, takes the payload's `clone()`, and the union keeps its own payload,
   so a write through what escaped never reaches the union.
@@ -26,7 +26,7 @@ Ownership is single-owner, exactly as for a `String` or a struct binding:
   case's managed fields, whether a binding took them, a discard skipped them or nothing matched. Under
   `--count-allocations` a payload released twice or never is a failed run, and a leak is exit 99.
 - **A call may not change what a payload is lent from.** The arm of a `match` on a field binds a payload lent from the
-  box the field holds; a call in that arm that replaces the field, the record that holds it, or the field passed
+  union the field holds; a call in that arm that replaces the field, the record that holds it, or the field passed
   `mutates`, is refused with `E3186`, and the message names the fix: copy the payload out with `.clone()` first.
 - **A fallthrough target may not bind a payload.** An arm that falls through into a payload-binding arm is refused,
   because the preceding arm matched a different case and the binding would name a payload the value does not have.
@@ -73,7 +73,7 @@ solid
 ```
 
 <!-- test: struct-payload-match-consume -->
-Matching an owned struct-payload union binds the struct and reads its field. The struct and the box are each freed once.
+Matching an owned struct-payload union binds the struct and reads its field. The struct is freed once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -126,7 +126,7 @@ text
 ```
 
 <!-- test: string-payload-match-consume -->
-Matching an owned String-payload union binds the String and prints it. The String and the box are each freed once.
+Matching an owned String-payload union binds the String and prints it. The String is freed once.
 ```maxon
 
 union Message
@@ -152,7 +152,7 @@ hi
 
 <!-- test: string-payload-interpolated -->
 An interpolated String moved into a union payload, then matched back out and
-printed. The interpolation temporary is owned; the move transfers it into the box.
+printed. The interpolation temporary is owned; the move transfers it into the union.
 ```maxon
 
 union Message
@@ -346,7 +346,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-then-moved-into-another-union -->
-The payload bound out of one union is stored into a second union's payload. The second box takes its own copy, the source union keeps its slot, and each is dropped once at `main`'s exit.
+The payload bound out of one union is stored into a second union's payload. The second union takes its own copy, the source union keeps its slot, and each is dropped once at `main`'s exit.
 ```maxon
 union M
 	silent
@@ -654,7 +654,7 @@ end 'main'
 ```
 
 <!-- test: var-container-reassigned-while-a-retained-payload-is-live -->
-The container is a `var` and is REASSIGNED while a copy of a payload taken out of it is still live. The reassignment drops the OLD box with its payload, so the escaped copy must still read intact afterwards, and the second box's payload must be independent of it.
+The container is a `var` and is REASSIGNED while a copy of a payload taken out of it is still live. The reassignment drops the OLD value's payload, so the escaped copy must still read intact afterwards, and the second value's payload must be independent of it.
 ```maxon
 union M
 	silent
@@ -1650,7 +1650,7 @@ the taken arm b string, long enough to be a real heap allocation
 ```
 
 <!-- test: var-reassign-after-partial-move -->
-A `var` union survives a binding match, and a REASSIGNMENT between the two matches is the shape this case pins: the old box is dropped at the reassignment, payload and all, and the new one at scope exit, both leak-free.
+A `var` union survives a binding match, and a REASSIGNMENT between the two matches is the shape this case pins: the old value is dropped at the reassignment, payload and all, and the new one at scope exit, both leak-free.
 ```maxon
 
 union Message
@@ -1710,7 +1710,7 @@ textv1
 ```
 
 <!-- test: construct-co-owns-struct-source -->
-The struct spelling of the case above. `Shape.solid(b)` gives the payload its own `Body`; `b` stays readable, and the box is released once by the union's drop and once by `b`.
+The struct spelling of the case above. `Shape.solid(b)` gives the payload its own `Body`; `b` stays readable, and each `Body` is released once: the union's by its drop and `b`'s by `b`'s.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2340,7 +2340,7 @@ first=67 second=67
 ```
 
 <!-- test: co-owned-nested-payload-bound-inside-a-borrowed-union-s-arm -->
-**THE SAME RULE ONE LEVEL DOWN.** `steal(e Expr)` binds `ty` out of a LENT parameter, and an INLINE nested `match ty` reads it. The nested match must leave the `Ty` box the caller still reaches through `e` whole, so the caller's own re-match reads its payload again, and the payload is freed once (a second free or a leak is exit 99, not a wrong number).
+**THE SAME RULE ONE LEVEL DOWN.** `steal(e Expr)` binds `ty` out of a LENT parameter, and an INLINE nested `match ty` reads it. The nested match must leave the `Ty` the caller still reaches through `e` whole, so the caller's own re-match reads its payload again, and the payload is freed once (a second free or a leak is exit 99, not a wrong number).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2523,7 +2523,7 @@ first=7 second=64
 ```
 
 <!-- test: a-returned-co-owned-union-is-not-moved-out-of -->
-**A CALL'S RESULT IS ITS OWN VALUE.** `getTy`'s body is `return h.ty`, so the caller's `t` and the receiver's field must not share one box that matching `t` would empty: matching `t` and reading its payload leaves `h.ty` whole, and both reads answer the same.
+**A CALL'S RESULT IS ITS OWN VALUE.** `getTy`'s body is `return h.ty`, so the caller's `t` and the receiver's field must not share one value that matching `t` would empty: matching `t` and reading its payload leaves `h.ty` whole, and both reads answer the same.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

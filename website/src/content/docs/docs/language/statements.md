@@ -198,7 +198,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-**Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`:
+**Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`. It and
+`drain()` are forms of the `for` over a value; written on a type's name, each calls the type's static function.
 
 ```maxon fragment
 let names = ["Alice", "Bob", "Charlie"]

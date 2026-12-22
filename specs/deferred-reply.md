@@ -1566,3 +1566,136 @@ end 'main'
 ```maxoncstderr
 error E3900: <fragment>:33:38: 'q' is borrowed, not owned, so it cannot be moved into field 'r'; 'Reply with Tally' cannot be copied ('Reply with Tally' is a reply that one service answers once), so move the whole value instead of copying it
 ```
+
+<!-- test: a-field-or-a-local-named-reply-is-what-reply-later-calls -->
+`reply.later()` defers a message's reply where the name `reply` stands for nothing else. A field or a local of that name is what it stands for, in a `type`, in a message and after a tuple is taken apart, and `later` is its method.
+```maxon
+typealias Tally = int(0 to 1000)
+
+type Later
+	var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function later() returns Tally
+		return self.n
+	end 'later'
+end 'Later'
+
+type Holder
+	var reply as Later
+
+	static function create() returns Self
+		return Self{reply: Later.create(1)}
+	end 'create'
+
+	function ask() returns Tally
+		let got = reply.later()
+		return got
+	end 'ask'
+end 'Holder'
+
+service Desk
+	var reply as Later
+
+	static function create() returns Self
+		return Self{reply: Later.create(2)}
+	end 'create'
+
+	export function ask() returns Tally
+		let got = reply.later()
+		return got
+	end 'ask'
+end 'Desk'
+
+service Clerk
+	var served as Tally
+
+	static function create() returns Self
+		return Self{served: 0}
+	end 'create'
+
+	export function bound() returns Tally
+		let reply = Later.create(3)
+		let got = reply.later()
+		return got
+	end 'bound'
+
+	export function apart() returns Tally
+		let (reply, more) = (Later.create(4), 10)
+		let got = reply.later()
+		return try got + more otherwise 0
+	end 'apart'
+end 'Clerk'
+
+function main() returns ExitCode
+	let desk = spawn Desk.create()
+	let clerk = spawn Clerk.create()
+	let asked = try await desk.ask() otherwise 0
+	let bound = try await clerk.bound() otherwise 0
+	let apart = try await clerk.apart() otherwise 0
+	print("{Holder.create().ask()} {asked} {bound} {apart}\n")
+	desk.handle.shutdown()
+	desk.wait()
+	clerk.handle.shutdown()
+	clerk.wait()
+	return 0
+end 'main'
+```
+```stdout
+1 2 3 14
+```
+```exitcode
+0
+```
+
+<!-- test: a-constant-named-reply-is-what-reply-later-calls -->
+A constant of the program named `reply` is what `reply.later()` calls, in `main` and in a message.
+```maxon
+typealias Tally = int(0 to 1000)
+
+type Later
+	var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function later() returns Tally
+		return self.n
+	end 'later'
+end 'Later'
+
+let reply = Later.create(5)
+
+service Desk
+	var served as Tally
+
+	static function create() returns Self
+		return Self{served: 0}
+	end 'create'
+
+	export function ask() returns Tally
+		let got = reply.later()
+		return got
+	end 'ask'
+end 'Desk'
+
+function main() returns ExitCode
+	let desk = spawn Desk.create()
+	let asked = try await desk.ask() otherwise 0
+	let got = reply.later()
+	print("{got} {asked}\n")
+	desk.handle.shutdown()
+	desk.wait()
+	return 0
+end 'main'
+```
+```stdout
+5 5
+```
+```exitcode
+0
+```

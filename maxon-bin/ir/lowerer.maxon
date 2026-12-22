@@ -541,6 +541,7 @@ function kindOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns IrK
 		heldAddress(_) gives IrKind.kindScalar
 		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldTagged gives IrKind.kindTagged
 	end 'holding'
 end 'kindOfType'
 
@@ -623,11 +624,17 @@ function branchUnless(mutates l Lowerer, cond Reg, fail BlockID)
 	branch(l, cond: cond, ifTrue: pass, ifFalse: fail, next: pass)
 end 'branchUnless'
 
-// continueUnlessFailed goes on in ok where the error word err is 0, and to failed where it is not. A caller makes ok before
+// hasFailed is whether err, the register a call receives the error of its callee in, holds one.
+function hasFailed(mutates l Lowerer, err Reg) returns Reg
+	let word = slotWord(l, element: err)
+	return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: false)
+end 'hasFailed'
+
+// continueUnlessFailed goes on in ok where err holds no error, and to failed where it does. A caller makes ok before
 // it makes the failure's block: blocks that are not exits are laid out in the order they were made, so the code that goes on
 // then runs straight past the branch.
 function continueUnlessFailed(mutates l Lowerer, err Reg, failed BlockID, ok BlockID)
-	let isFailed = compareWith(l, op: CmpOp.cmpNe, a: err, value: 0 as Word, unsigned: false)
+	let isFailed = hasFailed(l, err: err)
 	branch(l, cond: isFailed, ifTrue: failed, ifFalse: ok, next: ok)
 end 'continueUnlessFailed'
 

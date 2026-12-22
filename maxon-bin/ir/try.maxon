@@ -161,8 +161,17 @@ function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 		unionNull gives markerTag(l, p: p, ms: ms, t: t, v: v)
 		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
 		unionBoxed gives readField(l, obj: v, offset: tagOffset, kind: IrKind.kindScalar)
+		unionTagged gives taggedTag(l, v: v)
 	end 'form'
 end 'unionTag'
+
+// taggedTag is the tag of v, a union held as a tagged word: its key less that of the first case.
+function taggedTag(mutates l Lowerer, v Reg) returns Reg
+	let key = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newWordTag(key, word: v))
+	let first = try ast.taggedKeyOf(0 as Count) as Word otherwise panic("ir: a key past a word")
+	return binConst(l, op: BinOp.binSub, a: key, value: first, unsigned: true)
+end 'taggedTag'
 
 // nicheTag is the tag of v, a union held as its payload's String words: the empty case where v is the String niche.
 function nicheTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
@@ -220,11 +229,11 @@ function visitThrowStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	popPending(l, n: mark)
 	var err = value
 	let applied = applyType(l, p: p, ms: ms, t: thrown)
-	if not errorInBox(ms.types, reads: p.types, t: applied) 'word'
+	if not errorOwned(ms.types, reads: p.types, t: applied) 'word'
 		err = binConst(l, op: BinOp.binAdd, a: value, value: errorBias(ms.types, reads: p.types, t: applied), unsigned: true)
-	end 'word' else 'box'
+	end 'word' else 'owned'
 		err = wrappedError(l, p: p, ms: ms, value: value, t: applied)
-	end 'box'
+	end 'owned'
 	let added = enterPropagating(l)
 	let stub = thrownFailure(l, p: p, ms: ms, err: err, t: thrown, at: s)
 	seal(l, t: newJump(stub))
@@ -254,9 +263,16 @@ end 'continueUnlessThrown'
 // errorWordKind is the kind of the register that receives a thrown error of the type t, as the body names it.
 function errorWordKind(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrKind
 	let applied = applyType(l, p: p, ms: ms, t: t)
-	if errorInBox(ms.types, reads: p.types, t: applied) then return IrKind.kindManaged
-	return IrKind.kindScalar
+	if not errorOwned(ms.types, reads: p.types, t: applied) then return IrKind.kindScalar
+	let box = errorBoxType(ms, p: p, t: applied)
+	return kindOfType(p, ms: ms, t: box)
 end 'errorWordKind'
+
+// errorDropKind is the kind of the register that receives a thrown error that errDrop drops (errorDropType).
+function errorDropKind(p ast.Project, ms ast.ModuleState, errDrop ast.TypeID) returns IrKind
+	if errDrop == ast.noType then return IrKind.kindScalar
+	return kindOfType(p, ms: ms, t: errDrop)
+end 'errorDropKind'
 
 // errorRegOf is the register a call receives the error of its callee in, which throws errTy, or noReg where errTy is noType.
 function errorRegOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errTy ast.TypeID) returns Reg
@@ -268,12 +284,12 @@ end 'errorRegOf'
 // errorDropType is the type that drops the error of the type t, which is noType for an enum: its errors are numbers.
 function errorDropType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	let ty = dropType(l, p: p, ms: ms, t: t)
-	if not errorInBox(ms.types, reads: p.types, t: ty) then return ast.noType
+	if not errorOwned(ms.types, reads: p.types, t: ty) then return ast.noType
 	return errorBoxType(ms, p: p, t: ty)
 end 'errorDropType'
 
-// errorBoxType is the type of the box that a thrown error of the union t is: the union's own, or the one-element tuple that
-// holds a union of no box of its own (errorWrapped).
+// errorBoxType is the type of the value that a thrown error of the union t is: the union itself, or the one-element tuple that
+// holds a union whose word would not tell an error from none (errorWrapped).
 export function errorBoxType(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.TypeID
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return t
 	var elems = ast.TypeIDList.create(0)
@@ -289,7 +305,8 @@ function isEmptyCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast
 		unionString then break
 		unionBoxed or
 		unionCases or
-		unionNiche panic("ir: a union not held as its payload's managed word or String words")
+		unionNiche or
+		unionTagged panic("ir: a union not held as its payload's managed word or String words")
 	end 'form'
 	let niche = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newIsStrNiche(niche, src: v))

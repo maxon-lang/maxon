@@ -2724,19 +2724,10 @@ reader's spawn runs. The child drains the payload and counts the descriptors it 
 stdin. A child that inherited the parent's write end would hold a writer on its own stdin, and a reader that
 waits for end of file there, such as `cat`, would wait forever.
 ```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
 let payloadBytes = 1048576
 
-function appendToken(out ByteArray, token String)
-	let bytes = token.toByteArray()
-	let n = bytes.count()
-	for i in 0 upto n 'byteLoop'
-		out.push((try bytes.get(i) otherwise panic("appendToken: get is in range")) as Byte)
-	end 'byteLoop'
-	out.push(0)
+function appendToken(mutates out String, token String)
+	out = "{out}{token}\0"
 end 'appendToken'
 
 service FifoReader
@@ -2746,14 +2737,14 @@ service FifoReader
 		return Self{summary: ""}
 	end 'create'
 
-	export function countFrom(fifo String)
-		let argv = ByteArray.create(0)
+	export function countFrom(mutates self, fifo String)
+		var argv = ""
 		appendToken(argv, token: "/bin/sh")
 		appendToken(argv, token: "-c")
 		appendToken(argv, token: "head -c {payloadBytes} >/dev/null; t=$(readlink /proc/$$/fd/0); n=0; for f in /proc/$$/fd/*; do if [ \"$(readlink \"$f\")\" = \"$t\" ]; then n=$((n+1)); fi; done; echo $n")
 		let empty = ""
-		let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-		let h = __Builtins.subprocessSpawn(argv, 3, empty.cstr(), env, 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+		let env = ""
+		let h = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 		let r = __Builtins.subprocessWaitCollect(h, 0)
 		let out = String.init(__Builtins.subprocessResultStdout(r))
 		self.summary = "kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} fds={out.trim()}"
@@ -2767,13 +2758,13 @@ service FifoReader
 end 'FifoReader'
 
 function main() returns ExitCode
-	let argv = ByteArray.create(0)
+	var argv = ""
 	appendToken(argv, token: "/bin/sh")
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "d=$(mktemp -d) && mkfifo \"$d/f\" && printf %s \"$d\"")
 	let empty = ""
-	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let first = __Builtins.subprocessSpawn(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let env = ""
+	let first = __Builtins.subprocessSpawn(argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let made = __Builtins.subprocessWaitCollect(first, 0)
 	let dir = String.init(__Builtins.subprocessResultStdout(made))
 	__Builtins.subprocessResultRelease(made)
@@ -2784,12 +2775,14 @@ function main() returns ExitCode
 		payload = "{payload}x"
 	end 'fill'
 	let reader = spawn FifoReader.create()
-	try reader.countFrom("{dir}/f") otherwise return 9
-	try File.writeText(try FilePath.from(fifo) otherwise return 2, content: payload) otherwise return 3
-	let answer = try await reader.answer() otherwise return 8
+	try reader.countFrom("{dir}/f") otherwise panic("the reader is open")
+	try File.writeText(try FilePath.from(fifo) otherwise panic("the fifo path is valid"), content: payload) otherwise panic("the fifo is written")
+	let answer = try await reader.answer() otherwise panic("the reader answers")
 	print("child: {answer}\n")
-	try File.delete(try FilePath.from(fifo) otherwise return 4) otherwise return 5
-	try Directory.delete(try FilePath.from(dir) otherwise return 6) otherwise return 7
+	try File.delete(try FilePath.from(fifo) otherwise panic("the fifo path is valid")) otherwise panic("the fifo is deleted")
+	try Directory.delete(try FilePath.from(dir) otherwise panic("the directory path is valid")) otherwise panic("the directory is deleted")
+	reader.handle.shutdown()
+	reader.wait()
 	return 0
 end 'main'
 ```

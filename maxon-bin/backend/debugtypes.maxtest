@@ -1,0 +1,32 @@
+// eitherOf is the union Either: a case that carries nothing, one that carries a record's box, and another that carries nothing.
+function eitherOf(mutates p ast.Project) returns ast.TypeID
+	let cell = ir.allocRootType(p, entry: ir.countRecordEntry(p, name: "Cell"))
+	var entry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "Either")
+	entry.cases.push(ir.caseOf("empty", payload: ast.TypeIDList.create(0)))
+	entry.cases.push(ir.caseOf("full", payload: ast.TypeIDList from [cell]))
+	entry.cases.push(ir.caseOf("spare", payload: ast.TypeIDList.create(0)))
+	return ir.allocRootType(p, entry: entry)
+end 'eitherOf'
+
+test 'a union held as a tagged word is described by one word with each case at its key'
+	var p = ir.irProject()
+	let either = eitherOf(p)
+	var ms = ast.lendProject(p)
+	var types = DebugTypes.new()
+	types.describeCases(p, ms: ms, ref: refOf(either, inPlace: false), name: "Either", kind: mxdbg.MxdbgTypeKindUnionTagged)
+	ast.giveBack(p, ms: ms)
+	let entry = types.described.entryAt(0)
+	if entry.kind != mxdbg.MxdbgTypeKindUnionTagged or entry.size != wordSize or entry.align != wordSize then panic("Either is described as kind {entry.kind}, {entry.size} bytes, aligned to {entry.align}")
+	if types.described.fieldEnd(0) - entry.fieldFirst != 3 then panic("Either has {types.described.fieldEnd(0) - entry.fieldFirst} cases")
+	for (c, name) in [(0 as Count, "empty"), (1 as Count, "full"), (2 as Count, "spare")] 'cases'
+		let field = types.described.fieldAt(entry.fieldFirst + c)
+		if field.name != name or field.offset != ast.taggedKeyOf(c) then panic("the case {c} is {field.name} at {field.offset}, not {name} at {ast.taggedKeyOf(c)}")
+		if field.offset == 0 or field.offset > ast.taggedKeyMask then panic("the case {name} is at {field.offset}, which a box's address does not leave to a key")
+	end 'cases'
+end 'a union held as a tagged word is described by one word with each case at its key'
+
+test 'every form of a union has its own debug kind but the word forms, which share one'
+	for (form, kind) in [(ast.UnionForm.unionBoxed, mxdbg.MxdbgTypeKindUnion), (ast.UnionForm.unionCases, mxdbg.MxdbgTypeKindUnionWord), (ast.UnionForm.unionNiche, mxdbg.MxdbgTypeKindUnionWord), (ast.UnionForm.unionNull, mxdbg.MxdbgTypeKindUnionWord), (ast.UnionForm.unionString, mxdbg.MxdbgTypeKindUnionString), (ast.UnionForm.unionTagged, mxdbg.MxdbgTypeKindUnionTagged)] 'forms'
+		if unionKind(form) != kind then panic("{form.name} has the debug kind {unionKind(form)}, not {kind}")
+	end 'forms'
+end 'every form of a union has its own debug kind but the word forms, which share one'

@@ -125,10 +125,11 @@ end 'readsBuiltConstant'
 
 // datumReg is the value of a constant of the executable's data, which no one owns.
 function datumReg(mutates l Lowerer, consumes d Datum) returns Reg
+	let key = d.rootKey
 	let r = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.datum(r, d: d)
 	emit(l, i: instr)
-	return r
+	return r if key == 0 else taggedWord(l, payload: r, key: key)
 end 'datumReg'
 
 // isBranching is whether an expression of the kind picks a branch by a value it computes, so that its type can be one
@@ -517,7 +518,8 @@ function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		heldInline(_) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, index: index, t: t)
 		heldWord or
 		heldString or
-		heldBox then break
+		heldBox or
+		heldTagged then break
 		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -597,7 +599,8 @@ function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldInline(_) then emit(l, i: newFieldAddr(x, obj: obj, offset: offset))
 		heldWord or
 		heldString or
-		heldBox then emit(l, i: newLoadField(x, obj: obj, offset: offset))
+		heldBox or
+		heldTagged then emit(l, i: newLoadField(x, obj: obj, offset: offset))
 		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -611,7 +614,8 @@ function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words)
 		heldWord or
 		heldString or
-		heldBox then storeHeld(l, p: p, ms: ms, obj: obj, offset: offset, v: v, t: t, holder: owner)
+		heldBox or
+		heldTagged then storeHeld(l, p: p, ms: ms, obj: obj, offset: offset, v: v, t: t, holder: owner)
 		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -633,6 +637,7 @@ function tupleShell(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldBox then break
 		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldTagged panic("ir: a tuple held as a union's tagged word")
 	end 'holding'
 	return recordAlloc(l, p: p, ms: ms, t: t)
 end 'tupleShell'
@@ -776,7 +781,8 @@ function loadField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldInline(_) then emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
 		heldWord or
 		heldString or
-		heldBox then loadOwnField(l, d: d, obj: obj, offset: offset, moves: moves)
+		heldBox or
+		heldTagged then loadOwnField(l, d: d, obj: obj, offset: offset, moves: moves)
 		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -846,6 +852,7 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 			heldBox gives lent
 			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+			heldTagged gives lent
 		end 'holding'
 	end 'lent'
 	let ty = exprType(p, module: l.module, node: e)
@@ -1086,6 +1093,7 @@ function lentInByte(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		heldBox gives false
 		heldAddress(_) gives false
 		heldInline(_) gives false
+		heldTagged gives false
 	end 'holding'
 end 'lentInByte'
 
@@ -1113,6 +1121,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			heldWord gives loadLent(l, p: p, ms: ms, node: node, addr: result)
 			heldString gives loadLent(l, p: p, ms: ms, node: node, addr: result)
 			heldBox gives loadLent(l, p: p, ms: ms, node: node, addr: result)
+			heldTagged gives loadLent(l, p: p, ms: ms, node: node, addr: result)
 			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
@@ -1264,6 +1273,7 @@ function argValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		heldBox gives v
 		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldTagged gives v
 	end 'holding'
 end 'argValue'
 
@@ -1346,6 +1356,7 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 			heldBox then box = recordAlloc(l, p: p, ms: ms, t: applied)
 			heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+			heldTagged panic("ir: a record held as a union's tagged word")
 		end 'holding'
 	end 'fields'
 	let mark = l.pending.count()
@@ -1420,7 +1431,8 @@ function placesLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		heldAddress(_) gives true
 		heldWord or
 		heldString or
-		heldBox gives false
+		heldBox or
+		heldTagged gives false
 		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
@@ -1451,7 +1463,8 @@ function newFieldWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		heldInline(count) then readNewWords(l, p: p, ms: ms, value: value, at: offset, count: count, words: words)
 		heldWord or
 		heldString or
-		heldBox then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset)
+		heldBox or
+		heldTagged then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset)
 		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -1519,7 +1532,8 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldAddress(words) then return placedCopy(l, words: words, v: v)
 		heldWord or
 		heldString or
-		heldBox then break
+		heldBox or
+		heldTagged then break
 		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
@@ -1554,20 +1568,54 @@ function unionWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		unionNull or
 		unionString gives ownedCaseValue(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
 		unionBoxed gives panic("ir: a boxed union is no word")
+		unionTagged gives taggedCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
 	end 'form'
 end 'unionWord'
 
-// ownedCaseValue is a value of the union t held as its payload's managed word or String words: the payload, which the value
-// takes over from whatever would have dropped it, or, for the case that carries none, the null form's 0 or the String niche.
+// ownedCaseValue is a value of the union t held as its payload's managed word or String words: the payload, or, for the case
+// that carries none, the null form's 0 or the String niche.
 function ownedCaseValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) 'payload'
-		let mark = l.pending.count()
-		let v = heldIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"), holder: t)
-		popPending(l, n: mark)
-		return v
-	end 'payload'
+	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) then return takenPayload(l, p: p, ms: ms, t: t, values: values)
 	return emptyCaseValue(l, p: p, ms: ms, t: t)
 end 'ownedCaseValue'
+
+// takenPayload is the one payload of a new value of the union t held in no box of its own, which the value takes over from
+// whatever would have dropped it.
+function takenPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values ExprRefList) returns Reg
+	let mark = l.pending.count()
+	let v = heldIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"), holder: t)
+	popPending(l, n: mark)
+	return v
+end 'takenPayload'
+
+// taggedCaseWord is a value of the union t held as a tagged word: the key of the case, added to the address of the payload's
+// box where the case carries one.
+function taggedCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
+	let key = ast.taggedKeyOf(caseIndex)
+	if values.count() > 0 'payload'
+		let payload = takenPayload(l, p: p, ms: ms, t: t, values: values)
+		return taggedWord(l, payload: payload, key: key)
+	end 'payload'
+	let none = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newConst(none, value: 0 as Word))
+	return taggedWord(l, payload: none, key: key)
+end 'taggedCaseWord'
+
+// taggedWord is the tagged word of the case whose key is key, which takes over the box payload, 0 for a case that carries
+// none.
+function taggedWord(mutates l Lowerer, payload Reg, key Count) returns Reg
+	let word = newReg(l, kind: IrKind.kindTagged)
+	emit(l, i: newTagWord(word, payload: payload, key: key))
+	return word
+end 'taggedWord'
+
+// untaggedPayload is the address of the payload's box of word, a tagged word that is the case caseIndex, which carries one: a
+// borrow of what the word owns, or the box itself where the word is given up for it.
+function untaggedPayload(mutates l Lowerer, word Reg, caseIndex Count) returns Reg
+	let payload = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newUntagWord(payload, word: word, key: ast.taggedKeyOf(caseIndex)))
+	return payload
+end 'untaggedPayload'
 
 // emptyCaseValue is the case without a payload of the union t held as its payload's managed word or String words: the null
 // form's 0 or the String niche, which owns nothing.
@@ -1578,7 +1626,8 @@ function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t 
 		unionString then emit(l, i: newStrNiche(d))
 		unionBoxed or
 		unionCases or
-		unionNiche panic("ir: a union not held as its payload's managed word or String words")
+		unionNiche or
+		unionTagged panic("ir: a union not held as its payload's managed word or String words")
 	end 'form'
 	return d
 end 'emptyCaseValue'
@@ -1602,10 +1651,11 @@ function caseIndexOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'caseIndexOf'
 
 // unionPayload is the payload at index of the case caseIndex of v, a value of the union t, read as a register of kind:
-// lent from its box, or v itself where the union is held as its payload.
+// lent from its box or its tagged word, or v itself where the union is held as its payload.
 function unionPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, index Count, kind IrKind) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	if ast.heldAsPayload(ms.types, reads: p.types, t: applied) then return v
+	if ast.heldAsTagged(ms.types, reads: p.types, t: applied) then return untaggedPayload(l, word: v, caseIndex: caseIndex)
 	return readField(l, obj: v, offset: payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: index), kind: kind)
 end 'unionPayload'
 
@@ -1708,6 +1758,7 @@ function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			heldBox gives d
 			heldAddress(_) gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 			heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+			heldTagged gives d
 		end 'copied'
 		dropValue(l, p: p, ms: ms, v: record, t: recordTy)
 		return value
@@ -1787,7 +1838,8 @@ end 'builtRawValue'
 
 // datumSelect is the raw value of the case that index says, when every case's is a datum of the executable's data.
 function datumSelect(mutates l Lowerer, index Reg, consumes ds DatumList) returns Reg
-	let sel = selectStart(l, kind: IrKind.kindManaged, index: index, count: ds.count())
+	let kind = (try ds.get(0) otherwise panic("ir: the raw value of a union with no case")).kind()
+	let sel = selectStart(l, kind: kind, index: index, count: ds.count())
 	var each = ds
 	for i in 0 upto each.count() 'each'
 		selectArm(l, s: sel, i: i)

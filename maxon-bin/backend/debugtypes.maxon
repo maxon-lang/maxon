@@ -50,6 +50,7 @@ function entryOf(h ir.Holding, t ast.TypeID) returns Count
 		heldAddress(_) gives refOf(t, inPlace: false)
 		heldInline(_) gives refOf(t, inPlace: true)
 		heldPacked gives refOf(t, inPlace: false)
+		heldTagged gives refOf(t, inPlace: false)
 	end 'holding'
 end 'entryOf'
 
@@ -62,6 +63,7 @@ function isAddress(h ir.Holding) returns bool
 		heldAddress(_) gives true
 		heldInline(_) gives panic("backend: a variable that holds its words among its own")
 		heldPacked gives panic("backend: a variable that holds a byte of a buffer")
+		heldTagged gives false
 	end 'holding'
 end 'isAddress'
 
@@ -292,7 +294,7 @@ type DebugTypes
 			constFloat then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindFloatRanged, size: wordSize, align: wordSize, flag: mxdbg.MxdbgTypeFlagSigned)
 			record then self.describeRecord(p, ms: ms, ref: ref, name: name)
 			enumTy then self.describeCases(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindEnum)
-			unionTy then self.describeCases(p, ms: ms, ref: ref, name: name, kind: unionKind(p, ms: ms, t: t))
+			unionTy then self.describeCases(p, ms: ms, ref: ref, name: name, kind: unionKind(ast.unionForm(ms.types, reads: p.types, t: t)))
 			builtinArray then self.describeArray(p, ms: ms, ref: ref, name: name)
 			builtinSlotKey or
 			builtinLogSink then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: wordSize, align: wordSize, flag: 0)
@@ -351,8 +353,8 @@ type DebugTypes
 		end 'fields'
 	end 'describeRecord'
 
-	// describeCases is an enum, a word, a union's String words, or a union, a box as big as its largest case's: each case a
-	// field at its case index, typed by its payload.
+	// describeCases is an enum, a word, a union's String words or tagged word, or a union, a box as big as its largest case's:
+	// each case a field at the offset caseWord gives, typed by its payload.
 	function describeCases(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String, kind mxdbg.MxdbgIndex)
 		let t = typeOfRef(ref)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
@@ -486,14 +488,15 @@ function sortByName(mutates order project.CountList, mutates scratch project.Cou
 	end 'copy'
 end 'sortByName'
 
-// unionKind is the debug kind of the union t: a box, a word where the union is held as one, or String words (ast.UnionForm).
-function unionKind(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns mxdbg.MxdbgIndex
-	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+// unionKind is the debug kind of a union held as form: a box, a word, String words or a tagged word.
+function unionKind(form ast.UnionForm) returns mxdbg.MxdbgIndex
+	return match form 'form'
 		unionBoxed gives mxdbg.MxdbgTypeKindUnion
 		unionCases or
 		unionNiche or
 		unionNull gives mxdbg.MxdbgTypeKindUnionWord
 		unionString gives mxdbg.MxdbgTypeKindUnionString
+		unionTagged gives mxdbg.MxdbgTypeKindUnionTagged
 	end 'form'
 end 'unionKind'
 
@@ -502,8 +505,9 @@ let wordOffsetModulus = 4294967296 as ir.Word
 
 // caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held as its
 // payload's word, whose case with no payload is at its empty marker (markerOffset). One held as String words is told by the
-// String niche.
+// String niche. One held as a tagged word has each case at its key.
 function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.MxdbgIndex, caseIndex Count) returns Count
+	if kind == mxdbg.MxdbgTypeKindUnionTagged then return ast.taggedKeyOf(caseIndex)
 	if kind != mxdbg.MxdbgTypeKindUnionWord or caseIndex != ir.emptyCase(ms.types, reads: p.types, t: t) 'index'
 		return caseIndex
 	end 'index'
@@ -513,6 +517,7 @@ function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.Mx
 		unionBoxed or
 		unionCases or
 		unionString gives caseIndex
+		unionTagged gives panic("backend: a union held as a tagged word has the debug kind that gives its cases their keys")
 	end 'form'
 end 'caseWord'
 

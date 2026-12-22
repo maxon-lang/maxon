@@ -5,28 +5,26 @@ keywords: [union, payload, unboxed, tagged pointer, ownership, drop]
 category: ownership
 ---
 
-# Unboxed Single-Pointer Unions
+# Unboxed Unions
 
 ## Documentation
 
-A `union` whose every case carries no payload or exactly one managed record is stored without a heap box:
-one machine word holding the payload pointer and, in its low three bits, the case tag. Creating one
-allocates nothing but the payload; dropping one releases the payload it holds.
+A union with a payload is stored without a heap box of its own where one of these holds:
 
-A union is stored this way when all of these hold:
+- it has two cases, one carrying a value and one carrying nothing, and the value's type has a bit pattern that
+  no value of it has: the union is that value, and the pattern stands for the empty case. A record, an array or
+  another box address has 0; a `String` or a `Character` has a pattern of its two words; an integer with room
+  below its range, an enum and a `bool` have one too;
+- otherwise, it has at most seven cases, each carrying no payload or exactly one value that is the address of
+  a box (a record, an array, a map, a function value, an interface value, a frozen value, a service handle or a
+  promise): one machine word holding the payload's address and, in its low three bits, the case's key, its
+  declaration position counted from one. A case with no payload is the key alone.
 
-- it has at most seven cases that carry a payload and at most 32767 cases in all. A union of at most seven
-  cases tags each by declaration position from one (tag zero is the empty word). A larger one gives its
-  payload cases the tags one to seven in declaration order and its payload-free cases the keys after them,
-  in declaration order; a payload-free case whose key is past seven is stored as that key shifted left by 48,
-  a word no heap address can equal, so only the payload cases count against the seven tags;
-- it declares no `implements` clause;
-- every case has no payload, or one whose type is a `String`, a `Character`, a struct, or an array, map or
-  other generic-instance record;
-- it is declared in source (the compiler's own request and reply unions are boxed).
-
-Any other union keeps the heap box. The two forms behave alike: the same ownership, the same `match`, the same
-diagnostics.
+Making such a union allocates nothing but the payload; dropping one releases the payload it holds. A union with
+no payload at all is a bare tag. Any other union keeps the heap box: one with eight or more cases, one with a
+case of two payloads, one with a payload that is a number, a `bool`, an enum, a `String`, a `Character`, another
+union or a reply, and the compiler's own request and reply unions. The forms behave alike: the same ownership,
+the same `match`, the same diagnostics.
 
 A match binding of a payload is a `let`; a union takes a new payload by being assigned a new case. Writing
 through the payload record in place (`c.n = c.n + 1`) is legal whatever the scrutinee is.
@@ -208,7 +206,7 @@ end 'main'
 ```
 
 <!-- test: an-eighth-payload-case-keeps-the-box-and-the-behaviour -->
-Eight cases that carry a payload exceed the seven tags a word can hold, so this union is boxed; it behaves as the word form does.
+A union with a `String` payload is held in a box, and so is one of eight cases with a payload; this one is both, and behaves as the word form does.
 ```maxon
 union Wide
 	p0(value String)
@@ -328,8 +326,8 @@ end 'main'
 0
 ```
 
-<!-- test: an-error-union-keeps-its-box -->
-A union that implements `Error` is thrown by its box pointer, so it stays boxed and still carries its payload.
+<!-- test: a-thrown-error-union-keeps-its-payload -->
+A union that implements `Error` and is held as its payload's `String` words is thrown in a box of its own, and the handler that names it reads its payload.
 ```maxon
 union Failure implements Error
 	none
@@ -594,7 +592,7 @@ end 'main'
 ```
 
 <!-- test: an-all-let-union-is-shared-while-several-words-hold-a-mutable-struct-payload -->
-Three words hold one `Shape` payload while a fourth reference travels with the send. The share walk meets the payload record once, as a view of an immutable union, and the owners outside the graph are tolerated exactly as they were when the payload sat behind a box.
+Three words hold one `Shape` payload while a fourth reference travels with the send. The share walk meets the payload record once, as a view of an immutable union, and the owners outside the graph are tolerated.
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -1518,6 +1516,1254 @@ end 'main'
 ```
 ```stdout
 1 8 1 4 1
+```
+```exitcode
+0
+```
+
+<!-- test: tagged-words-in-an-array-a-list-and-a-map-are-copied-moved-and-dropped -->
+A union whose cases carry a record, an array or nothing is pushed past an array's growth, set, removed, inserted, popped, cleared and exchanged, fills a fixed array, and is held by a list and a map that are copied and removed from. Every payload is freed once.
+```maxon
+typealias Mass = int(0 to 1000)
+
+type Body
+	export var mass as Mass
+	export var name as String
+
+	static function create(mass Mass, name String) returns Self
+		return Self{mass: mass, name: name.clone()}
+	end 'create'
+end 'Body'
+
+typealias Masses = Array with Mass
+
+union Piece
+	gap
+	solid(body Body)
+	row(masses Masses)
+	wall
+end 'Piece'
+
+typealias Pieces = Array with Piece
+
+typealias PieceRow = FixedArray with Piece
+
+typealias PieceList = List with Piece
+
+typealias PieceMap = Map with (Mass, Piece)
+
+function text(p Piece) returns String
+	return match p 'piece'
+		gap gives "gap"
+		solid(b) gives "{b.name}{b.mass}"
+		row(m) gives "row{m.count()}"
+		wall gives "wall"
+	end 'piece'
+end 'text'
+
+function made(i Mass) returns Piece
+	return match i mod 4 'kind'
+		0 gives Piece.gap
+		1 gives Piece.solid(Body.create(i, name: "body {i} "))
+		2 gives Piece.row([i, i])
+		default gives Piece.wall
+	end 'kind'
+end 'made'
+
+function all(pieces Pieces) returns String
+	var out = ""
+	for p in pieces 'each'
+		out = "{out}{text(p)};"
+	end 'each'
+	return out
+end 'all'
+
+function main() returns ExitCode
+	var pieces = Pieces.create(0)
+	for i in 0 upto 40 'grow'
+		pieces.push(made(i as Mass))
+	end 'grow'
+	var copy = pieces.clone()
+	try pieces.set(1, value: Piece.wall) otherwise panic("set")
+	try pieces.set(0, value: made(5)) otherwise panic("set")
+	let gone = try pieces.remove(2) otherwise panic("remove")
+	pieces.insert(0, value: made(6))
+	let last = pieces.pop()
+	print("{text(gone)} {text(last)} {pieces.count()}\n")
+	while pieces.count() > 6 'shrink'
+		_ = pieces.pop()
+	end 'shrink'
+	print("{all(pieces)}\n")
+	copy.append(pieces)
+	let old = try exchange(copy.get(1), value: Piece.gap) otherwise panic("get")
+	print("{text(old)} {text(try copy.get(1) otherwise panic("get"))} {copy.count()}\n")
+	copy.clear()
+	copy.push(made(1))
+	print("{all(copy)}\n")
+	let filled = PieceRow.create(3, value: made(9))
+	for p in filled 'filled'
+		print("{text(p)};")
+	end 'filled'
+	print("\n")
+	var list = PieceList from [made(1), made(2), made(3)]
+	list.append(made(4))
+	list.append(made(13))
+	let second = list.clone()
+	print("{list.count()} {text(try second.get(1) otherwise panic("get"))} {text(try second.get(4) otherwise panic("get"))}\n")
+	var map = PieceMap.create()
+	for i in 0 upto 30 'insert'
+		try map.insert(i as Mass, value: made(i as Mass)) otherwise panic("full")
+	end 'insert'
+	map.upsert(1, value: made(2))
+	map.upsert(2, value: made(21))
+	for i in 5 upto 25 'removes'
+		_ = map.remove(i as Mass)
+	end 'removes'
+	let mapped = map.clone()
+	print("{map.count()} {text(try mapped.get(1) otherwise panic("get"))} {text(try mapped.get(2) otherwise panic("get"))} {text(try mapped.get(29) otherwise panic("get"))}\n")
+	return 0
+end 'main'
+```
+```stdout
+row2 wall 39
+row2;body 5 5;wall;wall;gap;body 5 5;
+body 1 1 gap 46
+body 1 1;
+body 9 9;body 9 9;body 9 9;
+5 row2 body 13 13
+10 row2 body 21 21 body 29 29
+```
+```exitcode
+0
+```
+
+<!-- test: tagged-words-in-a-field-a-closure-a-frozen-record-and-an-interface-value -->
+A union whose payloads are a record, an array, a closure, an interface value and a map is a field that is replaced, passed `mutates` and exchanged, is captured by a closure, is boxed as an interface value and is frozen in a record. Its empty case takes each place too.
+```maxon
+typealias Mass = int(0 to 1000)
+
+typealias Weigh = function() returns Mass
+
+typealias Tell = function() returns String
+
+interface Named extends Copyable
+	function label() returns String
+end 'Named'
+
+type Body implements Named
+	export var mass as Mass
+	export var name as String
+
+	static function create(mass Mass, name String) returns Self
+		return Self{mass: mass, name: name.clone()}
+	end 'create'
+
+	function label() returns String
+		return "{self.name}{self.mass}"
+	end 'label'
+end 'Body'
+
+typealias Masses = Array with Mass
+
+typealias MassMap = Map with (Mass, String)
+
+union Load implements Named
+	empty
+	body(b Body)
+	masses(m Masses)
+	weigh(f Weigh)
+	named(n Named)
+	table(t MassMap)
+
+	function label() returns String
+		return match self 'load'
+			empty gives "empty"
+			body(b) gives b.label()
+			masses(m) gives "masses {m.count()}"
+			weigh(f) gives "weighs {f()}"
+			named(n) gives "named {n.label()}"
+			table(t) gives "table {t.count()}"
+		end 'load'
+	end 'label'
+end 'Load'
+
+type Truck
+	export var name as String
+	export var load as Load
+	export var spare as Load
+
+	static function create(name String, consumes load Load) returns Self
+		return Self{name: name.clone(), load: load, spare: Load.empty}
+	end 'create'
+end 'Truck'
+
+function make(i Mass) returns Load
+	return match i 'kind'
+		0 gives Load.empty
+		1 gives Load.body(Body.create(i, name: "body"))
+		2 gives Load.masses([i, i])
+		3 gives Load.weigh(function() gives i)
+		4 gives Load.named(Body.create(i, name: "inner"))
+		default gives Load.table([i: "t"])
+	end 'kind'
+end 'make'
+
+function described(n Named) returns String
+	return n.label()
+end 'described'
+
+function captured(consumes load Load) returns Tell
+	return function() gives load.label()
+end 'captured'
+
+function replaced(mutates load Load, i Mass)
+	load = make(i)
+end 'replaced'
+
+function main() returns ExitCode
+	for i in 0 upto 6 'fields'
+		var truck = Truck.create("t", load: make(i as Mass))
+		truck.spare = truck.load.clone()
+		truck.load = make((5 - i) as Mass)
+		replaced(truck.load, i: i as Mass)
+		let taken = exchange(truck.spare, value: make((5 - i) as Mass))
+		let copy = truck.clone()
+		print("{taken.label()},{copy.load.label()},{copy.spare.label()};")
+	end 'fields'
+	print("\n")
+	for i in 0 upto 6 'boxes'
+		let boxed = make(i as Mass) as Named
+		let tell = captured(make(i as Mass))
+		print("{described(make(i as Mass))},{boxed.label()},{tell()};")
+	end 'boxes'
+	print("\n")
+	for i in 0 upto 6 'frozen'
+		let ice = freeze(Truck.create("f", load: make(i as Mass)))
+		let again = ice.clone()
+		print("{again.load.label()};")
+	end 'frozen'
+	print("\n")
+	return 0
+end 'main'
+```
+```stdout
+empty,empty,table 1;body1,body1,named inner4;masses 2,masses 2,weighs 3;weighs 3,weighs 3,masses 2;named inner4,named inner4,body1;table 1,table 1,empty;
+empty,empty,empty;body1,body1,body1;masses 2,masses 2,masses 2;weighs 3,weighs 3,weighs 3;named inner4,named inner4,named inner4;table 1,table 1,table 1;
+empty;body1;masses 2;weighs 3;named inner4;table 1;
+```
+```exitcode
+0
+```
+
+<!-- test: a-tagged-error-is-caught-rethrown-kept-dropped-and-awaited -->
+An error union whose cases carry nothing or one box is thrown as its word, so each case is caught, passed on, copied into an array and dropped unread, from a call and from an `async` call, and its payload is freed once.
+```maxon
+typealias Code = int(0 to 1000)
+
+type Detail
+	export var code as Code
+	export var text as String
+
+	static function create(code Code, text String) returns Self
+		return Self{code: code, text: text.clone()}
+	end 'create'
+end 'Detail'
+
+typealias Codes = Array with Code
+
+union Fault implements Error
+	closed
+	broken(detail Detail)
+	several(codes Codes)
+	lost
+end 'Fault'
+
+typealias Faults = Array with Fault
+
+function risky(n Code) returns Code throws Fault
+	if n == 0 then throw Fault.closed
+	if n == 1 then throw Fault.broken(Detail.create(n, text: "detail {n}"))
+	if n == 2 then throw Fault.several([n, n, n])
+	if n == 3 then throw Fault.lost
+	return n
+end 'risky'
+
+function relay(n Code) returns Code throws Fault
+	let held = Detail.create(n, text: "held {n}")
+	let got = try risky(n)
+	return try got + held.code otherwise 0
+end 'relay'
+
+function rethrown(n Code) returns Code throws Fault
+	return try relay(n) otherwise (e) 'again'
+		throw e
+	end 'again'
+end 'rethrown'
+
+function counted(mutates calls Code, n Code) throws Fault
+	calls = try calls + 1 otherwise 0
+	if n < 4 then throw try faultOf(n) otherwise Fault.lost
+end 'counted'
+
+function faultOf(n Code) returns Fault throws Fault
+	let got = try risky(n) otherwise (e) 'fault'
+		return e
+	end 'fault'
+	throw Fault.several([got])
+end 'faultOf'
+
+function text(f Fault) returns String
+	return match f 'fault'
+		closed gives "closed"
+		broken(d) gives "{d.text}/{d.code}"
+		several(c) gives "several {c.count()}"
+		lost gives "lost"
+	end 'fault'
+end 'text'
+
+function main() returns ExitCode
+	for i in 0 upto 6 'caught'
+		let got = try rethrown(i as Code) otherwise (e) 'handler'
+			print("{text(e)};")
+			continue 'caught'
+		end 'handler'
+		print("{got};")
+	end 'caught'
+	print("\n")
+	var calls = 0 as Code
+	for i in 0 upto 5 'unread'
+		let got = try relay(i as Code) otherwise 7
+		try counted(calls, n: i as Code) otherwise ignore
+		print("{got};")
+	end 'unread'
+	print("\n")
+	var kept = Faults.create(0)
+	for i in 0 upto 5 'kept'
+		try counted(calls, n: i as Code) otherwise (e) 'keep'
+			kept.push(e.clone())
+			continue 'kept'
+		end 'keep'
+	end 'kept'
+	print("{calls} ")
+	for k in kept 'each'
+		print("{text(k)};")
+	end 'each'
+	print("\n")
+	for i in 0 upto 5 'awaited'
+		let promise = async rethrown(i as Code)
+		let got = try await promise otherwise (e) 'handler'
+			print("{text(e)};")
+			continue 'awaited'
+		end 'handler'
+		print("{got};")
+	end 'awaited'
+	print("\n")
+	for i in 0 upto 5 'ignored'
+		let got = try await async relay(i as Code) otherwise 9
+		print("{got};")
+	end 'ignored'
+	print("\n")
+	return 0
+end 'main'
+```
+```stdout
+closed;detail 1/1;several 3;lost;8;10;
+7;7;7;7;8;
+10 closed;detail 1/1;several 3;lost;
+closed;detail 1/1;several 3;lost;8;
+9;9;9;9;8;
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-one-seven-and-eight-cases-and-of-a-generic-instance -->
+A union of one case that carries a payload and one of seven are held as a word, and one of eight, more than a word has keys, in a box; an instance whose payload is a number is held in a box, and one whose payload is a record is a word. Each behaves alike, `ordinal` counts from 0, and an empty case allocates nothing.
+```maxon
+typealias Mass = int(0 to 1000)
+
+typealias Masses = Array with Mass
+
+type Body
+	export var mass as Mass
+
+	static function create(mass Mass) returns Self
+		return Self{mass: mass}
+	end 'create'
+end 'Body'
+
+union Only
+	one(m Masses)
+end 'Only'
+
+union Seven
+	a(m Masses)
+	b(m Masses)
+	c
+	d(b Body)
+	e(m Masses)
+	f(m Masses)
+	g(m Masses)
+end 'Seven'
+
+union Eight
+	a(m Masses)
+	b(m Masses)
+	c
+	d(b Body)
+	e(m Masses)
+	f(m Masses)
+	g(m Masses)
+	h(m Masses)
+end 'Eight'
+
+union Tree uses T
+	leaf(value T)
+	branch(left Branch with T)
+	bare
+	many(items Array with T)
+end 'Tree'
+
+type Branch uses T
+	export var items as Array with T
+
+	static function create(consumes items Array with T) returns Self
+		return Self{items: items}
+	end 'create'
+end 'Branch'
+
+typealias MassBranch = Branch with Mass
+
+typealias BodyTree = Tree with Body
+
+typealias MassTree = Tree with Mass
+
+type Pair
+	export var first as Seven
+	export var second as Seven
+
+	static function create(consumes first Seven, consumes second Seven) returns Self
+		return Self{first: first, second: second}
+	end 'create'
+end 'Pair'
+
+let KEPT = Seven.d(Body.create(9))
+
+let PAIR = Pair.create(Seven.b([1, 2]), second: Seven.c)
+
+let ROW = [Seven.c, Seven.d(Body.create(7))]
+
+function weight(s Seven) returns Count
+	return match s 'seven'
+		d(b) gives b.mass as Count
+		b(m) gives m.count()
+		a or
+		c or
+		e or
+		f or
+		g gives 0
+	end 'seven'
+end 'weight'
+
+function sevenText(s Seven) returns String
+	return match s 'seven'
+		a(m) gives "a{m.count()}"
+		b(m) gives "b{m.count()}"
+		c gives "c"
+		d(b) gives "d{b.mass}"
+		e(m) gives "e{m.count()}"
+		f(m) gives "f{m.count()}"
+		g(m) gives "g{m.count()}"
+	end 'seven'
+end 'sevenText'
+
+function eightText(s Eight) returns String
+	return match s 'eight'
+		a(m) gives "a{m.count()}"
+		b(m) gives "b{m.count()}"
+		c gives "c"
+		d(b) gives "d{b.mass}"
+		e(m) gives "e{m.count()}"
+		f(m) gives "f{m.count()}"
+		g(m) gives "g{m.count()}"
+		h(m) gives "h{m.count()}"
+	end 'eight'
+end 'eightText'
+
+function seven(i Mass) returns Seven
+	return match i 'i'
+		0 gives Seven.a([1])
+		1 gives Seven.b([1])
+		2 gives Seven.c
+		3 gives Seven.d(Body.create(4))
+		4 gives Seven.e([1, 2])
+		5 gives Seven.f([1, 2, 3])
+		default gives Seven.g([1])
+	end 'i'
+end 'seven'
+
+function eight(i Mass) returns Eight
+	return match i 'i'
+		0 gives Eight.a([1])
+		1 gives Eight.b([1])
+		2 gives Eight.c
+		3 gives Eight.d(Body.create(4))
+		4 gives Eight.e([1, 2])
+		5 gives Eight.f([1, 2, 3])
+		6 gives Eight.g([1])
+		default gives Eight.h([1, 2])
+	end 'i'
+end 'eight'
+
+function bodies(t BodyTree) returns String
+	return match t 'tree'
+		leaf(v) gives "leaf {v.mass}"
+		branch(b) gives "branch {b.items.count()}"
+		bare gives "bare"
+		many(m) gives "many {m.count()}"
+	end 'tree'
+end 'bodies'
+
+function massesOf(t MassTree) returns String
+	return match t 'tree'
+		leaf(v) gives "leaf {v}"
+		branch(b) gives "branch {b.items.count()}"
+		bare gives "bare"
+		many(m) gives "many {m.count()}"
+	end 'tree'
+end 'massesOf'
+
+function main() returns ExitCode
+	let before = HeapStats.threadAllocations()
+	let bare = Seven.c
+	let read = weight(KEPT) == 9 and weight(PAIR.first) == 2 and weight(PAIR.second) == 0 and weight(try ROW.get(1) otherwise KEPT) == 7
+	let none = try HeapStats.threadAllocations() - before otherwise 9
+	let only = Only.one([5, 6])
+	let copied = only.clone()
+	match consumes only 'only'
+		one(m) then print("{m.count()}")
+	end 'only'
+	match copied 'copied'
+		one(m) then print(" {m.count()} {copied.ordinal} {copied.name} {none} {read} {bare.ordinal}\n")
+	end 'copied'
+	for i in 0 upto 7 'sevens'
+		let s = seven(i as Mass)
+		let c = s.clone()
+		print("{sevenText(s)}{sevenText(c)} {s.ordinal} {c.name};")
+	end 'sevens'
+	print("\n")
+	for i in 0 upto 8 'eights'
+		let s = eight(i as Mass)
+		let c = s.clone()
+		print("{eightText(s)}{eightText(c)} {s.ordinal} {c.name};")
+	end 'eights'
+	print("\n")
+	let trees = [BodyTree.leaf(Body.create(3)), BodyTree.branch(Branch.create([Body.create(1)])), BodyTree.bare, BodyTree.many([Body.create(1), Body.create(2)])]
+	for t in trees 'trees'
+		let kept = t.clone()
+		print("{bodies(kept)};")
+	end 'trees'
+	let small = [MassTree.leaf(3), MassTree.branch(MassBranch.create([1])), MassTree.bare, MassTree.many(Masses from [1, 2])]
+	for t in small 'small'
+		let kept = t.clone()
+		print("{massesOf(kept)};")
+	end 'small'
+	print("\n")
+	return 0
+end 'main'
+```
+```stdout
+2 2 0 one 0 true 2
+a1a1 0 a;b1b1 1 b;cc 2 c;d4d4 3 d;e2e2 4 e;f3f3 5 f;g1g1 6 g;
+a1a1 0 a;b1b1 1 b;cc 2 c;d4d4 3 d;e2e2 4 e;f3f3 5 f;g1g1 6 g;h2h2 7 h;
+leaf 3;branch 1;bare;many 2;leaf 3;branch 1;bare;many 2;
+```
+```exitcode
+0
+```
+
+<!-- test: a-tagged-constant-is-read-alone-and-inside-a-record-an-array-and-a-tuple -->
+A constant that is a case with a payload or without one is read, copied and matched alone, as a field, an element and a raw value, and a change of the copy leaves the constant as it was.
+```maxon
+typealias Mass = int(0 to 1000)
+
+typealias Masses = Array with Mass
+
+type Body
+	export var mass as Mass
+	export var name as String
+
+	static function create(mass Mass, consumes name String) returns Self
+		return Self{mass: mass, name: name}
+	end 'create'
+end 'Body'
+
+type Spot
+	export var x as Mass
+	export var y as Mass
+
+	static function create(x Mass, y Mass) returns Self
+		return Self{x: x, y: y}
+	end 'create'
+end 'Spot'
+
+union Load
+	empty
+	body(b Body)
+	masses(m Masses)
+	spot(s Spot)
+	lost
+end 'Load'
+
+typealias LoadRow = FixedArray with Load
+
+type Truck
+	export var name as String
+	export var load as Load
+	export var spare as Load
+	static let parked = Truck{name: "parked", load: Load.masses([1, 2, 3]), spare: Load.lost}
+
+	static function create(consumes name String, consumes load Load) returns Self
+		return Self{name: name, load: load, spare: Load.empty}
+	end 'create'
+end 'Truck'
+
+let BODY = Load.body(Body.create(4, name: "constant"))
+
+let MADE = Load.body(Body.create(5, name: "made"))
+
+let EMPTY = Load.lost
+
+let LIGHT = Load.body(Body.create(1, name: "light"))
+
+let ROW = Load.masses([7, 8])
+
+let FILLED = LoadRow.create(2, value: Load.spot(Spot.create(1, y: 2)))
+
+let LOADS = [Load.spot(Spot.create(3, y: 4)), Load.empty, Load.body(Body.create(1, name: "one")), Load.masses([1, 2]), Load.lost]
+
+let TRUCK = Truck.create("t", load: Load.body(Body.create(9, name: "nine")))
+
+let NESTED = [[Load.lost], [Load.masses([3]), Load.empty]]
+
+let PAIR = (Load.empty, Load.body(Body.create(2, name: "two")))
+
+union Plan
+	light(n Mass) = LIGHT
+	heavy = ROW
+end 'Plan'
+
+union Rest
+	light(n Mass) = LIGHT
+	none = EMPTY
+end 'Rest'
+
+function text(load Load) returns String
+	return match load 'load'
+		empty gives "empty"
+		body(b) gives "{b.name} {b.mass}"
+		masses(m) gives "masses {m.count()}"
+		spot(s) gives "spot {s.x} {s.y}"
+		lost gives "lost"
+	end 'load'
+end 'text'
+
+function planned(p Plan) returns String
+	return text(p.rawValue)
+end 'planned'
+
+function rested(p Rest) returns String
+	return text(p.rawValue)
+end 'rested'
+
+function changed(consumes load Load) returns Load
+	return match consumes load 'load'
+		body(b) gives Load.body(Body.create(try b.mass + 1 otherwise 0, name: "{b.name}!"))
+		masses(m) gives Load.masses([1])
+		spot(s) gives Load.spot(Spot.create(s.y, y: s.x))
+		empty gives Load.lost
+		lost gives Load.empty
+	end 'load'
+end 'changed'
+
+function main() returns ExitCode
+	let known = "{BODY.ordinal}{EMPTY.ordinal}{ROW.name}"
+	print("{known}\n")
+	print("{text(BODY)} {text(MADE)} {text(EMPTY)} {text(ROW)} {text(TRUCK.load)} {text(TRUCK.spare)} {text(Truck.parked.load)}\n")
+	for l in LOADS 'loads'
+		let kept = l.clone()
+		print("{text(l)} {text(kept)} {text(changed(kept))};")
+	end 'loads'
+	print("\n")
+	for l in FILLED 'filled'
+		print("{text(l)};")
+	end 'filled'
+	for row in NESTED 'rows'
+		for l in row 'loads'
+			print("{text(l)};")
+		end 'loads'
+	end 'rows'
+	print("\n")
+	let (first, second) = PAIR
+	print("{text(first)} {text(second)}\n")
+	var own = BODY.clone()
+	own = changed(own)
+	var truck = TRUCK.clone()
+	truck.spare = own.clone()
+	truck.load = MADE.clone()
+	print("{text(own)} {text(truck.load)} {text(truck.spare)} {text(BODY)}\n")
+	print("{planned(Plan.light(2))} {planned(Plan.heavy)} {rested(Rest.light(1))} {rested(Rest.none)}\n")
+	return 0
+end 'main'
+```
+```stdout
+14masses
+constant 4 made 5 lost masses 2 nine 9 empty masses 3
+spot 3 4 spot 3 4 spot 4 3;empty empty lost;one 1 one 1 one! 2;masses 2 masses 2 masses 1;lost lost empty;
+spot 1 2;spot 1 2;lost;masses 1;empty;
+empty two 2
+constant! 5 made 5 constant! 5 constant 4
+light 1 masses 2 light 1 lost
+```
+```exitcode
+0
+```
+
+<!-- test: a-tagged-word-holds-a-handle-a-frozen-value-and-a-promise -->
+The payloads are an interface handle of a service, a frozen record and a promise, used and dropped unread, and the union is a tagged word. A send whose one linear argument does not arrive gives it back in the send's error.
+```maxon
+typealias Mass = int(0 to 1000)
+
+type Token
+	var id as Mass
+
+	static function make(id Mass) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+type Body
+	export let mass as Mass
+
+	static function create(mass Mass) returns Self
+		return Self{mass: mass}
+	end 'create'
+end 'Body'
+
+interface Counting
+	function count() returns Mass
+end 'Counting'
+
+service Sink implements Counting
+	var handled as Mass
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	export function take(mutates self, consumes token Token)
+		token.end("sink")
+		self.handled = try self.handled + 1 otherwise 0
+	end 'take'
+
+	export function count() returns Mass
+		return self.handled
+	end 'count'
+end 'Sink'
+
+union Held
+	nothing
+	sink(handle Counting.handle)
+	ice(body frozen with Body)
+	work(promise Promise with Mass)
+end 'Held'
+
+function mass(i Mass) returns Mass
+	return try i * 2 otherwise 0
+end 'mass'
+
+function offered(sink Sink.handle, id Mass)
+	try sink.take(Token.make(id)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("the sender")
+			cancelled(token) then token.end("the sender")
+		end 'why'
+	end 'refused'
+end 'offered'
+
+function told(consumes held Held) returns String
+	return match consumes held 'held'
+		nothing gives "nothing"
+		sink(h) gives "sink {try await h.count() otherwise 9}"
+		ice(b) gives "ice {b.mass}"
+		work(p) gives "work {await p}"
+	end 'held'
+end 'told'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	offered(sink, id: 1)
+	print("{told(Held.nothing)} {told(Held.sink(sink.handle.clone()))} {told(Held.ice(freeze(Body.create(4))))} {told(Held.work(async mass(5)))}\n")
+	let unread = [Held.nothing, Held.sink(sink.handle.clone()), Held.ice(freeze(Body.create(4)))]
+	print("{unread.count()}\n")
+	sink.handle.shutdown()
+	await stopped
+	offered(sink, id: 2)
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'
+```
+```stdout
+sink: ended token 1
+nothing sink 1 ice 4 work 10
+3
+the sender: ended token 2
+```
+```exitcode
+0
+```
+
+<!-- test: a-tagged-word-in-a-tuple-an-option-a-recursive-union-and-a-cancelled-call -->
+A union that holds an array of itself is an element of a tuple, the payload of an `Option`, the result of an `async` call that fails, is cancelled or is dropped, and a variable that a loop assigns and leaves early.
+```maxon
+typealias Mass = int(0 to 1000)
+
+type Body
+	export var mass as Mass
+	export var name as String
+
+	static function create(mass Mass, name String) returns Self
+		return Self{mass: mass, name: name.clone()}
+	end 'create'
+end 'Body'
+
+typealias Nodes = Array with Node
+
+union Node
+	leaf
+	named(b Body)
+	kids(n Nodes)
+end 'Node'
+
+typealias MaybeNode = Option with Node
+
+typealias NodeRow = FixedArray with Node
+
+union Trouble implements Error
+	quiet
+	loud(b Body)
+	many(n Nodes)
+end 'Trouble'
+
+typealias NodePair = (Node, Node)
+
+function depth(n Node) returns Mass
+	return match n 'node'
+		leaf gives 1
+		named(b) gives b.mass
+		kids(k) gives sum(k)
+	end 'node'
+end 'depth'
+
+function sum(nodes Nodes) returns Mass
+	var total = 0 as Mass
+	for n in nodes 'each'
+		total = try total + depth(n) otherwise 0
+	end 'each'
+	return total
+end 'sum'
+
+function make(i Mass) returns Node
+	return match i mod 3 'kind'
+		0 gives Node.leaf
+		1 gives Node.named(Body.create(i, name: "n{i}"))
+		default gives Node.kids([Node.leaf, Node.named(Body.create(i, name: "k")), Node.kids([Node.leaf, Node.leaf])])
+	end 'kind'
+end 'make'
+
+function pair(i Mass) returns NodePair
+	return (make(i), make(try i + 1 otherwise 0))
+end 'pair'
+
+function maybe(i Mass) returns MaybeNode
+	if i == 0 then return MaybeNode.none
+	return MaybeNode.some(make(i))
+end 'maybe'
+
+function slow(i Mass) returns Node throws Trouble
+	if i == 3 then throw Trouble.quiet
+	if i == 4 then throw Trouble.loud(Body.create(i, name: "loud"))
+	if i == 5 then throw Trouble.many([make(4)])
+	return make(i)
+end 'slow'
+
+function grown(mutates n Node)
+	let next = match n 'node'
+		named(b) gives Node.named(Body.create(try b.mass + 100 otherwise 0, name: b.name))
+		kids(k) gives Node.kids([Node.kids(k.clone()), Node.leaf])
+		leaf gives Node.leaf
+	end 'node'
+	n = next
+end 'grown'
+
+function chosen(i Mass, consumes a Node, consumes b Node) returns Node
+	return a if i mod 2 == 0 else b
+end 'chosen'
+
+function main() returns ExitCode
+	for i in 0 upto 4 'pairs'
+		let (a, b) = pair(i as Mass)
+		let whole = pair(i as Mass)
+		let again = whole.clone()
+		print("{depth(a)}{depth(b)}{depth(again.0)}{depth(whole.1)};")
+	end 'pairs'
+	print("\n")
+	for i in 0 upto 4 'maybes'
+		let m = maybe(i as Mass)
+		let c = m.clone()
+		match consumes m 'm'
+			some(n) then print("{depth(n)}")
+			none then print("none")
+		end 'm'
+		match c 'c'
+			some(n) then print("/{depth(n)};")
+			none then print("/none;")
+		end 'c'
+	end 'maybes'
+	print("\n")
+	for i in 0 upto 7 'slow'
+		let p = async slow(i as Mass)
+		let unread = async slow(i as Mass)
+		let got = try await p otherwise (e) 'trouble'
+			match consumes e 'e'
+				quiet then print("quiet;")
+				loud(b) then print("{b.name};")
+				many(n) then print("many {sum(n)};")
+			end 'e'
+			_ = try await unread otherwise Node.leaf
+			continue 'slow'
+		end 'trouble'
+		print("{depth(got)};")
+		unread.cancel()
+	end 'slow'
+	print("\n")
+	for i in 0 upto 4 'grown'
+		var n = make(i as Mass)
+		grown(n)
+		print("{depth(n)};")
+		let c = chosen(i as Mass, a: n, b: make(1))
+		print("{depth(c)};")
+	end 'grown'
+	print("\n")
+	var row = NodeRow.create(4, value: Node.leaf)
+	for i in 0 upto 4 'row'
+		row.set(i, value: make(i as Mass))
+	end 'row'
+	var total = 0 as Mass
+	for (i, n) in row.enumerated() 'row2'
+		if i == 3 then continue 'row2'
+		total = try total + depth(n) otherwise 0
+	end 'row2'
+	print("{total}\n")
+	var kept = Nodes.create(0)
+	for i in 0 upto 8 'loop'
+		var n = make(i as Mass)
+		if i mod 2 == 0 then n = make((i + 1) as Mass)
+		if i == 5 then continue 'loop'
+		if i == 7 then break 'loop'
+		kept.push(n)
+	end 'loop'
+	_ = try kept.swapRemove(0) otherwise panic("swap")
+	let part = try kept.slice(1, endIndex: 3) otherwise panic("slice")
+	print("{depth(try part.get(0) otherwise panic("get"))} ")
+	print("{sum(kept)} {kept.count()}\n")
+	return 0
+end 'main'
+```
+```stdout
+1111;1515;5151;1414;
+none/none;1/1;5/5;1/1;
+1;1;5;quiet;loud;many 4;1;
+1;1;101;1;6;6;1;1;
+7
+1 18 5
+```
+```exitcode
+0
+```
+
+<!-- test: tagged-words-in-a-parallel-loop-a-slot-map-and-a-set -->
+A parallel loop fills an array with words and fails with a tagged error, whose payload its caller reads or drops, and a slot map and a set hold, give back and compare words.
+```maxon
+typealias Mass = int(0 to 100000)
+
+typealias Masses = Array with Mass
+
+typealias Loads = Array with Load
+
+typealias LoadSlots = SlotMap with Load
+
+typealias LoadSet = Set with Load
+
+type Body
+	export var mass as Mass
+	export var name as String
+
+	static function create(mass Mass, name String) returns Self
+		return Self{mass: mass, name: name.clone()}
+	end 'create'
+end 'Body'
+
+union Load implements Hashable, Equatable
+	empty
+	body(b Body)
+	masses(m Masses)
+
+	function hash() returns HashValue
+		return weight(self).hash()
+	end 'hash'
+
+	function equals(other Self) returns bool
+		return weight(self) == weight(other)
+	end 'equals'
+end 'Load'
+
+union Stop implements Error
+	quiet
+	loud(b Body)
+	many(m Masses)
+end 'Stop'
+
+function weight(load Load) returns Mass
+	return match load 'load'
+		empty gives 0
+		body(b) gives b.mass
+		masses(m) gives try m.count() as Mass otherwise 0
+	end 'load'
+end 'weight'
+
+function make(i Mass) returns Load
+	return match i mod 3 'kind'
+		0 gives Load.empty
+		1 gives Load.body(Body.create(i, name: "n{i}"))
+		default gives Load.masses([i, i])
+	end 'kind'
+end 'make'
+
+function filled(count Count) returns Mass
+	var out = Loads.filled(count, value: Load.empty)
+	parallel (i, load) in out.enumerated() 'each'
+		load = make(try i as Mass otherwise 0)
+	end 'each'
+	var total = 0 as Mass
+	for load in out 'sum'
+		total = try total + weight(load) otherwise 0
+	end 'sum'
+	return total
+end 'filled'
+
+function failing(mutates marks Masses, at Mass) throws Stop
+	parallel (i, m) in marks.enumerated() 'marks'
+		m = 1
+		if i == at as Count 'fails'
+			if at == 1 then throw Stop.quiet
+			if at == 2 then throw Stop.loud(Body.create(at, name: "loud"))
+			throw Stop.many([at, at, at])
+		end 'fails'
+		if i > 500 then throw Stop.loud(Body.create(try i as Mass otherwise 0, name: "late"))
+	end 'marks'
+end 'failing'
+
+function main() returns ExitCode
+	print("{filled(100)}\n")
+	for at in 1 upto 4 'fails'
+		var marks = Masses.filled(1000, value: 0)
+		try failing(marks, at: at as Mass) otherwise (e) 'failed'
+			match e 'stop'
+				quiet then print("quiet;")
+				loud(b) then print("{b.name}{b.mass};")
+				many(m) then print("many {m.count()};")
+			end 'stop'
+		end 'failed'
+		try failing(marks, at: at as Mass) otherwise ignore
+	end 'fails'
+	print("\n")
+	var slots = LoadSlots.create()
+	let first = slots.insert(make(1))
+	let second = slots.insert(make(2))
+	_ = slots.insert(make(3))
+	let gone = try slots.remove(first) otherwise panic("remove")
+	let again = slots.insert(make(4))
+	print("{weight(gone)} {weight(try slots.get(second) otherwise panic("get"))} {weight(try slots.get(again) otherwise panic("get"))}\n")
+	var set = LoadSet.create()
+	for i in 0 upto 20 'set'
+		_ = set.insert(make(i as Mass))
+	end 'set'
+	print("{set.count()} {set.contains(make(4))} {set.contains(Load.empty)} {make(4).equals(make(4))} {make(4).equals(make(5))}\n")
+	return 0
+end 'main'
+```
+```stdout
+1683
+quiet;loud2;many 3;
+1 2 4
+9 true true true false
+```
+```exitcode
+0
+```
+
+<!-- test: the-shedding-policy-of-a-service-is-a-tagged-word -->
+The policy is a field of the service that a message replaces, and each shed runs on the word the field holds then.
+```maxon
+export typealias Amount = int(0 to 1000000)
+
+type Limit
+	export var most as Amount
+	export var name as String
+
+	static function create(most Amount) returns Self
+		return Self{most: most, name: "limit {most}"}
+	end 'create'
+end 'Limit'
+
+typealias Amounts = Array with Amount
+
+union Keep implements SheddingPolicy with Sampler.Message
+	all
+	upTo(limit Limit)
+	among(kept Amounts)
+
+	static function admit(arrival Arrival, message Sampler.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Sampler.Message)
+		let most = match self 'keep'
+			all gives pending.count
+			upTo(limit) gives limit.most as Count
+			among(kept) gives kept.count()
+		end 'keep'
+		for i in most upto pending.count 'each'
+			try pending.shed(i) otherwise return
+		end 'each'
+	end 'shed'
+end 'Keep'
+
+service Sampler
+	var keep as Keep
+	var handled as Amount
+
+	static function create(consumes keep Keep) returns Self
+		return Self{keep: keep, handled: 0}
+	end 'create'
+
+	@policy self.keep
+	export function sample(mutates self, n Amount)
+		self.handled = try self.handled + 1 otherwise 0
+	end 'sample'
+
+	export function change(mutates self, consumes next Keep)
+		self.keep = next
+	end 'change'
+
+	export function report() returns Amount
+		return self.handled
+	end 'report'
+end 'Sampler'
+
+function main() returns ExitCode
+	for keep in [Keep.all, Keep.upTo(Limit.create(3)), Keep.among([1, 2])] 'policies'
+		let s = spawn Sampler.create(keep.clone())
+		for i in 1 to 1000 'send'
+			try s.sample(i) otherwise ignore
+			if i == 500 then try s.change(keep.clone()) otherwise ignore
+		end 'send'
+		let n = try await s.report() otherwise 0
+		print("{n > 0} {n <= 1000}\n")
+		s.handle.shutdown()
+		s.wait()
+	end 'policies'
+	return 0
+end 'main'
+```
+```stdout
+true true
+true true
+true true
+```
+```exitcode
+0
+```
+
+<!-- test: a-tagged-union-is-the-iterator-of-a-loop -->
+The loop owns the iterator, a union held as a word, and drops its payload when it ends, by `advance`, by `break` and where the iteration never starts.
+```maxon
+typealias Count = int(0 to 1000)
+
+type Holder
+	export var n as Count
+	export var name as String
+
+	static function make(n Count) returns Holder
+		return Holder{n: n, name: "h{n}"}
+	end 'make'
+end 'Holder'
+
+union Walk implements Iterator with Count
+	left(h Holder)
+	right(h Holder)
+	done
+
+	function current() returns Count
+		return match self 'c'
+			left(h) gives h.n
+			right(h) gives try h.n + 100 otherwise 0
+			done gives 0
+		end 'c'
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Walk'
+
+type Road implements Iterable with (Count, Walk)
+	var n as Count
+
+	static function make(n Count) returns Road
+		return Road{n: n}
+	end 'make'
+
+	function createIterator() returns Walk throws IterationError
+		if n == 0 then throw IterationError.exhausted
+		if n > 5 then return Walk.right(Holder.make(n))
+		return Walk.left(Holder.make(n)) if n < 5 else Walk.done
+	end 'createIterator'
+end 'Road'
+
+function main() returns ExitCode
+	for n in [0, 3, 5, 7] 'roads'
+		for x in Road.make(n as Count) 'road'
+			print("{x};")
+			if x == 105 then break 'road'
+		end 'road'
+		print("\n")
+	end 'roads'
+	return 0
+end 'main'
+```
+```stdout
+
+3;
+0;
+107;
 ```
 ```exitcode
 0

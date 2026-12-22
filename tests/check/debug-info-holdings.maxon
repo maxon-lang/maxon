@@ -1,7 +1,8 @@
 // The program whose holders the debug info step reads back: one value of every way the layout table (ir.holding) says a holder
 // keeps a value, in every holder the debug info describes (tools/gate/suites/debuginfo.maxon). main lends boxed and d to the recursive
 // lent so that they stay heap boxes, and made lends r to the recursive inspected: a box that is only read and dropped is split
-// into per-field slots instead of staying a box.
+// into per-field slots instead of staying a box. main passes marked and unmarked to the recursive weighed, so that each holds its
+// value past the first stop.
 type Point
 	export var x as Count
 	export var y as Count
@@ -43,6 +44,20 @@ union Found
 	hit(point Point)
 	miss
 end 'Found'
+
+union Marked
+	at(point Point)
+	label(named Named)
+	nowhere
+
+	function weight() returns Count
+		return match self 'marked'
+			at(point) gives point.x
+			label(named) gives named.count
+			nowhere gives 0
+		end 'marked'
+	end 'weight'
+end 'Marked'
 
 enum Color
 	red
@@ -132,6 +147,12 @@ function main() returns ExitCode
 	labels = Array.create(0)
 	labels.push(Option.none)
 	labels.push(Option.some("held"))
+	let marked = Marked.label(Named.make(60, name: "sixty"))
+	let unmarked = Marked.nowhere
+	var marks as Array with Marked
+	marks = Array.create(0)
+	marks.push(Marked.at(Point.make(61, y: 62)))
+	marks.push(Marked.nowhere)
 	let hit = match found 'found'
 		hit(p) gives p.x
 		miss gives 0
@@ -143,7 +164,9 @@ function main() returns ExitCode
 	let c = taken(Point.make(40, y: 41))
 	let d = made(21)
 	_ = lent(boxed, point: d, depth: 2)
-	print("{hit} {a} {b} {c} {d.x} {local.x} {moved.x} {shape.tag} {shape.edge.to.y} {boxed.count} {count} {text} {points.count()} {counts.count()} {names.count()} {colors.count()} {boxes.count()} {label.isSome()} {labels.count()}\n")
+	_ = weighed(marked, depth: 2)
+	_ = weighed(unmarked, depth: 2)
+	print("{hit} {a} {b} {c} {d.x} {local.x} {moved.x} {shape.tag} {shape.edge.to.y} {boxed.count} {count} {text} {points.count()} {counts.count()} {names.count()} {colors.count()} {boxes.count()} {label.isSome()} {labels.count()} {marks.count()}\n")
 	return 0
 end 'main'
 
@@ -160,3 +183,8 @@ function inspected(point Point, depth Count) returns Count
 	end 'last'
 	return try inspected(point, depth: depth - 1) + 1 otherwise 0
 end 'inspected'
+
+function weighed(marked Marked, depth Count) returns Count
+	if depth == 0 then return marked.weight()
+	return try weighed(marked, depth: depth - 1) + 1 otherwise 0
+end 'weighed'

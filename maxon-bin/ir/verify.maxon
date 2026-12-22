@@ -136,7 +136,7 @@ function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, 
 	return match from 'from'
 		ofFrame gives offsetsAddress(x, flags: flags) or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or (x.op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
 		ofCaller gives offsetsAddress(x, flags: flags) or x.op == Opcode.opLoadParam or (x.op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (x.op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
-		ofData gives x.op == Opcode.opDatum or projectsDatum(f, x: x, flags: flags, calls: calls, reads: reads)
+		ofData gives x.op == Opcode.opDatum or tagsAddress(x, flags: flags) or projectsDatum(f, x: x, flags: flags, calls: calls, reads: reads)
 	end 'from'
 end 'derives'
 
@@ -145,6 +145,8 @@ function offsetsAddress(x Instr, flags Array with bool) returns bool
 	let op = x.op
 	if op == Opcode.opFieldAddr then return regFlag(flags, r: fieldAddrObj(x))
 	if op == Opcode.opElemAddrAt then return regFlag(flags, r: elemAddrAtData(x))
+	if op == Opcode.opUntagWord then return regFlag(flags, r: untagWordWord(x))
+	if op == Opcode.opTagWord then return tagsAddress(x, flags: flags)
 	if op == Opcode.opBin 'offset'
 		let o = binOp(x)
 		if o == BinOp.binAdd then return regFlag(flags, r: binLeft(x)) or regFlag(flags, r: binRight(x))
@@ -152,6 +154,11 @@ function offsetsAddress(x Instr, flags Array with bool) returns bool
 	end 'offset'
 	return false
 end 'offsetsAddress'
+
+// tagsAddress is whether the instruction x gives the tagged word of a payload whose address flags holds.
+function tagsAddress(x Instr, flags Array with bool) returns bool
+	return x.op == Opcode.opTagWord and regFlag(flags, r: tagWordPayload(x))
+end 'tagsAddress'
 
 function regFlag(flags Array with bool, r Reg) returns bool
 	return try flags.get(regIndex(r)) otherwise panic("ir: a register past the function's")
@@ -212,6 +219,149 @@ function storedAddress(x Instr) returns Reg
 	if op == Opcode.opStoreRelease then return storeReleaseAddr(x)
 	panic("ir: {x.op.name} is not a store")
 end 'storedAddress'
+
+// taggedReadsFrom is the first place among the registers x reads (instrReads) from which on each may be a tagged word
+// (IrKind.kindTagged), or none where no place may: the tagged word is no address and no number, so only what moves it
+// whole reads it, a store of the word (a slot's, a field's or one through an address, a capture's or a box's), a call's
+// argument, its drop and copy, and the operations that take it apart (UntagWord, WordTag).
+function taggedReadsFrom(x Instr) returns Option with Count
+	return match x.op 'op'
+		opNone gives panic("ir: the operands of an instruction with no operation")
+		opStoreSlot or
+		opCall or
+		opCallRuntime or
+		opAsync or
+		opClosure or
+		opBox or
+		opFrameBox or
+		opDrop or
+		opCopy or
+		opUntagWord or
+		opWordTag gives Option.some(0 as Count)
+		opStoreField or
+		opStoreAt or
+		opCallValue or
+		opCallWitness gives Option.some(1 as Count)
+		opWhen gives Option.some(whenServiceCount(x))
+		opConst or
+		opStr or
+		opDatum or
+		opLoadSlot or
+		opSlotAddr or
+		opLoadParam or
+		opLazyArg or
+		opLazyRead or
+		opLazyRelease or
+		opLoadField or
+		opFieldAddr or
+		opLoadAt or
+		opLoadByteAt or
+		opStoreByteAt or
+		opLoadGlobal or
+		opLoadRaw or
+		opStoreRaw or
+		opLoadAcquire or
+		opStoreRelease or
+		opGlobalAddr or
+		opCallImport or
+		opSyscall or
+		opExitProcess or
+		opMemoryGrow or
+		opAtomicAdd or
+		opAtomicExchange or
+		opCompareExchange or
+		opTally or
+		opSpinPause or
+		opCalleeStackDepth or
+		opFramePointer or
+		opThreadContext or
+		opCallCode or
+		opCallHost or
+		opCodeAddress or
+		opBodyAddress or
+		opBin or
+		opCmp or
+		opFBin or
+		opFCmp or
+		opFUnary or
+		opIntToFloat or
+		opFloatToInt or
+		opNeg or
+		opComplement or
+		opNot or
+		opTrailingZeros or
+		opByteSwap or
+		opRotateLeft or
+		opCarry or
+		opRotateLeft32 or
+		opGuard or
+		opLength or
+		opBounds or
+		opElemAddr or
+		opElemLoad or
+		opLoadByte or
+		opLoadWord or
+		opVecLoad or
+		opVecStore or
+		opVecZero or
+		opVecFromWords or
+		opVecConst or
+		opVecWord or
+		opVecMatchMask or
+		opVecBin or
+		opVecShift or
+		opVecShuffleDwords or
+		opVecAlignBytes or
+		opVecBlendWords or
+		opVecBlendDwords or
+		opVecHalves or
+		opVecPermute128 or
+		opVecAes or
+		opVecAesInvMix or
+		opVecAesArm or
+		opVecAesMix or
+		opVecClmul or
+		opVecSha or
+		opVecSha1Rounds4 or
+		opCpuid or
+		opXgetbv or
+		opBuffer or
+		opElemAt or
+		opElemAddrAt or
+		opByteAt or
+		opWordAt or
+		opStrPtr or
+		opStrBytes or
+		opStrWord or
+		opStrMake or
+		opStrNiche or
+		opIsStrNiche or
+		opTagWord or
+		opAlloc or
+		opFuncValue or
+		opFrameArea or
+		opFrameWipe or
+		opIsType or
+		opDropSlot or
+		opDropAt or
+		opMoveSlot or
+		opMoveAt gives Option.none
+	end 'op'
+end 'taggedReadsFrom'
+
+// taggedTermReadsFrom is taggedReadsFrom of the terminator t (termReads): an edge's arguments, the value returned and
+// the error thrown may be tagged words, the condition of a branch and the value a switch tests may not.
+function taggedTermReadsFrom(t Term) returns Option with Count
+	return match t.kind 'kind'
+		termNone gives panic("ir: the operands of a block with no terminator")
+		termJump or
+		termRet or
+		termThrow gives Option.some(0 as Count)
+		termBranch or
+		termSwitch gives Option.some(1 as Count)
+		termTrap gives Option.none
+	end 'kind'
+end 'taggedTermReadsFrom'
 
 // Verifier checks one function over its Flow.
 type Verifier
@@ -277,9 +427,64 @@ type Verifier
 		self.checkReads(f)
 		self.midBlockEdges()
 		self.checkVectors(f)
+		self.checkTagged(f)
+		self.checkTagWords(f)
 		self.frameBoxesInFrame(f)
 		self.provenRequired(f)
 	end 'run'
+
+	// checkTagged checks that each tagged word an operation reads is at a place taggedReadsFrom gives it.
+	function checkTagged(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			scratch.clear()
+			instrReads(f, x: f.instrAt(k), out: scratch)
+			match self.misreadTagged(f, from: taggedReadsFrom(f.instrAt(k))) 'misread'
+				some(r) then self.problem("instruction {k}, a {f.instrAt(k).op.name}, reads the tagged %{r}, which is no address and no number")
+				none then break
+			end 'misread'
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'terms'
+			scratch.clear()
+			termReads(f, t: f.blockAt(b).term, out: scratch)
+			match self.misreadTagged(f, from: taggedTermReadsFrom(f.blockAt(b).term)) 'misread'
+				some(r) then self.problem("the terminator of b{b}, a {f.blockAt(b).term.kind.name}, reads the tagged %{r}, which is no address and no number")
+				none then break
+			end 'misread'
+		end 'terms'
+	end 'checkTagged'
+
+	// checkTagWords checks that TagWord, UntagWord and WordTag have the kinds they are made for: the word is tagged, its
+	// payload managed and its key a scalar.
+	function checkTagWords(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			let op = x.op
+			if op == Opcode.opTagWord 'tag'
+				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindTagged)
+				self.expectKind(f, k: k, r: tagWordPayload(x), kind: IrKind.kindManaged)
+			end 'tag' else if op == Opcode.opUntagWord 'untag'
+				self.expectKind(f, k: k, r: untagWordWord(x), kind: IrKind.kindTagged)
+				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindManaged)
+			end 'untag' else if op == Opcode.opWordTag 'key'
+				self.expectKind(f, k: k, r: wordTagWord(x), kind: IrKind.kindTagged)
+				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindScalar)
+			end 'key'
+		end 'instrs'
+	end 'checkTagWords'
+
+	// misreadTagged is the first tagged word among the reads in scratch that is read before the place from.
+	function misreadTagged(f IrFunction, from Option with Count) returns Option with Reg
+		let first = match from 'from'
+			some(place) gives place
+			none gives scratch.count()
+		end 'from'
+		for i in 0 upto scratch.count() 'reads'
+			if i >= first then break 'reads'
+			let r = scratch.get(i)
+			if r != noReg and f.kindAt(r) == IrKind.kindTagged then return Option.some(r)
+		end 'reads'
+		return Option.none
+	end 'misreadTagged'
 
 	// provenRequired checks that every proven call names an entry with a proven requirement (provenAccess), which the
 	// interpreter and --sanitize test the call by.

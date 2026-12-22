@@ -24,8 +24,8 @@ read of `a.x` after `var b = a` is **E3102** (`use of moved value 'a'`).
 
 ## Copies: `clone()`
 
-`x.clone()` is a deep copy that every `Copyable` type has: a new box for each record and union inside `x` and a new
-buffer for each string, so the copy has an owner of its own and changes alone. No type declares a method named
+`x.clone()` is a deep copy that every `Copyable` type has: a new box for each record inside `x`, and each union
+held in a box ([Representation](/docs/language/enums-unions/#representation)), and a new buffer for each string, so the copy has an owner of its own and changes alone. No type declares a method named
 `clone`. A value whose type is not `Copyable` has no `clone()` (**E3918**).
 
 ```maxon
