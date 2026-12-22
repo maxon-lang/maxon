@@ -16,15 +16,14 @@ export type InstanceSet
 	// slot of the first local it declares (ast.DiscardSite.firstLocal).
 	export var discarding as table.IntMap with Count
 	export var calls as CallRecord
-	// stored is where the search reads the stored code of the sites it visits (ast.storedCodeAt): each visit appends after what
-	// the visits around it hold, and takes its own off when it ends.
-	export var stored as ast.StoredCodeList
+	// stored is the search's walk into the stored code of the sites it visits.
+	export var stored as ast.StoredWalk
 	// reads are what the lowering read whose answer another target gives otherwise (ast.TargetRead), which each lowered function
 	// adds to the module's record (lowerFunction).
 	export var reads as ast.TargetReads
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredCodeList.create(0), reads: ast.TargetReads.none()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), reads: ast.TargetReads.none()}
 	end 'new'
 
 	// hasExpanded is whether the module found the expanded function f.
@@ -560,23 +559,105 @@ end 'requireSpawnCrossing'
 
 // visitStored follows the stored code that site runs (ast.storedCodeAt) to the uses of each, in the module that holds it, with
 // its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so.
+// Lowering builds it inside the code that runs it, so code met inside itself at the same type arguments is refused
+// (refuseEndless), and so is a parameter's default whose type arguments nest without end, which never meets itself again.
 function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	let from = found.stored.count()
-	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: site, out: found.stored)
+	let from = found.stored.read.count()
+	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: site, out: found.stored.read)
 	var finite = true
-	for k in from upto found.stored.count() 'each'
-		let code = (try found.stored.get(k) otherwise panic("stored code past what the search read")).clone()
+	for k in from upto found.stored.read.count() 'each'
+		var code = (try found.stored.read.get(k) otherwise panic("stored code past what the search read")).clone()
+		code.args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
+		let again = found.stored.placeOf(code)
+		if again.isSome() 'endless'
+			refuseEndless(p, ms: ms, inside: found.stored.inside, from: again.unwrap(), errs: errs)
+			finite = false
+			break 'each'
+		end 'endless'
+		if code.declaredBy != ast.noFunc and not requireFinite(p, ms: ms, module: module, site: site, origin: code.declaredBy, args: code.args, errs: errs) 'growing'
+			finite = false
+			break 'each'
+		end 'growing'
 		ast.enterExpr(p, module: code.module, node: code.node)
 		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
-		let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
-		if not visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deep'
+		found.stored.inside.push(code.clone())
+		let followed = visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		_ = try found.stored.inside.pop() otherwise panic("ir: the search left stored code it had not entered")
+		if not followed 'deep'
 			finite = false
 			break 'each'
 		end 'deep'
 	end 'each'
-	found.stored.truncate(from)
+	found.stored.read.truncate(from)
 	return finite
 end 'visitStored'
+
+// refuseEndless refuses the stored code of inside from the one at from on, each built inside the one before it and the first
+// again inside the last. It is reported at the one written first and names them from it, so every search that meets the cycle
+// says the same thing at the same place.
+function refuseEndless(p ast.Project, ms ast.ModuleState, inside ast.StoredCodeList, from Count, mutates errs diag.ErrorList)
+	var first = from
+	for i in table.successor(from) upto inside.count() 'later'
+		let code = inside.get(i).clone()
+		let held = (try inside.get(first) otherwise panic("inside: index out of range")).clone()
+		if code.module < held.module or (code.module == held.module and code.node < held.node) then first = i
+	end 'later'
+	var names = ast.StringList.create(0)
+	for i in first upto inside.count() 'fromFirst'
+		names.push(storedName(p, ms: ms, code: inside.get(i)))
+	end 'fromFirst'
+	for i in from upto first 'around'
+		names.push(storedName(p, ms: ms, code: try inside.get(i) otherwise panic("inside: index out of range")))
+	end 'around'
+	names.push((try names.get(0) otherwise panic("a cycle of stored code has no member")).clone())
+	let head = (try inside.get(first) otherwise panic("inside: index out of range")).clone()
+	let message = diag.circularDefaults(names.joined(separator: " → "))
+	diag.pushSiteError(errs, code: diag.errDependsOnItself, message: message, module: head.module, offset: p.moduleAt(ast.modIndex(head.module)).tree.reportStartOf(head.node))
+end 'refuseEndless'
+
+// storedName is how a diagnostic names stored code: a parameter's default by its function and the parameter, a field's by its
+// type and the field, and a constant by its name.
+function storedName(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns String
+	if code.declaredBy != ast.noFunc 'parameter'
+		for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: code.declaredBy).params 'params'
+			if param.defaultExpr == code.node then return "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: code.declaredBy)}.{param.name}"
+		end 'params'
+		panic("ir: a function's stored code is the default of none of its parameters")
+	end 'parameter'
+	for decl in p.moduleAt(ast.modIndex(code.module)).decls 'decls'
+		let name = heldNameAt(decl, node: code.node)
+		if name.isSome() then return name.unwrap()
+	end 'decls'
+	panic("ir: stored code that no declaration of its module holds")
+end 'storedName'
+
+// heldNameAt names the constant or the field of decl whose stored code is the node, if decl holds it.
+function heldNameAt(decl ast.Decl, node ast.NodeID) returns Option with String
+	return match decl 'decl'
+		constDecl(cd) gives constantNameAt(cd, node: node)
+		typeDecl(td) gives fieldNameAt(td, node: node)
+		funcDecl or
+		enumDecl or
+		unionDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl gives Option.none
+	end 'decl'
+end 'heldNameAt'
+
+// constantNameAt is the name of the constant cd, where its value is the node.
+function constantNameAt(cd ast.ConstDecl, node ast.NodeID) returns Option with String
+	if cd.value != node then return Option.none
+	return Option.some(cd.name.clone())
+end 'constantNameAt'
+
+// fieldNameAt names the field of the type td whose default is the node, if one's is.
+function fieldNameAt(td ast.TypeDecl, node ast.NodeID) returns Option with String
+	for field in td.fields 'fields'
+		if field.defaultRef == node then return Option.some("{td.name}.{field.name}")
+	end 'fields'
+	return Option.none
+end 'fieldNameAt'
 
 // requireShareable refuses, in an instance of generic code, the value that a freeze at site is given when it
 // cannot cross between threads at the instance's type arguments: the check judged every other such value where it was
@@ -804,7 +885,7 @@ function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).adapts != ast.noFunc 'adapter'
 		return noteAdapter(p, ms: ms, module: module, site: site, stub: target, found: found, errs: errs)
 	end 'adapter'
-	if not requireFinite(p, ms: ms, module: module, site: site, instance: target, errs: errs) then return false
+	if not requireFinite(p, ms: ms, module: module, site: site, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs, errs: errs) then return false
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module == diag.stdlibID 'std'
 		panic("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)} is a generic of the standard library, which has no body to lower")
 	end 'std'
@@ -861,7 +942,7 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 	found.soundOnly = true
 	var left = ast.FuncFlagMap.new()
 	for fn in callers 'callers'
-		if not ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) or not hasSoundBody(p, ms: ms, f: fn, stored: found.stored) then continue 'callers'
+		if not ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) or not hasSoundBody(p, ms: ms, f: fn, walk: found.stored) then continue 'callers'
 		let listed = found.list.count()
 		let expanded = found.expanded.count()
 		var errs = diag.ErrorList.create(0)
@@ -871,7 +952,7 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 	end 'callers'
 	lowers = ast.FuncIDList.create(0)
 	for f in functions 'functions'
-		if hasSoundBody(p, ms: ms, f: f, stored: found.stored) and not left.has(f as Count) then lowers.push(f)
+		if hasSoundBody(p, ms: ms, f: f, walk: found.stored) and not left.has(f as Count) then lowers.push(f)
 	end 'functions'
 	return found
 end 'findSoundInstances'
@@ -887,11 +968,11 @@ end 'visitPlain'
 // it, of its own or of what it reaches (ast.Typing.unsoundBodies), and it reaches no declaration an error refused
 // (reachesRefused). It is the one place that keeps a lint past a failure from lowering code that depends on a refusal, so no
 // rule files a consequence at a use only to keep its body from being lowered. A built-in has no body that the check read.
-function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates stored ast.StoredCodeList) returns bool
+function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates walk ast.StoredWalk) returns bool
 	let body = checkedBody(p, ms: ms, f: f)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
 	if owner == diag.stdlibID then return true
-	return not holdsError(p, ms: ms, body: body) and not reachesRefused(p, ms: ms, module: owner, f: body, stored: stored)
+	return not holdsError(p, ms: ms, body: body) and not reachesRefused(p, ms: ms, module: owner, f: body, walk: walk)
 end 'hasSoundBody'
 
 // checkedBody is the function whose text the check read for f: the generic f is an instance of, or f.
@@ -910,9 +991,9 @@ end 'holdsError'
 
 // reachesRefused is whether the body of f, of module, reaches a declaration whose entry may lack what its lowering needs, as an
 // error refused it: a type of its signature, or what a node it holds reaches (nodeReachesRefused). The check of every module
-// the body reaches ended before its module's lower, so the marks are final. stored is where the stored code of the nodes is
-// read (storedReachesRefused).
-function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, f ast.FuncID, mutates stored ast.StoredCodeList) returns bool
+// the body reaches ended before its module's lower, so the marks are final. walk is the walk into the stored code of the
+// nodes (storedReachesRefused).
+function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, f ast.FuncID, mutates walk ast.StoredWalk) returns bool
 	if typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy) then return true
 	for t in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypes 'params'
 		if typeReachesRefused(p, ms: ms, module: module, t: t) then return true
@@ -921,30 +1002,30 @@ function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).endNode
 	if last == 0 then return false
 	for n in (first as Count) upto (last as Count) + 1 'nodes'
-		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID, stored: stored) then return true
+		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID, walk: walk) then return true
 	end 'nodes'
 	return false
 end 'reachesRefused'
 
 // nodeReachesRefused is whether the node of module has a type that reaches a refused declaration (typeReachesRefused), makes a
 // call that does (nodeCallsRefused), or runs stored code that does (storedReachesRefused).
-function nodeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates stored ast.StoredCodeList) returns bool
+function nodeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates walk ast.StoredWalk) returns bool
 	if typeReachesRefused(p, ms: ms, module: module, t: ast.nodeType(p.typingAt(ast.modIndex(module)), node: node)) then return true
-	return nodeCallsRefused(p, ms: ms, module: module, node: node) or storedReachesRefused(p, ms: ms, module: module, node: node, stored: stored)
+	return nodeCallsRefused(p, ms: ms, module: module, node: node) or storedReachesRefused(p, ms: ms, module: module, node: node, walk: walk)
 end 'nodeReachesRefused'
 
 // exprReachesRefused is whether a node of the expression e of module, e or one inside it, reaches a refused declaration
 // (nodeReachesRefused): stored code, which its reader lowers, lies outside the reader's nodes.
-function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates stored ast.StoredCodeList) returns bool
+function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates walk ast.StoredWalk) returns bool
 	ast.enterExpr(p, module: module, node: e)
-	if nodeReachesRefused(p, ms: ms, module: module, node: e, stored: stored) then return true
+	if nodeReachesRefused(p, ms: ms, module: module, node: e, walk: walk) then return true
 	var children = ast.ChildList.create(0)
 	ast.childrenOf(p.moduleAt(ast.modIndex(module)).tree, id: e, out: children)
 	for child in children 'children'
 		let reaches = match child 'child'
-			node(n) gives exprReachesRefused(p, ms: ms, module: module, e: n, stored: stored)
-			statements(block) gives listReachesRefused(p, ms: ms, module: module, ref: block, stored: stored)
-			nodes(list) gives listReachesRefused(p, ms: ms, module: module, ref: list, stored: stored)
+			node(n) gives exprReachesRefused(p, ms: ms, module: module, e: n, walk: walk)
+			statements(block) gives listReachesRefused(p, ms: ms, module: module, ref: block, walk: walk)
+			nodes(list) gives listReachesRefused(p, ms: ms, module: module, ref: list, walk: walk)
 		end 'child'
 		if reaches then return true
 	end 'children'
@@ -952,9 +1033,9 @@ function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.Modul
 end 'exprReachesRefused'
 
 // listReachesRefused is exprReachesRefused for each node of the tree's list ref, of module.
-function listReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ref diag.U32, mutates stored ast.StoredCodeList) returns bool
+function listReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ref diag.U32, mutates walk ast.StoredWalk) returns bool
 	for i in 0 upto p.moduleAt(ast.modIndex(module)).tree.listLen(ref) 'each'
-		if exprReachesRefused(p, ms: ms, module: module, e: p.moduleAt(ast.modIndex(module)).tree.listAt(ref, index: i) as ast.NodeID, stored: stored) then return true
+		if exprReachesRefused(p, ms: ms, module: module, e: p.moduleAt(ast.modIndex(module)).tree.listAt(ref, index: i) as ast.NodeID, walk: walk) then return true
 	end 'each'
 	return false
 end 'listReachesRefused'
@@ -963,21 +1044,23 @@ end 'listReachesRefused'
 // code is, holds an error or reaches a refused declaration (exprReachesRefused). The check records an error in a parameter's
 // default with the function whose text holds it (holdsError); one in a field's default or a constant's value stands in the
 // declaration, which refuses the type the literal makes or the constant the read names.
-function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates stored ast.StoredCodeList) returns bool
-	let from = stored.count()
-	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: node, out: stored)
+function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates walk ast.StoredWalk) returns bool
+	let from = walk.read.count()
+	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: node, out: walk.read)
 	var reaches = false
-	for k in from upto stored.count() 'each'
-		let code = try stored.get(k) otherwise panic("stored code past what the check read")
+	for k in from upto walk.read.count() 'each'
+		let code = (try walk.read.get(k) otherwise panic("stored code past what the check read")).clone()
+		// Code the walk is already in is judged by the visit around this one.
+		if walk.placeOf(code).isSome() then continue 'each'
+		walk.inside.push(code.clone())
 		let declaredBy = code.declaredBy
 		let codeModule = code.module
 		let codeNode = code.node
-		if (declaredBy != ast.noFunc and holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: declaredBy))) or isUnsoundValue(p, module: codeModule, node: codeNode) or exprReachesRefused(p, ms: ms, module: codeModule, e: codeNode, stored: stored) 'refused'
-			reaches = true
-			break 'each'
-		end 'refused'
+		reaches = (declaredBy != ast.noFunc and holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: declaredBy))) or isUnsoundValue(p, module: codeModule, node: codeNode) or exprReachesRefused(p, ms: ms, module: codeModule, e: codeNode, walk: walk)
+		_ = try walk.inside.pop() otherwise panic("ir: the walk left stored code it had not entered")
+		if reaches then break 'each'
 	end 'each'
-	stored.truncate(from)
+	walk.read.truncate(from)
 	return reaches
 end 'storedReachesRefused'
 
@@ -1038,8 +1121,8 @@ end 'refusedIn'
 // readsSound is whether the search may read the body of target: any, but where it refuses one the check did not find clean.
 function readsSound(p ast.Project, ms ast.ModuleState, found InstanceSet, target ast.FuncID) returns bool
 	if not found.soundOnly then return true
-	var stored = ast.StoredCodeList.create(0)
-	return hasSoundBody(p, ms: ms, f: target, stored: stored)
+	var walk = ast.StoredWalk.new()
+	return hasSoundBody(p, ms: ms, f: target, walk: walk)
 end 'readsSound'
 
 // followInstances finds the instances that the instances of found from the one at from on need, and those that those need in
@@ -1079,12 +1162,11 @@ export function instancesOf(p ast.Project, ms ast.ModuleState, fns IrFunctionLis
 	return found
 end 'instancesOf'
 
-// requireFinite refuses an instance whose type arguments nest without end: a generic function that calls itself with a
-// larger type each time would otherwise never run out of instances. Every module that reaches such an instance refuses it
-// at the call that asks for the too deep one, so which module found it first does not matter.
-function requireFinite(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, instance ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if not ast.argsNestTooDeep(ms.types, reads: p.types, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs) then return true
-	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+// requireFinite refuses, at site, the function origin run at the type arguments args where they nest without end: a generic
+// function that calls itself with a larger type each time, or a default that does, would otherwise never run out. Every
+// module that reaches such a call refuses it there, so which module found it first does not matter.
+function requireFinite(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
+	if not ast.argsNestTooDeep(ms.types, reads: p.types, args: args) then return true
 	let symbol = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)
 	ast.refuseTooDeep(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, module: module, tree: p.moduleAt(ast.modIndex(module)).tree, site: site, origin: origin, symbol: symbol, errs: errs)
 	return false

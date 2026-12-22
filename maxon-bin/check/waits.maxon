@@ -1172,8 +1172,15 @@ function reachStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code 
 end 'reachStored'
 
 // followStored follows, for the walk's goal, stored code that the node at runs, its type parameters bound to args in the walk's
-// terms, and is what it may wait for (storedWaitingOf, storedSendsReached).
+// terms, and is what it may wait for (storedWaitingOf, storedSendsReached). Arguments that nest too deep are not followed,
+// as a call at them is not (reach): each is a new instance of the code, so their growth would have no end.
 function followStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
+	let nesting = ast.argsNesting(ms.types, reads: p.types, args: args)
+	if ast.nestsTooDeep(nesting) 'tooDeep'
+		if code.declaredBy != ast.noFunc then walk.noteTooDeep(TooDeep.make(code.declaredBy, at: at))
+		return ast.Waiting.waitsNever
+	end 'tooDeep'
+	walk.noteNesting(nesting)
 	match walk.goal 'goal'
 		verdict then return storedWaitingOf(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
 		sends or

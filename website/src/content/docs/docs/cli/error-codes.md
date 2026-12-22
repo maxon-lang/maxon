@@ -206,12 +206,13 @@ The compiler reports it as:
 
 ### E2012 — `parserCircularDependency`
 
-Something is defined in terms of itself: modules, constants or typealiases in a cycle.
+Something is defined in terms of itself: modules, constants, typealiases or default values in a cycle.
 
 The compiler reports it as:
 
 - `Circular typealias dependency: {chain}`
 - `Circular dependency detected among global constants: {names}`
+- `Circular default values: {names}; each is built inside the one before it, so building one never ends: give a value where the cycle leaves one out`
 
 ### E2013 — `assignToImmutable`
 
