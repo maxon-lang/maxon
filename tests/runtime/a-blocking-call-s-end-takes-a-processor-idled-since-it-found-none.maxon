@@ -1,8 +1,8 @@
 // A green thread back from a blocking call that finds no processor idle takes one that goes idle before it is queued, on the thread that
 // made the call: the hold of the lock that would queue it looks again, as Go's exitsyscallNoP does. Main, at one processor, keeps it
-// until the green thread has found none and is held there (testHoldLostWake), and returns: its thread idles the processor and asks for
-// the drain's end, which ends the hold (testHoldDrainAsk). Queued beside the idle processor, the green thread would go on on another
-// thread, or not at all where the end is decided over it.
+// until the green thread has found none and is held there (testHoldLostWake), and returns: its thread, spinning, idles the processor,
+// which lets the green thread look again (testSpinnerIdled), and is held until it has (testRequeueDone). Queued beside the idle
+// processor, the green thread would then go on on main's thread, whose last look at the queues finds it.
 // with: runtime/calls
 // with: runtime/drains
 //> the green thread went on on the thread of its call
@@ -13,14 +13,12 @@ function main() returns ExitCode
 		write(standardOutputStream, text: "the green thread went on on the thread of its call\n")
 		return 0
 	end 'others'
-	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt or testHoldLostWake or testHoldDrainAsk)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	let called = newWord()
 	let goes = newWord()
 	_ = startParty(__Raw.codeAddress("comesBack"), argument: called, second: goes)
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-	__Raw.storeRelease(goes, offset: 0, value: set)
-	testStateChanged(scheduler)
-	watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: scheduler)
+	endCallFindingNone(scheduler, goes: goes)
 	return 0
 end 'main'
 

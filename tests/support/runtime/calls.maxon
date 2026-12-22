@@ -20,10 +20,34 @@ export function inCallUntilSet(called Count, goes Count)
 	exitBlocking()
 end 'inCallUntilSet'
 
-// foundNoProcessor is whether a blocking call has ended and found no processor idle (testHoldLostWake), a watch's condition.
-export function foundNoProcessor(scheduler Count) returns Count
+// The threads that run at endCallFindingNone's hold: the caller's and the one in the call.
+let callRunning = 2 as Count
+
+// endCallFindingNone ends the call of inCallUntilSet, at one processor, which the caller keeps on its thread, and sleeps until the green
+// thread has found none idle and is held there (testHoldLostWake). The hold is set only now, once every other thread has stopped, and
+// none starts again while the caller keeps the processor: the end of a call of the caller's own would set testNoProcSeen, and a thread
+// still spinning testSpinnerIdled, and the green thread would be queued before the caller lets the processor go. The test has set
+// testWatch and testHoldNoPreempt.
+export function endCallFindingNone(scheduler Count, goes Count)
+	awaitRunning(callRunning)
+	testHoldsChange(scheduler, clear: 0, add: testHoldLostWake)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: scheduler)
+end 'endCallFindingNone'
+
+function foundNoProcessor(scheduler Count) returns Count
 	return set if testHeld(scheduler, bits: testNoProcSeen) else unset
 end 'foundNoProcessor'
+
+// awaitRunning sleeps on the caller's thread, which keeps the processor it holds, until just so many threads run, its own among them.
+export function awaitRunning(running Count)
+	watchOnThread(__Raw.codeAddress("justSoManyRun"), argument: running)
+end 'awaitRunning'
+
+function justSoManyRun(running Count) returns Count
+	return set if threadsRunning(schedulerOfThread()) == running else unset
+end 'justSoManyRun'
 
 // newWord is a word of the test's parties, unset, which the caller gives back with free.
 export function newWord() returns Count
