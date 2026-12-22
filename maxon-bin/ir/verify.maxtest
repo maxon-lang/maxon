@@ -298,13 +298,48 @@ test 'a datum that a block passes on and a call changes is refused'
 	bpRefused("passed on", p: p, f: b.b.finish(), fragment: "changes %1, a datum, which is frozen")
 end 'a datum that a block passes on and a call changes is refused'
 
+// sending is a function that sends a new box as the last word of a message, whose behaviour owns it where owned, and which is
+// the cell of its reply where asReply.
+function sending(mutates p ast.Project, owned bool, asReply bool) returns IrFunction
+	var b = BpFn.new(p)
+	var inner = Builder.new()
+	inner.start(b.decl, name: "main$when0", paramCount: 2)
+	var behaviour = BpFn.of(inner, decl: b.decl)
+	let only = behaviour.block()
+	behaviour.returnsConstant(only, value: 0)
+	var body = behaviour.b.finish()
+	body.borrowsReply = asReply
+	if owned then body.ownedParams = table.withArg(table.noArgs, place: 1, places: 2, wide: body.wideArgs)
+	let index = b.b.body(body)
+	let start = b.block()
+	let record = b.konst(start, value: 0)
+	let v = b.b.f.newReg(IrKind.kindManaged)
+	b.b.emit(start, i: newConst(v, value: 0))
+	let x = b.b.whenInstr(noReg, behaviour: index, serviceRecord: record, captures: regs1(v))
+	b.b.emit(start, i: x)
+	b.returnsConstant(start, value: 0)
+	return b.b.finish()
+end 'sending'
+
+test 'the behaviour of a message owns exactly the captures that its when gives away'
+	var p = irProject()
+	let given = sending(p, owned: true, asReply: false)
+	expectVerified("a value given", p: p, f: given, optimized: false)
+	let lent = sending(p, owned: false, asReply: true)
+	expectVerified("the cell of a reply", p: p, f: lent, optimized: false)
+	let unowned = sending(p, owned: false, asReply: false)
+	bpRefused("a value nothing owns", p: p, f: unowned, fragment: "sends the managed %1 as capture 0, and its behaviour does not own that parameter")
+	let owned = sending(p, owned: true, asReply: true)
+	bpRefused("a cell the behaviour owns", p: p, f: owned, fragment: "sends the managed %1 as capture 0, and its behaviour owns that parameter")
+end 'the behaviour of a message owns exactly the captures that its when gives away'
+
 // provenCall is main with one proven call of the entry symbol, on a box at index 0.
 function provenCall(mutates p ast.Project, symbol Rt) returns IrFunction
 	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
 	let collection = fb.alloc(wordBytes)
 	let index = fb.constant(0)
 	let start = fb.pushArgs(regs2(collection, b: index))
-	fb.emit(newCallRuntime(noReg, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: noRoutine, proven: true))
+	fb.emit(newCallRuntime(noReg, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: noRoutine, proven: true, ownedResult: false))
 	fb.finish(newRet(index))
 	return fb.f
 end 'provenCall'
@@ -436,3 +471,33 @@ test 'a tag operation on the wrong kind of register is refused'
 	read.b.terminate(start, t: newRet(key))
 	bpRefused("key of a scalar", p: p, f: read.b.finish(), fragment: "instruction 1 has the scalar %0 where a tagged is wanted")
 end 'a tag operation on the wrong kind of register is refused'
+
+// takes is a function that takes the value of the kind src, whose place is at an address of the kind of place, into a
+// register of the kind given.
+function takes(mutates p ast.Project, place IrKind, src IrKind, given IrKind) returns IrFunction
+	var b = BpFn.new(p)
+	let entry = b.block()
+	let address = b.b.f.newReg(place)
+	b.b.emit(entry, i: newConst(address, value: 0))
+	let read = b.b.f.newReg(src)
+	b.b.emit(entry, i: newConst(read, value: 0))
+	let taken = b.b.f.newReg(given)
+	b.b.emit(entry, i: newTakeAt(taken, addr: address, src: read))
+	b.returnsConstant(entry, value: 0)
+	return b.b.finish()
+end 'takes'
+
+test 'a take gives a value that may be owned, whole, out of a place at an address'
+	var p = irProject()
+	for kind in [IrKind.kindManaged, IrKind.kindString, IrKind.kindTagged] 'kinds'
+		let whole = takes(p, place: IrKind.kindScalar, src: kind, given: kind)
+		let problems = bpProblems(p, f: whole)
+		if problems.count() != 0 then panic("a take of a {kindName(kind)} is refused: {problems.get(0)}")
+	end 'kinds'
+	let boxed = takes(p, place: IrKind.kindManaged, src: IrKind.kindString, given: IrKind.kindString)
+	bpRefused("the place is a box", p: p, f: boxed, fragment: "instruction 2 has the managed %0 where a scalar is wanted")
+	let part = takes(p, place: IrKind.kindScalar, src: IrKind.kindString, given: IrKind.kindManaged)
+	bpRefused("another kind", p: p, f: part, fragment: "instruction 2 has the managed %2 where a string is wanted")
+	let number = takes(p, place: IrKind.kindScalar, src: IrKind.kindScalar, given: IrKind.kindScalar)
+	bpRefused("a number", p: p, f: number, fragment: "instruction 2 takes the scalar %1 out of a place, and only a value that may own something is moved")
+end 'a take gives a value that may be owned, whole, out of a place at an address'

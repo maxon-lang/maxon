@@ -131,7 +131,8 @@ export function opEffectOf(x Instr) returns OpEffect
 		opStoreAt or
 		opStoreByteAt or
 		opVecStore or
-		opMoveAt gives OpEffect.place
+		opMoveAt or
+		opTakeAt gives OpEffect.place
 		opCall gives OpEffect.call
 		opCallValue gives OpEffect.callValue
 		opCallRuntime gives runtimeEffect(callRuntimeSymbol(x))
@@ -181,10 +182,19 @@ export function writtenPlace(x Instr) returns Reg
 	if x.op == Opcode.opStoreAt then return storeAtAddr(x)
 	if x.op == Opcode.opStoreByteAt then return storeByteAtAddr(x)
 	if x.op == Opcode.opVecStore then return vecStoreAddr(x)
-	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
 	if x.op == Opcode.opDropAt then return dropAtAddr(x)
+	let moved = movedOutOf(x)
+	if moved != noReg then return moved
 	panic("ir: {opcodeName(x.op)} writes no place")
 end 'writtenPlace'
+
+// movedOutOf is the address of the place that x, a MoveAt or a TakeAt, moves its value out of, or noReg for any other
+// instruction.
+export function movedOutOf(x Instr) returns Reg
+	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
+	if x.op == Opcode.opTakeAt then return takeAtAddr(x)
+	return noReg
+end 'movedOutOf'
 
 // droppedType is the type whose drop x, a drop (OpEffect.drop), runs.
 export function droppedType(f IrFunction, x Instr) returns ast.TypeID
@@ -212,14 +222,13 @@ function derivedFrom(x Instr) returns Reg
 	if x.op == Opcode.opElemLoad then return elemLoadArr(x)
 	if x.op == Opcode.opElemAddrAt then return elemAddrAtData(x)
 	if x.op == Opcode.opBuffer then return bufferSrc(x)
-	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
-	return noReg
+	return movedOutOf(x)
 end 'derivedFrom'
 
 // loadsThrough is whether x gives what is held in the memory that its operands address, or an address in a buffer that
 // they hold, rather than a value computed from them or an address into the same record.
 export function loadsThrough(x Instr) returns bool
-	return x.op == Opcode.opLoadField or x.op == Opcode.opLoadAt or x.op == Opcode.opLoadByteAt or x.op == Opcode.opLoadByte or x.op == Opcode.opLoadWord or x.op == Opcode.opVecLoad or x.op == Opcode.opElemLoad or x.op == Opcode.opElemAt or x.op == Opcode.opElemAddr or x.op == Opcode.opByteAt or x.op == Opcode.opWordAt or x.op == Opcode.opBuffer or x.op == Opcode.opMoveAt
+	return x.op == Opcode.opLoadField or x.op == Opcode.opLoadAt or x.op == Opcode.opLoadByteAt or x.op == Opcode.opLoadByte or x.op == Opcode.opLoadWord or x.op == Opcode.opVecLoad or x.op == Opcode.opElemLoad or x.op == Opcode.opElemAt or x.op == Opcode.opElemAddr or x.op == Opcode.opByteAt or x.op == Opcode.opWordAt or x.op == Opcode.opBuffer or movedOutOf(x) != noReg
 end 'loadsThrough'
 
 // LoweredOps is what the lowering of one call of a built-in, or of one statement that takes none of a call's result

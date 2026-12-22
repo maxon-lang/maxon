@@ -1,0 +1,27 @@
+// Which parameters the lowering of a program says a function owns (ir.IrFunction.ownedParams), which the ownership verifier
+// follows from the function's entry whether or not anything loads them.
+
+// owningSource declares a function for each way a parameter is taken or not.
+let owningSource = "type Held\n\tvar text as String\n\n\tstatic function make(consumes text String) returns Self\n\t\treturn Self\{text: text\}\n\tend 'make'\n\n\tfunction ended(consumes self, by Count) returns Count\n\t\treturn try text.count() + by otherwise 0\n\tend 'ended'\n\n\tfunction read() returns Count\n\t\treturn text.count()\n\tend 'read'\n\n\tfunction changed(mutates self, consumes next String)\n\t\ttext = next\n\tend 'changed'\nend 'Held'\n\nfunction unread(consumes _ String, by Count) returns Count\n\treturn by\nend 'unread'\n\nfunction mixed(first String, consumes second String, mutates third String, consumes fourth Count, consumes fifth Held)\n\tthird = \"\{first\}\{second\}\{fourth\}\{fifth.read()\}\"\nend 'mixed'\n\nfunction main() returns ExitCode\n\tvar held = Held.make(\"a\")\n\theld.changed(\"b\")\n\tvar third = \"c\"\n\tmixed(\"d\", second: \"e\", third: third, fourth: 1, fifth: Held.make(\"f\"))\n\tprint(\"\{third\}\{unread(\"g\", by: 1)\}\{held.ended(2)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// ownedOf is the places of the parameters that the function name of compiled owns.
+function ownedOf(compiled CompiledProgram, name String) returns String
+	let ms = ast.ModuleState.ofProject()
+	for i in 0 upto compiled.generated.modules.count() 'modules'
+		for f in compiled.generated.modules.get(i) 'functions'
+			if ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: f.decl).name == name and f.blocks.count() > 0 then return table.argsText(f.ownedParams, wide: f.wideArgs)
+		end 'functions'
+	end 'modules'
+	panic("ownedparams: the program has no function {name}")
+end 'ownedOf'
+
+test 'a function owns the parameters that it consumes and that may own something, loaded or not'
+	var made = TestDirectory.make("ownedparams", of: "conventions")
+	let compiled = loweredForInterpreter(made, file: FilePath.joinedSpelling(made.path, name: "owning.maxon"), source: owningSource, what: "ownedparams")
+	made.ended()
+	table.assertEqStr(ownedOf(compiled, name: "unread"), expected: "[0]", label: "a consumed parameter that the body never names")
+	table.assertEqStr(ownedOf(compiled, name: "mixed"), expected: "[1, 4]", label: "let, consumes, mutates, a number, a record")
+	table.assertEqStr(ownedOf(compiled, name: "ended"), expected: "[0]", label: "a receiver that is consumed")
+	table.assertEqStr(ownedOf(compiled, name: "read"), expected: "[]", label: "a receiver that is read")
+	table.assertEqStr(ownedOf(compiled, name: "changed"), expected: "[1]", label: "a parameter after a receiver")
+end 'a function owns the parameters that it consumes and that may own something, loaded or not'

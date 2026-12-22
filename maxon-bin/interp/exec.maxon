@@ -4,7 +4,8 @@ function slotCell(vm Vm, slot Count) returns Count
 end 'slotCell'
 
 // copyToReg gives a register the value that a cell holds, and whether its word lends what it names.
-function copyToReg(mutates vm Vm, dst ir.Reg, c Count)
+function copyToReg(mutates vm Vm, dst ir.Reg, c Count) throws Halt
+	try requirePlaceHeld(vm, c: c, what: "a read")
 	vm.setWordsAt(vm.regAt(dst), n: vm.h.cellWords.nAt(c), w: vm.h.cellWords.rAt(c), lent: vm.h.cellWords.lentAt(c))
 end 'copyToReg'
 
@@ -59,8 +60,9 @@ function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let slot = ir.loadSlotSlot(x)
 	let c = slotCell(vm, slot: slot)
 	raceCell(vm, c: c, write: false)
+	try requirePlaceHeld(vm, c: c, what: "a read")
 	if holdsObject(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
-	copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, dst: x.dst, c: c)
 end 'execLoadSlot'
 
 function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -117,7 +119,7 @@ end 'fieldOf'
 function execLoadField(mutates vm Vm, x ir.Instr) throws Halt
 	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: "a field read")
 	raceCell(vm, c: c, write: false)
-	copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, dst: x.dst, c: c)
 end 'execLoadField'
 
 function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -182,7 +184,7 @@ function execLoadAt(mutates vm Vm, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.loadAtAddr(x), what: "a read through an address")
 	raceCell(vm, c: c, write: false)
 	if ir.loadAtFilled(x) then try requireFilledCell(vm, c: c, what: ir.accessName(ir.AccessKind.elementReadThroughAddress))
-	copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, dst: x.dst, c: c)
 end 'execLoadAt'
 
 function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -202,7 +204,7 @@ function execLoadByteAt(mutates vm Vm, x ir.Instr) throws Halt
 		vm.setNum(x.dst, n: (try vm.h.bufferAt(vm.h.oDataAt(holder)).get(vm.h.cellIndexAt(c)) otherwise panic("bufferAt: index out of range")) as ir.Word)
 		return
 	end 'buffer'
-	copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, dst: x.dst, c: c)
 end 'execLoadByteAt'
 
 // execStoreByteAt writes the low byte of a word to a place of a byte-sized type that a call lent, as execLoadByteAt reads
@@ -336,14 +338,20 @@ end 'execDropAt'
 // moveOut reads the value of a place that owns one and leaves the place empty: the value is in flight until whatever receives
 // it takes it.
 function moveOut(mutates vm Vm, c Count, dst ir.Reg, what String) throws Halt
+	try requirePlaceHeld(vm, c: c, what: what)
 	if vm.h.refOf(c) == 0 'empty'
 		throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
 	end 'empty'
+	try handOver(vm, c: c, dst: dst, what: what)
+end 'moveOut'
+
+// handOver gives the value that the place c owns to the register dst, and leaves c with none.
+function handOver(mutates vm Vm, c Count, dst ir.Reg, what String) throws Halt
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
-	copyToReg(vm, dst: dst, c: c)
+	try copyToReg(vm, dst: dst, c: c)
 	_ = try release(vm, c: c, what: what)
-end 'moveOut'
+end 'handOver'
 
 function execMoveSlot(mutates vm Vm, x ir.Instr) throws Halt
 	let c = slotCell(vm, slot: ir.moveSlotSlot(x))
@@ -354,6 +362,22 @@ function execMoveAt(mutates vm Vm, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.moveAtAddr(x), what: "a move through an address")
 	try moveOut(vm, c: c, dst: x.dst, what: "a move out of the place")
 end 'execMoveAt'
+
+// execTakeAt gives the value that the register read from the place to the result, and leaves the place to the write that
+// must reach it before anything else does.
+function execTakeAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a take of the value of the place"
+	let src = ir.takeAtSrc(x)
+	let c = try target(vm, addr: ir.takeAtAddr(x), what: what)
+	try requirePlaceHeld(vm, c: c, what: what)
+	let o = vm.ref(src)
+	if o != vm.h.refOf(c) or keyOf(vm, f: f, r: src) != vm.h.cellWords.nAt(c) 'other'
+		throw violation(vm, kind: ownership, message: "{what}: {cellText(vm, c: c)} does not hold the value the register read")
+	end 'other'
+	if o == 0 and not holdsVacant(vm, f: f, r: src) then throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
+	try handOver(vm, c: c, dst: x.dst, what: what)
+	vm.h.cellWords.take(c)
+end 'execTakeAt'
 
 // checkArgument refuses an argument that cannot be used: a value that is gone, or a borrow that is stale.
 function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r ir.Reg) throws Halt
@@ -616,6 +640,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	requireReceiverStated(vm, f: f, x: x, callee: callee, moved: conv == ir.ReceiverConv.receiverMoved, object: vm.h.refOf(c) != 0)
 	requireCallOwnership(vm, f: f, x: x, callee: callee, start: start, from: 1 as Count, unpassed: 0 as Count, count: count)
 	clearArguments(vm)
+	try requirePlaceHeld(vm, c: c, what: "a call through an interface value")
 	vm.argN.push(vm.h.cellWords.nAt(c))
 	vm.argR.push(vm.h.cellWords.rAt(c))
 	if conv == ir.ReceiverConv.receiverMoved 'moved'

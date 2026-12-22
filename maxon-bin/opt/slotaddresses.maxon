@@ -1,0 +1,153 @@
+// notAddress is what SlotAddresses.addressed holds for a node that is no slot's address.
+let notAddress = 0 as Count
+
+// SlotAddresses says which slot's address each register of a function is, so that an access through any name of the address
+// is known for one of the slot: the SlotAddr itself, a FieldAddr of its first field, a parameter that every edge passes the
+// address to, and a load of a slot that every store puts it in. A register that may be a slot's address and may be another,
+// or one inside the slot, is an address of which only the slots it may be are known. An address kept in a box or a frame
+// area is out of sight.
+type SlotAddresses
+	// By node, a register or past those a slot by what it holds: the slot plus 1 whose address it is, or notAddress, and whether
+	// it may be another address too.
+	var addressed as Array with Count
+	var isVague as Array with bool
+	// The slots that each vague node may be the address of, in pairs.
+	var vagueNodes as Array with Count
+	var vagueSlots as Array with Count
+	// The ways an address passes from a node to another: whole, or as an address computed from it.
+	var from as Array with Count
+	var to as Array with Count
+	var isWhole as Array with bool
+	var edges as ir.SuccessorVisitor
+
+	static function new() returns SlotAddresses
+		return SlotAddresses{addressed: Array.create(0), isVague: Array.create(0), vagueNodes: Array.create(0), vagueSlots: Array.create(0), from: Array.create(0), to: Array.create(0), isWhole: Array.create(0), edges: ir.SuccessorVisitor.new()}
+	end 'new'
+
+	// find finds the addresses of f.
+	function find(mutates self, f ir.IrFunction)
+		// The node past the slots is no address, and stands for what is written to a slot by its address.
+		let elsewhere = slotNode(f, slot: f.slots.count())
+		table.resetCounts(addressed, n: table.successor(elsewhere))
+		ir.resetFlags(isVague, n: table.successor(elsewhere))
+		vagueNodes.clear()
+		vagueSlots.clear()
+		from.clear()
+		to.clear()
+		isWhole.clear()
+		for k in 0 upto f.instrs.count() 'addresses'
+			let x = f.instrAt(k)
+			if x.op != ir.Opcode.opSlotAddr then continue 'addresses'
+			table.setItemAt(addressed, at: ir.regIndex(x.dst), value: table.successor(ir.slotAddrSlot(x)))
+			self.passes(elsewhere, into: slotNode(f, slot: ir.slotAddrSlot(x)), whole: true)
+		end 'addresses'
+		if from.count() == 0 then return
+		self.findPassing(f)
+		self.settle(false)
+		// Where a node is an address, one that passes it no address makes it vague, which only the settled nodes tell.
+		self.settle(true)
+	end 'find'
+
+	// isAddress is whether r may be the address of a slot.
+	function isAddress(r ir.Reg) returns bool
+		return table.itemAt(addressed, at: ir.regIndex(r)) != notAddress
+	end 'isAddress'
+
+	// slotAt is the slot whose address the register r is.
+	function slotAt(r ir.Reg) returns Option with Count
+		if not self.isAddress(r) or table.itemAt(isVague, at: ir.regIndex(r)) then return Option.none
+		return Option.some(table.predecessor(table.itemAt(addressed, at: ir.regIndex(r))))
+	end 'slotAt'
+
+	// mayBe is whether r may be the address of slot, or one inside it.
+	function mayBe(r ir.Reg, slot Count) returns bool
+		let node = ir.regIndex(r)
+		if table.itemAt(isVague, at: node) then return self.isPaired(node, slot: slot)
+		return table.itemAt(addressed, at: node) == table.successor(slot)
+	end 'mayBe'
+
+	function isPaired(node Count, slot Count) returns bool
+		for i in 0 upto vagueNodes.count() 'pairs'
+			if vagueNodes.get(i) == node and table.itemAt(vagueSlots, at: i) == slot then return true
+		end 'pairs'
+		return false
+	end 'isPaired'
+
+	function passes(mutates self, node Count, into Count, whole bool)
+		from.push(node)
+		to.push(into)
+		isWhole.push(whole)
+	end 'passes'
+
+	function findPassing(mutates self, f ir.IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opFieldAddr then self.passes(ir.regIndex(ir.fieldAddrObj(x)), into: ir.regIndex(x.dst), whole: ir.fieldAddrOffset(x) == 0)
+			if x.op == ir.Opcode.opBin 'computed'
+				self.passes(ir.regIndex(ir.binLeft(x)), into: ir.regIndex(x.dst), whole: false)
+				self.passes(ir.regIndex(ir.binRight(x)), into: ir.regIndex(x.dst), whole: false)
+			end 'computed'
+			if x.op == ir.Opcode.opStoreSlot and f.slotAt(ir.storeSlotSlot(x)) == ir.IrKind.kindScalar 'stored'
+				self.passes(ir.regIndex(ir.storeSlotSrc(x)), into: slotNode(f, slot: ir.storeSlotSlot(x)), whole: true)
+			end 'stored'
+			if x.op == ir.Opcode.opLoadSlot and f.slotAt(ir.loadSlotSlot(x)) == ir.IrKind.kindScalar 'loaded'
+				self.passes(slotNode(f, slot: ir.loadSlotSlot(x)), into: ir.regIndex(x.dst), whole: true)
+			end 'loaded'
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'blocks'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = ir.blockIndex(edges.outAt(e))
+				for j in 0 upto edges.argsCountAt(e) 'args'
+					let param = f.blockParam(target, i: j)
+					if f.kindAt(param) == ir.IrKind.kindScalar then self.passes(ir.regIndex(edges.argAt(f, e: e, j: j)), into: ir.regIndex(param), whole: true)
+				end 'args'
+			end 'edges'
+		end 'blocks'
+	end 'findPassing'
+
+	// settle passes the addresses on until none is new; others is whether what is no address counts.
+	function settle(mutates self, others bool)
+		var changed = true
+		while changed 'round'
+			changed = false
+			for i in 0 upto from.count() 'passed'
+				if self.pass(table.itemAt(from, at: i), into: table.itemAt(to, at: i), whole: table.itemAt(isWhole, at: i), others: others) then changed = true
+			end 'passed'
+		end 'round'
+	end 'settle'
+
+	// pass has into hold what node does, beside what it holds, and is whether that adds to it.
+	function pass(mutates self, node Count, into Count, whole bool, others bool) returns bool
+		let source = table.itemAt(addressed, at: node)
+		let held = table.itemAt(addressed, at: into)
+		if source == notAddress then return others and whole and held != notAddress and self.blur(into)
+		if held == notAddress then table.setItemAt(addressed, at: into, value: source)
+		if whole and not table.itemAt(isVague, at: node) 'one'
+			if held == notAddress then return true
+			if held == source and not table.itemAt(isVague, at: into) then return false
+		end 'one'
+		var grew = self.blur(into)
+		if self.pair(into, slot: table.predecessor(source)) then grew = true
+		for i in 0 upto vagueNodes.count() 'pairs'
+			if table.itemAt(vagueNodes, at: i) == node and self.pair(into, slot: table.itemAt(vagueSlots, at: i)) then grew = true
+		end 'pairs'
+		return grew
+	end 'pass'
+
+	// blur makes node, an address, a vague one, and is whether it was not.
+	function blur(mutates self, node Count) returns bool
+		if table.itemAt(isVague, at: node) then return false
+		table.setItemAt(isVague, at: node, value: true)
+		_ = self.pair(node, slot: table.predecessor(table.itemAt(addressed, at: node)))
+		return true
+	end 'blur'
+
+	// pair adds slot to those that the vague node may be the address of, and is whether it was not among them.
+	function pair(mutates self, node Count, slot Count) returns bool
+		if self.isPaired(node, slot: slot) then return false
+		vagueNodes.push(node)
+		vagueSlots.push(slot)
+		return true
+	end 'pair'
+end 'SlotAddresses'

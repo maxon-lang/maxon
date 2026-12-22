@@ -8,6 +8,11 @@
 //
 // Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
 
+function ownsWords(owned bool) returns String
+	if owned then return "owns"
+	return "does not own"
+end 'ownsWords'
+
 // verifyIr is what is wrong with the IR of a function and of its bodies, a line for each rule it breaks. optimized says the IR
 // is what the optimizer left, which is the form that holds the rules of the constants that lowering does not (datumsStayFrozen).
 export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
@@ -223,8 +228,8 @@ end 'storedAddress'
 
 // taggedReadsFrom is the first place among the registers x reads (instrReads) from which on each may be a tagged word
 // (IrKind.kindTagged), or none where no place may: the tagged word is no address and no number, so only what moves it
-// whole reads it, a store of the word (a slot's, a field's or one through an address, a capture's or a box's), a call's
-// argument, its drop and copy, and the operations that take it apart (UntagWord, WordTag).
+// whole reads it, a store of the word (a slot's, a field's or one through an address, a capture's or a box's), a move out of
+// a place, a call's argument, its drop and copy, and the operations that take it apart (UntagWord, WordTag).
 function taggedReadsFrom(x Instr) returns Option with Count
 	return match x.op 'op'
 		opNone gives panic("ir: the operands of an instruction with no operation")
@@ -241,6 +246,7 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opWordTag gives Option.some(0 as Count)
 		opStoreField or
 		opStoreAt or
+		opTakeAt or
 		opCallValue or
 		opCallWitness gives Option.some(1 as Count)
 		opWhen gives Option.some(whenServiceCount(x))
@@ -430,6 +436,8 @@ type Verifier
 		self.checkVectors(f)
 		self.checkTagged(f)
 		self.checkTagWords(f)
+		self.checkTakes(f)
+		self.checkSent(f)
 		self.frameBoxesInFrame(f)
 		self.provenRequired(f)
 	end 'run'
@@ -472,6 +480,36 @@ type Verifier
 			end 'key'
 		end 'instrs'
 	end 'checkTagWords'
+
+	// checkTakes checks that each TakeAt names its place by an address and gives the value it reads whole, one that may own
+	// something. Whether the place is left alone until its next store is the ownership verifier's.
+	function checkTakes(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op != Opcode.opTakeAt then continue 'instrs'
+			self.expectKind(f, k: k, r: takeAtAddr(x), kind: IrKind.kindScalar)
+			self.expectKind(f, k: k, r: x.dst, kind: f.kindAt(takeAtSrc(x)))
+			if not owning(f.kindAt(x.dst)) then self.problem("instruction {k} takes the {kindName(f.kindAt(x.dst))} %{takeAtSrc(x)} out of a place, and only a value that may own something is moved")
+		end 'instrs'
+	end 'checkTakes'
+
+	// checkSent checks that the behaviour of each message owns exactly the captures that its `when` gives away: those of a kind
+	// that may own something, but for the cell of its reply.
+	function checkSent(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op != Opcode.opWhen then continue 'instrs'
+			let body = f.bodyAt(whenBody(f, x: x))
+			let count = whenCapturesCount(x)
+			for i in 0 upto count 'captures'
+				let r = f.argAt(try whenCapturesStart(x) + i otherwise panic("ir: a capture past the pool"))
+				let isReply = body.borrowsReply and i == table.predecessor(count)
+				let given = owning(f.kindAt(r)) and not isReply
+				// A behaviour's first parameter is the service's state.
+				if table.hasArg(body.ownedParams, place: table.successor(i), wide: body.wideArgs) != given then self.problem("instruction {k} sends the {kindName(f.kindAt(r))} %{r} as capture {i}, and its behaviour {ownsWords(not given)} that parameter")
+			end 'captures'
+		end 'instrs'
+	end 'checkSent'
 
 	// misreadTagged is the first tagged word among the reads in scratch that is read before the place from.
 	function misreadTagged(f IrFunction, from Option with Count) returns Option with Reg

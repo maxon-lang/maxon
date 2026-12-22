@@ -646,3 +646,46 @@ test 'a build without --sanitize carries no call of a report door of the sanitiz
 	if doorCallsIn(sanitized.irText) == 0 then panic("sanitize: a build with --sanitize calls no report door of the sanitizer")
 	if doorCallsIn(written) == 0 then panic("sanitize: --emit-ir of a build with --sanitize shows no check")
 end 'a build without --sanitize carries no call of a report door of the sanitizer, and --emit-ir of a build with it shows the checks'
+
+// noFault is what loweredFault says of a program in which the ownership verifier finds nothing.
+let noFault = "nothing"
+
+// loweredFault is what the ownership verifier finds in the functions of compiled as lowered.
+function loweredFault(compiled CompiledProgram) returns String
+	let ms = ast.ModuleState.ofProject()
+	for i in 0 upto compiled.generated.modules.count() 'modules'
+		match consumes opt.loweredFault(compiled.generated.modules.get(i), tt: ms.types, types: compiled.p.types, b: compiled.p.builtins, ft: ms.funcs, funcReads: compiled.p.funcs) 'fault'
+			some(text) then return text
+			none then continue 'modules'
+		end 'fault'
+	end 'modules'
+	return noFault.clone()
+end 'loweredFault'
+
+// plantFault is what the ownership verifier says of plant: nothing of a value that is used after its drop or dropped as
+// another type, whose owner still takes it once.
+function plantFault(plant HeapPlant) returns String
+	return match plant 'plant'
+		doubleDrop or
+		releaseTwice gives "gives is taken again: "
+		droppedDrop gives "gives is owned by slot 0 and never taken: "
+		copyAfterDrop or
+		storeAfterDrop or
+		retypedDrop gives noFault.clone()
+	end 'plant'
+end 'plantFault'
+
+test 'the ownership verifier names a drop that is left out or made twice in the IR as lowered, and nothing without the plant'
+	var made = TestDirectory.make("sanitize", of: "ownership")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	for plant in HeapPlant.allCases 'plants'
+		let whole = plantedBuild(plain, made: made, name: "{plant.name}-plain", source: heapPlantSource(plant), plant: Option.none, debugInfo: false)
+		table.assertEqStr(loweredFault(whole), expected: noFault, label: "what is wrong with the program of {plant.name} unplanted")
+		let planted = plantedBuild(plain, made: made, name: "{plant.name}-planted", source: heapPlantSource(plant), plant: Option.some(Plant.heapPlant(plant)), debugInfo: false)
+		let found = loweredFault(planted)
+		let expected = plantFault(plant)
+		if not found.contains(expected) then panic("sanitize: the ownership verifier says `{found}` of {plant.name}, not `{expected}`")
+		if expected != noFault and not found.startsWith("{plantedFunction} breaks the ownership of its values in the phase lowering:") then panic("sanitize: the ownership verifier says `{found}` of {plant.name}, whose plant is in {plantedFunction} as lowered")
+	end 'plants'
+	made.ended()
+end 'the ownership verifier names a drop that is left out or made twice in the IR as lowered, and nothing without the plant'

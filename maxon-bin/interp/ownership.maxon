@@ -457,9 +457,18 @@ function store(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String)
 	copyFromReg(vm, c: c, src: src)
 end 'store'
 
+// requirePlaceHeld goes on when the value of the place c was not taken by a TakeAt that no write has followed: native code
+// leaves the word that the value's new owner may have freed there.
+function requirePlaceHeld(mutates vm Vm, c Count, what String) throws Halt
+	if vm.h.cellWords.takenAt(c) 'taken'
+		throw violation(vm, kind: movedUse, message: "{what} reaches {cellText(vm, c: c)}, whose value was taken: only a write may reach it before anything else does")
+	end 'taken'
+end 'requirePlaceHeld'
+
 // release takes the object out of a place and leaves it empty, as its owner gives it away or frees it: the object, or 0 when
 // the place holds none.
 function release(mutates vm Vm, c Count, what String) returns Count throws Halt
+	try requirePlaceHeld(vm, c: c, what: what)
 	let o = vm.h.refOf(c)
 	if o == 0 then return 0
 	try requireWritable(vm, c: c, what: what)
@@ -635,6 +644,7 @@ end 'freeCell'
 
 // dropCell drops what a place owns, if it owns anything, and leaves it empty.
 function dropCell(mutates vm Vm, c Count) throws Halt
+	try requirePlaceHeld(vm, c: c, what: "a drop")
 	if vm.h.refOf(c) == 0 then return
 	try changed(vm, c: c, o: 0)
 	let o = try release(vm, c: c, what: "a drop")

@@ -1,0 +1,121 @@
+// A TakeAt leaves in its place the word of a value that the place no longer owns: the interpreter refuses whatever reaches the
+// place before a store does, and a take of a value that the place does not hold.
+
+// AfterTake is what main does to the place after it takes its value.
+enum AfterTake
+	store
+	read
+	readAddress
+	drop
+	move
+	takeAgain
+	copyBox
+	freeBox
+end 'AfterTake'
+
+function managedAt(mutates b Fn, obj ir.Reg) returns ir.Reg
+	let r = b.reg(ir.IrKind.kindManaged)
+	b.emit(ir.newLoadField(r, obj: obj, offset: 0))
+	return r
+end 'managedAt'
+
+function takenFrom(mutates b Fn, at ir.Reg, src ir.Reg) returns ir.Reg
+	let r = b.reg(b.b.f.kindAt(src))
+	b.emit(ir.newTakeAt(r, addr: at, src: src))
+	return r
+end 'takenFrom'
+
+// holding is a slot of main's that owns a box whose one field owns another box, that box as the slot lends it, and the
+// address of the field.
+function holding(mutates b Fn) returns (Count, ir.Reg, ir.Reg)
+	let s = b.boxedSlot()
+	let box = b.load(s)
+	let inner = b.alloc(1)
+	b.storeField(box, src: inner)
+	let at = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newFieldAddr(at, obj: box, offset: 0))
+	return (s, box, at)
+end 'holding'
+
+// takenMain takes the value of the field, does next to the field, stores a new box there, and drops the value.
+function takenMain(mutates p ast.Project, next AfterTake) returns ir.IrFunction
+	var b = Fn.main(p)
+	let (s, box, at) = holding(b)
+	let read = managedAt(b, obj: box)
+	let taken = takenFrom(b, at: at, src: read)
+	let ty = b.b.typed(ast.noType)
+	match next 'next'
+		store then b.drop(taken)
+		read then _ = managedAt(b, obj: box)
+		readAddress then _ = b.loadAt(at, kind: ir.IrKind.kindManaged)
+		drop then b.emit(ir.newDropAt(at, ty: ty))
+		move then b.emit(ir.newMoveAt(read, addr: at))
+		takeAgain then _ = takenFrom(b, at: at, src: read)
+		copyBox then b.emit(ir.newCopy(read, src: box, ty: ty))
+		freeBox then b.dropSlot(s)
+	end 'next'
+	let fresh = b.alloc(1)
+	b.storeField(box, src: fresh)
+	if next != AfterTake.store then b.drop(taken)
+	_ = managedAt(b, obj: box)
+	return b.endWith(s)
+end 'takenMain'
+
+test 'a place whose value was taken is stored again before anything else reaches it'
+	var p = ir.irProject()
+	let kept = takenMain(p, next: AfterTake.store)
+	expectClean("stored", out: runMain(p, main: kept), exit: 0)
+	for next in AfterTake.allCases 'refused'
+		if next == AfterTake.store then continue 'refused'
+		let main = takenMain(p, next: next)
+		expectViolation(next.name, out: runMain(p, main: main), kind: "use of a moved value", fragments: says("whose value was taken: only a write may reach it", b: "", c: "", d: ""))
+	end 'refused'
+end 'a place whose value was taken is stored again before anything else reaches it'
+
+// slotTaken takes the value of a slot, stores another there where stored, and drops both.
+function slotTaken(mutates p ast.Project, stored bool) returns ir.IrFunction
+	var b = Fn.main(p)
+	let s = b.boxedSlot()
+	let read = b.load(s)
+	let at = b.addr(s)
+	let taken = takenFrom(b, at: at, src: read)
+	b.drop(taken)
+	if stored then _ = b.storeNewBox(s)
+	return b.endWith(s)
+end 'slotTaken'
+
+test 'a slot whose value was taken is stored again before its drop'
+	var p = ir.irProject()
+	let kept = slotTaken(p, stored: true)
+	let left = slotTaken(p, stored: false)
+	expectClean("stored", out: runMain(p, main: kept), exit: 0)
+	expectViolation("dropped", out: runMain(p, main: left), kind: "use of a moved value", fragments: says("a drop reaches slot s0", b: "whose value was taken", c: "", d: ""))
+end 'a slot whose value was taken is stored again before its drop'
+
+// takeRefused requires the run of b's main, which ends by taking src out of the place at and dropping the slot s, to end in the
+// violation kind that says fragment.
+function takeRefused(p ast.Project, consumes b Fn, s Count, at ir.Reg, src ir.Reg, kind String, fragment String)
+	var ending = b
+	_ = takenFrom(ending, at: at, src: src)
+	expectViolation(fragment, out: runMain(p, main: ending.endWith(s)), kind: kind, fragments: says(fragment, b: "", c: "", d: ""))
+end 'takeRefused'
+
+test 'a take gives the value that its place holds'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let (s, box, at) = holding(b)
+	let read = managedAt(b, obj: box)
+	let ty = b.b.typed(ast.noType)
+	b.emit(ir.newDropAt(at, ty: ty))
+	let fresh = b.alloc(1)
+	b.storeField(box, src: fresh)
+	takeRefused(p, b: b, s: s, at: at, src: read, kind: "ownership", fragment: "does not hold the value the register read")
+	var empty = Fn.main(p)
+	let owner = empty.boxedSlot()
+	let word = empty.reg(ir.IrKind.kindManaged)
+	let field = empty.reg(ir.IrKind.kindScalar)
+	let outer = empty.load(owner)
+	empty.emit(ir.newLoadField(word, obj: outer, offset: 0))
+	empty.emit(ir.newFieldAddr(field, obj: outer, offset: 0))
+	takeRefused(p, b: empty, s: owner, at: field, src: word, kind: "use of a moved value", fragment: "holds no value")
+end 'a take gives the value that its place holds'

@@ -764,6 +764,12 @@ function quoted(text String, length Count) returns String
 	return "\\\"{text}\\\" (len={length})"
 end 'quoted'
 
+// renamedStops are the lines of Named.renamed after its copy of a field, of which the first stopsBeforeStore stop before the
+// store that replaces the field.
+let renamedStops = ["self.count = try", "self.name = to", "_ = note(by)", "self.count = by"]
+
+let stopsBeforeStore = 2 as Count
+
 // holdingsSteps drive the holdings program: the stop in main before its calls reads the values it holds (every holder and
 // form), and the stops in the functions read a parameter taken by value, by mutates, by sets and by consumes and a result.
 function holdingsSteps(source String) returns SessionSteps
@@ -775,7 +781,9 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(breakAt(lineOf(source, marker: "print(\"\{text\}"), owner: "labelled", file: "holdings.maxon"))
 	all.push(breakIn("taken", file: "holdings.maxon"))
 	all.push(breakAt(lineOf(source, marker: "return r"), owner: "made", file: "holdings.maxon"))
-	all.push(breakAt(lineOf(source, marker: "self.name = to"), owner: "Named.renamed", file: "holdings.maxon"))
+	for marker in renamedStops 'renamed'
+		all.push(breakAt(lineOf(source, marker: marker), owner: "Named.renamed", file: "holdings.maxon"))
+	end 'renamed'
 	all.push(breakAt(lineOf(source, marker: "print(\"\{hit\}"), owner: "main", file: "holdings.maxon"))
 	all.push(stopIn("run", owner: "main"))
 	// A variable: a record held in place, a word, a String, a box and a union's box.
@@ -838,9 +846,13 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(countOf("p.y", display: "41"))
 	all.push(stopIn("continue", owner: "made"))
 	all.push(countOf("r.y", display: "22"))
-	// A field between the copy of its value and the store that replaces it.
-	all.push(stopIn("continue", owner: "Named.renamed"))
-	all.push(textOf("self.name", display: quoted("before", length: 6)))
+	// A field and the copy of its value, at each stop from the copy to past the store that replaces the field.
+	for i in 0 upto renamedStops.count() 'renamed'
+		all.push(stopIn("continue", owner: "Named.renamed"))
+		all.push(textOf("old", display: quoted("before", length: 6)))
+		let name = quoted("before", length: 6) if i < stopsBeforeStore else quoted("after", length: 5)
+		all.push(textOf("self.name", display: name))
+	end 'renamed'
 	all.push(stopIn("continue", owner: "main"))
 	all.push(countOf("d.y", display: "22"))
 	all.push(countOf("moved.x", display: "70"))

@@ -395,11 +395,14 @@ function judge(mutates o Optimizer, f ir.IrFunction, sets kind InlineKind) retur
 	if calls or isLeafSize(hot, cold: cold, calls: calls) then return sizedVerdict(f, hot: hot, cold: cold, calls: calls, kind: kind)
 	o.analysis.dominators(f)
 	if o.analysis.flow.graph.retreatFrom.count() > 0 then return sizedVerdict(f, hot: hot, cold: cold, calls: calls, kind: kind)
+	// The copy is measured and thrown away, so what the passes leave of it is not verified.
+	let verifies = exchange(o.verifies, value: false)
 	var copy = f.clone()
 	splitAccesses(o, f: copy)
 	o.facts.find(copy, flow: o.analysis.flow)
 	o.lap(OptPhase.analyses)
 	mergeCommon(o, f: copy)
+	o.verifies = verifies
 	var copyHot as Count
 	var copyCold as Count
 	var copyCalls as bool
@@ -1153,9 +1156,9 @@ function returnsFresh(callee ir.IrFunction) returns bool
 	return returned
 end 'returnsFresh'
 
-// The states of a register in InlinePlan.readState: f reads it only as a box whose fields it reads, moves out (a moveat of
-// a field's address) or that it drops; also as an argument of a call that the round copies, which may read it as a box once
-// copied; or as anything else. readAsBox is 0, what findResultReads's reset gives every register.
+// The states of a register in InlinePlan.readState: f reads it only as a box whose fields it reads, moves out (a moveat or a
+// takeat of a field's address) or that it drops; also as an argument of a call that the round copies, which may read it as a
+// box once copied; or as anything else. readAsBox is 0, what findResultReads's reset gives every register.
 let readAsBox = 0 as Count
 
 let readByCopy = 1 as Count
@@ -1167,7 +1170,7 @@ let noAddr = 0 as Count
 
 // findResultReads finds the readState of each register of f, by what the instructions and terminators of f read it as, and
 // of each class of BoxJoins, the most of its registers': an edge's argument is read as its parameter is, which is its
-// class's. A read of a field's address as anything but the address a moveat moves from is a read of its box.
+// class's. A read of a field's address as anything but what a value is moved out of is a read of its box.
 function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 	plan.readsFound = true
 	table.resetCounts(plan.readState, n: f.regs.count())
@@ -1185,7 +1188,11 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 		if x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opFieldAddr 'box'
 			continue 'instrs'
 		end 'box'
-		if x.op == ir.Opcode.opMoveAt and plan.addrObjAt(ir.regIndex(ir.moveAtAddr(x))) != noAddr then continue 'instrs'
+		let moved = ir.movedOutOf(x)
+		if moved != ir.noReg and plan.addrObjAt(ir.regIndex(moved)) != noAddr 'moves'
+			if x.op == ir.Opcode.opTakeAt then readAs(plan, r: ir.regIndex(ir.takeAtSrc(x)), how: readOtherwise)
+			continue 'instrs'
+		end 'moves'
 		plan.scratch.clear()
 		ir.instrReads(f, x: x, out: plan.scratch)
 		let how = readByCopy if plan.copyAt(j) else readOtherwise
@@ -1723,26 +1730,34 @@ function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ow
 	o.plan.forgetLoopBodies(0)
 	for round in 0 upto maxInlineRounds 'rounds'
 		if not inlineRound(o, f: f, own: own, ownFns: ownFns, named: named, bodies: true, round: round, copied: copied) then break 'rounds'
-		o.lap(OptPhase.inlining)
+		o.checked(f, phase: OptPhase.inlining)
 		changed = true
 		threadAndFold(o, f: f, raises: true)
 		folded = true
 		if not o.plan.copiesCalls and not o.plan.unboxesNext then break 'rounds'
 	end 'rounds'
-	if changed and not folded then threadAndFold(o, f: f, raises: true)
+	// Only the copies into its bodies changed f, which its rounds have not checked.
+	if changed and not folded 'bodies'
+		o.checked(f, phase: OptPhase.inlining)
+		threadAndFold(o, f: f, raises: true)
+	end 'bodies'
 	// The copies of functions that return a tuple in place leave the areas they filled to f alone, and the copies of
 	// functions that mutate a local leave its address to their reads and writes alone.
 	var madeSlots = false
 	if changed 'slots'
-		madeSlots = o.areas.promote(f, split: o.splitDebug, ssa: o.ssa)
-		madeSlots = o.addrs.promote(f) or madeSlots
+		if o.areas.promote(f, split: o.splitDebug, ssa: o.ssa) 'areas'
+			o.checked(f, phase: OptPhase.frameAreas)
+			madeSlots = true
+		end 'areas'
+		if o.addrs.promote(f) 'addresses'
+			o.checked(f, phase: OptPhase.slotAddresses)
+			madeSlots = true
+		end 'addresses'
 	end 'slots'
-	if madeSlots 'areas'
-		o.lap(OptPhase.inlining)
-		o.ssa.construct(f)
-		o.lap(OptPhase.ssa)
+	if madeSlots 'made'
+		construct(o, f: f)
 		threadAndFold(o, f: f, raises: true)
-	end 'areas'
+	end 'made'
 	return changed
 end 'inlineInto'
 
@@ -1781,13 +1796,17 @@ end 'inlineRound'
 // copy are classified apart; named are the modules it may read, and verdicts takes why each function is or is not a leaf
 // where it explains. The types the functions name are read through tt and types, the module's view of the type table.
 export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+	if o.verifies 'learned'
+		o.ownership.learn(fns, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+		o.ownership.learnCopied(named, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+	end 'learned'
 	var ownPreemptible = Leaves.of(own.slot)
 	for i in 0 upto fns.count() 'expand'
-		_ = o.expander.expandFunction(fns.get(i))
+		if o.expander.expandFunction(fns.get(i)) then o.checked(fns.get(i), phase: OptPhase.expansion)
 		o.lap(OptPhase.expansion)
 		if holdsRaising(fns.get(i)) 'raising'
 			o.fold.foldFunction(fns.get(i), raises: true)
-			o.lap(OptPhase.fold)
+			o.checked(fns.get(i), phase: OptPhase.fold)
 		end 'raising'
 		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 	end 'expand'
@@ -1806,16 +1825,17 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		end 'preemptibleOnly'
 		o.lap(OptPhase.inlining)
 		if f.refusals.count() == 0 and o.boxes.promote(f, joins: o.joins, split: o.splitDebug, ssa: o.ssa, tt: tt, reads: types, b: b) 'boxes'
-			o.lap(OptPhase.inlining)
-			o.ssa.construct(f)
-			o.lap(OptPhase.ssa)
+			o.checked(f, phase: OptPhase.boxes)
+			construct(o, f: f)
 			threadAndFold(o, f: f, raises: true)
 			changed = true
 		end 'boxes'
+		o.lap(OptPhase.boxes)
 		if f.refusals.count() == 0 and o.frames.promote(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads, own: own, named: named) 'arrays'
-			o.lap(OptPhase.inlining)
+			o.checked(f, phase: OptPhase.arrays)
 			changed = true
 		end 'arrays'
+		o.lap(OptPhase.arrays)
 		if changed then classifyAt(o, f: f, place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 		try fns.set(i, value: f) otherwise panic("fns: index out of range")
 	end 'functions'

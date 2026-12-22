@@ -105,6 +105,33 @@ function allocBox(mutates b ir.BpFn, blk ir.BlockID, bytes Count, tyIdx ir.Index
 	return box
 end 'allocBox'
 
+// NamedBox is a new box in the first block of a function, of ty, a record of a String and a number whose place in the
+// function's types is tyIdx, and the values for its fields: an empty String and a number.
+type NamedBox
+	var ty as ast.TypeID
+	var tyIdx as ir.Index
+	var text as ir.Reg
+	var count as ir.Reg
+	var box as ir.Reg
+
+	static function make(mutates p ast.Project, mutates b ir.BpFn, number ir.Word) returns NamedBox
+		let ty = splitRecordType(p, name: "NamedPair", hasString: true)
+		let entry = b.block()
+		let text = b.b.f.newReg(ir.IrKind.kindString)
+		b.b.emit(entry, i: ir.newConst(text, value: 0))
+		let count = b.konst(entry, value: number)
+		let tyIdx = ir.indexOf(b.b.f.types.count())
+		b.b.f.types.push(ty)
+		return NamedBox{ty: ty, tyIdx: tyIdx, text: text, count: count, box: allocBox(b, blk: entry, bytes: 24, tyIdx: tyIdx)}
+	end 'make'
+end 'NamedBox'
+
+function emitFieldAddr(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
+	let place = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(blk, i: ir.newFieldAddr(place, obj: obj, offset: offset))
+	return place
+end 'emitFieldAddr'
+
 function allocInitPairBox(mutates b ir.BpFn, blk ir.BlockID, tyIdx ir.Index, first ir.Word, second ir.Word) returns ir.Reg
 	let box = allocBox(b, blk: blk, bytes: 16, tyIdx: tyIdx)
 	let c0 = b.konst(blk, value: first)
@@ -206,28 +233,20 @@ end 'keptBp'
 
 test 'BoxSlots split debug handles aliasing, field mutation, conditional join watch, move, drop, and reassignment'
 	var p = ir.irProject()
-	let ty = splitRecordType(p, name: "NamedPair", hasString: true)
 	var b = keptBp(p)
-	let entry = b.block()
-	let sInit = b.b.f.newReg(ir.IrKind.kindString)
-	b.b.emit(entry, i: ir.newConst(sInit, value: 0))
-	let v1 = b.konst(entry, value: 11)
-	let tyIdx = ir.indexOf(b.b.f.types.count())
-	b.b.f.types.push(ty)
-	let box1 = allocBox(b, blk: entry, bytes: 24, tyIdx: tyIdx)
+	let made = NamedBox.make(p, b: b, number: 11)
 	var v2 as ir.Reg
 	var readB as ir.Reg
-	let join = buildConditionalMutFn(b, obj: box1, off0: 0, v0: sInit, off1: 16, v1: v1, mutVal: 22, v2: v2, joinRead: readB)
-	let addr0 = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(join, i: ir.newFieldAddr(addr0, obj: box1, offset: 0))
+	let join = buildConditionalMutFn(b, obj: made.box, off0: 0, v0: made.text, off1: 16, v1: made.count, mutVal: 22, v2: v2, joinRead: readB)
+	let addr0 = emitFieldAddr(b, blk: join, obj: made.box, offset: 0)
 	let moved0 = b.b.f.newReg(ir.IrKind.kindString)
 	b.b.emit(join, i: ir.newMoveAt(moved0, addr: addr0))
-	b.b.emit(join, i: ir.newDrop(box1, ty: tyIdx))
-	let box2 = allocBox(b, blk: join, bytes: 24, tyIdx: tyIdx)
+	b.b.emit(join, i: ir.newDrop(made.box, ty: made.tyIdx))
+	let box2 = allocBox(b, blk: join, bytes: 24, tyIdx: made.tyIdx)
 	var v3 as ir.Reg
 	var f = finishAfterFieldStore(b, join: join, obj: box2, offset: 16, value: 33, left: readB, stored: v3)
-	let idA = addLocal(f, name: "a", ty: ty, body: ir.ownBody, reg: box1, block: 0, offset: 6)
-	let idAlias = addLocal(f, name: "alias", ty: ty, body: ir.ownBody, reg: box1, block: 0, offset: 6)
+	let idA = addLocal(f, name: "a", ty: made.ty, body: ir.ownBody, reg: made.box, block: 0, offset: 6)
+	let idAlias = addLocal(f, name: "alias", ty: made.ty, body: ir.ownBody, reg: made.box, block: 0, offset: 6)
 	f.debug.push(ir.DebugEntry.value(idA, reg: box2, block: 2, offset: 7))
 	f.debug.push(ir.DebugEntry.scopeEnd(idAlias, block: 2, offset: 7))
 	runSplitAndVerify(f, p: p, isBox: true, label: "full box split")
@@ -236,8 +255,8 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join wa
 	var a16 as Count
 	var al0 as Count
 	var al16 as Count
-	expectPieceValues(f, name: "a", off0: 0, off1: 16, r0: sInit, r1: v1, rMut: v2, rJoin: phi16, p0: a0, p1: a16)
-	expectPieceValues(f, name: "alias", off0: 0, off1: 16, r0: sInit, r1: v1, rMut: v2, rJoin: phi16, p0: al0, p1: al16)
+	expectPieceValues(f, name: "a", off0: 0, off1: 16, r0: made.text, r1: made.count, rMut: v2, rJoin: phi16, p0: a0, p1: a16)
+	expectPieceValues(f, name: "alias", off0: 0, off1: 16, r0: made.text, r1: made.count, rMut: v2, rJoin: phi16, p0: al0, p1: al16)
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: a0, reg: ir.noReg, block: 2, label: "a+0 end in join")
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al0, reg: ir.noReg, block: 2, label: "alias+0 end in join")
 	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: a16, reg: v3, block: 2, label: "a+16 reassigned")

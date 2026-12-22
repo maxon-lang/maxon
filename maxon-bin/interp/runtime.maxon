@@ -37,8 +37,8 @@ function giveFlag(mutates vm Vm, x ir.Instr, b bool)
 end 'giveFlag'
 
 // giveCell gives the value that a place holds.
-function giveCell(mutates vm Vm, x ir.Instr, c Count)
-	copyToReg(vm, dst: result(x), c: c)
+function giveCell(mutates vm Vm, x ir.Instr, c Count) throws Halt
+	try copyToReg(vm, dst: result(x), c: c)
 end 'giveCell'
 
 // addressOf is the address of an element, valid until its structure changes.
@@ -367,7 +367,7 @@ end 'functionOf'
 
 function entryFrozenGet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try shared(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindFrozen, what: "reading a frozen value")
-	giveCell(vm, x: x, c: vm.h.field(o, i: 0))
+	try giveCell(vm, x: x, c: vm.h.field(o, i: 0))
 end 'entryFrozenGet'
 
 function entryShare(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -404,7 +404,7 @@ end 'moveIn'
 
 // moveOutOfCollection gives an element to the caller and empties its place.
 function moveOutOfCollection(mutates vm Vm, x ir.Instr, c Count, what String) throws Halt
-	giveCell(vm, x: x, c: c)
+	try giveCell(vm, x: x, c: c)
 	_ = try release(vm, c: c, what: what)
 end 'moveOutOfCollection'
 
@@ -584,7 +584,7 @@ function execElemLoad(mutates vm Vm, x ir.Instr) throws Halt
 	end 'filled'
 	if vm.tracking then try requireReachableCell(vm, c: c, what: what)
 	raceCell(vm, c: c, write: false)
-	copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, dst: x.dst, c: c)
 end 'execElemLoad'
 
 // execLoadByte reads a byte of a byte array or of a string, as entryBytesGet and entryStrByteAt do in range.
@@ -729,7 +729,7 @@ end 'entryStrsFill'
 // element's words; an address of the element is that box, whose words the code copies in and out.
 function entryRecsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let element = try indexedElement(vm, f: f, x: x)
-	giveCell(vm, x: x, c: element)
+	try giveCell(vm, x: x, c: element)
 end 'entryRecsElem'
 
 // entryRecsOpen puts a cell at an index, which may be the length, that owns a new box of the element's words, 0, and gives
@@ -738,7 +738,7 @@ function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try openRecord(vm, a: a, i: i, words: recordWords(vm, f: f, x: x))
 	growCapacity(vm, a: a)
-	giveCell(vm, x: x, c: e)
+	try giveCell(vm, x: x, c: e)
 end 'entryRecsOpen'
 
 // recordBytes is the bytes of an element of an array of records, which are argument 2.
@@ -1033,7 +1033,7 @@ end 'entryArrayAppendMoved'
 // one and owned by the other.
 function moveCell(mutates vm Vm, dst Count, source Count) throws Halt
 	if vm.h.refOf(source) == 0 or vm.h.cellWords.lentAt(source) 'word'
-		copyWords(vm, dst: dst, source: source)
+		try copyWords(vm, dst: dst, source: source)
 		return
 	end 'word'
 	let n = vm.h.cellWords.nAt(source)
@@ -1129,7 +1129,7 @@ end 'copyObject'
 function copyCell(mutates vm Vm, dst Count, source Count) throws Halt
 	let ref = vm.h.refOf(source)
 	if ref == 0 or vm.h.cellWords.lentAt(source) 'word'
-		copyWords(vm, dst: dst, source: source)
+		try copyWords(vm, dst: dst, source: source)
 		return
 	end 'word'
 	let copy = try copyObject(vm, o: ref)
@@ -1137,7 +1137,8 @@ function copyCell(mutates vm Vm, dst Count, source Count) throws Halt
 end 'copyCell'
 
 // copyWords makes one place hold the words of another, a scalar or a lent address, which neither owns.
-function copyWords(mutates vm Vm, dst Count, source Count)
+function copyWords(mutates vm Vm, dst Count, source Count) throws Halt
+	try requirePlaceHeld(vm, c: source, what: "a copy")
 	let n = vm.h.cellWords.nAt(source)
 	let r = vm.h.cellWords.rAt(source)
 	let lent = vm.h.cellWords.lentAt(source)

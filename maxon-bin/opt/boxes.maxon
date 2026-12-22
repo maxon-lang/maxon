@@ -1,7 +1,7 @@
 // Boxes made slots: a record is a box on the heap, and a function that makes one only to read its fields and drop it, as a
 // caller does once the copy of a record's factory is in it, pays for the allocation, a store and a load of memory for each
-// field, and the drop's call. Where nothing but the reads, writes and moves out (a moveat of a fieldaddr that nothing else
-// reads) of its fields and its drops names a box that an
+// field, and the drop's call. Where nothing but the reads, writes and moves out (a moveat or a takeat of a fieldaddr that
+// nothing else reads) of its fields and its drops names a box that an
 // allocation of the function made, each of its fields becomes a slot of its own, which SSA construction (ssa.maxon) then
 // makes registers, and each drop becomes the drop of each field that holds something to drop, as the record's drop
 // routine does before it gives the box back (ir.recordDrops).
@@ -27,7 +27,7 @@ type BoxSlots
 	// By register: the class, plus 1, of the boxes whose address it is, or noBox.
 	var boxOfReg as Array with Count
 	// By register: the class, plus 1, of whose field a fieldaddr gives the address, or noBox, and that field's offset; such
-	// an address that only moveats read is a move out of the field.
+	// an address that only moveats and takeats read is a move out of the field.
 	var addrBox as Array with Count
 	var addrOffset as Array with Count
 	var edges as ir.SuccessorVisitor
@@ -85,9 +85,9 @@ type BoxSlots
 				end 'promoted'
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
 				if self.addressPromoted(x.dst) then _ = exchange(f.instrAt(k), value: ir.newConst(x.dst, value: 0))
-			end 'address' else if x.op == ir.Opcode.opMoveAt 'moved'
-				let addr = ir.regIndex(ir.moveAtAddr(x))
-				if self.addressPromoted(ir.moveAtAddr(x)) 'promoted'
+			end 'address' else if ir.movedOutOf(x) != ir.noReg 'moved'
+				let addr = ir.regIndex(ir.movedOutOf(x))
+				if self.addressPromoted(ir.movedOutOf(x)) 'promoted'
 					_ = exchange(f.instrAt(k), value: ir.newMoveSlot(x.dst, slot: try partSlot.get(self.partOf(table.predecessor(try addrBox.get(addr) otherwise panic("addrBox: index out of range")), offset: try addrOffset.get(addr) otherwise panic("addrOffset: index out of range"))) otherwise panic("partSlot: index out of range")))
 				end 'promoted'
 			end 'moved'
@@ -156,11 +156,12 @@ type BoxSlots
 				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), tt: tt, reads: reads, b: b)
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
 				continue 'instrs'
-			end 'address' else if x.op == ir.Opcode.opMoveAt and (try addrBox.get(ir.regIndex(ir.moveAtAddr(x))) otherwise panic("addrBox: index out of range")) != noBox 'moved'
-				let addr = ir.regIndex(ir.moveAtAddr(x))
+			end 'address' else if ir.movedOutOf(x) != ir.noReg and (try addrBox.get(ir.regIndex(ir.movedOutOf(x))) otherwise panic("addrBox: index out of range")) != noBox 'moved'
+				let addr = ir.regIndex(ir.movedOutOf(x))
 				let box = table.predecessor(try addrBox.get(addr) otherwise panic("addrBox: index out of range"))
 				let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
 				self.usePartOf(box, offset: offset, kind: f.regAt(ir.regIndex(x.dst)))
+				if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
 			end 'moved' else if x.op != ir.Opcode.opAlloc 'other'
 				self.scratch.clear()
 				ir.instrReads(f, x: x, out: self.scratch)
@@ -261,8 +262,9 @@ type BoxSlots
 		self.keepAddress(r)
 	end 'keepRead'
 
-	// keepAddress keeps the box of whose field r is the address, which something reads as anything but a moveat's address: the
-	// words of a record held in place among the box's, whose fields a load or a store reaches through it.
+	// keepAddress keeps the box of whose field r is the address, which something reads as anything but the address that a
+	// value is moved out of: the words of a record held in place among the box's, whose fields a load or a store reaches
+	// through it.
 	function keepAddress(mutates self, r ir.Reg)
 		keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(r)), none: noBox)
 	end 'keepAddress'

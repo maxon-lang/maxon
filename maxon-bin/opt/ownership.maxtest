@@ -1,0 +1,1716 @@
+// The ownership verifier on IR built by hand: each shape that breaks an owned value beside the one that does not. A finding
+// is held to its whole text, which names the origin, the place it breaks at and how.
+
+let boxBytes = 8 as Count
+
+// firstParam is the set of the first parameter word, and secondParam of the second.
+let firstParam = 1 as table.ArgSet
+
+let secondParam = 2 as table.ArgSet
+
+// OwnedFn builds a function with the owned values the tests move, all of them boxes of no type.
+type OwnedFn
+	var fn as ir.BpFn
+	var ty as ir.Index
+	// lent is the box whose field reading read, and old what it read.
+	var lent as ir.Reg
+	var old as ir.Reg
+
+	static function of(consumes fn ir.BpFn) returns OwnedFn
+		var built = fn
+		let ty = built.b.typed(ast.noType)
+		return OwnedFn{fn: built, ty: ty, lent: ir.noReg, old: ir.noReg}
+	end 'of'
+
+	static function main(mutates p ast.Project) returns OwnedFn
+		return OwnedFn.of(ir.BpFn.new(p))
+	end 'main'
+
+	// taking is a function of one parameter, taken by conv.
+	static function taking(mutates p ast.Project, conv ast.Convention) returns OwnedFn
+		let convs = ir.ConvList from [conv]
+		let decl = ir.interpFunction(p, name: "taking", convs: convs)
+		var b = ir.Builder.new()
+		b.start(decl, name: "", paramCount: convs.count())
+		if conv == ast.Convention.convConsumes then b.f.ownedParams = firstParam
+		return OwnedFn.of(ir.BpFn.of(b, decl: decl))
+	end 'taking'
+
+	// owning is a function of one parameter, which it owns and whose first block loads it, of kind, into old.
+	static function owning(mutates p ast.Project, kind ir.IrKind) returns OwnedFn
+		var b = OwnedFn.taking(p, conv: ast.Convention.convConsumes)
+		let start = b.block()
+		let given = b.loaded(start, kind: kind)
+		b.old = given
+		return b
+	end 'owning'
+
+	// body is a body of the function decl with a name of its own.
+	static function body(decl ast.FuncID, name String, paramCount Count) returns OwnedFn
+		var b = ir.Builder.new()
+		b.start(decl, name: name.clone(), paramCount: paramCount)
+		return OwnedFn.of(ir.BpFn.of(b, decl: decl))
+	end 'body'
+
+	// reading is a function whose first block reads the field of the box lent to it, as fieldOf does.
+	static function reading(mutates p ast.Project, moved bool) returns OwnedFn
+		var b = OwnedFn.taking(p, conv: ast.Convention.convMutates)
+		let start = b.block()
+		let holder = b.loaded(start, kind: ir.IrKind.kindManaged)
+		let read = b.fieldOf(start, holder: holder, moved: moved)
+		b.lent = holder
+		b.old = read
+		return b
+	end 'reading'
+
+	function block(mutates self) returns ir.BlockID
+		return fn.block()
+	end 'block'
+
+	function reg(mutates self, kind ir.IrKind) returns ir.Reg
+		return fn.b.f.newReg(kind)
+	end 'reg'
+
+	function emit(mutates self, block ir.BlockID, consumes x ir.Instr)
+		fn.b.emit(block, i: x)
+	end 'emit'
+
+	// made is a new box, which the function owns.
+	function made(mutates self, block ir.BlockID) returns ir.Reg
+		let r = self.reg(ir.IrKind.kindManaged)
+		self.emit(block, x: ir.newAlloc(r, bytes: boxBytes, ty: ty, drop: 0))
+		return r
+	end 'made'
+
+	function loaded(mutates self, block ir.BlockID, kind ir.IrKind) returns ir.Reg
+		let r = self.reg(kind)
+		self.emit(block, x: ir.newLoadParam(r, param: 0))
+		return r
+	end 'loaded'
+
+	function drop(mutates self, block ir.BlockID, r ir.Reg)
+		self.emit(block, x: ir.newDrop(r, ty: ty))
+	end 'drop'
+
+	// nothing is the constant 0 in a register of the kind.
+	function nothing(mutates self, block ir.BlockID, kind ir.IrKind) returns ir.Reg
+		let r = self.reg(kind)
+		self.emit(block, x: ir.newConst(r, value: 0))
+		return r
+	end 'nothing'
+
+	function store(mutates self, block ir.BlockID, slot Count, src ir.Reg, borrow bool)
+		self.emit(block, x: ir.newStoreSlot(slot, src: src, borrow: borrow))
+	end 'store'
+
+	function area(mutates self, block ir.BlockID, dst ir.Reg)
+		let x = fn.b.frameArea(dst, words: 4)
+		self.emit(block, x: x)
+	end 'area'
+
+	function dropSlot(mutates self, block ir.BlockID, slot Count)
+		self.emit(block, x: ir.newDropSlot(slot, ty: ty))
+	end 'dropSlot'
+
+	function slot(mutates self) returns Count
+		return fn.b.f.newSlot(ir.IrKind.kindManaged)
+	end 'slot'
+
+	// switched ends block in a switch on value, to hit where it is 5 and to fallback where it is not.
+	function switched(mutates self, block ir.BlockID, value ir.Reg, hit ir.BlockID, fallback ir.BlockID)
+		let first = try fn.b.f.cases.count() as ir.Index otherwise panic("opt: too many cases")
+		fn.b.terminate(block, t: ir.newSwitch(false, value: value, casesFirst: first, casesCount: 1, fallback: fallback))
+		fn.b.f.cases.push(ir.SwitchCase.make(5, target: hit, args: 0, argCount: 0))
+	end 'switched'
+
+	function address(mutates self, block ir.BlockID, slot Count) returns ir.Reg
+		let r = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newSlotAddr(r, slot: slot))
+		return r
+	end 'address'
+
+	function fieldAddress(mutates self, block ir.BlockID, of ir.Reg, offset Count) returns ir.Reg
+		let r = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newFieldAddr(r, obj: of, offset: offset))
+		return r
+	end 'fieldAddress'
+
+	// throughCell is the word after a store in a slot of numbers and a load of it.
+	function throughCell(mutates self, block ir.BlockID, word ir.Reg) returns ir.Reg
+		let cell = fn.b.f.newSlot(ir.IrKind.kindScalar)
+		self.store(block, slot: cell, src: word, borrow: false)
+		let r = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newLoadSlot(r, slot: cell))
+		return r
+	end 'throughCell'
+
+	// fieldOf is the value of the first field of holder: moved out of it, or loaded, which leaves the field owning it.
+	function fieldOf(mutates self, block ir.BlockID, holder ir.Reg, moved bool) returns ir.Reg
+		let r = self.reg(ir.IrKind.kindManaged)
+		if moved 'moved'
+			let at = self.reg(ir.IrKind.kindScalar)
+			self.emit(block, x: ir.newFieldAddr(at, obj: holder, offset: 0))
+			self.emit(block, x: ir.newMoveAt(r, addr: at))
+		end 'moved' else 'loaded'
+			self.emit(block, x: ir.newLoadField(r, obj: holder, offset: 0))
+		end 'loaded'
+		return r
+	end 'fieldOf'
+
+	// slotLoop makes three blocks, and in b0 a value that slot 0 holds, or borrows, on the way to b1. It gives the value.
+	function slotLoop(mutates self, borrow bool) returns ir.Reg
+		let start = self.block()
+		let body = self.block()
+		_ = self.block()
+		let held = self.slot()
+		let v = self.made(start)
+		self.store(start, slot: held, src: v, borrow: borrow)
+		self.jump(start, target: body)
+		return v
+	end 'slotLoop'
+
+	// fillLent stores a new value in the field that reading read.
+	function fillLent(mutates self, block ir.BlockID)
+		let next = self.made(block)
+		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false))
+	end 'fillLent'
+
+	// call is a call of target with args, whose result is dst and whose error is err, ir.noReg for either it has not.
+	function call(mutates self, block ir.BlockID, target ast.FuncID, args ir.RegList, dst ir.Reg = ir.noReg, err ir.Reg = ir.noReg)
+		let x = fn.b.call(dst, target: target, args: args, area: ir.noReg, err: err, sig: ir.FloatSignature.words())
+		self.emit(block, x: x)
+	end 'call'
+
+	// entry is a call of the runtime's entry symbol with args, whose result is dst, or ir.noReg for none.
+	function entry(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, dst ir.Reg = ir.noReg)
+		let x = fn.b.callRuntime(dst, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+		self.emit(block, x: x)
+	end 'entry'
+
+	// testedSlot is tested of the word that slot holds.
+	function testedSlot(mutates self, block ir.BlockID, slot Count, full ir.BlockID, empty ir.BlockID)
+		let held = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newLoadSlot(held, slot: slot))
+		self.tested(block, r: held, full: full, empty: empty)
+	end 'testedSlot'
+
+	// tested ends block in a branch on whether r holds nothing: to empty where it is 0, and to full where it is not.
+	function tested(mutates self, block ir.BlockID, r ir.Reg, full ir.BlockID, empty ir.BlockID)
+		let zero = fn.konst(block, value: 0)
+		fn.branchOn(block, op: ir.CmpOp.cmpNe, left: r, right: zero, ifTrue: full, ifFalse: empty)
+	end 'tested'
+
+	function wordTag(mutates self, block ir.BlockID, word ir.Reg) returns ir.Reg
+		let key = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newWordTag(key, word: word))
+		return key
+	end 'wordTag'
+
+	// checked is an addition that goes to failed where it does not fit.
+	function checked(mutates self, block ir.BlockID, failed ir.BlockID)
+		let one = fn.konst(block, value: 1)
+		let total = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newBin(total, op: ir.BinOp.binAdd, left: one, right: one, unsigned: false, fail: failed))
+	end 'checked'
+
+	// element is the first element of the array, which lends it.
+	function element(mutates self, block ir.BlockID, array ir.Reg) returns ir.Reg
+		let index = fn.konst(block, value: 0)
+		let r = self.reg(ir.IrKind.kindManaged)
+		self.emit(block, x: ir.newElemLoad(r, arr: array, index: index, shift: 3, filled: false))
+		return r
+	end 'element'
+
+	// filledSlot is a new slot that owns a new box.
+	function filledSlot(mutates self, block ir.BlockID) returns Count
+		let held = self.slot()
+		let v = self.made(block)
+		self.store(block, slot: held, src: v, borrow: false)
+		return held
+	end 'filledSlot'
+
+	// paramDropped loads the parameter of the function and drops it.
+	function paramDropped(mutates self, block ir.BlockID)
+		let r = self.loaded(block, kind: ir.IrKind.kindManaged)
+		self.drop(block, r: r)
+	end 'paramDropped'
+
+	// flagged is a branch on a number the function computes, which no fact decides.
+	function flagged(mutates self, block ir.BlockID, ifTrue ir.BlockID, ifFalse ir.BlockID)
+		let depth = self.reg(ir.IrKind.kindScalar)
+		self.emit(block, x: ir.newCalleeStackDepth(depth))
+		self.tested(block, r: depth, full: ifTrue, empty: ifFalse)
+	end 'flagged'
+
+	function jump(mutates self, block ir.BlockID, target ir.BlockID)
+		fn.b.terminate(block, t: ir.newJump(target))
+	end 'jump'
+
+	function ret(mutates self, block ir.BlockID)
+		fn.returnsConstant(block, value: 0)
+	end 'ret'
+
+	// numeral is a new String, which a runtime entry gives the function to own.
+	function numeral(mutates self, block ir.BlockID) returns ir.Reg
+		let number = fn.konst(block, value: 7)
+		return self.got(block, symbol: ir.Rt.rtItoa, args: ir.regs2(number, b: number), kind: ir.IrKind.kindString)
+	end 'numeral'
+
+	// got is what a call of a runtime entry gives, held as kind.
+	function got(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, kind ir.IrKind) returns ir.Reg
+		let result = self.reg(kind)
+		self.entry(block, symbol: symbol, args: args, dst: result)
+		return result
+	end 'got'
+
+	// keepsDropping ends block, the function's last, with the drop of r, and holds the function to keep the rules.
+	function keepsDropping(mutates self, p ast.Project, block ir.BlockID, r ir.Reg, label String)
+		self.drop(block, r: r)
+		self.ret(block)
+		self.keeps(p, label: label)
+	end 'keepsDropping'
+
+	// succeeded ends block with the test of the error in slot, returns where there is one, and gives the block where there is
+	// none.
+	function succeeded(mutates self, block ir.BlockID, slot Count) returns ir.BlockID
+		let fails = self.block()
+		let returned = self.block()
+		self.testedSlot(block, slot: slot, full: fails, empty: returned)
+		self.ret(fails)
+		return returned
+	end 'succeeded'
+
+	function managedParam(mutates self, block ir.BlockID) returns ir.Reg
+		return fn.b.blockParam(block, kind: ir.IrKind.kindManaged)
+	end 'managedParam'
+
+	// breaks holds the function to the findings want, once the IR's verifier keeps it.
+	function breaks(mutates self, p ast.Project, label String, want ast.StringList)
+		let f = fn.b.finish()
+		ir.expectVerified(label, p: p, f: f, optimized: false)
+		expectBroken(p, f: f, label: label, want: want)
+	end 'breaks'
+
+	function keeps(mutates self, p ast.Project, label String)
+		self.breaks(p, label: label, want: ast.StringList.create(0))
+	end 'keeps'
+end 'OwnedFn'
+
+function expectBroken(p ast.Project, f ir.IrFunction, label String, want ast.StringList)
+	var findings = FindingList.create(0)
+	var verifier = OwnershipVerifier.new()
+	verifier.calls.learnFunction(f, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs)
+	verifier.verify(f, findings: findings)
+	var got = ""
+	for i in 0 upto findings.count() 'findings'
+		got = "{got}{findings.get(i).text()}\n"
+	end 'findings'
+	var wanted = ""
+	for i in 0 upto want.count() 'wanted'
+		wanted = "{wanted}{want.get(i)}\n"
+	end 'wanted'
+	table.assertEqStr(got, expected: wanted, label: label)
+end 'expectBroken'
+
+// Step is one thing that a function of one block does to its values: the register at hand, the last box it made, and a slot,
+// by its name or through its address.
+enum Step
+	// make: a new box, which is at hand, and param: the parameter is.
+	make
+	param
+	// call: what a call gives is at hand, and part: what a call lends of the value at hand.
+	call
+	part
+	// nothing: the register at hand holds 0, and tag: the tagged word of key 2 of the one before.
+	nothing
+	tag
+	// area: the address of a frame area is, which nothing owns.
+	area
+	drop
+	dropMade
+	// store: the value at hand goes to the slot, which owns it, and lend: the slot borrows it.
+	store
+	lend
+	load
+	move
+	dropSlot
+	address
+	storeAt
+	loadAt
+	moveAt
+	dropAt
+	// A call is given the value at hand, to take, to look at or to change, or the slot's address.
+	take
+	look
+	change
+	lookAt
+	changeAt
+end 'Step'
+
+function stepNamed(name String) returns Step
+	for step in Step.allCases 'steps'
+		if step.name == name then return step
+	end 'steps'
+	panic("no step is named {name}")
+end 'stepNamed'
+
+// calledEachWay is a function that consumes its one parameter, one that only reads it and one that changes it.
+function calledEachWay(mutates p ast.Project) returns (ast.FuncID, ast.FuncID, ast.FuncID)
+	let takes = called(p, conv: ast.Convention.convConsumes)
+	let looks = called(p, conv: ast.Convention.convLet)
+	let changes = called(p, conv: ast.Convention.convMutates)
+	return (takes, looks, changes)
+end 'calledEachWay'
+
+// Straight builds functions of one block, whose one parameter is taken by conv, of the steps a test's rows name, each of
+// them one instruction.
+type Straight
+	var p as ast.Project
+	var conv as ast.Convention
+	var takes as ast.FuncID
+	var looks as ast.FuncID
+	var changes as ast.FuncID
+	var lends as ast.FuncID
+	var makes as ast.FuncID
+
+	static function new(conv ast.Convention = ast.Convention.convLet) returns Straight
+		var p = ir.irProject()
+		var entry = ir.interpEntry(p, name: "first", convs: ir.ConvList from [ast.Convention.convLet])
+		entry.result = ast.ResultConv.resultBorrowed
+		let lends = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+		let (takes, looks, changes) = calledEachWay(p)
+		let makes = maker(p)
+		return Straight{p: p, conv: conv, takes: takes, looks: looks, changes: changes, lends: lends, makes: makes}
+	end 'new'
+
+	// run builds the function of each row, `label | steps | finding`, and holds it to the finding, or to none where the row
+	// has no third part.
+	function run(mutates self, rows ast.StringList)
+		for i in 0 upto rows.count() 'rows'
+			let parts = rows.get(i).split(" | ")
+			if parts.count() < 2 then panic("a row without steps: {rows.get(i)}")
+			var want = ast.StringList.create(0)
+			if parts.count() == 3 then want.push(parts.get(2).clone())
+			self.build(parts.get(0), steps: parts.get(1).split(" "), want: want)
+		end 'rows'
+	end 'run'
+
+	function build(mutates self, label String, steps StringArray, want ast.StringList)
+		var b = OwnedFn.taking(p, conv: conv)
+		let block = b.block()
+		let slot = b.slot()
+		var held = ir.noReg
+		var made = ir.noReg
+		var at = ir.noReg
+		for i in 0 upto steps.count() 'steps'
+			let step = stepNamed(steps.get(i))
+			let given = self.given(b, step: step)
+			if step == Step.make then made = given
+			match step 'step'
+				make then b.emit(block, x: ir.newAlloc(given, bytes: boxBytes, ty: b.ty, drop: 0))
+				param then b.emit(block, x: ir.newLoadParam(given, param: 0))
+				call then b.call(block, target: makes, args: noArgs(), dst: given)
+				part then b.call(block, target: lends, args: ir.regs1(held), dst: given)
+				nothing then b.emit(block, x: ir.newConst(given, value: 0))
+				tag then b.emit(block, x: ir.newTagWord(given, payload: held, key: 2))
+				area then b.area(block, dst: given)
+				drop then b.drop(block, r: held)
+				dropMade then b.drop(block, r: made)
+				store then b.store(block, slot: slot, src: held, borrow: false)
+				lend then b.store(block, slot: slot, src: held, borrow: true)
+				load then b.emit(block, x: ir.newLoadSlot(given, slot: slot))
+				move then b.emit(block, x: ir.newMoveSlot(given, slot: slot))
+				dropSlot then b.dropSlot(block, slot: slot)
+				address then at = b.address(block, slot: slot)
+				storeAt then b.emit(block, x: ir.newStoreAt(at, src: held))
+				loadAt then b.emit(block, x: ir.newLoadAt(given, addr: at, filled: false))
+				moveAt then b.emit(block, x: ir.newMoveAt(given, addr: at))
+				dropAt then b.emit(block, x: ir.newDropAt(at, ty: b.ty))
+				take then b.call(block, target: takes, args: ir.regs1(held))
+				look then b.call(block, target: looks, args: ir.regs1(held))
+				change then b.call(block, target: changes, args: ir.regs1(held))
+				lookAt then b.call(block, target: looks, args: ir.regs1(at))
+				changeAt then b.call(block, target: changes, args: ir.regs1(at))
+			end 'step'
+			if given != ir.noReg then held = given
+		end 'steps'
+		b.ret(block)
+		b.breaks(p, label: label, want: want)
+	end 'build'
+
+	// given is a new register for what the step puts at hand, or ir.noReg where it leaves there what is.
+	function given(mutates b OwnedFn, step Step) returns ir.Reg
+		return match step 'step'
+			make or
+			param or
+			call or
+			part or
+			nothing or
+			load or
+			move or
+			loadAt or
+			moveAt gives b.reg(ir.IrKind.kindManaged)
+			tag gives b.reg(ir.IrKind.kindTagged)
+			area gives b.reg(ir.IrKind.kindScalar)
+			drop or
+			dropMade or
+			store or
+			lend or
+			dropSlot or
+			address or
+			storeAt or
+			dropAt or
+			take or
+			look or
+			change or
+			lookAt or
+			changeAt gives ir.noReg
+		end 'step'
+	end 'given'
+end 'Straight'
+
+// called is a function of one parameter, taken by conv.
+function called(mutates p ast.Project, conv ast.Convention) returns ast.FuncID
+	return ir.interpFunction(p, name: "called", convs: ir.ConvList from [conv])
+end 'called'
+
+function maker(mutates p ast.Project) returns ast.FuncID
+	return ir.interpFunction(p, name: "make", convs: ir.convs0())
+end 'maker'
+
+function noArgs() returns ir.RegList
+	return ir.RegList.create(0)
+end 'noArgs'
+
+test 'a value is dropped once'
+	var line = Straight.new()
+	line.run(["dropped | make drop", "lost | make | what instruction 0 (Alloc) gives is owned and never taken: the return of b0", "twice | make drop drop | what instruction 0 (Alloc) gives is taken again: instruction 2 (Drop) of b0"])
+end 'a value is dropped once'
+
+// handingOn makes a value, drops it where dropped, and returns it, or throws it.
+function handingOn(consumes fn ir.BpFn, dropped bool, throws bool) returns OwnedFn
+	var b = OwnedFn.of(fn)
+	let start = b.block()
+	let v = b.made(start)
+	if dropped then b.drop(start, r: v)
+	b.fn.b.terminate(start, t: ir.newThrow(v) if throws else ir.newRet(v))
+	return b
+end 'handingOn'
+
+test 'a value that the function returns or throws is taken, and one it lends is not'
+	var p = ir.irProject()
+	var returned = handingOn(ir.BpFn.new(p), dropped: false, throws: false)
+	returned.keeps(p, label: "returned")
+	var gone = handingOn(ir.BpFn.new(p), dropped: true, throws: false)
+	gone.breaks(p, label: "returned after its drop", want: ["what instruction 0 (Alloc) gives is taken again: the return of b0"])
+	var thrown = handingOn(ir.BpFn.new(p), dropped: false, throws: true)
+	thrown.keeps(p, label: "thrown")
+	var lent = handingOn(ir.BpFn.lending(p), dropped: false, throws: false)
+	lent.fn.b.f.lendsResult = true
+	lent.breaks(p, label: "returned as a borrow", want: ["what instruction 0 (Alloc) gives is owned and never taken: the return of b0"])
+end 'a value that the function returns or throws is taken, and one it lends is not'
+
+// branched drops a value in the first arm of a branch and, where both, in the second.
+function branched(mutates p ast.Project, both bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let left = b.block()
+	let right = b.block()
+	let done = b.block()
+	let v = b.made(start)
+	b.flagged(start, ifTrue: left, ifFalse: right)
+	b.drop(left, r: v)
+	b.jump(left, target: done)
+	if both then b.drop(right, r: v)
+	b.jump(right, target: done)
+	b.ret(done)
+	return b
+end 'branched'
+
+test 'a value dropped on one branch alone is lost on the other'
+	var p = ir.irProject()
+	var both = branched(p, both: true)
+	both.keeps(p, label: "both branches")
+	var one = branched(p, both: false)
+	one.breaks(p, label: "one branch", want: ["what instruction 0 (Alloc) gives is owned and never taken: the return of b3"])
+end 'a value dropped on one branch alone is lost on the other'
+
+// endless has a block that only the exit of a loop over the constant again reaches, which returns a box after its drop.
+function endless(mutates p ast.Project, again ir.Word) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let body = b.block()
+	let after = b.block()
+	let on = b.fn.konst(start, value: again)
+	b.fn.b.terminate(start, t: ir.newBranch(on, ifTrue: body, ifFalse: after))
+	b.jump(body, target: start)
+	let v = b.made(after)
+	b.drop(after, r: v)
+	b.fn.b.terminate(after, t: ir.newRet(v))
+	return b
+end 'endless'
+
+test 'what follows a loop that never ends is on no path'
+	var p = ir.irProject()
+	var forever = endless(p, again: 1)
+	forever.keeps(p, label: "a loop over true")
+	var never = endless(p, again: 0)
+	never.breaks(p, label: "a loop over false", want: ["what instruction 1 (Alloc) gives is taken again: the return of b2"])
+end 'what follows a loop that never ends is on no path'
+
+test 'a trap owes nothing'
+	var p = ir.irProject()
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let fails = b.block()
+	let done = b.block()
+	let v = b.made(start)
+	b.flagged(start, ifTrue: fails, ifFalse: done)
+	b.fn.b.terminate(fails, t: ir.newTrap())
+	b.drop(done, r: v)
+	b.ret(done)
+	b.keeps(p, label: "a trap")
+end 'a trap owes nothing'
+
+test 'a consumes argument moves into the call, and any other stays'
+	var line = Straight.new()
+	line.run(["moved | make take", "moved and dropped | make take drop | what instruction 0 (Alloc) gives is taken again: instruction 2 (Drop) of b0", "lent | make look drop", "lent and lost | make look | what instruction 0 (Alloc) gives is owned and never taken: the return of b0", "changed | make change drop"])
+end 'a consumes argument moves into the call, and any other stays'
+
+test 'what a call gives is owned, unless it lends it'
+	var line = Straight.new()
+	line.run(["a result dropped | call drop", "a lost result | call | what instruction 0 (Call) gives is owned and never taken: the return of b0", "a lent result | make part dropMade", "a lent result dropped | make part drop dropMade | what instruction 1 (Call) gives is borrowed, and is taken: instruction 2 (Drop) of b0"])
+end 'what a call gives is owned, unless it lends it'
+
+test 'a parameter is owned as its convention says'
+	var consumed = Straight.new(ast.Convention.convConsumes)
+	consumed.run(["a consumed parameter | param drop", "a lost parameter | param | parameter word 0 is owned and never taken: the return of b0"])
+	var borrowed = Straight.new()
+	borrowed.run(["a borrowed parameter | param", "a borrowed parameter dropped | param drop | what instruction 0 (LoadParam) gives is borrowed, and is taken: instruction 1 (Drop) of b0"])
+end 'a parameter is owned as its convention says'
+
+// loadedAgain loads the parameter the function owns on both arms of a branch, and once more after the first, which drops
+// what it loaded where dropped.
+function loadedAgain(mutates p ast.Project, dropped bool) returns OwnedFn
+	var b = OwnedFn.taking(p, conv: ast.Convention.convConsumes)
+	let start = b.block()
+	let left = b.block()
+	let right = b.block()
+	let after = b.block()
+	b.flagged(start, ifTrue: left, ifFalse: right)
+	let first = b.loaded(left, kind: ir.IrKind.kindManaged)
+	if dropped then b.drop(left, r: first)
+	b.jump(left, target: after)
+	b.paramDropped(after)
+	b.ret(after)
+	b.paramDropped(right)
+	b.ret(right)
+	return b
+end 'loadedAgain'
+
+test 'every load of a parameter gives the one value'
+	var p = ir.irProject()
+	var once = loadedAgain(p, dropped: false)
+	once.keeps(p, label: "one drop")
+	var twice = loadedAgain(p, dropped: true)
+	twice.breaks(p, label: "two drops", want: ["parameter word 0 is taken again: instruction 9 (Drop) of b3"])
+end 'every load of a parameter gives the one value'
+
+// unloaded is a function that owns a parameter which nothing loads, or, where branches, which one of two paths loads and
+// drops, and the other where both.
+function unloaded(mutates p ast.Project, branches bool, both bool) returns OwnedFn
+	var b = OwnedFn.taking(p, conv: ast.Convention.convConsumes)
+	let start = b.block()
+	if not branches 'straight'
+		b.ret(start)
+		return b
+	end 'straight'
+	let left = b.block()
+	let right = b.block()
+	b.flagged(start, ifTrue: left, ifFalse: right)
+	b.paramDropped(left)
+	b.ret(left)
+	if both then b.paramDropped(right)
+	b.ret(right)
+	return b
+end 'unloaded'
+
+test 'a parameter that the function owns is lost on a path that never loads it'
+	var p = ir.irProject()
+	var never = unloaded(p, branches: false, both: false)
+	never.breaks(p, label: "no load", want: ["parameter word 0 is owned and never taken: the return of b0"])
+	var one = unloaded(p, branches: true, both: false)
+	one.breaks(p, label: "a load on one path", want: ["parameter word 0 is owned and never taken: the return of b2"])
+	var both = unloaded(p, branches: true, both: true)
+	both.keeps(p, label: "a load on each path")
+end 'a parameter that the function owns is lost on a path that never loads it'
+
+// loopLoading loads and drops in a loop a parameter the function owns, or, where once, does so in one lap.
+function loopLoading(mutates p ast.Project, once bool) returns OwnedFn
+	var b = OwnedFn.taking(p, conv: ast.Convention.convConsumes)
+	let start = b.block()
+	let body = b.block()
+	let done = b.block()
+	b.jump(start, target: body)
+	let v = b.loaded(body, kind: ir.IrKind.kindManaged)
+	b.drop(body, r: v)
+	b.flagged(body, ifTrue: done if once else body, ifFalse: done)
+	b.ret(done)
+	return b
+end 'loopLoading'
+
+test 'a loop that loads a parameter each lap gives the one value each time'
+	var p = ir.irProject()
+	var once = loopLoading(p, once: true)
+	once.keeps(p, label: "one lap")
+	var laps = loopLoading(p, once: false)
+	laps.breaks(p, label: "each lap", want: ["parameter word 0 is taken again: instruction 1 (Drop) of b1"])
+end 'a loop that loads a parameter each lap gives the one value each time'
+
+// loopDropping drops in a loop a value made before it, or, where inside, one made in it.
+function loopDropping(mutates p ast.Project, inside bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let body = b.block()
+	let done = b.block()
+	let v = b.made(body if inside else start)
+	b.jump(start, target: body)
+	b.drop(body, r: v)
+	b.flagged(body, ifTrue: body, ifFalse: done)
+	b.ret(done)
+	return b
+end 'loopDropping'
+
+test 'a loop that takes a value made outside it takes it again'
+	var p = ir.irProject()
+	var inside = loopDropping(p, inside: true)
+	inside.keeps(p, label: "made inside")
+	var outside = loopDropping(p, inside: false)
+	outside.breaks(p, label: "made outside", want: ["what instruction 0 (Alloc) gives is taken again: instruction 1 (Drop) of b1"])
+end 'a loop that takes a value made outside it takes it again'
+
+// loopReplacing passes a value around a loop, each lap making the next and, where dropped, dropping the last.
+function loopReplacing(mutates p ast.Project, dropped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let head = b.block()
+	let body = b.block()
+	let done = b.block()
+	let held = b.managedParam(head)
+	let first = b.made(start)
+	b.fn.jumpTo(start, target: head, args: ir.regs1(first))
+	b.flagged(head, ifTrue: body, ifFalse: done)
+	let next = b.made(body)
+	if dropped then b.drop(body, r: held)
+	b.fn.jumpTo(body, target: head, args: ir.regs1(next))
+	b.drop(done, r: held)
+	b.ret(done)
+	return b
+end 'loopReplacing'
+
+// slotReplacing is loopReplacing with the value in a slot.
+function slotReplacing(mutates p ast.Project, dropped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	_ = b.slotLoop(false)
+	let body = ir.block(1)
+	let done = ir.block(2)
+	let next = b.made(body)
+	if dropped then b.dropSlot(body, slot: 0)
+	b.store(body, slot: 0, src: next, borrow: false)
+	b.flagged(body, ifTrue: body, ifFalse: done)
+	b.dropSlot(done, slot: 0)
+	b.ret(done)
+	return b
+end 'slotReplacing'
+
+test 'a loop that replaces its value each lap drops the one before'
+	var p = ir.irProject()
+	var kept = loopReplacing(p, dropped: true)
+	kept.keeps(p, label: "replaced")
+	var lost = loopReplacing(p, dropped: false)
+	lost.breaks(p, label: "lost each lap", want: ["what instruction 0 (Alloc) gives is owned and never taken: the return of b3", "what instruction 4 (Alloc) gives is owned, and nothing names it when the instruction runs again: instruction 4 (Alloc) of b2"])
+	var keptSlot = slotReplacing(p, dropped: true)
+	keptSlot.keeps(p, label: "replaced in a slot")
+	var lostSlot = slotReplacing(p, dropped: false)
+	lostSlot.breaks(p, label: "lost each lap from a slot", want: ["what instruction 0 (Alloc) gives is owned by slot 0, which is stored over: instruction 3 (StoreSlot) of b1", "what instruction 2 (Alloc) gives is owned by slot 0, which is stored over: instruction 3 (StoreSlot) of b1"])
+end 'a loop that replaces its value each lap drops the one before'
+
+test 'a store over a slot that still owns loses what it held'
+	var line = Straight.new()
+	line.run(["dropped before the store | make store dropSlot make store dropSlot", "stored over | make store make store dropSlot | what instruction 0 (Alloc) gives is owned by slot 0, which is stored over: instruction 3 (StoreSlot) of b0"])
+end 'a store over a slot that still owns loses what it held'
+
+test 'a slot owns what is stored in it until it is dropped or moved out of'
+	var line = Straight.new()
+	line.run(["moved out | make store move drop dropSlot", "left in its slot | make store | what instruction 0 (Alloc) gives is owned by slot 0 and never taken: the return of b0", "dropped by what a load gave | make store load drop dropSlot | what instruction 0 (Alloc) gives is taken while slot 0 owns it: instruction 3 (Drop) of b0"])
+end 'a slot owns what is stored in it until it is dropped or moved out of'
+
+test 'a slot that borrows a value owns nothing of it'
+	var line = Straight.new()
+	line.run(["borrowed by a slot | make lend load dropMade", "dropped through the slot too | make lend dropMade dropSlot | what instruction 0 (Alloc) gives is taken again: instruction 3 (DropSlot) of b0"])
+end 'a slot that borrows a value owns nothing of it'
+
+test 'the address of a slot reaches what the slot owns'
+	var line = Straight.new()
+	line.run(["dropped through its address | address make storeAt loadAt moveAt storeAt dropAt", "left in its slot | address make storeAt loadAt | what instruction 1 (Alloc) gives is owned by slot 0 and never taken: the return of b0"])
+end 'the address of a slot reaches what the slot owns'
+
+test 'a call that may change a slot leaves a value of its own in it'
+	var line = Straight.new()
+	line.run(["changed and dropped | make store address changeAt dropSlot", "changed and moved out | make store address changeAt move dropSlot drop", "changed and left | make store address changeAt | what instruction 3 (Call) leaves in slot 0 is owned by slot 0 and never taken: the return of b0", "read and left | make store address lookAt | what instruction 0 (Alloc) gives is owned by slot 0 and never taken: the return of b0"])
+end 'a call that may change a slot leaves a value of its own in it'
+
+// lentToLoop stores a value in a slot, which borrows it where borrow, and lends the slot's address each lap of a loop to a
+// call that may change it. It drops the slot after where dropped, and the value itself where the slot borrowed it.
+function lentToLoop(mutates p ast.Project, target ast.FuncID, borrow bool, dropped bool, want ast.StringList)
+	var b = OwnedFn.main(p)
+	let v = b.slotLoop(borrow)
+	let body = ir.block(1)
+	let done = ir.block(2)
+	let at = b.address(body, slot: 0)
+	b.call(body, target: target, args: ir.regs1(at))
+	b.flagged(body, ifTrue: body, ifFalse: done)
+	if dropped then b.dropSlot(done, slot: 0)
+	if borrow then b.drop(done, r: v)
+	b.ret(done)
+	b.breaks(p, label: "borrow {borrow}, dropped {dropped}", want: want)
+end 'lentToLoop'
+
+test 'a call that may change a slot which borrows leaves it borrowing'
+	var p = ir.irProject()
+	let change = called(p, conv: ast.Convention.convMutates)
+	lentToLoop(p, target: change, borrow: true, dropped: false, want: ast.StringList.create(0))
+	lentToLoop(p, target: change, borrow: true, dropped: true, want: ["what instruction 3 (Call) leaves in slot 0 is borrowed, and is taken: instruction 7 (DropSlot) of b2"])
+	lentToLoop(p, target: change, borrow: false, dropped: true, want: ast.StringList.create(0))
+	lentToLoop(p, target: change, borrow: false, dropped: false, want: ["what instruction 3 (Call) leaves in slot 0 is owned by slot 0 and never taken: the return of b2"])
+	// The compiler puts an array in the function's frame, and its slot then holds the address of the frame area.
+	var line = Straight.new()
+	line.run(["an array in the frame | area store address changeAt"])
+end 'a call that may change a slot which borrows leaves it borrowing'
+
+// taggedApart takes apart a tagged word the function owns: it drops the payload of the case of key 1 where boxed, the word
+// itself for any other case, and nothing where the word is vacant.
+function taggedApart(mutates p ast.Project, boxed bool) returns OwnedFn
+	var b = OwnedFn.taking(p, conv: ast.Convention.convConsumes)
+	let start = b.block()
+	let filled = b.block()
+	let vacant = b.block()
+	let first = b.block()
+	let other = b.block()
+	let word = b.loaded(start, kind: ir.IrKind.kindTagged)
+	let key = b.wordTag(start, word: word)
+	b.tested(start, r: key, full: filled, empty: vacant)
+	b.ret(vacant)
+	let again = b.wordTag(filled, word: word)
+	let one = b.fn.konst(filled, value: 1)
+	b.fn.branchOn(filled, op: ir.CmpOp.cmpEq, left: again, right: one, ifTrue: first, ifFalse: other)
+	let payload = b.reg(ir.IrKind.kindManaged)
+	b.emit(first, x: ir.newUntagWord(payload, word: word, key: 1))
+	if boxed then b.drop(first, r: payload)
+	b.ret(first)
+	b.drop(other, r: word)
+	b.ret(other)
+	return b
+end 'taggedApart'
+
+test 'a tagged word is dropped whole or by its payload, and not where it is vacant'
+	var p = ir.irProject()
+	var kept = taggedApart(p, boxed: true)
+	kept.keeps(p, label: "each case dropped")
+	var lost = taggedApart(p, boxed: false)
+	lost.breaks(p, label: "a payload lost", want: ["parameter word 0 is owned and never taken: the return of b3"])
+end 'a tagged word is dropped whole or by its payload, and not where it is vacant'
+
+test 'a tagged word owns what its payload does'
+	var line = Straight.new()
+	line.run(["a boxed key | make tag drop", "a boxed key lost | make tag | what instruction 0 (Alloc) gives is owned and never taken: the return of b0", "a boxed key dropped twice | make tag drop drop | what instruction 0 (Alloc) gives is taken again: instruction 3 (Drop) of b0", "an empty key | nothing tag", "an empty key dropped | nothing tag drop"])
+end 'a tagged word owns what its payload does'
+
+// throwing calls a function that gives a value or throws an error of the kind, tests which, and drops the result where it
+// returned and the error where it threw.
+function throwing(mutates p ast.Project, kind ir.IrKind, result bool, error bool) returns OwnedFn
+	let make = maker(p)
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let failed = b.block()
+	let ok = b.block()
+	let v = b.reg(ir.IrKind.kindManaged)
+	let err = b.reg(kind)
+	b.call(start, target: make, args: noArgs(), dst: v, err: err)
+	var made = ir.InstrList.create(0)
+	let word = ir.emptySlotWord(b.fn.b.f, made: made, element: err)
+	for x in made.drain() 'test'
+		b.emit(start, x: x)
+	end 'test'
+	b.tested(start, r: word, full: failed, empty: ok)
+	if error then b.drop(failed, r: err)
+	b.ret(failed)
+	if result then b.drop(ok, r: v)
+	b.ret(ok)
+	return b
+end 'throwing'
+
+test 'a call that throws gives its result where it returns and its error where it throws'
+	var p = ir.irProject()
+	let kinds = [ir.IrKind.kindManaged, ir.IrKind.kindTagged, ir.IrKind.kindString]
+	for i in 0 upto kinds.count() 'kinds'
+		var kept = throwing(p, kind: kinds.get(i), result: true, error: true)
+		kept.keeps(p, label: "error {i}")
+		var lostResult = throwing(p, kind: kinds.get(i), result: false, error: true)
+		lostResult.breaks(p, label: "error {i}, its result lost", want: ["what instruction 0 (Call) gives is owned and never taken: the return of b2"])
+		var lostError = throwing(p, kind: kinds.get(i), result: true, error: false)
+		lostError.breaks(p, label: "error {i}, itself lost", want: ["the error of instruction 0 (Call) is owned and never taken: the return of b1"])
+	end 'kinds'
+	var plain = throwing(p, kind: ir.IrKind.kindScalar, result: true, error: false)
+	plain.keeps(p, label: "an error of no payload")
+	var lost = throwing(p, kind: ir.IrKind.kindScalar, result: false, error: false)
+	lost.breaks(p, label: "an error of no payload, its result lost", want: ["what instruction 0 (Call) gives is owned and never taken: the return of b2"])
+end 'a call that throws gives its result where it returns and its error where it throws'
+
+// inlined is a throwing call that was copied into its caller: the callee's return and its throw both go to one block, with
+// the value and no error, and with no value and the error, which the caller tests there.
+function inlined(mutates p ast.Project, result bool, error bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let returned = b.block()
+	let threw = b.block()
+	let after = b.block()
+	let failed = b.block()
+	let ok = b.block()
+	let value = b.managedParam(after)
+	let err = b.managedParam(after)
+	b.flagged(start, ifTrue: returned, ifFalse: threw)
+	let v = b.made(returned)
+	let noError = b.nothing(returned, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(returned, target: after, args: ir.regs2(v, b: noError))
+	let e = b.made(threw)
+	let noValue = b.nothing(threw, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(threw, target: after, args: ir.regs2(noValue, b: e))
+	b.tested(after, r: err, full: failed, empty: ok)
+	if error then b.drop(failed, r: err)
+	b.ret(failed)
+	if result then b.drop(ok, r: value)
+	b.ret(ok)
+	return b
+end 'inlined'
+
+test 'the test of an inlined throwing call says which of its two values came'
+	var p = ir.irProject()
+	var kept = inlined(p, result: true, error: true)
+	kept.keeps(p, label: "inlined")
+	var lostResult = inlined(p, result: false, error: true)
+	lostResult.breaks(p, label: "inlined, its result lost", want: ["what instruction 3 (Alloc) gives is owned and never taken: the return of b5"])
+	var lostError = inlined(p, result: true, error: false)
+	lostError.breaks(p, label: "inlined, its error lost", want: ["what instruction 5 (Alloc) gives is owned and never taken: the return of b4"])
+end 'the test of an inlined throwing call says which of its two values came'
+
+// flaggedTwice makes a value where a number is not 0, passes on whether it did as a bool, and drops the value where a test of
+// that bool, negated, says it is there, or where swapped where it says it is not.
+function flaggedTwice(mutates p ast.Project, swapped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let makes = b.block()
+	let skips = b.block()
+	let after = b.block()
+	let there = b.block()
+	let absent = b.block()
+	let value = b.managedParam(after)
+	let made = b.fn.param(after)
+	b.flagged(start, ifTrue: makes, ifFalse: skips)
+	let v = b.made(makes)
+	let yes = b.fn.konst(makes, value: 1)
+	b.fn.jumpTo(makes, target: after, args: ir.regs2(v, b: yes))
+	let no = b.fn.konst(skips, value: 0)
+	let none = b.nothing(skips, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(skips, target: after, args: ir.regs2(none, b: no))
+	let isAbsent = b.reg(ir.IrKind.kindScalar)
+	b.emit(after, x: ir.newNot(isAbsent, src: made))
+	b.fn.b.terminate(after, t: ir.newBranch(isAbsent, ifTrue: absent, ifFalse: there))
+	b.drop(absent if swapped else there, r: value)
+	b.ret(there)
+	b.ret(absent)
+	return b
+end 'flaggedTwice'
+
+test 'a bool that says whether a value was made decides who drops it'
+	var p = ir.irProject()
+	var kept = flaggedTwice(p, swapped: false)
+	kept.keeps(p, label: "dropped where it was made")
+	var lost = flaggedTwice(p, swapped: true)
+	lost.breaks(p, label: "dropped where it was not", want: ["what instruction 3 (Alloc) gives is owned and never taken: the return of b4"])
+end 'a bool that says whether a value was made decides who drops it'
+
+// switched makes a value in one of three cases of a number and tests the number again: the value is dropped in that case of
+// the second switch, and in the default where late.
+function switched(mutates p ast.Project, late bool) returns OwnedFn
+	var b = OwnedFn.taking(p, conv: ast.Convention.convLet)
+	let start = b.block()
+	let makes = b.block()
+	let skips = b.block()
+	let after = b.block()
+	let drops = b.block()
+	let done = b.block()
+	let value = b.managedParam(after)
+	let number = b.fn.loadedParam(start, param: 0)
+	b.switched(start, value: number, hit: makes, fallback: skips)
+	let v = b.made(makes)
+	b.fn.jumpTo(makes, target: after, args: ir.regs1(v))
+	let none = b.nothing(skips, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(skips, target: after, args: ir.regs1(none))
+	b.switched(after, value: number, hit: done if late else drops, fallback: drops if late else done)
+	b.drop(drops, r: value)
+	b.ret(drops)
+	b.ret(done)
+	return b
+end 'switched'
+
+test 'a niche tells the empty case of a String from the one it holds'
+	var p = ir.irProject()
+	for lost in 0 upto 2 'shapes'
+		var b = OwnedFn.owning(p, kind: ir.IrKind.kindString)
+		let start = ir.blockOf(0)
+		let full = b.block()
+		let empty = b.block()
+		let text = b.old
+		let isEmpty = b.reg(ir.IrKind.kindScalar)
+		// The test of the niche has the shape of a negation, whose maker this module may call.
+		var asks = ir.newNot(isEmpty, src: text)
+		asks.op = ir.Opcode.opIsStrNiche
+		b.emit(start, x: asks)
+		b.fn.b.terminate(start, t: ir.newBranch(isEmpty, ifTrue: empty, ifFalse: full))
+		if lost == 0 then b.drop(full, r: text)
+		b.ret(full)
+		b.ret(empty)
+		if lost == 0 'kept'
+			b.keeps(p, label: "a niche")
+		end 'kept' else 'broken'
+			b.breaks(p, label: "a String lost", want: ["parameter word 0 is owned and never taken: the return of b1"])
+		end 'broken'
+	end 'shapes'
+end 'a niche tells the empty case of a String from the one it holds'
+
+// laddered makes two values and leaves by three exits, one between the two and two after both, whose drops are one ladder: the
+// drop of the second runs into the drop of the first. Where short, the last exit enters the ladder past the second's.
+function laddered(mutates p ast.Project, short bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let second = b.block()
+	let third = b.block()
+	let dropsSecond = b.block()
+	let dropsFirst = b.block()
+	let first = b.made(start)
+	b.flagged(start, ifTrue: second, ifFalse: dropsFirst)
+	let other = b.made(second)
+	b.flagged(second, ifTrue: third, ifFalse: dropsSecond)
+	b.jump(third, target: dropsFirst if short else dropsSecond)
+	b.drop(dropsSecond, r: other)
+	b.jump(dropsSecond, target: dropsFirst)
+	b.drop(dropsFirst, r: first)
+	b.ret(dropsFirst)
+	return b
+end 'laddered'
+
+test 'exits that share a ladder drop what each of them owns'
+	var p = ir.irProject()
+	var kept = laddered(p, short: false)
+	kept.keeps(p, label: "a ladder")
+	var lost = laddered(p, short: true)
+	lost.breaks(p, label: "an exit past a drop", want: ["what instruction 4 (Alloc) gives is owned and never taken: the return of b4"])
+end 'exits that share a ladder drop what each of them owns'
+
+// partial moves a field out of a box and drops the box, and the field where dropped.
+function partial(mutates p ast.Project, dropped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let box = b.made(start)
+	let part = b.made(start)
+	b.emit(start, x: ir.newStoreField(box, offset: 0, src: part, borrow: false))
+	let moved = b.fieldOf(start, holder: box, moved: true)
+	b.drop(start, r: box)
+	if dropped then b.drop(start, r: moved)
+	b.ret(start)
+	return b
+end 'partial'
+
+test 'a field moved out of a box is a value of its own'
+	var p = ir.irProject()
+	var kept = partial(p, dropped: true)
+	kept.keeps(p, label: "a partial move")
+	var lost = partial(p, dropped: false)
+	lost.breaks(p, label: "a partial move lost", want: ["what instruction 4 (MoveAt) gives is owned and never taken: the return of b0"])
+	var read = OwnedFn.main(p)
+	let only = read.block()
+	let holder = read.made(only)
+	let held = read.fieldOf(only, holder: holder, moved: false)
+	read.drop(only, r: held)
+	read.drop(only, r: holder)
+	read.ret(only)
+	read.breaks(p, label: "a field only read", want: ["what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 2 (Drop) of b0"])
+end 'a field moved out of a box is a value of its own'
+
+// replacedField reads the field of a box lent to the function, moved out of it where moved and only loaded where not, and
+// then stores a new value in the field. The value read is dropped after the store, and by the failing path of a checked
+// addition before it.
+function replacedField(mutates p ast.Project, moved bool) returns OwnedFn
+	var b = OwnedFn.reading(p, moved: moved)
+	let start = ir.block(0)
+	let old = b.old
+	let failed = b.block()
+	b.checked(start, failed: failed)
+	b.fillLent(start)
+	b.drop(start, r: old)
+	b.ret(start)
+	b.drop(failed, r: old)
+	b.ret(failed)
+	return b
+end 'replacedField'
+
+test 'the path of a check that fails before a field is replaced drops what was moved out of it, never what was loaded'
+	var p = ir.irProject()
+	var kept = replacedField(p, moved: true)
+	kept.keeps(p, label: "moved out")
+	var lent = replacedField(p, moved: false)
+	lent.breaks(p, label: "only loaded", want: ["what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 6 (Drop) of b0", "what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 8 (Drop) of b1"])
+end 'the path of a check that fails before a field is replaced drops what was moved out of it, never what was loaded'
+
+// droppedEarly reads the field of a box lent to the function as replacedField does, borrows an element of what it read, drops
+// that before it stores a new value in the field, and reads the element after.
+function droppedEarly(mutates p ast.Project, moved bool) returns OwnedFn
+	var b = OwnedFn.reading(p, moved: moved)
+	let start = ir.block(0)
+	let old = b.old
+	let element = b.element(start, array: old)
+	b.drop(start, r: old)
+	b.fillLent(start)
+	let word = b.reg(ir.IrKind.kindScalar)
+	b.emit(start, x: ir.newLoadField(word, obj: element, offset: 0))
+	b.ret(start)
+	return b
+end 'droppedEarly'
+
+// Both read the element after the array it is borrowed from is dropped, which is no question of who owns a value: the
+// verifier says nothing of it, and finds the drop alone.
+test 'the drop of an array that was only loaded from its field is found, and the use of its element after the drop is not'
+	var p = ir.irProject()
+	var kept = droppedEarly(p, moved: true)
+	kept.keeps(p, label: "moved out")
+	var lent = droppedEarly(p, moved: false)
+	lent.breaks(p, label: "only loaded", want: ["what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 4 (Drop) of b0"])
+end 'the drop of an array that was only loaded from its field is found, and the use of its element after the drop is not'
+
+test 'a call that does not say what it takes cannot be judged'
+	var p = ir.irProject()
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let v = b.made(start)
+	let closed = b.reg(ir.IrKind.kindScalar)
+	let x = b.fn.b.callImport(closed, name: "CloseHandle", args: ir.regs1(v))
+	b.emit(start, x: x)
+	b.ret(start)
+	b.breaks(p, label: "an import", want: ["what instruction 0 (Alloc) gives cannot be judged, as a call does not say who owns it: instruction 1 (CallImport) of b0"])
+end 'a call that does not say what it takes cannot be judged'
+
+// inserting makes an array and an element, inserts the element by a runtime entry and drops the array, after a drop of the
+// element too where twice.
+function inserting(mutates p ast.Project, twice bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let array = b.made(start)
+	let item = b.made(start)
+	let index = b.fn.konst(start, value: 0)
+	b.entry(start, symbol: ir.Rt.rtArrayInsert, args: ir.RegList from [array, index, item])
+	if twice then b.drop(start, r: item)
+	b.drop(start, r: array)
+	b.ret(start)
+	return b
+end 'inserting'
+
+test 'a call of a runtime entry takes, lends and gives what the table of entries says'
+	var p = ir.irProject()
+	var inserted = inserting(p, twice: false)
+	inserted.keeps(p, label: "an element moved into the array it is lent")
+	var twice = inserting(p, twice: true)
+	twice.breaks(p, label: "an element dropped after its move", want: ["what instruction 1 (Alloc) gives is taken again: instruction 4 (Drop) of b0"])
+	var counted = OwnedFn.main(p)
+	let only = counted.block()
+	let measured = counted.made(only)
+	_ = counted.got(only, symbol: ir.Rt.rtArrayLen, args: ir.regs1(measured), kind: ir.IrKind.kindScalar)
+	counted.keepsDropping(p, block: only, r: measured, label: "an entry that only reads")
+	var given = OwnedFn.main(p)
+	let block = given.block()
+	_ = given.numeral(block)
+	given.ret(block)
+	given.breaks(p, label: "a new String that nothing drops", want: ["what instruction 1 (CallRuntime) gives is owned and never taken: the return of b0"])
+end 'a call of a runtime entry takes, lends and gives what the table of entries says'
+
+test 'a value is compared after a call took it, and its room is lent before it is released'
+	var p = ir.irProject()
+	var compared = OwnedFn.main(p)
+	let start = compared.block()
+	let v = compared.made(start)
+	let handle = compared.fn.konst(start, value: 0)
+	var put = ir.regs2(handle, b: handle)
+	put.push(v)
+	let left = compared.got(start, symbol: ir.Rt.rtServicePutPending, args: put, kind: ir.IrKind.kindManaged)
+	let same = compared.reg(ir.IrKind.kindScalar)
+	compared.emit(start, x: ir.newCmp(same, op: ir.CmpOp.cmpEq, left: left, right: v, unsigned: false))
+	compared.keepsDropping(p, block: start, r: left, label: "the box a put took, compared with the one it gave back")
+	var grown = OwnedFn.main(p)
+	let only = grown.block()
+	let old = grown.numeral(only)
+	let owned = grown.fn.konst(only, value: 1)
+	let extended = grown.got(only, symbol: ir.Rt.rtStrExtend, args: ir.RegList from [old, owned, owned], kind: ir.IrKind.kindString)
+	grown.entry(only, symbol: ir.Rt.rtStrRelease, args: ir.RegList from [old, owned, extended])
+	grown.keepsDropping(p, block: only, r: extended, label: "a String extended, and the one before it released")
+end 'a value is compared after a call took it, and its room is lent before it is released'
+
+// Awaited is what a function does with what it takes of a promise.
+enum Awaited
+	dropped
+	lost
+	// droppedFailed: dropped where the await failed, and nowhere else.
+	droppedFailed
+	// unread: the function never asks whether the await failed.
+	unread
+end 'Awaited'
+
+// awaiting waits for the promise it is given and takes what it gives, as an await does, before it asks whether it failed.
+function awaiting(mutates p ast.Project, does Awaited) returns OwnedFn
+	var b = OwnedFn.owning(p, kind: ir.IrKind.kindManaged)
+	let start = ir.blockOf(0)
+	let fails = b.block()
+	let returned = b.block()
+	let promise = b.old
+	b.entry(start, symbol: ir.Rt.rtAsyncWait, args: ir.regs1(promise))
+	let err = b.reg(ir.IrKind.kindScalar)
+	if does != Awaited.unread then b.entry(start, symbol: ir.Rt.rtAsyncError, args: ir.regs1(promise), dst: err)
+	let value = b.reg(ir.IrKind.kindManaged)
+	b.entry(start, symbol: ir.Rt.rtAsyncTake, args: ir.regs1(promise), dst: value)
+	if does == Awaited.unread 'unread'
+		b.drop(start, r: value)
+		b.jump(start, target: returned)
+	end 'unread' else 'asked'
+		b.tested(start, r: err, full: fails, empty: returned)
+	end 'asked'
+	if does == Awaited.droppedFailed then b.drop(fails, r: value)
+	b.ret(fails)
+	if does == Awaited.dropped then b.drop(returned, r: value)
+	b.ret(returned)
+	return b
+end 'awaiting'
+
+test 'what an await takes of a promise is owned only where the await did not fail'
+	var p = ir.irProject()
+	var dropped = awaiting(p, does: Awaited.dropped)
+	dropped.keeps(p, label: "dropped where the await returned")
+	var lost = awaiting(p, does: Awaited.lost)
+	lost.breaks(p, label: "lost where the await returned", want: ["what instruction 3 (CallRuntime) gives is owned and never taken: the return of b2"])
+	var failed = awaiting(p, does: Awaited.droppedFailed)
+	failed.breaks(p, label: "a drop where the await failed, which gave nothing to drop", want: ["what instruction 3 (CallRuntime) gives is owned and never taken: the return of b2"])
+	var unread = awaiting(p, does: Awaited.unread)
+	unread.breaks(p, label: "an await whose error is not read", want: ["what instruction 2 (CallRuntime) gives cannot be judged, as a call does not say who owns it: instruction 2 (CallRuntime) of b0"])
+end 'what an await takes of a promise is owned only where the await did not fail'
+
+// readsText makes a function that reads a file's text by the entry that leaves its error in a word of the frame, and drops what
+// it read where dropped. It asks for the error where asked.
+function readsText(mutates p ast.Project, dropped bool, asked bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let error = b.fn.b.f.newSlot(ir.IrKind.kindScalar)
+	let path = b.nothing(start, kind: ir.IrKind.kindString)
+	let at = b.address(start, slot: error)
+	let text = b.reg(ir.IrKind.kindString)
+	b.entry(start, symbol: ir.Rt.rtOsReadText, args: ir.regs2(path, b: at), dst: text)
+	let returned = b.succeeded(start, slot: error) if asked else start
+	if dropped then b.drop(returned, r: text)
+	b.ret(returned)
+	return b
+end 'readsText'
+
+test 'what an entry that can fail gives is owned only where the error it left is none'
+	var p = ir.irProject()
+	var dropped = readsText(p, dropped: true, asked: true)
+	dropped.keeps(p, label: "dropped where the read did not fail")
+	var lost = readsText(p, dropped: false, asked: true)
+	lost.breaks(p, label: "lost where the read did not fail", want: ["what instruction 2 (CallRuntime) gives is owned and never taken: the return of b2"])
+	var unasked = readsText(p, dropped: true, asked: false)
+	unasked.breaks(p, label: "an error that is not read", want: ["what instruction 2 (CallRuntime) gives cannot be judged, as a call does not say who owns it: instruction 2 (CallRuntime) of b0"])
+end 'what an entry that can fail gives is owned only where the error it left is none'
+
+// runsChild runs a program by the entry that leaves what the child wrote in two slots and its error in a third, and drops
+// the first count of the two where it did not fail. The first slot holds a value before the call where filled.
+function runsChild(mutates p ast.Project, count Count, filled bool = false) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let stdout = b.fn.b.f.newSlot(ir.IrKind.kindString)
+	let stderr = b.fn.b.f.newSlot(ir.IrKind.kindString)
+	let error = b.fn.b.f.newSlot(ir.IrKind.kindScalar)
+	if filled 'filled'
+		let before = b.numeral(start)
+		b.store(start, slot: stdout, src: before, borrow: false)
+	end 'filled'
+	let path = b.nothing(start, kind: ir.IrKind.kindString)
+	let arguments = b.nothing(start, kind: ir.IrKind.kindManaged)
+	let deadline = b.fn.konst(start, value: 0)
+	var args = ir.RegList from [path, arguments, deadline]
+	for slot in [stdout, stderr, error] 'slots'
+		args.push(b.address(start, slot: slot))
+	end 'slots'
+	let code = b.reg(ir.IrKind.kindScalar)
+	b.entry(start, symbol: ir.Rt.rtOsRun, args: args, dst: code)
+	let returned = b.succeeded(start, slot: error)
+	for slot in [stdout, stderr] 'written'
+		if slot < count then b.dropSlot(returned, slot: slot)
+	end 'written'
+	b.ret(returned)
+	return b
+end 'runsChild'
+
+test 'what an entry that can fail leaves in a slot it is lent is there only where the error it left is none'
+	var p = ir.irProject()
+	var dropped = runsChild(p, count: 2)
+	dropped.keeps(p, label: "both dropped")
+	var lost = runsChild(p, count: 1)
+	lost.breaks(p, label: "the second lost", want: ["what instruction 6 (CallRuntime) leaves in slot 1 is owned by slot 1 and never taken: the return of b2"])
+	var over = runsChild(p, count: 2, filled: true)
+	over.breaks(p, label: "a slot that holds a value", want: ["what instruction 1 (CallRuntime) gives is owned by slot 0, which is stored over: instruction 9 (CallRuntime) of b0"])
+end 'what an entry that can fail leaves in a slot it is lent is there only where the error it left is none'
+
+// Threw is what a function does, where a call that changes its slot threw, with what the slot holds.
+enum Threw
+	dropped
+	lost
+	// movedTwice: it is moved out of the slot, and dropped twice.
+	movedTwice
+end 'Threw'
+
+// changing lends the slot of a value to a call that may change it and may throw, and drops what the slot holds where the call
+// returned.
+function changing(mutates p ast.Project, does Threw) returns OwnedFn
+	let change = called(p, conv: ast.Convention.convMutates)
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let failed = b.block()
+	let returned = b.block()
+	let held = b.filledSlot(start)
+	let at = b.address(start, slot: held)
+	let err = b.reg(ir.IrKind.kindScalar)
+	b.call(start, target: change, args: ir.regs1(at), err: err)
+	b.tested(start, r: err, full: failed, empty: returned)
+	if does == Threw.dropped then b.dropSlot(failed, slot: held)
+	if does == Threw.movedTwice 'moved'
+		let out = b.reg(ir.IrKind.kindManaged)
+		b.emit(failed, x: ir.newMoveSlot(out, slot: held))
+		b.drop(failed, r: out)
+		b.drop(failed, r: out)
+	end 'moved'
+	b.ret(failed)
+	b.dropSlot(returned, slot: held)
+	b.ret(returned)
+	return b
+end 'changing'
+
+test 'a slot owns what a call that changes it leaves there, whether or not the call threw'
+	var p = ir.irProject()
+	var dropped = changing(p, does: Threw.dropped)
+	dropped.keeps(p, label: "dropped on both paths")
+	var lost = changing(p, does: Threw.lost)
+	lost.breaks(p, label: "lost where the call threw", want: ["what instruction 3 (Call) leaves in slot 0 is owned by slot 0 and never taken: the return of b1"])
+	var twice = changing(p, does: Threw.movedTwice)
+	twice.breaks(p, label: "dropped twice where the call threw", want: ["what instruction 3 (Call) leaves in slot 0 is taken again: instruction 8 (Drop) of b1"])
+end 'a slot owns what a call that changes it leaves there, whether or not the call threw'
+
+// thrower is a function that returns a String and may throw a union held in a box, declared but for its body.
+function thrower(mutates p ast.Project) returns ast.FuncID
+	var entry = ir.interpEntry(p, name: "thrower", convs: ir.convs0())
+	entry.retTy = p.builtins.stringTy
+	entry.errTy = p.builtins.fileCreatedTimeTy
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'thrower'
+
+// receiving calls thrower and drops what it gives, in a register for the value and one for the error, of the kinds given,
+// or none for either.
+function receiving(mutates p ast.Project, value Option with ir.IrKind, error Option with ir.IrKind) returns OwnedFn
+	let target = thrower(p)
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let failed = b.block()
+	let returned = b.block()
+	let v = b.reg(value.clone().unwrap()) if value.isSome() else ir.noReg
+	let err = b.reg(error.clone().unwrap()) if error.isSome() else ir.noReg
+	b.call(start, target: target, args: noArgs(), dst: v, err: err)
+	if err == ir.noReg 'unasked'
+		if v != ir.noReg then b.drop(start, r: v)
+		b.ret(start)
+		b.fn.b.terminate(failed, t: ir.newTrap())
+		b.fn.b.terminate(returned, t: ir.newTrap())
+		return b
+	end 'unasked'
+	b.tested(start, r: err, full: failed, empty: returned)
+	if ir.owning(b.fn.b.f.kindAt(err)) then b.drop(failed, r: err)
+	b.ret(failed)
+	if v != ir.noReg and ir.owning(b.fn.b.f.kindAt(v)) then b.drop(returned, r: v)
+	b.ret(returned)
+	return b
+end 'receiving'
+
+// refusedReceiving requires the call of receiving to be refused for what alone.
+function refusedReceiving(mutates p ast.Project, label String, value Option with ir.IrKind, error Option with ir.IrKind, what String)
+	var b = receiving(p, value: value, error: error)
+	b.breaks(p, label: label, want: ["{what} is received by no register of its kind: instruction 0 (Call) of b0"])
+end 'refusedReceiving'
+
+test 'what a call gives its caller to own is received by a register of its kind'
+	var p = ir.irProject()
+	let text = ir.IrKind.kindString
+	let box = ir.IrKind.kindManaged
+	let number = ir.IrKind.kindScalar
+	let given = "what instruction 0 (Call) gives"
+	let thrown = "the error of instruction 0 (Call)"
+	var both = receiving(p, value: Option.some(text), error: Option.some(box))
+	both.keeps(p, label: "both received")
+	refusedReceiving(p, label: "no register for the value", value: Option.none, error: Option.some(box), what: given)
+	refusedReceiving(p, label: "a number for the value", value: Option.some(number), error: Option.some(box), what: given)
+	refusedReceiving(p, label: "no register for the error", value: Option.some(text), error: Option.none, what: thrown)
+	refusedReceiving(p, label: "a number for the error", value: Option.some(text), error: Option.some(number), what: thrown)
+end 'what a call gives its caller to own is received by a register of its kind'
+
+test 'an entry of the runtime that makes a value has a register for it'
+	var p = ir.irProject()
+	var kept = OwnedFn.main(p)
+	let only = kept.block()
+	let text = kept.numeral(only)
+	kept.drop(only, r: text)
+	kept.ret(only)
+	kept.keeps(p, label: "received")
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let number = b.fn.konst(start, value: 7)
+	b.entry(start, symbol: ir.Rt.rtItoa, args: ir.regs2(number, b: number))
+	b.ret(start)
+	b.breaks(p, label: "received by none", want: ["what instruction 1 (CallRuntime) gives is received by no register of its kind: instruction 1 (CallRuntime) of b0"])
+end 'an entry of the runtime that makes a value has a register for it'
+
+// unreceived is a call of a function value or through a table that says it gives an owned value, and may fail, whose register
+// a pass took away where taken.
+function unreceived(mutates p ast.Project, throughTable bool, taken bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let holder = b.made(start)
+	let v = b.reg(ir.IrKind.kindManaged)
+	let sig = ir.FloatSignature.words()
+	var call = b.fn.b.callValueInstr(v, target: holder, args: noArgs(), sig: sig, owns: table.noArgs)
+	if throughTable then call = b.fn.b.callWitness(v, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: noArgs(), err: ir.noReg, sig: sig, owns: table.noArgs, lends: false)
+	if taken then call.dst = ir.noReg
+	b.emit(start, x: call)
+	if not taken then b.drop(start, r: v)
+	b.drop(start, r: holder)
+	b.ret(start)
+	return b
+end 'unreceived'
+
+test 'a call of a function value or through a table says that it gives a value whether or not a register receives it'
+	var p = ir.irProject()
+	for throughTable in [false, true] 'calls'
+		var kept = unreceived(p, throughTable: throughTable, taken: false)
+		kept.keeps(p, label: "received")
+		let op = "CallWitness" if throughTable else "CallValue"
+		var lost = unreceived(p, throughTable: throughTable, taken: true)
+		lost.breaks(p, label: "received by none", want: ["what instruction 1 ({op}) gives is received by no register of its kind: instruction 1 ({op}) of b0"])
+	end 'calls'
+end 'a call of a function value or through a table says that it gives a value whether or not a register receives it'
+
+// Alias is the way a slot's address reaches the register that a function stores through.
+enum Alias
+	param
+	field
+	cell
+end 'Alias'
+
+// aliased stores a second value in a slot through another name of its address, dropping the first before it where dropped.
+function aliased(mutates p ast.Project, by Alias, dropped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let next = b.block()
+	let held = b.filledSlot(start)
+	let at = b.address(start, slot: held)
+	var other = b.fn.param(next)
+	var passed = other
+	match by 'by'
+		param then passed = at
+		field then passed = b.fieldAddress(start, of: at, offset: 0)
+		cell then passed = b.throughCell(start, word: at)
+	end 'by'
+	b.fn.jumpTo(start, target: next, args: ir.regs1(passed))
+	if dropped then b.emit(next, x: ir.newDropAt(other, ty: b.ty))
+	let second = b.made(next)
+	b.emit(next, x: ir.newStoreAt(other, src: second))
+	b.dropSlot(next, slot: held)
+	b.ret(next)
+	return b
+end 'aliased'
+
+test 'an owning slot is written through every name of its address'
+	var p = ir.irProject()
+	for by in Alias.allCases 'names'
+		let before = match by 'by'
+			param gives 3 as Count
+			field gives 4 as Count
+			cell gives 5 as Count
+		end 'by'
+		var kept = aliased(p, by: by, dropped: true)
+		kept.keeps(p, label: "{by.name}, dropped before the store")
+		var over = aliased(p, by: by, dropped: false)
+		over.breaks(p, label: "{by.name}, stored over", want: ["what instruction 0 (Alloc) gives is owned by slot 0, which is stored over: instruction {before + 1} (StoreAt) of b1"])
+	end 'names'
+end 'an owning slot is written through every name of its address'
+
+// Reached is how a function writes through an address that is one of two slots', of which the second owns a value.
+enum Reached
+	// inside: through the address of a field past the first of the second slot alone.
+	inside
+	// either: through the address of one of the two, and empty: the same after the second slot's drop, and read: a load alone.
+	either
+	empty
+	read
+end 'Reached'
+
+function reaching(mutates p ast.Project, by Reached) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let left = b.block()
+	let right = b.block()
+	let next = b.block()
+	let other = b.slot()
+	let held = b.filledSlot(start)
+	let first = b.address(start, slot: other)
+	let second = b.address(start, slot: held)
+	let within = b.fieldAddress(start, of: second, offset: 8)
+	let at = b.fn.param(next)
+	b.flagged(start, ifTrue: left, ifFalse: right)
+	b.fn.jumpTo(left, target: next, args: ir.regs1(within if by == Reached.inside else first))
+	b.fn.jumpTo(right, target: next, args: ir.regs1(within if by == Reached.inside else second))
+	if by == Reached.empty then b.dropSlot(next, slot: held)
+	if by == Reached.read 'read'
+		let word = b.reg(ir.IrKind.kindScalar)
+		b.emit(next, x: ir.newLoadAt(word, addr: at, filled: false))
+	end 'read' else 'dropped'
+		b.emit(next, x: ir.newDropAt(at, ty: b.ty))
+	end 'dropped'
+	if by != Reached.empty then b.dropSlot(next, slot: held)
+	b.ret(next)
+	return b
+end 'reaching'
+
+test 'a write through an address that may be an owning slot leaves its value past judging'
+	var p = ir.irProject()
+	let past = "what instruction 0 (Alloc) gives cannot be judged, as a call does not say who owns it: instruction 8 (DropAt) of b3"
+	var inside = reaching(p, by: Reached.inside)
+	inside.breaks(p, label: "a field past the first", want: [past.clone()])
+	var either = reaching(p, by: Reached.either)
+	either.breaks(p, label: "one of two slots", want: [past.clone()])
+	var empty = reaching(p, by: Reached.empty)
+	empty.keeps(p, label: "slots that own nothing")
+	var read = reaching(p, by: Reached.read)
+	read.keeps(p, label: "a load")
+end 'a write through an address that may be an owning slot leaves its value past judging'
+
+// sendsMessage makes a value, which a message of the service of a record carries, last, and drops it where dropped. The
+// message's behaviour borrows it where it is the cell of its reply.
+function sendsMessage(mutates p ast.Project, asReply bool, dropped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	var behaviour = OwnedFn.body(b.fn.decl, name: "main$when0", paramCount: 2)
+	behaviour.fn.b.f.borrowsReply = asReply
+	let only = behaviour.block()
+	if not asReply 'owned'
+		behaviour.fn.b.f.ownedParams = secondParam
+		let given = behaviour.reg(ir.IrKind.kindManaged)
+		behaviour.emit(only, x: ir.newLoadParam(given, param: 1))
+		behaviour.drop(only, r: given)
+	end 'owned'
+	behaviour.ret(only)
+	let index = b.fn.b.body(behaviour.fn.b.finish())
+	let record = b.fn.konst(start, value: 0)
+	let v = b.made(start)
+	let x = b.fn.b.whenInstr(ir.noReg, behaviour: index, serviceRecord: record, captures: ir.regs1(v))
+	b.emit(start, x: x)
+	if dropped then b.drop(start, r: v)
+	b.ret(start)
+	return b
+end 'sendsMessage'
+
+test 'a message takes what it carries, but for the cell of its reply, which its sender owns'
+	var p = ir.irProject()
+	var carried = sendsMessage(p, asReply: false, dropped: false)
+	carried.keeps(p, label: "a value carried")
+	var twice = sendsMessage(p, asReply: false, dropped: true)
+	twice.breaks(p, label: "a value carried and dropped", want: ["what instruction 1 (Alloc) gives is taken again: instruction 3 (Drop) of b0"])
+	var awaited = sendsMessage(p, asReply: true, dropped: true)
+	awaited.keeps(p, label: "a reply its sender ends")
+	var lost = sendsMessage(p, asReply: true, dropped: false)
+	lost.breaks(p, label: "a reply its sender forgets", want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b0"])
+end 'a message takes what it carries, but for the cell of its reply, which its sender owns'
+
+// lentByMany lends a value to each of a number of slots, or not, by a branch of its own: two to the count states.
+function lentByMany(mutates p ast.Project, slots Count) returns OwnedFn
+	var b = OwnedFn.main(p)
+	var at = b.block()
+	let v = b.made(at)
+	for _ in 0 upto slots 'slots'
+		let s = b.slot()
+		let lends = b.block()
+		let next = b.block()
+		b.flagged(at, ifTrue: lends, ifFalse: next)
+		b.store(lends, slot: s, src: v, borrow: true)
+		b.jump(lends, target: next)
+		at = next
+	end 'slots'
+	b.drop(at, r: v)
+	b.ret(at)
+	return b
+end 'lentByMany'
+
+test 'an origin with more states than a block keeps cannot be judged'
+	var p = ir.irProject()
+	var few = lentByMany(p, slots: 6)
+	few.keeps(p, label: "64 states")
+	var many = lentByMany(p, slots: 7)
+	many.breaks(p, label: "128 states", want: ["what instruction 0 (Alloc) gives cannot be judged, as it has more states than a block keeps: instruction 29 (Drop) of b14"])
+end 'an origin with more states than a block keeps cannot be judged'
+
+test 'a switch goes the way that one before it went on the same number'
+	var p = ir.irProject()
+	var kept = switched(p, late: false)
+	kept.keeps(p, label: "dropped in its case")
+	var lost = switched(p, late: true)
+	lost.breaks(p, label: "dropped in the others", want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b5"])
+end 'a switch goes the way that one before it went on the same number'
+
+// runtimeBody is a body that the runtime calls, which has the declaration of the function around it and one word of its
+// own, an error it owns.
+function runtimeBody(mutates p ast.Project, dropped bool) returns OwnedFn
+	var b = OwnedFn.taking(p, conv: ast.Convention.convLet)
+	var body = OwnedFn.body(b.fn.decl, name: "taking.drop", paramCount: 1)
+	body.fn.b.f.ownedParams = firstParam
+	let only = body.block()
+	let e = body.loaded(only, kind: ir.IrKind.kindManaged)
+	if dropped then body.drop(only, r: e)
+	body.ret(only)
+	let start = b.block()
+	_ = b.fn.b.body(body.fn.b.finish())
+	b.ret(start)
+	return b
+end 'runtimeBody'
+
+test 'a body that the runtime calls owns the word it is given'
+	var p = ir.irProject()
+	var kept = runtimeBody(p, dropped: true)
+	kept.keeps(p, label: "a body's error dropped")
+	var lost = runtimeBody(p, dropped: false)
+	lost.breaks(p, label: "a body's error lost", want: ["parameter word 0 is owned and never taken: the return of b0"])
+end 'a body that the runtime calls owns the word it is given'
+
+// farPlace is a place past those that one word of a set of argument places holds (table.ArgSet).
+let farPlace = 64 as Count
+
+// FarCall is a call that states what it takes in a set of argument places.
+enum FarCall
+	ofValue
+	throughTable
+	started
+end 'FarCall'
+
+// passedFar passes a new box at farPlace of a call made as how, which takes it where consumed, and drops it after the call
+// where dropped. The set of a call that does not take it holds the place before it, so it is as wide as the other.
+function passedFar(mutates p ast.Project, how FarCall, consumed bool, dropped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let v = b.made(start)
+	let zero = b.fn.konst(start, value: 0)
+	let holder = b.made(start)
+	// The closure, or the interface value, is place 0 of its call, so the arguments after it are one fewer.
+	let first = 0 as Count if how == FarCall.started else 1 as Count
+	var args = ir.RegList.create(0)
+	for _ in first upto farPlace 'before'
+		args.push(zero)
+	end 'before'
+	args.push(v)
+	let places = farPlace + 1
+	let held = farPlace if consumed else farPlace - 1
+	let owns = table.withArg(table.noArgs, place: held, places: places, wide: b.fn.b.f.wideArgs)
+	let sig = ir.FloatSignature.words()
+	// The function a coroutine starts only reads its parameters.
+	var convs = ir.ConvList.create(0)
+	for _ in 0 upto places 'params'
+		convs.push(ast.Convention.convLet)
+	end 'params'
+	let started = ir.interpFunction(p, name: "started", convs: convs)
+	let promise = b.reg(ir.IrKind.kindManaged)
+	let call = match how 'how'
+		ofValue gives b.fn.b.callValueInstr(ir.noReg, target: holder, args: args, sig: sig, owns: owns)
+		throughTable gives b.fn.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: args, err: ir.noReg, sig: sig, owns: owns, lends: false)
+		started gives b.fn.b.asyncInstr(promise, target: started, args: args, owns: owns)
+	end 'how'
+	b.emit(start, x: call)
+	b.drop(start, r: holder)
+	if how == FarCall.started then b.drop(start, r: promise)
+	if dropped then b.drop(start, r: v)
+	b.ret(start)
+	return b
+end 'passedFar'
+
+test 'an argument past one word of a set is taken by the call that takes it, and by no other'
+	var p = ir.irProject()
+	let lost = "what instruction 0 (Alloc) gives is owned and never taken: the return of b0"
+	for how in FarCall.allCases 'calls'
+		var moved = passedFar(p, how: how, consumed: true, dropped: false)
+		moved.keeps(p, label: "{how.name}, moved")
+		var twice = passedFar(p, how: how, consumed: true, dropped: true)
+		let drop = 6 if how == FarCall.started else 5
+		twice.breaks(p, label: "{how.name}, moved and dropped", want: ["what instruction 0 (Alloc) gives is taken again: instruction {drop} (Drop) of b0"])
+		var ended = passedFar(p, how: how, consumed: false, dropped: true)
+		ended.keeps(p, label: "{how.name}, lent")
+		var forgotten = passedFar(p, how: how, consumed: false, dropped: false)
+		forgotten.breaks(p, label: "{how.name}, lent and lost", want: [lost.clone()])
+	end 'calls'
+end 'an argument past one word of a set is taken by the call that takes it, and by no other'
+
+// farParameter is a function that owns its parameter at farPlace, which it loads where loaded and then drops drops times.
+function farParameter(mutates p ast.Project, drops Count, loaded bool = true) returns OwnedFn
+	var convs = ir.ConvList.create(0)
+	for _ in 0 upto farPlace 'before'
+		convs.push(ast.Convention.convLet)
+	end 'before'
+	convs.push(ast.Convention.convConsumes)
+	let decl = ir.interpFunction(p, name: "far", convs: convs)
+	var builder = ir.Builder.new()
+	builder.start(decl, name: "", paramCount: convs.count())
+	var b = OwnedFn.of(ir.BpFn.of(builder, decl: decl))
+	let owned = table.withArg(table.noArgs, place: farPlace, places: convs.count(), wide: b.fn.b.f.wideArgs)
+	b.fn.b.f.ownedParams = owned
+	let start = b.block()
+	if not loaded 'unloaded'
+		b.ret(start)
+		return b
+	end 'unloaded'
+	let given = b.reg(ir.IrKind.kindManaged)
+	b.emit(start, x: ir.newLoadParam(given, param: farPlace))
+	for _ in 0 upto drops 'drops'
+		b.drop(start, r: given)
+	end 'drops'
+	b.ret(start)
+	return b
+end 'farParameter'
+
+test 'a consumed parameter past one word of a set is lost or taken twice as any other'
+	var p = ir.irProject()
+	var dropped = farParameter(p, drops: 1)
+	dropped.keeps(p, label: "dropped")
+	var lost = farParameter(p, drops: 0)
+	lost.breaks(p, label: "lost", want: ["parameter word {farPlace} is owned and never taken: the return of b0"])
+	var never = farParameter(p, drops: 0, loaded: false)
+	never.breaks(p, label: "never loaded", want: ["parameter word {farPlace} is owned and never taken: the return of b0"])
+	var twice = farParameter(p, drops: 2)
+	twice.breaks(p, label: "dropped twice", want: ["parameter word {farPlace} is taken again: instruction 2 (Drop) of b0"])
+end 'a consumed parameter past one word of a set is lost or taken twice as any other'

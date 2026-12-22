@@ -1,0 +1,363 @@
+// The rule of TakeAt on IR built by hand: each way to break it beside the shape that keeps it. A row is one function,
+// `label | blocks | finding | finding`: its blocks apart by ` ; `, each of them steps and what ends it, and the whole text of
+// each finding.
+//
+// Every function has one parameter, a box that it may change, and takes the value of the box's first field out of it.
+
+let sideOffset = 8 as Count
+
+let otherOffset = 16 as Count
+
+// TakenStep is one step of a block. Each is one instruction but part.
+enum TakenStep
+	// box: the parameter, and sameBox: the parameter read again.
+	box
+	sameBox
+	// read: the value of the field, readWrong: that of the field after it, and place: the address of the field.
+	read
+	readWrong
+	place
+	// take: the value moves out of the place, and out names it. takeGiven takes what the block was given in its place.
+	take
+	takeGiven
+	// make: a new value, which fill stores in the field, fillAt through its address, fillSame through sameBox and fillSide in
+	// the field after it.
+	make
+	fill
+	fillAt
+	fillSame
+	fillSide
+	// part: an element of the value read, which usePart reads, and use and useOut read the value read and the one taken.
+	part
+	usePart
+	use
+	useOut
+	useGiven
+	dropValue
+	dropOut
+	dropGiven
+	dropBox
+	keepOut
+	// A call takes the value moved out, is given the box or the place to look at or to change, or is given nothing.
+	giveOut
+	lookBox
+	changeBox
+	changePlace
+	call
+	// The field read again, moved out of and dropped, and the one after it read, dropped and taken from.
+	readAgain
+	movePlace
+	dropPlace
+	readSide
+	dropSide
+	// inner: a box that another field holds, which might be the parameter's box by another name, and its field read, stored,
+	// dropped, and the box dropped or copied.
+	inner
+	readInner
+	fillInner
+	dropInnerPlace
+	copyBox
+	copyInner
+	dropInner
+	dropCopied
+	// readPlace: the place read through its address.
+	readPlace
+	// A slot in the place of the field: a value made goes to it, and it is read, addressed, stored, dropped, or another is.
+	fillSlot
+	readSlot
+	placeSlot
+	dropSlot
+	fillOther
+	readOther
+	dropOther
+	// given: what the edge into the block passed it.
+	given
+end 'TakenStep'
+
+function takenStepNamed(name String) returns TakenStep
+	for step in TakenStep.allCases 'steps'
+		if step.name == name then return step
+	end 'steps'
+	panic("no step is named {name}")
+end 'takenStepNamed'
+
+// blockOf is the block that a number in the end of a block names.
+function blockOf(number String) returns ir.BlockID
+	for i in 0 upto 10 'blocks'
+		if number == "{i}" then return ir.block(i)
+	end 'blocks'
+	panic("no block is named {number}")
+end 'blockOf'
+
+// Taking builds the functions of a test's rows, whose field is of the kind.
+type Taking
+	var p as ast.Project
+	var kind as ir.IrKind
+	var takes as ast.FuncID
+	var looks as ast.FuncID
+	var changes as ast.FuncID
+	var plain as ast.FuncID
+	var box as ir.Reg
+	var same as ir.Reg
+	var value as ir.Reg
+	var place as ir.Reg
+	var out as ir.Reg
+	var made as ir.Reg
+	var part as ir.Reg
+	var inner as ir.Reg
+	var copied as ir.Reg
+	var given as ir.Reg
+
+	static function new(kind ir.IrKind = ir.IrKind.kindManaged) returns Taking
+		var p = ir.irProject()
+		let (takes, looks, changes) = calledEachWay(p)
+		let plain = maker(p)
+		return Taking{p: p, kind: kind, takes: takes, looks: looks, changes: changes, plain: plain, box: ir.noReg, same: ir.noReg, value: ir.noReg, place: ir.noReg, out: ir.noReg, made: ir.noReg, part: ir.noReg, inner: ir.noReg, copied: ir.noReg, given: ir.noReg}
+	end 'new'
+
+	function run(mutates self, rows ast.StringList)
+		for i in 0 upto rows.count() 'rows'
+			let parts = rows.get(i).split(" | ")
+			if parts.count() < 2 then panic("a row without steps: {rows.get(i)}")
+			var want = ast.StringList.create(0)
+			for w in 2 upto parts.count() 'findings'
+				want.push(parts.get(w).clone())
+			end 'findings'
+			self.build(parts.get(0), blocks: parts.get(1).split(" ; "), want: want)
+		end 'rows'
+	end 'run'
+
+	function build(mutates self, label String, blocks StringArray, want ast.StringList)
+		var b = OwnedFn.taking(p, conv: ast.Convention.convMutates)
+		for _ in 0 upto blocks.count() 'made'
+			_ = b.block()
+		end 'made'
+		_ = b.fn.b.f.newSlot(kind)
+		_ = b.slot()
+		for at in 0 upto blocks.count() 'blocks'
+			let steps = blocks.get(at).split(" ")
+			for i in 0 upto steps.count() 'steps'
+				self.step(b, block: ir.block(at), name: steps.get(i))
+			end 'steps'
+		end 'blocks'
+		b.breaks(p, label: label, want: want)
+	end 'build'
+
+	// step is one step of block, or what ends it: `ret`, `throw`, `trap`, `to:1`, `pass:1` with the value read, `passOut:1` with
+	// the one taken, `split:1:2` on what no fact decides, or, within it, `check:1`, a checked addition that fails to b1.
+	function step(mutates self, mutates b OwnedFn, block ir.BlockID, name String)
+		let words = name.split(":")
+		if words.count() > 1 'names'
+			let target = blockOf(words.get(1))
+			if words.get(0) == "check" 'check'
+				b.checked(block, failed: target)
+			end 'check' else if words.get(0) == "to" 'to'
+				b.jump(block, target: target)
+			end 'to' else if words.get(0) == "pass" 'pass'
+				b.fn.jumpTo(block, target: target, args: ir.regs1(value))
+			end 'pass' else if words.get(0) == "passOut" 'passOut'
+				b.fn.jumpTo(block, target: target, args: ir.regs1(out))
+			end 'passOut' else if words.get(0) == "split" 'split'
+				b.flagged(block, ifTrue: target, ifFalse: blockOf(try words.get(2) otherwise panic("a split to one block: {name}")))
+			end 'split' else 'other'
+				panic("no block ends in {name}")
+			end 'other'
+			return
+		end 'names'
+		if name == "ret" 'ret'
+			b.ret(block)
+		end 'ret' else if name == "throw" 'throw'
+			let error = b.fn.konst(block, value: 1)
+			b.fn.b.terminate(block, t: ir.newThrow(error))
+		end 'throw' else if name == "trap" 'trap'
+			b.fn.b.terminate(block, t: ir.newTrap())
+		end 'trap' else 'within'
+			self.instruction(b, block: block, step: takenStepNamed(name))
+		end 'within'
+	end 'step'
+
+	function loaded(mutates b OwnedFn, block ir.BlockID, obj ir.Reg, offset Count, held ir.IrKind) returns ir.Reg
+		let r = b.reg(held)
+		b.emit(block, x: ir.newLoadField(r, obj: obj, offset: offset))
+		return r
+	end 'loaded'
+
+	function stored(mutates b OwnedFn, block ir.BlockID, obj ir.Reg, offset Count, src ir.Reg)
+		b.emit(block, x: ir.newStoreField(obj, offset: offset, src: src, borrow: false))
+	end 'stored'
+
+	function addressOf(mutates b OwnedFn, block ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
+		let r = b.reg(ir.IrKind.kindScalar)
+		b.emit(block, x: ir.newFieldAddr(r, obj: obj, offset: offset))
+		return r
+	end 'addressOf'
+
+	function taken(mutates self, mutates b OwnedFn, block ir.BlockID, src ir.Reg)
+		out = b.reg(kind)
+		b.emit(block, x: ir.newTakeAt(out, addr: place, src: src))
+	end 'taken'
+
+	function copy(mutates self, mutates b OwnedFn, block ir.BlockID, src ir.Reg)
+		copied = b.reg(ir.IrKind.kindManaged)
+		b.emit(block, x: ir.newCopy(copied, src: src, ty: b.ty))
+	end 'copy'
+
+	function droppedField(mutates b OwnedFn, block ir.BlockID, obj ir.Reg, offset Count)
+		let at = addressOf(b, block: block, obj: obj, offset: offset)
+		b.emit(block, x: ir.newDropAt(at, ty: b.ty))
+	end 'droppedField'
+
+	function emptied(mutates b OwnedFn, block ir.BlockID, obj ir.Reg)
+		let nothing = b.nothing(block, kind: ir.IrKind.kindScalar)
+		stored(b, block: block, obj: obj, offset: 0, src: nothing)
+	end 'emptied'
+
+	// accessed moves the value out of the place, or reads it, through its address.
+	function accessed(mutates b OwnedFn, block ir.BlockID, moves bool)
+		let r = b.reg(kind)
+		b.emit(block, x: ir.newMoveAt(r, addr: place) if moves else ir.newLoadAt(r, addr: place, filled: false))
+	end 'accessed'
+
+	function instruction(mutates self, mutates b OwnedFn, block ir.BlockID, step TakenStep)
+		let managed = ir.IrKind.kindManaged
+		let word = ir.IrKind.kindScalar
+		match step 'step'
+			box then box = b.loaded(block, kind: managed)
+			sameBox then same = b.loaded(block, kind: managed)
+			read then value = loaded(b, block: block, obj: box, offset: 0, held: kind)
+			readWrong then value = loaded(b, block: block, obj: box, offset: sideOffset, held: kind)
+			place then place = addressOf(b, block: block, obj: box, offset: 0)
+			take then self.taken(b, block: block, src: value)
+			takeGiven then self.taken(b, block: block, src: given)
+			make then made = b.made(block) if kind == managed else b.nothing(block, kind: kind)
+			fill then stored(b, block: block, obj: box, offset: 0, src: made)
+			fillAt then b.emit(block, x: ir.newStoreAt(place, src: made))
+			fillSame then stored(b, block: block, obj: same, offset: 0, src: made)
+			fillSide then stored(b, block: block, obj: box, offset: sideOffset, src: made)
+			part then part = b.element(block, array: value)
+			usePart then _ = loaded(b, block: block, obj: part, offset: 0, held: word)
+			use then _ = loaded(b, block: block, obj: value, offset: 0, held: word)
+			useOut then _ = loaded(b, block: block, obj: out, offset: 0, held: word)
+			useGiven then _ = loaded(b, block: block, obj: given, offset: 0, held: word)
+			dropValue then b.drop(block, r: value)
+			dropOut then b.drop(block, r: out)
+			dropGiven then b.drop(block, r: given)
+			dropBox then b.drop(block, r: box)
+			keepOut then stored(b, block: block, obj: box, offset: sideOffset, src: out)
+			giveOut then b.call(block, target: takes, args: ir.regs1(out))
+			lookBox then b.call(block, target: looks, args: ir.regs1(box))
+			changeBox then b.call(block, target: changes, args: ir.regs1(box))
+			changePlace then b.call(block, target: changes, args: ir.regs1(place))
+			call then b.call(block, target: plain, args: noArgs())
+			readAgain then _ = loaded(b, block: block, obj: box, offset: 0, held: kind)
+			movePlace then self.accessed(b, block: block, moves: true)
+			dropPlace then b.emit(block, x: ir.newDropAt(place, ty: b.ty))
+			readSide then _ = loaded(b, block: block, obj: box, offset: sideOffset, held: word)
+			dropSide then droppedField(b, block: block, obj: box, offset: sideOffset)
+			inner then inner = loaded(b, block: block, obj: box, offset: otherOffset, held: managed)
+			readInner then _ = loaded(b, block: block, obj: inner, offset: 0, held: word)
+			fillInner then emptied(b, block: block, obj: inner)
+			dropInnerPlace then droppedField(b, block: block, obj: inner, offset: 0)
+			copyBox then self.copy(b, block: block, src: box)
+			copyInner then self.copy(b, block: block, src: inner)
+			dropInner then b.drop(block, r: inner)
+			dropCopied then b.drop(block, r: copied)
+			readPlace then self.accessed(b, block: block, moves: false)
+			fillSlot then b.store(block, slot: 0, src: made, borrow: false)
+			readSlot then value = self.readFrom(b, block: block, slot: 0)
+			placeSlot then place = b.address(block, slot: 0)
+			dropSlot then b.dropSlot(block, slot: 0)
+			fillOther then b.store(block, slot: 1, src: made, borrow: false)
+			readOther then _ = self.readFrom(b, block: block, slot: 1)
+			dropOther then b.dropSlot(block, slot: 1)
+			given then given = b.fn.b.blockParam(block, kind: kind)
+		end 'step'
+	end 'instruction'
+
+	function readFrom(mutates b OwnedFn, block ir.BlockID, slot Count) returns ir.Reg
+		let r = b.reg(b.fn.b.f.slotAt(slot))
+		b.emit(block, x: ir.newLoadSlot(r, slot: slot))
+		return r
+	end 'readFrom'
+end 'Taking'
+
+test 'a take whose place is stored next, or after what cannot reach it, keeps the rule'
+	var line = Taking.new()
+	line.run(["dropped after the store | box read place make take fill dropOut ret", "dropped before it | box read place make take dropOut fill ret", "stored through its address | box read place make take fillAt dropOut ret", "stored through another read of the parameter | box sameBox read place make take fillSame dropOut ret", "the fields beside it | box read place take readSide dropSide make fillSide make fill dropOut ret", "the value itself | box read place take use useOut make fill dropOut ret"])
+end 'a take whose place is stored next, or after what cannot reach it, keeps the rule'
+
+test 'a path that ends before the place is stored again is refused'
+	var line = Taking.new()
+	line.run(["a return | box read place take dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is left with no store: the return of b0", "a throw | box read place take dropOut throw | what instruction 3 (TakeAt) gives is taken out of a place that is left with no store: the throw of b0", "a trap | box read place take trap | what instruction 3 (TakeAt) gives is taken out of a place that is left with no store: the end of b0", "a check that fails | box read place take check:1 make fill dropOut ret ; dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is left with no store: the return of b1", "a check whose failure stores too | box read place take check:1 make fill dropOut ret ; make fill dropOut ret", "a check before the take | box read place check:1 make take fill dropOut ret ; use ret", "one arm of a branch | box read place take split:1:2 ; make fill dropOut ret ; dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is left with no store: the return of b2", "both arms | box read place take split:1:2 ; make fill dropOut ret ; make fill dropOut ret", "a loop before the store | box read place take to:1 ; split:1:2 ; make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that a loop keeps from its next store: the end of b1", "a loop after it | box read place make take fill to:1 ; split:1:2 ; dropOut ret"])
+end 'a path that ends before the place is stored again is refused'
+
+test 'whatever may reach the place before its next store is refused'
+	var line = Taking.new()
+	line.run(["read again | box read place take readAgain make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (LoadField) of b0", "read through its address | box read place take readPlace make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (LoadAt) of b0", "dropped | box read place take dropPlace make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (DropAt) of b0", "moved out of | box read place take movePlace make fill dropOut ret | what instruction 4 (MoveAt) gives is owned and never taken: the return of b0 | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (MoveAt) of b0", "lent with its box | box read place take lookBox make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (Call) of b0", "lent to be changed | box read place take changePlace make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (Call) of b0", "a call given nothing | box read place take call make fill dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (Call) of b0", "read by another name | box inner read place take readInner make fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (LoadField) of b0", "stored by another name | box inner read place take fillInner make fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 6 (StoreField) of b0", "dropped by another name | box inner read place take dropInnerPlace make fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 6 (DropAt) of b0", "its box copied | box read place take copyBox make fill dropOut dropCopied ret | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (Copy) of b0", "another box copied | box inner read place take copyInner make fill dropOut dropCopied ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (Copy) of b0", "its box dropped | box read place take dropBox make fill dropOut ret | what instruction 0 (LoadParam) gives is borrowed, and is taken: instruction 4 (Drop) of b0 | what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 4 (Drop) of b0", "another box dropped | box inner read place take dropInner make fill dropOut ret | what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 5 (Drop) of b0 | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (Drop) of b0", "all of it before the take | box inner read place readAgain readPlace readInner copyBox dropCopied copyInner dropCopied make take fill dropOut ret"])
+end 'whatever may reach the place before its next store is refused'
+
+test 'a place is stored once for each take'
+	var line = Taking.new()
+	line.run(["stored twice | box read place make take fill make fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is stored again with no drop between: instruction 7 (StoreField) of b0", "dropped between | box read place make take fill dropPlace make fill dropOut ret", "lent between | box read place make take fill changeBox make fill dropOut ret", "read between | box read place make take fill readAgain make fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is stored again with no drop between: instruction 8 (StoreField) of b0", "read between, in the block after | box read place make take fill to:1 ; readAgain make fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is stored again with no drop between: instruction 8 (StoreField) of b1", "read and dropped between | box read place make take fill readAgain dropPlace make fill dropOut ret"])
+end 'a place is stored once for each take'
+
+test 'a take gives the value that was read from its place, which nothing changed since'
+	var line = Taking.new()
+	line.run(["read from another field | box readWrong place make take fill dropOut ret | what instruction 4 (TakeAt) gives is not read from the place it is taken out of: instruction 4 (TakeAt) of b0", "read somewhere else | box read place pass:1 ; given make takeGiven fill dropOut ret | what instruction 4 (TakeAt) gives is not read from the place it is taken out of: instruction 4 (TakeAt) of b1", "stored since | box read place make fill make take fill dropOut ret | what instruction 6 (TakeAt) gives is taken out of a place that may have changed since the read: instruction 4 (StoreField) of b0", "dropped since | box read place dropPlace make take fill dropOut ret | what instruction 5 (TakeAt) gives is taken out of a place that may have changed since the read: instruction 3 (DropAt) of b0", "something dropped at an address of another box | box inner read place dropInnerPlace make take fill dropOut ret | what instruction 7 (TakeAt) gives is taken out of a place that may have changed since the read: instruction 5 (DropAt) of b0", "lent since | box read place changeBox make take fill dropOut ret | what instruction 5 (TakeAt) gives is taken out of a place that may have changed since the read: instruction 3 (Call) of b0", "a field beside it since | box read place dropSide make fillSide make take fill dropOut ret", "the read a loop left out | box read place to:1 ; make take fill dropOut split:1:2 ; ret | what instruction 4 (TakeAt) gives is taken out of a place that may have changed since the read: instruction 5 (StoreField) of b1", "the read in the loop | box place to:1 ; read make take fill dropOut split:1:2 ; ret"])
+end 'a take gives the value that was read from its place, which nothing changed since'
+
+test 'a borrow of the value is not read past the end of the value'
+	var line = Taking.new()
+	line.run(["an element read after the drop | box read place part make take dropOut fill usePart ret | what instruction 6 (TakeAt) gives is read through a borrow where it may be gone: instruction 9 (LoadField) of b0", "an element read before it | box read place part usePart make take dropOut fill ret", "an element read after the store | box read place part make take fill usePart dropOut ret", "read after a call took the value | box read place make take fill giveOut use ret | what instruction 4 (TakeAt) gives is read through a borrow where it may be gone: instruction 7 (LoadField) of b0", "read after its new name is dropped | box read place make take fill passOut:1 ; given dropGiven use ret | what instruction 4 (TakeAt) gives is read through a borrow where it may be gone: instruction 7 (LoadField) of b1", "read while another field owns the value | box read place make take fill keepOut use ret"])
+end 'a borrow of the value is not read past the end of the value'
+
+test 'a check that fails before the take leaves the value to its place'
+	var line = Taking.new()
+	line.run(["the failing path drops it | box read place check:1 make take fill dropOut ret ; dropValue ret | what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 10 (Drop) of b1", "the failing path passes it on to be dropped | box read place check:1 make take fill dropOut ret ; pass:2 ; given dropGiven ret | what instruction 1 (LoadField) gives is borrowed, and is taken: instruction 10 (Drop) of b2", "it changes the box and reads the value | box read place check:1 make take fill dropOut ret ; changeBox use ret | what instruction 6 (TakeAt) gives is read through a borrow where it may be gone: instruction 11 (LoadField) of b1", "it drops the place and reads an element | box read place part check:1 make take fill dropOut ret ; dropPlace usePart ret | what instruction 8 (TakeAt) gives is read through a borrow where it may be gone: instruction 13 (LoadField) of b1", "it drops the place and passes the value on | box read place check:1 make take fill dropOut ret ; dropPlace pass:2 ; given useGiven ret | what instruction 6 (TakeAt) gives is read through a borrow where it may be gone: the end of b1", "it reads the value and then changes the box | box read place part check:1 make take fill dropOut ret ; usePart pass:2 ; given useGiven changeBox ret"])
+end 'a check that fails before the take leaves the value to its place'
+
+test 'a String in the place is stored whole'
+	var line = Taking.new(ir.IrKind.kindString)
+	line.run(["both words | box read place make take fill dropOut ret", "its second word read | box read place make take readSide fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (LoadField) of b0", "its second word stored over | box read place make take fillSide fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (StoreField) of b0", "left | box read place take dropOut ret | what instruction 3 (TakeAt) gives is taken out of a place that is left with no store: the return of b0"])
+end 'a String in the place is stored whole'
+
+test 'a tagged word in the place is one word'
+	var line = Taking.new(ir.IrKind.kindTagged)
+	line.run(["the word | box read place make take readSide fill dropOut ret", "read again | box read place make take readAgain fill dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (LoadField) of b0"])
+end 'a tagged word in the place is one word'
+
+test 'a slot is a place as a field is'
+	var line = Taking.new()
+	line.run(["stored again | make fillSlot readSlot placeSlot take make fillSlot dropOut dropSlot ret", "left | make fillSlot readSlot placeSlot take dropOut ret | what instruction 4 (TakeAt) gives is taken out of a place that is left with no store: the return of b0", "read | make fillSlot readSlot placeSlot take readSlot make fillSlot dropOut dropSlot ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (LoadSlot) of b0", "dropped | make fillSlot readSlot placeSlot take dropSlot make fillSlot dropOut dropSlot ret | what instruction 4 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (DropSlot) of b0", "another slot | make fillOther make fillSlot readSlot placeSlot take readOther dropOther make fillSlot dropOut dropSlot ret", "a slot whose drop may free the box of a field | box make fillOther read place take dropOther make fill dropOut ret | what instruction 5 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 6 (DropSlot) of b0", "a slot that is only read | box make fillOther read place take readOther make fill dropOut dropOther ret"])
+end 'a slot is a place as a field is'
+
+// A take reaches a box of its own function where the method that holds it was copied from a module already optimized.
+test 'a value taken out of a field of a box made slots is moved out of the field s slot'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let named = NamedBox.make(p, b: b, number: 1)
+	let entry = ir.block(0)
+	initAggregate(b, blk: entry, obj: named.box, off0: 0, v0: named.text, off1: 16, v1: named.count)
+	let read = b.b.f.newReg(ir.IrKind.kindString)
+	b.b.emit(entry, i: ir.newLoadField(read, obj: named.box, offset: 0))
+	let place = emitFieldAddr(b, blk: entry, obj: named.box, offset: 0)
+	let taken = b.b.f.newReg(ir.IrKind.kindString)
+	b.b.emit(entry, i: ir.newTakeAt(taken, addr: place, src: read))
+	let second = b.b.f.newReg(ir.IrKind.kindString)
+	b.b.emit(entry, i: ir.newConst(second, value: 0))
+	b.b.emit(entry, i: ir.newStoreField(named.box, offset: 0, src: second, borrow: false))
+	b.b.emit(entry, i: ir.newDrop(named.box, ty: named.tyIdx))
+	let text = b.b.typed(p.builtins.stringTy)
+	b.b.emit(entry, i: ir.newDrop(taken, ty: text))
+	b.returnsConstant(entry, value: 0)
+	var f = b.b.finish()
+	var split = SplitDebug.new()
+	var ssa = Ssa.new()
+	promoteBoxes(f, p: p, split: split, ssa: ssa)
+	let label = "a box made slots"
+	expectOps(f, op: ir.Opcode.opAlloc, count: 0, label: label)
+	expectOps(f, op: ir.Opcode.opTakeAt, count: 0, label: label)
+	expectOps(f, op: ir.Opcode.opMoveSlot, count: 1, label: label)
+	splitVerify(p, f: f, label: label)
+	expectBroken(p, f: f, label: label, want: ast.StringList.create(0))
+end 'a value taken out of a field of a box made slots is moved out of the field s slot'

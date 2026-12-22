@@ -24,6 +24,8 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.bindParams = bindParams.clone()
 	l.bindArgs = bindArgs.clone()
 	l.bindWitnesses = bindWitnesses.clone()
+	let owned = declaredOwned(l, p: p, ms: ms, fn: fn, places: paramCount)
+	l.b.f.ownedParams = owned
 	l.jumps = JumpFrameList.create(0)
 	l.scopes = ScopeList.create(0)
 	l.ownerSlots = OwnerSlotList.create(0)
@@ -48,6 +50,31 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	declareSlots(l, p: p, ms: ms)
 	l.cur = l.b.newBlock()
 end 'begin'
+
+// declaredOwned is which of the places parameter words of the function fn hold a value that its declaration gives it to own
+// (IrFunction.ownedParams).
+function declaredOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, places Count) returns table.ArgSet
+	var owned = table.noArgs
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver 'receiver'
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).selfConv
+		let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
+		owned = withOwned(l, p: p, ms: ms, owned: owned, place: 0, places: places, conv: conv, t: t)
+	end 'receiver'
+	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))
+	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() 'params'
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(i).conv
+		let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramTypeAt(i)
+		let place = try first + i otherwise panic("ir: too many parameters")
+		owned = withOwned(l, p: p, ms: ms, owned: owned, place: place, places: places, conv: conv, t: t)
+	end 'params'
+	return owned
+end 'declaredOwned'
+
+// withOwned is owned with the parameter at place, of the type t, where the function takes it by conv to own a value.
+function withOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owned table.ArgSet, place Count, places Count, conv ast.Convention, t ast.TypeID) returns table.ArgSet
+	if conventionAccess(conv) != ParamAccess.owns or not holderOwns(l, p: p, ms: ms, t: t) then return owned
+	return table.withArg(owned, place: place, places: places, wide: l.b.f.wideArgs)
+end 'withOwned'
 
 // functionLocals are the locals of the function whose body the lowerer is lowering, by handle.
 function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
@@ -1288,13 +1315,14 @@ end 'lowerFunction'
 // tier is the runtime's own source (RtUnit.rtUnitSource) a call of the function that defines the entry, the call that the
 // runtime's source makes of any function of its own, so that the inliner, which copies only calls, sees it. A call of an entry of
 // any other tier, one that stores a routine, one whose function does not pass and give only words, and one that passes or gives
-// a String where the function takes a word (a reply or an await that the backend boxes) stays a runtime call, and so does every
-// call outside the runtime's tier. module is the runtime's source (ast.runtimeSourceModule), which defines the entries.
+// a value that may own what it reaches stays a runtime call, and so does every call outside the runtime's tier: the function
+// takes and gives plain words, so its declaration does not say who owns the promise of an await, which the table of entries does,
+// nor does it take the two words of a String, which the backend boxes. module is the runtime's source (ast.runtimeSourceModule), which defines the entries.
 function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID, mutates f IrFunction)
 	for k in 0 upto f.instrs.count() 'instrs'
 		if f.instrAt(k).op != Opcode.opCallRuntime then continue 'instrs'
 		let callee = ownEntryFunction(p, ms: ms, module: module, x: f.instrAt(k))
-		if callee == ast.noFunc or movesString(f, x: f.instrAt(k)) then continue 'instrs'
+		if callee == ast.noFunc or movesOwning(f, x: f.instrAt(k)) then continue 'instrs'
 		var x = f.instrAt(k).clone()
 		x.op = Opcode.opCall
 		x.c = indexOf(f.callees.count())
@@ -1310,14 +1338,14 @@ function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 	end 'bodies'
 end 'callOwnEntries'
 
-// movesString is whether the runtime call x passes a String or gives one.
-function movesString(f IrFunction, x Instr) returns bool
-	if x.dst != noReg and f.kindAt(x.dst) == IrKind.kindString then return true
+// movesOwning is whether the runtime call x passes or gives a register of an owning kind.
+function movesOwning(f IrFunction, x Instr) returns bool
+	if x.dst != noReg and owning(f.kindAt(x.dst)) then return true
 	for i in 0 upto callRuntimeArgsCount(x) 'args'
-		if f.kindAt(f.argAt(try callRuntimeArgsStart(x) + i otherwise panic("ir: an argument past the pool"))) == IrKind.kindString then return true
+		if owning(f.kindAt(callRuntimeArg(f, x: x, i: i))) then return true
 	end 'args'
 	return false
-end 'movesString'
+end 'movesOwning'
 
 // ownEntryFunction is the function of the runtime's module that defines the entry that the runtime call x calls, when a call of it
 // may replace x, and noFunc otherwise.

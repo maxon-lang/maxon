@@ -1,12 +1,19 @@
 // entryWithError calls an OS entry that can fail, giving it the address of its error word last, and gives that word, 0 where
 // the entry did not fail; dst is noReg for an entry that returns nothing.
 function entryWithError(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
+	if not leavesError(symbol) then panic("lower: {rtText(symbol)} is called as an entry that can fail")
 	let errSlot = l.b.f.newSlot(IrKind.kindScalar)
 	var all = args.clone()
 	all.push(slotAddr(l, slot: errSlot))
 	emitEntry(l, p: p, site: site, dst: dst, symbol: symbol, args: all, routine: ast.noFunc)
 	return load(l, slot: errSlot)
 end 'entryWithError'
+
+// errorAddress is the register of f that holds where the call x of a runtime entry leaves its error, for one that can fail.
+export function errorAddress(f IrFunction, x Instr) returns Option with Reg
+	if x.op != Opcode.opCallRuntime or not leavesError(callRuntimeSymbol(x)) then return Option.none
+	return Option.some(callRuntimeArg(f, x: x, i: try callRuntimeArgsCount(x) - 1 otherwise panic("ir: an entry that can fail is given no address for its error")))
+end 'errorAddress'
 
 // failing is entryWithError that goes on only where the entry did not fail, giving its result, or 0 for an entry that
 // returns nothing.

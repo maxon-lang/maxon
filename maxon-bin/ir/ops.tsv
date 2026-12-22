@@ -207,6 +207,8 @@ flag	FloatResult	FloatResult is on a call whose result is a float, which native 
 flag	Filled	Filled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
 flag	Character	Character is on a Str of a character literal, which native code holds in its two words when it has few enough bytes\n(runtime/characters.maxon).
 flag	Lends	Lends is on a CallWitness whose result is a place that the method lends, which the caller only reads and never owns.
+flag	OwnedResult	OwnedResult is on a CallValue, a CallWitness or a CallRuntime that gives its caller a value to own, whether or not a\nregister receives it.
+flag	Fallible	Fallible is on a CallWitness of a method that throws, whether or not a register receives its error.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
 instr	Const	value	-	none	const {Value}	Const gives a number.
@@ -551,11 +553,12 @@ operand	Call	Args	regs	a	b	-	-	-
 operand	Call	ErrReg	errorReg	imm	-	-	Throws	" error "
 operand	Call	Floats	floats	a	-	-	-	" floats "
 operand	Call	FloatResult	flag	flags	-	-	FloatResult	" returns float"
-instr	CallRuntime	optional	Reads Writes Calls Allocates Frees	none	runtime {Symbol}({Args}){Routine}{Proven}{Failure}	CallRuntime applies the runtime entry Symbol to Args; Routine is what the entry stores to call\nlater (the destructor of a cown).
+instr	CallRuntime	optional	Reads Writes Calls Allocates Frees	none	runtime {Symbol}({Args}){Routine}{Proven}{OwnedResult}{Failure}	CallRuntime applies the runtime entry Symbol to Args; Routine is what the entry stores to call\nlater (the destructor of a cown).
 operand	CallRuntime	Symbol	symbol	imm	-	-	-	-
 operand	CallRuntime	Args	regs	a	b	-	-	-
 operand	CallRuntime	Routine	routine	c	-	-	-	" routine "
 operand	CallRuntime	Proven	flag	flags	-	-	Proven	" proven"
+operand	CallRuntime	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
 operand	CallRuntime	Failure	failure	a	-	-	-	" fails "
 instr	When	optional	Reads Writes Calls Allocates	none	when {Body} service [{Service}] captures [{Captures}]	When schedules the behaviour Body, a message, on the record of its service, the one register of\nService, capturing Captures. One that gives a register only makes its record, which it gives, for the runtime to queue\nlater: a message the runtime posts (docs/SUBSET.md, "Stops").
 operand	When	Body	body	imm	-	-	-	-
@@ -570,11 +573,12 @@ operand	Closure	Body	body	imm	-	-	-	-
 operand	Closure	Captures	regs	a	b	-	-	-
 instr	FuncValue	value	Calls Allocates	none	funcvalue {Callee}	FuncValue gives a new closure of the function Callee, which captures nothing.
 operand	FuncValue	Callee	callee	c	-	-	-	-
-instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}{Owns}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
+instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}{Owns}{OwnedResult}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
 operand	CallValue	Args	regs	a	b	-	-	-
 operand	CallValue	Floats	floats	a	-	-	-	" floats "
 operand	CallValue	FloatResult	flag	flags	-	-	FloatResult	" returns float"
 operand	CallValue	Owns	ownership	a	-	-	-	" takes "
+operand	CallValue	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
 instr	Box	value	Calls Allocates	none	box {Table}, {Value}	Box gives a new interface value: a box on the heap of the address of the table Table and the value Value, which\nthe box owns.
 operand	Box	Table	table	c	-	-	-	-
 operand	Box	Value	reg	a	-	-	-	-
@@ -588,7 +592,7 @@ operand	FrameArea	Box	frameBox	imm	c	-	-	-
 instr	FrameWipe	-	Writes	none	framewipe {Words} in frame box {Box}	FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same\nwords and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
 operand	FrameWipe	Words	int	c	-	-	-	-
 operand	FrameWipe	Box	frameBox	imm	c	-	-	-
-instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
+instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}{OwnedResult}{Fallible}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
 operand	CallWitness	Recv	enum	sub	-	ReceiverConv	-	-
 operand	CallWitness	Slot	int	c	-	-	-	-
 operand	CallWitness	Args	regs	a	b	-	-	-
@@ -597,6 +601,8 @@ operand	CallWitness	Floats	floats	a	-	-	-	" floats "
 operand	CallWitness	FloatResult	flag	flags	-	-	FloatResult	" returns float"
 operand	CallWitness	Owns	ownership	a	-	-	-	" takes "
 operand	CallWitness	Lends	flag	flags	-	-	Lends	" lends"
+operand	CallWitness	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
+operand	CallWitness	Fallible	flag	flags	-	-	Fallible	" may fail"
 instr	IsType	value	Reads Calls	none	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
 operand	IsType	Src	reg	a	-	-	-	-
 operand	IsType	Ty	type	c	-	-	-	-
@@ -613,6 +619,9 @@ instr	MoveSlot	value	Reads Writes	none	move {Slot}	MoveSlot reads a slot and lea
 operand	MoveSlot	Slot	slot	imm	-	-	-	-
 instr	MoveAt	value	Reads Writes	none	moveat {Addr}	MoveAt reads the value at an address and leaves the place empty.
 operand	MoveAt	Addr	reg	a	-	-	-	-
+instr	TakeAt	value	Reads Writes	none	takeat {Addr}, {Src}	TakeAt gives Src, a value already read from the place at Addr, to its result, which owns it from there on. It touches no memory, so the\nplace still holds the word: nothing may read it, lend it or drop it until the next store of the place, which every path reaches once and\nwhich writes over it with no drop. MoveAt reads the place itself and leaves it empty, for a place that is read or dropped again unstored.
+operand	TakeAt	Addr	reg	a	-	-	-	-
+operand	TakeAt	Src	reg	b	-	-	-	-
 instr	Copy	value	Reads Calls Allocates	none	copy {Src} {Ty}	Copy gives a deep copy of Src, of type Ty.
 operand	Copy	Src	reg	a	-	-	-	-
 operand	Copy	Ty	type	c	-	-	-	-

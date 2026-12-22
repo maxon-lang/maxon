@@ -52,14 +52,6 @@ let pairReads = 2 as Count
 // CallWitness.
 let firstPlace = 0 as Count
 
-// DeclTraits is what a declaration says of itself besides the access of its words.
-typealias DeclTraits = bits(8)
-
-// lendsTrait says its result is lent, and sendsTrait that it sends a message.
-let lendsTrait = 1 as DeclTraits
-
-let sendsTrait = 2 as DeclTraits
-
 // The places of the operands of a CompareExchange among its arguments.
 let exchangeAddress = 0 as Count
 
@@ -182,13 +174,15 @@ export function operandUse(f IrFunction, x Instr, operand Operand, calls CallUse
 		opExitProcess gives calls.argument(f, x: x, word: listed(x, operand: operand, count: exitProcessCodeCount(x)))
 		opCallCode gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callCodeArgsCount(x)))
 		opCallHost gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callHostArgsCount(x)))
-		opWhen gives each(x, operand: operand, count: try whenServiceCount(x) + whenCapturesCount(x) otherwise panic("ir: a when past memory"), use: OperandUse.takes)
+		opWhen gives sent(f, x: x, operand: operand)
 		opClosure gives captured(f, x: x, at: listed(x, operand: operand, count: closureCapturesCount(x)))
 		opBox or
 		opDrop gives sole(x, operand: operand, use: OperandUse.takes)
 		opFrameBox gives sole(x, operand: operand, use: OperandUse.keeps)
 		opDropAt or
 		opMoveAt gives sole(x, operand: operand, use: OperandUse.changes)
+		// Its place gives the value up, and the register read from the place stays a borrow of it.
+		opTakeAt gives pair(x, operand: operand, first: OperandUse.changes, second: OperandUse.keeps)
 	end 'op'
 end 'operandUse'
 
@@ -272,6 +266,15 @@ function exchanged(at Count) returns OperandUse
 	return OperandUse.takes
 end 'exchanged'
 
+// sent is the use of the service's record or a capture of the message x sends: taken, but for the cell of its reply, which
+// the sender awaits and the behaviour borrows until it has given the reply.
+function sent(f IrFunction, x Instr, operand Operand) returns OperandUse
+	let count = try whenServiceCount(x) + whenCapturesCount(x) otherwise panic("ir: a when past memory")
+	let at = listed(x, operand: operand, count: count)
+	if at == table.predecessor(count) and f.bodyAt(whenBody(f, x: x)).borrowsReply then return OperandUse.keeps
+	return OperandUse.takes
+end 'sent'
+
 // captured is the use of the capture at place at of the closure x makes: kept where the closure borrows it, taken where
 // it owns it.
 function captured(f IrFunction, x Instr, at Count) returns OperandUse
@@ -280,20 +283,33 @@ function captured(f IrFunction, x Instr, at Count) returns OperandUse
 	return OperandUse.keeps
 end 'captured'
 
-// CallUses answers what a call does to each of its arguments (argument), who owns what it gives (result) and which of its
-// parameter words a function owns (ownsParameter). The function tables cannot be held, so what the answers read of a
-// declaration is read before any is asked: the access of each IR parameter word that a call passes or the function loads,
-// whether it lends its result and whether it sends a message.
+// Given is what a call gives a register that receives its value or its error: nothing, a word that owns nothing or of which
+// the call does not say whether it owns something, or a value that its caller owns.
+export enum Given
+	nothing
+	word
+	owned
+end 'Given'
+
+typealias GivenList = Array with Given
+
+// CallUses answers what a call does to each of its arguments (argument), who owns what it gives (result) and what it gives
+// whether or not a register receives it (given, thrown). The function tables cannot be held, so what the answers read
+// of a declaration is read before any is asked: the access of each IR parameter word that a call passes, who owns its
+// result and what it throws.
 export type CallUses
-	// By declaration: where its accesses start, how many words are read of it and its traits.
+	// By declaration: where its accesses start, how many words are read of it, whether it lends its result, whether it gives
+	// one that its caller owns, and what it throws.
 	var callees as table.IntMap with Count
 	var starts as Array with Count
 	var words as Array with Count
-	var traits as Array with DeclTraits
+	var lending as Array with bool
+	var giving as Array with bool
+	var throwing as GivenList
 	var accesses as Array with ParamAccess
 
 	export static function new() returns CallUses
-		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), traits: Array.create(0), accesses: Array.create(0)}
+		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), lending: Array.create(0), giving: Array.create(0), throwing: GivenList.create(0), accesses: Array.create(0)}
 	end 'new'
 
 	// prepare forgets what was read, then reads the calls of f alone.
@@ -301,31 +317,21 @@ export type CallUses
 		callees = table.IntMap.new()
 		starts.clear()
 		words.clear()
-		traits.clear()
+		lending.clear()
+		giving.clear()
+		throwing.clear()
 		accesses.clear()
 		self.learnCallsOf(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 	end 'prepare'
 
-	// learnFunction reads, beside what is read already, what the calls of f and of the bodies in it ask and what
-	// ownsParameter asks of the parameters they load: so one record answers for the functions of a whole module.
+	// learnFunction reads, beside what is read already, what the calls of f and of the bodies in it ask: so one record
+	// answers for the functions of a whole module.
 	export function learnFunction(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
-		self.learnBody(f, outer: ast.noFunc, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
-	end 'learnFunction'
-
-	function learnBody(mutates self, f IrFunction, outer ast.FuncID, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		self.learnCallsOf(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
-		if not ownsEveryWord(f, outer: outer) 'declared'
-			for k in 0 upto f.instrs.count() 'instrs'
-				let x = f.instrAt(k)
-				if x.op != Opcode.opLoadParam or not owning(f.regAt(regIndex(x.dst))) then continue 'instrs'
-				let loaded = try loadParamParam(x) + 1 otherwise panic("ir: a parameter word past memory")
-				self.learn(f.decl, count: loaded, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
-			end 'instrs'
-		end 'declared'
 		for i in 0 upto f.bodies.count() 'bodies'
-			self.learnBody(f.bodyAt(i), outer: f.decl, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+			self.learnFunction(f.bodyAt(i), tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 		end 'bodies'
-	end 'learnBody'
+	end 'learnFunction'
 
 	function learnCallsOf(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		for k in 0 upto f.instrs.count() 'instrs'
@@ -343,10 +349,9 @@ export type CallUses
 		starts.push(accesses.count())
 		words.push(count)
 		let entry = ast.funcEntry(ft, funcReads: funcReads, f: decl)
-		var said = 0 as DeclTraits
-		if entry.result == ast.ResultConv.resultBorrowed then said = said or lendsTrait
-		if entry.sendsTo != ast.noFunc then said = said or sendsTrait
-		traits.push(said)
+		lending.push(entry.result == ast.ResultConv.resultBorrowed)
+		giving.push(givesOwnedWord(tt, reads: reads, b: b, entry: entry))
+		throwing.push(thrownBy(tt, reads: reads, entry: entry))
 		for w in 0 upto count 'words'
 			accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: decl, word: w))
 		end 'words'
@@ -372,7 +377,7 @@ export type CallUses
 	// result is who owns what the call x of f gives, where its result register is of an owning kind.
 	export function result(f IrFunction, x Instr) returns CallResult
 		return match x.op 'op'
-			opCall gives borrowedWhere(self.hasTrait(callCallee(f, x: x), sought: lendsTrait))
+			opCall gives borrowedWhere(self.lendsOwnResult(callCallee(f, x: x)))
 			opAsync gives CallResult.owned
 			opCallValue or
 			opCallWitness gives borrowedWhere(lendsItsResult(x))
@@ -381,20 +386,31 @@ export type CallUses
 		end 'op'
 	end 'result'
 
-	// ownsParameter is whether f owns its parameter word `word`, which it loads into a register of an owning kind, where
-	// outer is the function that f is a body of, or ast.noFunc. The stub that sends a message owns what the message carries,
-	// whatever its declaration says.
-	export function ownsParameter(f IrFunction, outer ast.FuncID, word Count) returns bool
-		if ownsEveryWord(f, outer: outer) then return true
-		if self.hasTrait(f.decl, sought: sendsTrait) then return true
-		return self.access(f.decl, word: word) == ParamAccess.owns
-	end 'ownsParameter'
+	// given is the value that the instruction x of f gives where it is a call whose caller has to receive it, whether or not a
+	// register does. An entry of the runtime that gives fresh memory gives a register its address even where that is no value yet.
+	export function given(f IrFunction, x Instr) returns Given
+		if x.op == Opcode.opCall and table.itemAt(giving, at: self.entryOf(callCallee(f, x: x))) then return Given.owned
+		if x.op == Opcode.opCallValue and callValueOwnedResult(x) then return Given.owned
+		if x.op == Opcode.opCallWitness and callWitnessOwnedResult(x) then return Given.owned
+		if x.op == Opcode.opAsync then return Given.owned
+		if x.op != Opcode.opCallRuntime then return Given.nothing
+		if callRuntimeOwnedResult(x) then return Given.owned
+		return Given.word if givesFresh(callRuntimeSymbol(x)) else Given.nothing
+	end 'given'
+
+	// thrown is the error that the instruction x of f gives where it is a call that may fail, whether or not a register
+	// receives it. A call through a table does not say who owns the error.
+	export function thrown(f IrFunction, x Instr) returns Given
+		if x.op == Opcode.opCall then return try throwing.get(self.entryOf(callCallee(f, x: x))) otherwise panic("ir: a call of a function that was not learned")
+		if x.op == Opcode.opCallWitness and callWitnessFallible(x) then return Given.word
+		return Given.nothing
+	end 'thrown'
 
 	// direct is what a call of callee does to its argument word `word`: a word it only reads reaches its result where it
 	// lends it.
 	function direct(callee ast.FuncID, word Count) returns OperandUse
 		return match self.access(callee, word: word) 'access'
-			reads gives OperandUse.projects if self.hasTrait(callee, sought: lendsTrait) else OperandUse.reads
+			reads gives OperandUse.projects if self.lendsOwnResult(callee) else OperandUse.reads
 			changes gives OperandUse.changes
 			owns gives OperandUse.takes
 		end 'access'
@@ -407,21 +423,37 @@ export type CallUses
 		return table.itemAt(accesses, at: try table.itemAt(starts, at: at) + word otherwise panic("ir: an access past memory"))
 	end 'access'
 
-	function hasTrait(decl ast.FuncID, sought DeclTraits) returns bool
-		return (table.itemAt(traits, at: self.entryOf(decl)) and sought) != 0
-	end 'hasTrait'
+	// lendsOwnResult is whether decl, which was read before, lends what it returns.
+	function lendsOwnResult(decl ast.FuncID) returns bool
+		return table.itemAt(lending, at: self.entryOf(decl))
+	end 'lendsOwnResult'
 
 	function entryOf(callee ast.FuncID) returns Count
 		return callees.expect(callee as Count, what: "ir: a declaration that was not read")
 	end 'entryOf'
 end 'CallUses'
 
-// ownsEveryWord is whether f owns every parameter word it loads, whatever its declaration says: the body of a message
-// owns what the message carried, and a body that the runtime calls for a parallel loop has the declaration of the function
-// around it, outer, whose parameters are not its own.
-function ownsEveryWord(f IrFunction, outer ast.FuncID) returns bool
-	return f.serviceType != ast.noType or f.decl == outer
-end 'ownsEveryWord'
+// givesOwnedWord is whether a function of the declaration entry returns a value that its caller owns, and not one that it
+// lends or writes to the caller's area.
+function givesOwnedWord(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, entry ast.FuncEntry) returns bool
+	if entry.result == ast.ResultConv.resultBorrowed or entry.retTy == ast.noType or entry.retTy == b.voidTy then return false
+	return match holding(tt, reads: reads, b: b, t: entry.retTy, holder: Holder.inVariable) 'holding'
+		heldBox or
+		heldString or
+		heldTagged gives true
+		heldWord gives false
+		heldAddress(_) gives false
+		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'givesOwnedWord'
+
+// thrownBy is what a call of a function of the declaration entry gives where the function fails.
+function thrownBy(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry) returns Given
+	if entry.errTy == ast.noType then return Given.nothing
+	if errorOwned(tt, reads: reads, t: entry.errTy) then return Given.owned
+	return Given.word
+end 'thrownBy'
 
 // started is what an async call does to an argument its callee accesses so: the coroutine borrows past the call what
 // the callee reads, and takes the rest.

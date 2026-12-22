@@ -1,0 +1,630 @@
+// The rule of TakeAt, which the ownership verifier holds each one to. A TakeAt gives a value away and leaves its word in the
+// place it was read from, so what owns the value and what the place holds agree only where three things are so:
+//
+// - The register it takes the value from was read from that place, and nothing on a path between may have changed the place.
+// - On every path from it the next thing to reach the place is one store of the whole of it. Until then nothing may read the
+//   place, lend it, drop it or call what could, and no path may return, throw, trap or go round a loop. An instruction is let
+//   by only where its operands show that it reaches something else (contactOf), so what the IR does not say is refused. The
+//   store is one: a second one with nothing between that could have ended the first one's value loses it.
+// - A borrow of the value, the register it was read into and what is projected out of that, is not read where the value may be
+//   gone: after the value taken is dropped or given to a call, or, on a path without the TakeAt, after the place changed.
+//
+// A borrow that a slot or a box holds is not followed, nor is a value taken that one of them owns: the origins say who owns
+// those (ownership.maxon).
+
+// Contact is what an instruction does to the place of a TakeAt.
+enum Contact
+	// apart: nothing.
+	apart
+	// fills: it stores the whole of the place.
+	fills
+	// reaches: it does something else to the place, or may.
+	reaches
+end 'Contact'
+
+// Spot is where an address points: offset bytes past the value of root, a register that no FieldAddr defines.
+type Spot
+	var root as ir.Reg
+	var offset as Count
+
+	static function make(root ir.Reg, offset Count) returns Spot
+		return Spot{root: root, offset: offset}
+	end 'make'
+
+	static function of(f ir.IrFunction, defs ir.Defs, address ir.Reg, offset Count) returns Spot
+		var root = address
+		var at = offset
+		while definedBy(f, defs: defs, r: root, op: ir.Opcode.opFieldAddr) 'inside'
+			let x = f.instrAt(defOf(defs, r: root))
+			at = sum(at, b: ir.fieldAddrOffset(x))
+			root = ir.fieldAddrObj(x)
+		end 'inside'
+		return Spot.make(root, offset: at)
+	end 'of'
+end 'Spot'
+
+// The states of a segment in the walk to the next store: not entered, entered with a way from it still walked, and done.
+let unentered = 0 as Count
+
+let entered = 1 as Count
+
+let finished = 2 as Count
+
+// A walk's stack holds each segment twice over: walkForms times it to enter it, and one past that to finish it.
+let walkForms = 2 as Count
+
+// fillWords is how many words of TakenPlaces.filled a store has: its segment and the instruction after it.
+let fillWords = 2 as Count
+
+// TakenPlaces holds the TakeAts of one function to their rule.
+type TakenPlaces
+	var flow as ir.Flow
+	var edges as ir.SuccessorVisitor
+	var scratch as ir.RegList
+	// The TakeAt that is judged: its instruction, its place, by the slot that is the place where one is, the bytes it holds,
+	// and the registers that the address of the place was reached through.
+	var take as Count
+	var place as Spot
+	var slot as Option with Count
+	var bytes as Count
+	var owners as ir.RegList
+	// borrows is, by register, whether it is the register the value was read into or was projected out of it.
+	var borrows as Array with bool
+	var states as Array with Count
+	var stack as Array with Count
+	// The points after a store that filled the place, and by segment whether the walk from one entered it.
+	var filled as Array with Count
+	var pastFill as Array with bool
+	// By segment, whether a walk entered it with the place as it was read, and whether any walk did with the value perhaps
+	// gone, which says the same whatever ended the value.
+	var fresh as Array with bool
+	var stale as Array with bool
+
+	static function new() returns TakenPlaces
+		return TakenPlaces{flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), take: 0, place: Spot.make(ir.noReg, offset: 0), slot: Option.none, bytes: 0, owners: ir.RegList.create(0), borrows: Array.create(0), states: Array.create(0), stack: Array.create(0), filled: Array.create(0), pastFill: Array.create(0), fresh: Array.create(0), stale: Array.create(0)}
+	end 'new'
+
+	// judge appends to findings each way that a TakeAt of f breaks the rule, where calls answers for the arguments of f's
+	// calls.
+	function judge(mutates self, f ir.IrFunction, calls ir.CallUses, mutates findings FindingList)
+		flow.build(f)
+		for s in 0 upto flow.segCount() 'segments'
+			if not flow.graph.reachedAt(s) then continue 'segments'
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				if f.instrAt(k).op != ir.Opcode.opTakeAt then continue 'instrs'
+				self.begin(f, k: k)
+				self.toNextStore(f, home: s, findings: findings)
+				self.pastStores(f, findings: findings)
+				if not self.readHere(f) 'elsewhere'
+					self.report(f, at: k, s: s, fault: Fault.notItsPlace, findings: findings)
+					continue 'instrs'
+				end 'elsewhere'
+				self.sinceRead(f, home: s, findings: findings)
+				self.findBorrows(f, calls: calls)
+				self.withoutTake(f, calls: calls, findings: findings)
+				self.pastDrop(f, home: s, calls: calls, findings: findings)
+			end 'instrs'
+		end 'segments'
+	end 'judge'
+
+	function begin(mutates self, f ir.IrFunction, k Count)
+		let x = f.instrAt(k)
+		take = k
+		place = Spot.of(f, defs: flow.defs, address: ir.takeAtAddr(x), offset: 0)
+		slot = Option.none
+		if definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opSlotAddr) then slot = Option.some(ir.slotAddrSlot(f.instrAt(defOf(flow.defs, r: place.root))))
+		bytes = bytesOf(f.kindAt(x.dst))
+		owners.clear()
+		var at = place.root
+		while at != ir.noReg 'up'
+			owners.push(at)
+			at = self.readThrough(f, r: at)
+		end 'up'
+	end 'begin'
+
+	// readThrough is the register whose box or address the register r was read or computed from, or noReg.
+	function readThrough(f ir.IrFunction, r ir.Reg) returns ir.Reg
+		if not hasDef(flow.defs, r: r) then return ir.noReg
+		let x = f.instrAt(defOf(flow.defs, r: r))
+		if x.op == ir.Opcode.opFieldAddr then return ir.fieldAddrObj(x)
+		if x.op == ir.Opcode.opLoadField then return ir.loadFieldObj(x)
+		if x.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(x)
+		if x.op == ir.Opcode.opUntagWord then return ir.untagWordWord(x)
+		if x.op == ir.Opcode.opElemAddr then return ir.elemAddrArr(x)
+		if x.op == ir.Opcode.opElemLoad then return ir.elemLoadArr(x)
+		return ir.noReg
+	end 'readThrough'
+
+	function report(f ir.IrFunction, at Count, s Count, consumes fault Fault, mutates findings FindingList)
+		findings.push(Finding.make(f, made: Made.result(take), place: Place.instruction(at, op: f.instrAt(at).op), block: flow.segBlockAt(s), fault: fault))
+	end 'report'
+
+	// reportEnd is report of the end of the segment s: the check that ends it, or its block's terminator.
+	function reportEnd(f ir.IrFunction, s Count, consumes fault Fault, mutates findings FindingList)
+		if flow.endsInFailure(s) 'check'
+			self.report(f, at: table.predecessor(flow.segEndAt(s)), s: s, fault: fault, findings: findings)
+			return
+		end 'check'
+		let b = flow.segBlockAt(s)
+		findings.push(Finding.make(f, made: Made.result(take), place: Place.exit(f.blockAt(b).term.kind), block: b, fault: fault))
+	end 'reportEnd'
+
+	// toNextStore walks every path from the TakeAt to the store that fills its place, and records where each such store is.
+	function toNextStore(mutates self, f ir.IrFunction, home Count, mutates findings FindingList)
+		table.resetCounts(states, n: flow.segCount())
+		stack.clear()
+		filled.clear()
+		if self.passesOpen(f, s: home, from: table.successor(take), findings: findings) then self.leaveOpen(f, s: home, findings: findings)
+		while stack.count() > 0 'walk'
+			let item = stack.pop()
+			let s = item / walkForms
+			if item mod walkForms != 0 'finish'
+				table.setItemAt(states, at: s, value: finished)
+				continue 'walk'
+			end 'finish'
+			if table.itemAt(states, at: s) != unentered then continue 'walk'
+			table.setItemAt(states, at: s, value: entered)
+			stack.push(table.successor(item))
+			if self.passesOpen(f, s: s, from: flow.segFirstAt(s), findings: findings) then self.leaveOpen(f, s: s, findings: findings)
+		end 'walk'
+	end 'toNextStore'
+
+	// passesOpen is whether a path that is in the segment s at from, with the place not filled, leaves s with it not filled.
+	function passesOpen(mutates self, f ir.IrFunction, s Count, from Count, mutates findings FindingList) returns bool
+		for k in from upto flow.segEndAt(s) 'instrs'
+			let contact = self.contactOf(f, x: f.instrAt(k))
+			if contact == Contact.apart then continue 'instrs'
+			if contact == Contact.reaches 'reaches'
+				self.report(f, at: k, s: s, fault: Fault.reachedUnstored, findings: findings)
+				return false
+			end 'reaches'
+			filled.push(s)
+			filled.push(table.successor(k))
+			return false
+		end 'instrs'
+		if self.goesOn(f, s: s) then return true
+		self.reportEnd(f, s: s, fault: Fault.leftUnstored, findings: findings)
+		return false
+	end 'passesOpen'
+
+	// leaveOpen goes on to each segment after s, which a path leaves with the place not filled.
+	function leaveOpen(mutates self, f ir.IrFunction, s Count, mutates findings FindingList)
+		for e in flow.graph.succ.rowStart(s) upto flow.graph.succ.rowEnd(s) 'edges'
+			let next = flow.graph.succ.entryAt(e)
+			if table.itemAt(states, at: next) == entered then self.reportEnd(f, s: s, fault: Fault.loopsUnstored, findings: findings)
+			if table.itemAt(states, at: next) == unentered then stack.push(try next * walkForms otherwise panic("opt: a segment past memory"))
+		end 'edges'
+	end 'leaveOpen'
+
+	// goesOn is whether a path goes on past the end of the segment s: its block does not return, throw or trap there.
+	function goesOn(f ir.IrFunction, s Count) returns bool
+		return flow.graph.succ.rowStart(s) < flow.graph.succ.rowEnd(s)
+	end 'goesOn'
+
+	// pastStores walks from each store that filled the place to what may end the value there, which is no store.
+	function pastStores(mutates self, f ir.IrFunction, mutates findings FindingList)
+		ir.resetFlags(pastFill, n: flow.segCount())
+		stack.clear()
+		for i in 0 upto filled.count() / fillWords 'fills'
+			let at = i * fillWords
+			self.pastFillIn(f, s: table.itemAt(filled, at: at), from: table.itemAt(filled, at: table.successor(at)), findings: findings)
+		end 'fills'
+		while stack.count() > 0 'walk'
+			let s = stack.pop()
+			// The place of a root that a block takes is another one each time the block is entered.
+			if not hasDef(flow.defs, r: place.root) and flow.defs.segAt(ir.regIndex(place.root)) == s then continue 'walk'
+			self.pastFillIn(f, s: s, from: flow.segFirstAt(s), findings: findings)
+		end 'walk'
+	end 'pastStores'
+
+	// pastFillIn walks on over what only reads the place: a write by another name may have emptied it, and a drop or a call may
+	// have ended what it held.
+	function pastFillIn(mutates self, f ir.IrFunction, s Count, from Count, mutates findings FindingList)
+		for k in from upto flow.segEndAt(s) 'instrs'
+			let x = f.instrAt(k)
+			let contact = self.contactOf(f, x: x)
+			if contact == Contact.fills 'again'
+				self.report(f, at: k, s: s, fault: Fault.storedTwice, findings: findings)
+				return
+			end 'again'
+			if contact == Contact.reaches and motionOf(x) == Motion.clobber or self.movesPlace(x) then return
+		end 'instrs'
+		enterNext(stack, flow: flow, s: s, seen: pastFill)
+	end 'pastFillIn'
+
+	// movesPlace is whether x gives the root of the place, which may be another one each time x runs.
+	function movesPlace(x ir.Instr) returns bool
+		return x.dst == place.root and not slot.isSome() and x.op != ir.Opcode.opLoadParam
+	end 'movesPlace'
+
+	// readHere is whether an instruction read the register that the TakeAt takes from the place, whole.
+	function readHere(f ir.IrFunction) returns bool
+		let src = ir.takeAtSrc(f.instrAt(take))
+		if not hasDef(flow.defs, r: src) then return false
+		let x = f.instrAt(defOf(flow.defs, r: src))
+		if x.op != ir.Opcode.opLoadField and x.op != ir.Opcode.opLoadAt and x.op != ir.Opcode.opLoadSlot then return false
+		return self.whole(f, x: x)
+	end 'readHere'
+
+	// whole is whether x reads, writes, moves or drops exactly the place.
+	function whole(f ir.IrFunction, x ir.Instr) returns bool
+		if ir.instrNamesSlot(x) then return x.op != ir.Opcode.opSlotAddr and isSlot(slot, named: ir.instrSlot(x))
+		return match accessed(f, defs: flow.defs, x: x) 'place'
+			some(at) gives self.isPlace(f, spot: at)
+			none gives false
+		end 'place'
+	end 'whole'
+
+	function isPlace(f ir.IrFunction, spot Spot) returns bool
+		return spot.offset == place.offset and self.sameRoot(f, r: spot.root)
+	end 'isPlace'
+
+	// sameRoot is whether r is the root of the place: its register, another read of one parameter, or another address of one
+	// slot.
+	function sameRoot(f ir.IrFunction, r ir.Reg) returns bool
+		if sameValue(f, defs: flow.defs, a: r, b: place.root) then return true
+		return definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opSlotAddr) and isSlot(slot, named: ir.slotAddrSlot(f.instrAt(defOf(flow.defs, r: r))))
+	end 'sameRoot'
+
+	// sinceRead walks back from the TakeAt to the read of the place that gave it the value, over what may have changed the
+	// place on the way. The read dominates the TakeAt, so every way back meets it.
+	function sinceRead(mutates self, f ir.IrFunction, home Count, mutates findings FindingList)
+		let read = defOf(flow.defs, r: ir.takeAtSrc(f.instrAt(take)))
+		ir.resetFlags(fresh, n: flow.segCount())
+		stack.clear()
+		self.backTo(f, read: read, s: home, stop: take, findings: findings)
+		while stack.count() > 0 'walk'
+			let s = stack.pop()
+			self.backTo(f, read: read, s: s, stop: flow.segEndAt(s), findings: findings)
+		end 'walk'
+	end 'sinceRead'
+
+	function backTo(mutates self, f ir.IrFunction, read Count, s Count, stop Count, mutates findings FindingList)
+		var k = stop
+		while k > flow.segFirstAt(s) 'instrs'
+			k = table.predecessor(k)
+			if k == read then return
+			if self.mayChange(f, x: f.instrAt(k), read: f.instrAt(read)) 'changes'
+				self.report(f, at: k, s: s, fault: Fault.placeChanged, findings: findings)
+				return
+			end 'changes'
+		end 'instrs'
+		for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'edges'
+			let before = flow.graph.pred.entryAt(e)
+			if not flow.graph.reachedAt(before) or table.itemAt(fresh, at: before) then continue 'edges'
+			table.setItemAt(fresh, at: before, value: true)
+			stack.push(before)
+		end 'edges'
+	end 'backTo'
+
+	// mayChange is whether x may put another value in the place, or free the box it is in: the passes that merge the reads of
+	// a place, or move one, keep it across anything else (motion.maxon).
+	function mayChange(mutates self, f ir.IrFunction, x ir.Instr, read ir.Instr) returns bool
+		if x.op == ir.Opcode.opDrop then return owners.contains(ir.dropSrc(x))
+		if motionOf(x) != Motion.clobber or self.contactOf(f, x: x) == Contact.apart then return false
+		if storesElement(f, defs: flow.defs, x: x) then return not readsBeyondElements(f, defs: flow.defs, x: read)
+		let pushed = boxWritePlace(f, defs: flow.defs, x: x)
+		return pushed == ir.noReg or not self.isPlace(f, spot: Spot.of(f, defs: flow.defs, address: pushed, offset: 0))
+	end 'mayChange'
+
+	// findBorrows finds what is projected out of the register that the value was read into, through the parameters it is passed
+	// to.
+	function findBorrows(mutates self, f ir.IrFunction, calls ir.CallUses)
+		ir.resetFlags(borrows, n: f.regs.count())
+		table.setItemAt(borrows, at: ir.regIndex(ir.takeAtSrc(f.instrAt(take))), value: true)
+		var grew = true
+		while grew 'round'
+			grew = false
+			for k in 0 upto f.instrs.count() 'instrs'
+				let x = f.instrAt(k)
+				if k == take or x.dst == ir.noReg or table.itemAt(borrows, at: ir.regIndex(x.dst)) or not self.projectsBorrow(f, x: x, calls: calls) then continue 'instrs'
+				table.setItemAt(borrows, at: ir.regIndex(x.dst), value: true)
+				grew = true
+			end 'instrs'
+			for b in 0 upto f.blocks.count() 'blocks'
+				ir.visitBlock(edges, f: f, b: b)
+				for e in 0 upto edges.out.count() 'edges'
+					for j in 0 upto edges.argsCountAt(e) 'args'
+						let to = ir.regIndex(f.blockParam(ir.blockIndex(edges.outAt(e)), i: j))
+						if table.itemAt(borrows, at: to) or not table.itemAt(borrows, at: ir.regIndex(edges.argAt(f, e: e, j: j))) then continue 'args'
+						table.setItemAt(borrows, at: to, value: true)
+						grew = true
+					end 'args'
+				end 'edges'
+			end 'blocks'
+		end 'round'
+	end 'findBorrows'
+
+	// projectsBorrow is whether the register that x gives reaches inside a borrow that x reads, or keeps it.
+	function projectsBorrow(mutates self, f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns bool
+		scratch.clear()
+		ir.instrReads(f, x: x, out: scratch)
+		for i in 0 upto scratch.count() 'reads'
+			if not table.itemAt(borrows, at: ir.regIndex(table.itemAt(scratch, at: i))) then continue 'reads'
+			if x.op == ir.Opcode.opStrPtr or x.op == ir.Opcode.opStrBytes then return true
+			let use = ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)
+			if use == ir.OperandUse.projects or use == ir.OperandUse.keeps then return true
+		end 'reads'
+		return false
+	end 'projectsBorrow'
+
+	// readsBorrow is whether scratch, the registers that an instruction or a terminator reads, holds a borrow.
+	function readsBorrow() returns bool
+		for r in scratch 'reads'
+			if table.itemAt(borrows, at: ir.regIndex(r)) then return true
+		end 'reads'
+		return false
+	end 'readsBorrow'
+
+	// withoutTake walks the paths from the read of the value that do not come to the TakeAt, on which the place still owns the
+	// value: once such a path changes the place, no borrow of the value is read.
+	function withoutTake(mutates self, f ir.IrFunction, calls ir.CallUses, mutates findings FindingList)
+		let src = ir.takeAtSrc(f.instrAt(take))
+		ir.resetFlags(fresh, n: flow.segCount())
+		ir.resetFlags(stale, n: flow.segCount())
+		var pending = Array.create(0) as Array with Count
+		self.freshIn(f, s: flow.defs.segAt(ir.regIndex(src)), from: table.successor(defOf(flow.defs, r: src)), calls: calls, pending: pending, findings: findings)
+		while pending.count() > 0 'walk'
+			let s = pending.pop()
+			self.freshIn(f, s: s, from: flow.segFirstAt(s), calls: calls, pending: pending, findings: findings)
+		end 'walk'
+	end 'withoutTake'
+
+	function freshIn(mutates self, f ir.IrFunction, s Count, from Count, calls ir.CallUses, mutates pending Array with Count, mutates findings FindingList)
+		let read = defOf(flow.defs, r: ir.takeAtSrc(f.instrAt(take)))
+		for k in from upto flow.segEndAt(s) 'instrs'
+			if k == take or k == read then return
+			if self.changes(f, x: f.instrAt(k), calls: calls) 'changed'
+				self.pastEnd(f, s: s, from: table.successor(k), findings: findings)
+				return
+			end 'changed'
+		end 'instrs'
+		enterNext(pending, flow: flow, s: s, seen: fresh)
+	end 'freshIn'
+
+	// changes is whether x ends what the place held: it writes, moves or drops the place, drops what holds it, or is a call that
+	// is given one of those to change.
+	function changes(mutates self, f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns bool
+		if x.op == ir.Opcode.opDrop then return owners.contains(ir.dropSrc(x))
+		if motionOf(x) != Motion.clobber then return false
+		if self.whole(f, x: x) then return true
+		if x.op != ir.Opcode.opCall and x.op != ir.Opcode.opCallRuntime and x.op != ir.Opcode.opAsync then return false
+		scratch.clear()
+		ir.instrReads(f, x: x, out: scratch)
+		for i in 0 upto scratch.count() 'arguments'
+			let r = table.itemAt(scratch, at: i)
+			if not owners.contains(r) and not self.isPlace(f, spot: Spot.of(f, defs: flow.defs, address: r, offset: 0)) then continue 'arguments'
+			let use = ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)
+			if use == ir.OperandUse.changes or use == ir.OperandUse.takes then return true
+		end 'arguments'
+		return false
+	end 'changes'
+
+	// pastEnd walks from where the value may be gone, over which no borrow of it is read until it is read from the place again.
+	function pastEnd(mutates self, f ir.IrFunction, s Count, from Count, mutates findings FindingList)
+		stack.clear()
+		self.staleIn(f, s: s, from: from, findings: findings)
+		while stack.count() > 0 'walk'
+			let next = stack.pop()
+			self.staleIn(f, s: next, from: flow.segFirstAt(next), findings: findings)
+		end 'walk'
+	end 'pastEnd'
+
+	function staleIn(mutates self, f ir.IrFunction, s Count, from Count, mutates findings FindingList)
+		let read = defOf(flow.defs, r: ir.takeAtSrc(f.instrAt(take)))
+		for k in from upto flow.segEndAt(s) 'instrs'
+			if k == take or k == read then return
+			scratch.clear()
+			ir.instrReads(f, x: f.instrAt(k), out: scratch)
+			if self.readsBorrow() 'gone'
+				self.report(f, at: k, s: s, fault: Fault.borrowOutlives, findings: findings)
+				return
+			end 'gone'
+		end 'instrs'
+		if not flow.endsInFailure(s) 'terminator'
+			scratch.clear()
+			ir.termReads(f, t: f.blockAt(flow.segBlockAt(s)).term, out: scratch)
+			if self.readsBorrow() 'gone'
+				self.reportEnd(f, s: s, fault: Fault.borrowOutlives, findings: findings)
+				return
+			end 'gone'
+		end 'terminator'
+		enterNext(stack, flow: flow, s: s, seen: stale)
+	end 'staleIn'
+
+	// pastDrop walks from the TakeAt by each register that names the value it gives, itself and the parameters it is passed to,
+	// to where that is dropped or given to a call: past there no borrow of the value is read.
+	function pastDrop(mutates self, f ir.IrFunction, home Count, calls ir.CallUses, mutates findings FindingList)
+		var names = ir.RegList.create(0)
+		names.push(f.instrAt(take).dst)
+		var pending = Array.create(0) as Array with Count
+		var at = 0 as Count
+		while at < names.count() 'names'
+			let name = names.get(at)
+			at = table.successor(at)
+			ir.resetFlags(fresh, n: flow.segCount())
+			if name == f.instrAt(take).dst then self.namedIn(f, name: name, s: home, from: table.successor(take), calls: calls, pending: pending, names: names, findings: findings)
+			if name != f.instrAt(take).dst 'passed'
+				let s = flow.defs.segAt(ir.regIndex(name))
+				table.setItemAt(fresh, at: s, value: true)
+				pending.push(s)
+			end 'passed'
+			while pending.count() > 0 'walk'
+				let s = pending.pop()
+				self.namedIn(f, name: name, s: s, from: flow.segFirstAt(s), calls: calls, pending: pending, names: names, findings: findings)
+			end 'walk'
+		end 'names'
+	end 'pastDrop'
+
+	function namedIn(mutates self, f ir.IrFunction, name ir.Reg, s Count, from Count, calls ir.CallUses, mutates pending Array with Count, mutates names ir.RegList, mutates findings FindingList)
+		let read = defOf(flow.defs, r: ir.takeAtSrc(f.instrAt(take)))
+		for k in from upto flow.segEndAt(s) 'instrs'
+			if k == take or k == read then return
+			if self.gives(f, x: f.instrAt(k), name: name, calls: calls) 'gone'
+				self.pastEnd(f, s: s, from: table.successor(k), findings: findings)
+				return
+			end 'gone'
+		end 'instrs'
+		if not flow.endsInFailure(s) 'passes'
+			ir.visitBlock(edges, f: f, b: flow.segBlockAt(s))
+			for e in 0 upto edges.out.count() 'edges'
+				for j in 0 upto edges.argsCountAt(e) 'args'
+					let to = f.blockParam(ir.blockIndex(edges.outAt(e)), i: j)
+					if edges.argAt(f, e: e, j: j) == name and not names.contains(to) then names.push(to)
+				end 'args'
+			end 'edges'
+		end 'passes'
+		enterNext(pending, flow: flow, s: s, seen: fresh)
+	end 'namedIn'
+
+	// gives is whether x drops the value that name holds, or is a call that takes it.
+	function gives(mutates self, f ir.IrFunction, x ir.Instr, name ir.Reg, calls ir.CallUses) returns bool
+		if x.op == ir.Opcode.opDrop then return ir.dropSrc(x) == name
+		if x.op != ir.Opcode.opCall and x.op != ir.Opcode.opCallRuntime and x.op != ir.Opcode.opAsync and x.op != ir.Opcode.opCallValue and x.op != ir.Opcode.opCallWitness then return false
+		scratch.clear()
+		ir.instrReads(f, x: x, out: scratch)
+		for i in 0 upto scratch.count() 'arguments'
+			if table.itemAt(scratch, at: i) == name and ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls) == ir.OperandUse.takes then return true
+		end 'arguments'
+		return false
+	end 'gives'
+
+	// contactOf is what x does to the place, by its operands alone. A motion that touches no memory reaches no place, and of the
+	// others only what the operands show to be elsewhere is apart.
+	function contactOf(mutates self, f ir.IrFunction, x ir.Instr) returns Contact
+		return match motionOf(x) 'motion'
+			constant or
+			address or
+			pure or
+			divides or
+			check or
+			counts gives Contact.apart
+			sharedRead gives Contact.reaches if x.op == ir.Opcode.opLoadRaw else Contact.apart
+			quiet gives Contact.apart if self.operandsApart(f, x: x) else Contact.reaches
+			read or
+			clobber gives self.accessContact(f, x: x)
+		end 'motion'
+	end 'contactOf'
+
+	// accessContact is contactOf of an instruction that reads or writes memory.
+	function accessContact(mutates self, f ir.IrFunction, x ir.Instr) returns Contact
+		if ir.instrNamesSlot(x) then return self.slotContact(f, x: x)
+		match accessed(f, defs: flow.defs, x: x) 'place'
+			some(at) then return self.spotContact(f, x: x, root: at.root, offset: at.offset)
+			none then break
+		end 'place'
+		// A read of what an array or a String holds, where that is the value taken.
+		if motionOf(x) == Motion.read and self.operandsApart(f, x: x) then return Contact.apart
+		return Contact.reaches
+	end 'accessContact'
+
+	// slotContact is contactOf of an instruction that names a slot. A drop of another slot may free the box that the place is in.
+	function slotContact(f ir.IrFunction, x ir.Instr) returns Contact
+		let named = ir.instrSlot(x)
+		if isSlot(slot, named: named) then return Contact.fills if x.op == ir.Opcode.opStoreSlot else Contact.reaches
+		if slot.isSome() then return Contact.apart
+		if x.op == ir.Opcode.opDropSlot and f.slotAt(named) != ir.IrKind.kindString then return Contact.reaches
+		return Contact.apart if self.outsideFrame(f) else Contact.reaches
+	end 'slotContact'
+
+	// outsideFrame is whether the place is in no slot of the function: in a box, in an array or at an address that its caller
+	// gave it.
+	function outsideFrame(f ir.IrFunction) returns bool
+		if f.kindAt(place.root) != ir.IrKind.kindScalar then return true
+		return definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opLoadParam) or definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opElemAddr) or definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opElemAddrAt)
+	end 'outsideFrame'
+
+	// spotContact is contactOf of x, which accesses the memory offset bytes past root.
+	function spotContact(f ir.IrFunction, x ir.Instr, root ir.Reg, offset Count) returns Contact
+		// The value that was in the place does not hold the place.
+		if root == ir.takeAtSrc(f.instrAt(take)) or root == f.instrAt(take).dst then return Contact.apart
+		if not self.sameRoot(f, r: root) 'other'
+			let bothSlots = slot.isSome() and definedBy(f, defs: flow.defs, r: root, op: ir.Opcode.opSlotAddr)
+			return Contact.apart if bothSlots else Contact.reaches
+		end 'other'
+		let size = accessBytes(f, x: x)
+		if sum(offset, b: size) <= place.offset or sum(place.offset, b: bytes) <= offset then return Contact.apart
+		let stores = x.op == ir.Opcode.opStoreField or x.op == ir.Opcode.opStoreAt
+		return Contact.fills if stores and offset == place.offset and size == bytes else Contact.reaches
+	end 'spotContact'
+
+	// operandsApart is whether nothing that x reads leads to the place: a String, whose bytes hold no place, the value that was
+	// in it, or a constant, and of a slot anything but an address, since no value holds a slot.
+	function operandsApart(mutates self, f ir.IrFunction, x ir.Instr) returns bool
+		let y = f.instrAt(take)
+		scratch.clear()
+		ir.instrReads(f, x: x, out: scratch)
+		for r in scratch 'reads'
+			let kind = f.kindAt(r)
+			if kind == ir.IrKind.kindString or r == y.dst or r == ir.takeAtSrc(y) or definedByConstant(f, defs: flow.defs, r: r) and not definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opSlotAddr) then continue 'reads'
+			if slot.isSome() and kind != ir.IrKind.kindScalar then continue 'reads'
+			return false
+		end 'reads'
+		return true
+	end 'operandsApart'
+end 'TakenPlaces'
+
+function isSlot(slot Option with Count, named Count) returns bool
+	return match slot 'slot'
+		some(own) gives own == named
+		none gives false
+	end 'slot'
+end 'isSlot'
+
+// enterNext adds to stack each segment after s that seen does not mark, and marks it.
+function enterNext(mutates stack Array with Count, flow ir.Flow, s Count, mutates seen Array with bool)
+	for e in flow.graph.succ.rowStart(s) upto flow.graph.succ.rowEnd(s) 'edges'
+		let next = flow.graph.succ.entryAt(e)
+		if table.itemAt(seen, at: next) then continue 'edges'
+		table.setItemAt(seen, at: next, value: true)
+		stack.push(next)
+	end 'edges'
+end 'enterNext'
+
+// accessed is where x reads or writes one value through an address or in a box, if it does.
+function accessed(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Option with Spot
+	if x.op == ir.Opcode.opLoadField then return Option.some(Spot.of(f, defs: defs, address: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x)))
+	if x.op == ir.Opcode.opStoreField then return Option.some(Spot.of(f, defs: defs, address: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x)))
+	let address = accessedAddress(x)
+	if address == ir.noReg then return Option.none
+	return Option.some(Spot.of(f, defs: defs, address: address, offset: 0))
+end 'accessed'
+
+// accessedAddress is the address that x reads, writes, moves or drops one value through, or noReg.
+function accessedAddress(x ir.Instr) returns ir.Reg
+	if x.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(x)
+	if x.op == ir.Opcode.opLoadByteAt then return ir.loadByteAtAddr(x)
+	if x.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(x)
+	if x.op == ir.Opcode.opStoreByteAt then return ir.storeByteAtAddr(x)
+	if x.op == ir.Opcode.opDropAt then return ir.dropAtAddr(x)
+	return ir.movedOutOf(x)
+end 'accessedAddress'
+
+// accessBytes is how many bytes x accesses from its address on. A drop says no kind, and two values never overlap: the
+// first word of what it drops tells it from the place.
+function accessBytes(f ir.IrFunction, x ir.Instr) returns Count
+	if x.op == ir.Opcode.opStoreField then return bytesOf(f.kindAt(ir.storeFieldSrc(x)))
+	if x.op == ir.Opcode.opStoreAt then return bytesOf(f.kindAt(ir.storeAtSrc(x)))
+	if x.op == ir.Opcode.opStoreByteAt or x.op == ir.Opcode.opDropAt then return ir.wordBytes
+	return bytesOf(f.kindAt(x.dst))
+end 'accessBytes'
+
+// bytesOf is how many bytes of memory hold a value of the kind.
+function bytesOf(kind ir.IrKind) returns Count
+	return match kind 'kind'
+		kindScalar or
+		kindManaged or
+		kindTagged gives ir.wordBytes
+		kindString or
+		kindVector gives ir.wordBytes * 2
+		kindVector256 gives ir.wordBytes * 4
+	end 'kind'
+end 'bytesOf'
+
+// holdsTake is whether f has a TakeAt.
+function holdsTake(f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opTakeAt then return true
+	end 'instrs'
+	return false
+end 'holdsTake'

@@ -34,6 +34,12 @@ export enum OptPhase
 	expansion
 	// inlining is the leaves found, the order of the callees and the calls of leaves replaced.
 	inlining
+	// slotAddresses, frameAreas, boxes and arrays are the memory that only a function itself reaches made slots, or, for
+	// arrays, frame areas (slotaddrs.maxon, frameareas.maxon, boxes.maxon, arrayframes.maxon).
+	slotAddresses
+	frameAreas
+	boxes
+	arrays
 	// switches is the chains of tests of one register and the switches lowered (switches.maxon).
 	switches
 	// conversion is the if-conversion of conditional updates (select.maxon).
@@ -58,6 +64,8 @@ export enum OptPhase
 	carries
 	// frameBoxes is the frame boxes that the instructions name laid out again (frameboxes.maxon).
 	frameBoxes
+	// ownership is the ownership verifier after the passes, under --verify-ir (ownershipcheck.maxon).
+	ownership
 	// summary is the module's summary for the build cache.
 	summary
 end 'OptPhase'
@@ -101,22 +109,40 @@ export type Optimizer
 	// The analyses the passes after inlining share: each pass that changes a function has them found again.
 	var analysis as Analysis
 	var facts as LoopFacts
+	// verifies is whether each function is held to the ownership verifier after each pass that changed it (--verify-ir), by
+	// ownership, which knows the functions of the module that the passes are given.
+	var verifies as bool
+	var ownership as OwnershipCheck
 	// clock times the passes for --timings.
 	export var clock as table.PhaseClock
 
-	// new is the passes of a build.
-	export static function new() returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), clock: table.PhaseClock.off()}
+	// new is the passes of a build, which verifies what they leave where it says so.
+	export static function new(verifies bool) returns Optimizer
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), clock: table.PhaseClock.off()}
 	end 'new'
 
 	// lap charges the time since the clock's last lap to phase.
 	export function lap(mutates self, phase OptPhase)
 		clock.lap(phase.ordinal)
 	end 'lap'
+
+	// checked ends the phase, which changed f: it charges its time, and stops the compile where it left an owned value of f, or
+	// of a body in it, lost or taken twice.
+	function checked(mutates self, f ir.IrFunction, phase OptPhase)
+		self.lap(phase)
+		if not verifies then return
+		match consumes ownership.broken(f, phase: phase) 'fault'
+			some(text) then panic("opt: {text}")
+			none then break
+		end 'fault'
+		self.lap(OptPhase.ownership)
+	end 'checked'
 end 'Optimizer'
 
-// optimizeModule runs the optimizer on the functions of a module that the backend compiles.
-export function optimizeModule(mutates o Optimizer, mutates fns ir.IrFunctionList)
+// optimizeModule runs the optimizer on the functions of a module that the backend compiles, whose types and calls are read
+// through the tables, the module's view of them.
+export function optimizeModule(mutates o Optimizer, mutates fns ir.IrFunctionList, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+	if o.verifies then o.ownership.learn(fns, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	for i in 0 upto fns.count() 'each'
 		optimizeFunction(o, f: fns.get(i))
 	end 'each'
@@ -126,12 +152,16 @@ end 'optimizeModule'
 function optimizeFunction(mutates o Optimizer, mutates f ir.IrFunction)
 	// The copies of expanded functions that mutate a local reach it through its address, as the inliner's copies do, and
 	// SSA construction leaves a slot whose address is taken in the frame.
-	_ = o.addrs.promote(f)
-	o.lap(OptPhase.inlining)
-	o.ssa.construct(f)
-	o.lap(OptPhase.ssa)
+	if o.addrs.promote(f) then o.checked(f, phase: OptPhase.slotAddresses)
+	construct(o, f: f)
 	threadAndFold(o, f: f, raises: false)
 end 'optimizeFunction'
+
+// construct puts f in SSA form again, after a pass left slots that it may keep in registers.
+function construct(mutates o Optimizer, mutates f ir.IrFunction)
+	o.ssa.construct(f)
+	o.checked(f, phase: OptPhase.ssa)
+end 'construct'
 
 // reanalyze finds the dominators and the loop facts of f again, after a pass changed it.
 function reanalyze(mutates o Optimizer, f ir.IrFunction)
@@ -143,19 +173,20 @@ end 'reanalyze'
 // threadAndFold threads the edges of f that pass a constant to a branch on it, and folds f, which removes the blocks and
 // the constants the threaded edges left.
 function threadAndFold(mutates o Optimizer, mutates f ir.IrFunction, raises bool)
-	_ = o.threader.thread(f)
+	if o.threader.thread(f) then o.checked(f, phase: OptPhase.threading)
 	o.lap(OptPhase.threading)
 	o.fold.foldFunction(f, raises: raises)
-	o.lap(OptPhase.fold)
+	o.checked(f, phase: OptPhase.fold)
 end 'threadAndFold'
 
 // splitAccesses splits f's element accesses and displaces them (buffers.maxon), and leaves f's dominators in o.analysis. It
 // is the one form of the accesses, for refine and for the leaf measure (judge).
 function splitAccesses(mutates o Optimizer, mutates f ir.IrFunction)
-	_ = o.buffers.split(f)
+	if o.buffers.split(f) then o.checked(f, phase: OptPhase.buffers)
 	o.lap(OptPhase.buffers)
 	o.analysis.dominators(f)
 	if o.buffers.displace(f, defs: o.analysis.flow.defs) 'displaced'
+		o.checked(f, phase: OptPhase.buffers)
 		threadAndFold(o, f: f, raises: true)
 		o.analysis.dominators(f)
 	end 'displaced'
@@ -165,7 +196,7 @@ end 'splitAccesses'
 function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction)
 	let decidedBefore = o.cse.decided
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts)
-	o.lap(OptPhase.cse)
+	o.checked(f, phase: OptPhase.cse)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
 	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true)
 end 'mergeCommon'
@@ -179,7 +210,8 @@ export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFun
 	var instances = ir.instancesOf(p, ms: ms, fns: fns)
 	var f = ir.lowerFunction(p, ms: ms, fn: (try fns.get(at) otherwise panic("fns: index out of range")).decl, instances: instances, inRuntime: inRuntime)
 	expandFunctionWith(f, copies: copies)
-	var o = Optimizer.new()
+	// The IR it gives is the one that the lower's own passes gave, which verified it.
+	var o = Optimizer.new(false)
 	optimizeFunction(o, f: f)
 	if not mayLoop(f) then return Option.none
 	return Option.some(f)
@@ -193,7 +225,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 		refine(o, f: f.bodies.get(i), tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	end 'bodies'
 	if f.blocks.count() == 0 then return
-	_ = o.converter.convert(f)
+	if o.converter.convert(f) then o.checked(f, phase: OptPhase.conversion)
 	o.lap(OptPhase.conversion)
 	splitAccesses(o, f: f)
 	o.facts.find(f, flow: o.analysis.flow)
@@ -201,42 +233,50 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 	if o.analysis.flow.graph.retreatFrom.count() > 0 'loops'
 		let rotated = o.rotator.rotate(f, analysis: o.analysis, facts: o.facts)
 		o.lap(OptPhase.rotation)
-		if rotated then reanalyze(o, f: f)
+		if rotated 'rotated'
+			o.checked(f, phase: OptPhase.rotation)
+			reanalyze(o, f: f)
+		end 'rotated'
 		o.unroller.beginFunction()
 		while o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
-			o.ssa.construct(f)
+			o.checked(f, phase: OptPhase.unrolling)
+			construct(o, f: f)
 			threadAndFold(o, f: f, raises: true)
-			o.lap(OptPhase.unrolling)
 			reanalyze(o, f: f)
 		end 'unrolled'
 		o.lap(OptPhase.unrolling)
 		let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
 		o.lap(OptPhase.licm)
-		if hoisted then reanalyze(o, f: f)
+		if hoisted 'hoisted'
+			o.checked(f, phase: OptPhase.licm)
+			reanalyze(o, f: f)
+		end 'hoisted'
 	end 'loops'
 	mergeCommon(o, f: f)
 	if o.analysis.flow.graph.retreatFrom.count() > 0 'elements'
 		reanalyze(o, f: f)
 		if o.elements.promote(f, analysis: o.analysis, facts: o.facts) 'kept'
-			o.ssa.construct(f)
+			o.checked(f, phase: OptPhase.elements)
+			construct(o, f: f)
 			threadAndFold(o, f: f, raises: true)
 			o.analysis.dominators(f)
 			o.facts.find(f, flow: o.analysis.flow)
 			if o.unroller.peel(f, analysis: o.analysis, facts: o.facts) 'peeled'
-				o.ssa.construct(f)
+				o.checked(f, phase: OptPhase.unrolling)
+				construct(o, f: f)
 				threadAndFold(o, f: f, raises: true)
 			end 'peeled'
 		end 'kept'
 		o.lap(OptPhase.elements)
 	end 'elements'
 	o.switches.lower(f)
-	o.lap(OptPhase.switches)
+	o.checked(f, phase: OptPhase.switches)
 	// Conversion, rotation, licm, the branches that cse decides and the lowering of switches can each leave a block that
 	// only a jump enters, which the fold merges into the block it follows. What comes after edits no terminator, so the IR
 	// leaves with no such block. A fold of every function here would be about a third of the build's folding, so only one
 	// with such a block is folded.
 	if o.lone.any(f) then threadAndFold(o, f: f, raises: true)
-	_ = o.copies.elide(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+	if o.copies.elide(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads) then o.checked(f, phase: OptPhase.copies)
 	o.lap(OptPhase.copies)
 	backendOrder(o, f: f)
 end 'refine'
@@ -245,11 +285,11 @@ end 'refine'
 // again on refine's output once sanitizedCode wrote checks into it, which may stand between the two of a pair: each of its
 // passes leaves its own output as it is.
 function backendOrder(mutates o Optimizer, mutates f ir.IrFunction)
-	_ = o.carries.arrange(f, analysis: o.analysis)
+	if o.carries.arrange(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.carries)
 	o.lap(OptPhase.carries)
 	// Last, since every pass before may delete an instruction that names a frame box.
 	o.layout.lay(f)
-	o.lap(OptPhase.frameBoxes)
+	o.checked(f, phase: OptPhase.frameBoxes)
 end 'backendOrder'
 
 // sanitizedCode is the code that the emit of a module ast.sanitizesModule accepts compiles: a copy of fns, the module's functions
@@ -272,5 +312,7 @@ function sanitizeFunction(mutates o Optimizer, p ast.Project, ms ast.ModuleState
 	end 'bodies'
 	let tested = o.sanitizer.sanitize(f, p: p, ms: ms)
 	o.lap(OptPhase.sanitize)
-	if tested then backendOrder(o, f: f)
+	if not tested then return
+	o.checked(f, phase: OptPhase.sanitize)
+	backendOrder(o, f: f)
 end 'sanitizeFunction'

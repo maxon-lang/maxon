@@ -1,0 +1,86 @@
+// The ownership verifier between the passes, under --verify-ir: each function is held to it as lowered and after each pass
+// that changed it, so that the first phase that leaves an owned value lost, or taken twice, is the one that is named.
+
+// maxReported is how many of the findings of one function after one phase a report prints; it counts the others.
+let maxReported = 20 as Count
+
+// OwnershipCheck holds the functions of one module to the ownership verifier.
+type OwnershipCheck
+	var verifier as OwnershipVerifier
+	// names is, by declaration, the name of each function of the module.
+	var names as table.IntMap with String
+	var findings as FindingList
+
+	static function new() returns OwnershipCheck
+		return OwnershipCheck{verifier: OwnershipVerifier.new(), names: table.IntMap.new(), findings: FindingList.create(0)}
+	end 'new'
+
+	// learn reads what the functions of the module say of their calls and their parameters, and their names.
+	function learn(mutates self, fns ir.IrFunctionList, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		for f in fns 'functions'
+			self.learnCallsOf(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+			if f.decl != ast.noFunc then names.insert(f.decl as Count, value: declaredName(tt, types: types, ft: ft, funcReads: funcReads, f: f.decl))
+		end 'functions'
+	end 'learn'
+
+	// learnCopied reads what the functions of the named modules that the inliner may copy say of their calls, which a copy
+	// brings into the module.
+	function learnCopied(mutates self, named NamedModules, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		for m in 0 upto named.lowered.count() 'modules'
+			for f in named.lowered.get(m) 'functions'
+				if named.leavesAt(m).holds(f.decl) or named.leavesAt(m).holdsBody(f.decl) then self.learnCallsOf(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+			end 'functions'
+		end 'modules'
+	end 'learnCopied'
+
+	function learnCallsOf(mutates self, f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		verifier.calls.learnFunction(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
+	end 'learnCallsOf'
+
+	// broken is what is wrong with who owns the values of f as phase left it, or nothing.
+	function broken(mutates self, f ir.IrFunction, phase OptPhase) returns Option with String
+		findings.clear()
+		verifier.verify(f, findings: findings)
+		if findings.count() == 0 then return Option.none
+		var lines = ast.StringList from ["{self.nameOf(f)} breaks the ownership of its values in the phase {phase.name}:"]
+		for i in 0 upto findings.count() 'findings'
+			if i == maxReported 'more'
+				lines.push("and {findings.count() - i} more")
+				break 'findings'
+			end 'more'
+			lines.push(self.lineOf(findings.get(i)))
+		end 'findings'
+		return Option.some(lines.joined(separator: "\n  "))
+	end 'broken'
+
+	// nameOf is the name of f, a function of the module or a body in one, which has a name of its own.
+	function nameOf(f ir.IrFunction) returns String
+		if f.name != "" then return f.name.clone()
+		return names.expect(f.decl as Count, what: "opt: a function past the module's").clone()
+	end 'nameOf'
+
+	function lineOf(finding Finding) returns String
+		if finding.name == "" then return finding.text()
+		return "in {finding.name}: {finding.text()}"
+	end 'lineOf'
+end 'OwnershipCheck'
+
+// declaredName is the name of the function f as a report gives it: its type's, where it has one, and its own.
+function declaredName(tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns String
+	let owner = ast.funcEntry(ft, funcReads: funcReads, f: f).ownerTy
+	let name = ast.funcEntry(ft, funcReads: funcReads, f: f).name.clone()
+	if owner == ast.noType then return name
+	return "{ast.typeName(tt, reads: types, t: owner)}.{name}"
+end 'declaredName'
+
+// loweredFault is what is wrong with who owns the values of the first of fns, a module's functions as lowered, that breaks
+// it, or nothing.
+export function loweredFault(fns ir.IrFunctionList, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns Option with String
+	var check = OwnershipCheck.new()
+	check.learn(fns, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+	for f in fns 'functions'
+		let fault = check.broken(f, phase: OptPhase.lowering)
+		if fault.isSome() then return fault
+	end 'functions'
+	return Option.none
+end 'loweredFault'

@@ -11,8 +11,15 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let node = ast.asyncExprCall(p.moduleAt(l.mi).tree, id: e)
 	var c = callSite(l, p: p, node: node)
 	let owned = p.typingAt(l.mi).asyncOwned.getOr(e as Count, fallback: table.noArgs)
+	// viewTypes is, by argument, the view that an array the coroutine owns goes to its let parameter as, or ast.noType: the
+	// array itself is lowered, in flight as any consumed value is.
+	var viewTypes = ast.TypeIDList.create(0)
 	for i in 0 upto c.info.paramSpecs.count() 'owned'
-		if table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide) then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+		let moves = table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide)
+		let viewed = moves and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i)
+		viewTypes.push(applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(i).ty) if viewed else ast.noType)
+		if moves then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+		if viewed then c.info.paramSpecs.get(i).ty = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(i))
 	end 'owned'
 	let target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
 	let mark = l.pending.count()
@@ -25,12 +32,14 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	var args = argsSince(l, base: base)
 	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
 	for i in 0 upto c.ordered.count() 'views'
-		if table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide) and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i) 'view'
+		let viewTy = try viewTypes.get(i) otherwise panic("lower: an async call's argument past its parameters")
+		if viewTy != ast.noType 'view'
 			// Every argument is lowered by now, so nothing fails between the box and the async that takes it.
 			let at = try leading + i otherwise panic("lower: an argument past memory")
-			let view = try args.get(at) otherwise panic("lower: an async call's argument past its list")
-			let viewTy = applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(i).ty)
-			try args.set(at, value: viewBox(l, view: view, ty: viewTy)) otherwise panic("lower: an async call's argument past its list")
+			let arr = try args.get(at) otherwise panic("lower: an async call's argument past its list")
+			let arrTy = c.info.paramSpecAt(i).ty
+			let box = viewBox(l, p: p, ms: ms, site: siteOf(l, p: p, node: node), arr: arr, arrTy: arrTy, ty: viewTy)
+			try args.set(at, value: box) otherwise panic("lower: an async call's argument past its list")
 		end 'view'
 	end 'views'
 	let words = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
@@ -64,17 +73,12 @@ function ownsArrayOfView(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: have, want: want)
 end 'ownsArrayOfView'
 
-// viewBox is a box of the words of view, of the type ty, a view of the whole of an array that a coroutine owns, which owns the array: the
-// view's frame area is the caller's, which a promise that borrows nothing may outlive, and the thunk drops the array and
+// viewBox is a box of a view, of the type ty, of the whole of the array arr, of the type arrTy, that a coroutine owns, which owns the
+// array: a view's frame area is the caller's, which a promise that borrows nothing may outlive, and the thunk drops the array and
 // frees the box once the function returns (backend.emitAsyncThunk).
-function viewBox(mutates l Lowerer, view Reg, ty ast.TypeID) returns Reg
-	let source = viewSource(l, view: view)
-	let start = viewWord(l, view: view, word: viewStartWord)
-	let count = viewWord(l, view: view, word: viewCountWord)
+function viewBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, arr Reg, arrTy ast.TypeID, ty ast.TypeID) returns Reg
 	let box = unfilledBox(l, words: viewWords, ty: ty)
-	emit(l, i: newStoreField(box, offset: wordOffset(viewSourceWord), src: source, borrow: false))
-	emit(l, i: newStoreField(box, offset: wordOffset(viewStartWord), src: start, borrow: false))
-	emit(l, i: newStoreField(box, offset: wordOffset(viewCountWord), src: count, borrow: false))
+	fillWholeView(l, p: p, ms: ms, site: site, view: box, arr: arr, t: arrTy, borrow: false)
 	return box
 end 'viewBox'
 

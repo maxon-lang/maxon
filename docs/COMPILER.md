@@ -3951,7 +3951,7 @@ what a later pass such as reference counting or an optimization changes.
   word helpers went from 56 to 38 ns on x64 Windows, and X25519, whose field multiply accumulates through `mutates`
   helpers, from 6,557 to 7,782 operations a second. A pair returned by a call that stays is written to the caller's frame area, and closures and message handlers are not promoted (#440).
 - **Boxes made slots** (`maxon-bin/opt/boxes.maxon`): after the copies into a function, each box it allocates (a record's,
-  once the copy of its factory is in the caller) that nothing but reads, writes and moves out of its fields (a `moveat` of a
+  once the copy of its factory is in the caller) that nothing but reads, writes and moves out of its fields (a `moveat` or a `takeat` of a
   `fieldaddr` that nothing else reads, which becomes a `moveslot`) and its drops names,
   directly or through the block parameters that edges pass it to, becomes a slot for each field. The boxes that edges join
   are one class (`maxon-bin/opt/boxjoins.maxon`: a union over each edge's argument and parameter, as out-of-SSA joins a phi's
@@ -4160,7 +4160,7 @@ what a later pass such as reference counting or an optimization changes.
   - **Copy elision** (`maxon-bin/opt/copies.maxon`) runs before it: a copy that is only lent (to an operation that `ir.operandUse` says reads or
     projects it, a runtime entry that only reads included) and dropped on every path, with no clobber and no drop of anything
     else between, is the value it copied, as a `let` bound to `Array.get` that is only compared is; and a copy of a field
-    that the field's assignment then drops is a move, as `let old = field.clone()` before `field = new` is. Until the assignment's store the field and the copy name one value, so the copy stays where anything from the read of the field on could change that value, where the copy is dropped or given away before the drop, and where a check after it fails to a path other than one that ends the program without changing the value. A copy of frozen data, a module constant's datum or what is projected out of one (`ir.derivedRegs` of the data, which the verifier asks too), is decided with its web as one value: the copies and the block parameters it reaches through edges, and every value those parameters take. Where every value such a parameter takes is such a copy or another parameter of the web, and the web is only lent (to an operation that `ir.operandUse` says reads or projects it, so a call that changes its argument, a `mutates` receiver for one, keeps the copies; and what a use projects out of it is only read in turn), dropped, or passed on to its own parameters, the copies are the data, across clobbers and loops, since nothing writes or frees it and no call took it: a `let` bound to a function that returns a module constant reads the constant where it is, and so does one that an `if` or a `match` chooses among constants, or a loop chooses again. A join that also takes any other value, a heap value, a parameter or a call's result, keeps its copies. A web's parameters are data once its copies go, so the webs are decided again until none goes, before the other copies.
+    that the field's assignment then drops is a move, as `let old = field.clone()` before `field = new` is. The drop becomes a take of the value out of the field (`takeat`, of the register that the read of the field gave) right before the store, so the value has one owner and nothing reads the word left in the field: the copy's uses before the take read the field's value, and those from the take on the value taken, as do the debug records. The take touches no memory, so the elision costs no instruction but a register copy, which the allocator mostly removes, and a debugger shows the field's value up to the store. The copy stays where anything from the read of the field on could change that value, where the copy is dropped or given away before the drop, and where a check before it fails to a path other than one that ends the program without changing the value. A copy of frozen data, a module constant's datum or what is projected out of one (`ir.derivedRegs` of the data, which the verifier asks too), is decided with its web as one value: the copies and the block parameters it reaches through edges, and every value those parameters take. Where every value such a parameter takes is such a copy or another parameter of the web, and the web is only lent (to an operation that `ir.operandUse` says reads or projects it, so a call that changes its argument, a `mutates` receiver for one, keeps the copies; and what a use projects out of it is only read in turn), dropped, or passed on to its own parameters, the copies are the data, across clobbers and loops, since nothing writes or frees it and no call took it: a `let` bound to a function that returns a module constant reads the constant where it is, and so does one that an `if` or a `match` chooses among constants, or a loop chooses again. A join that also takes any other value, a heap value, a parameter or a call's result, keeps its copies. A web's parameters are data once its copies go, so the webs are decided again until none goes, before the other copies.
   - **Switch lowering** (`maxon-bin/opt/switches.maxon`) runs after the elements of arrays, so that the loads of one parameter or
     one field that the tests of a chain each made are one register: a chain of blocks that hold nothing but constants and the
     equality of one register with one of them, and a branch on it, with the false edge the one edge into the next, however it
@@ -4297,6 +4297,25 @@ what a later pass such as reference counting or an optimization changes.
   (`maxon-bin/interp/verify.maxtest`), and `--verify-ir` on everything a build lowers, before SSA construction and after the fold pass, and on the optimized IR of every function before code is generated. The interpreter and the backend read every
   argument of an edge before they set a parameter: colouring copies an edge's arguments to the target's parameters as one
   parallel copy.
+- The ownership verifier (`OwnershipVerifier`, `maxon-bin/opt/ownership.maxon`) checks under `--verify-ir` that each owned value is taken
+  once on every path. It follows one value at a time from the instruction or error that gives it, forward over the blocks, in a
+  state of who owns it (the registers that name it, a slot, nobody), and of what the branches passed say of the registers they test, so that a
+  value that is dropped on one branch alone is found and one whose owner a later test decides is not. States that differ in who owns the value
+  are kept apart at a join. A parameter that the function owns (`IrFunction.ownedParams`, which lowering writes from the declaration, and for a
+  behaviour from what its message carries) is followed from the entry, whether or not anything loads it. What an instruction does to a value is
+  `ir.operandUse`, and what a call takes and gives is `ir.CallUses`: the callee's declaration, or the `owns` column of `runtime_entries.tsv`. A
+  call that gives its caller a value or an error (`ir.CallUses.given` and `thrown`) has a register that can hold it. What a call leaves in a slot
+  whose address it is lent is owned whether or not the call threw. A function of the runtime that takes the address of an error word as its last parameter,
+  `errorAddress` in the table's `function` rows, gives and leaves nothing owned where it leaves an error there (`ir.leavesError`, which the
+  parameter's name decides: the runtime owes the rest, and nothing checks it), and `rt.async.take`
+  gives nothing owned where the await failed. An access through any name of a slot's address is one of the slot (`SlotAddresses`,
+  `maxon-bin/opt/slotaddresses.maxon`): an address that a block was passed, that a slot of numbers held or that is the slot's first field; one that
+  may be another address too leaves the value that the slot holds past judging where something is written through it. Where the verifier cannot tell, it says so, which fails the compile: a finding on right code is
+  answered by a better fact, never by an exception. `Optimizer.checked` runs it after each pass that changed a function
+  (`maxon-bin/opt/ownershipcheck.maxon`), under the pass's `opt.OptPhase`, so the first phase that breaks a value is the one named; the facts of
+  the calls are read once for a module. CLI_REFERENCE.md, `--verify-ir`, lists what it does not see. `maxon-bin/opt/ownership.maxtest` holds it to
+  shapes built by hand, each beside a twin that keeps the rule, and `maxon-bin/driver/sanitize.maxtest` to the plants of `--sanitize`'s tests.
+  It also holds each `takeat` to its rule (`TakenPlaces`, `maxon-bin/opt/takenplaces.maxon`).
 - What an analysis asks of every operation is generated from the IR table: the registers it reads (`instrReads`, `termReads`,
   the edges' arguments included) and writes (`instrWrites`, a call's error register included). `SuccessorVisitor` gives a
   terminator's edges with their arguments.
@@ -4319,15 +4338,17 @@ what a later pass such as reference counting or an optimization changes.
   `callvalue` and `callwitness` states the arguments it takes, a set of their places (below), which the printer writes as
   ` takes [1, 2]`, and an `async` those its coroutine owns besides what its callee consumes, ` owns [1]`. A `callwitness`
   whose result the method lends says so with its flag `Lends`, ` lends`; a function type gives its result to the caller, so
-  a `callvalue` lends nothing. Lowering writes them from the function type or the requirement, whose conventions every
+  a `callvalue` lends nothing. Either says with the flag `OwnedResult`, ` gives owned`, that it gives its caller a value to own, and so does a
+  call of a runtime entry, whether or not it still has a register for it, and a `callwitness` of a method that throws says so with `Fallible`,
+  ` may fail`. Lowering writes them from the function type or the requirement, whose conventions every
   function the call reaches was lowered with, and, for an `async`, from what the checker says its coroutine owns
   (`ast.Typing.asyncOwned`); `ir.callOwnership` is the one reader of the set. A call of a runtime entry states the same in
   its row's `owns` column (`ir.rtTakes`, `ir.rtResult`): the arguments it takes, and whether the caller owns what it
   gives, only where `rt.async.error` gave 0 for the same promise, or not at all.
   `ir.CallUses.result` answers for any call whether its result is owned, borrowed or owned under that condition, and
-  `ir.CallUses.ownsParameter` whether a function owns a parameter word it loads. `ir.CallUses.learnFunction` reads
-  what both ask of a function and its bodies, so one record answers for a whole module. The interpreter holds both
-  statements to what runs: a value or witness call's against the parameters of the function it reaches, and a runtime
+  `ir.CallUses.given` and `ir.CallUses.thrown` what value and what error it gives its caller. `ir.CallUses.learnFunction` reads
+  what they ask of a function and its bodies, so one record answers for a whole module. The interpreter holds what a call takes and lends
+  to what runs: a value or witness call's against the parameters of the function it reaches, and a runtime
   entry's against what became of each object it was given and of the one it gave (`maxon-bin/interp/entryownership.maxon`).
 
 | Group | Instructions |
@@ -4339,7 +4360,7 @@ what a later pass such as reference counting or an optimization changes.
 | calls | `call`, `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` (see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
 | function values | `closure`, `funcvalue` (see "Function values in the IR") |
 | interface values | `box`, `framebox`, `callwitness`, `istype` (see "Interface values in the IR") |
-| ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `copy` (see "Drops") |
+| ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops") |
 | the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
 
 The printer writes the text of a `str`, the name of an `import` and the message of a call's `fails` between double quotes as
@@ -4829,6 +4850,7 @@ interpreter and native code free exactly there.
 | `drop %r T` | the value in a register: a temporary that nothing took, an element removed and discarded, the value given to `array.filled` |
 | `%r = move s2` | reads a slot and leaves it empty: a whole local that moves (a binding, a `consumes` argument, a return, a field, a branch of a conditional) |
 | `%r = moveat %a` | reads the value at an address and leaves it empty: the payload that leaves the box of a union that `match consumes` takes apart, the String that leaves each element of the array `Directory.list` gives, for the `FilePath` made of it to take its place, and the value that `exchange` takes from a place |
+| `%r = takeat %a, %v` | owns, in `%r`, the value `%v` that was read from the place at address `%a`, and leaves in the place a word that nobody may read: where `moveat` reads the place and empties it, this one touches no memory, and is a register copy in machine code. The next store to the place overwrites the word with no drop. From the take to that store no path may read, lend, move, drop or free the place, copy what holds it, call what may reach it, or leave the function, a failing check's path included, and every path reaches exactly one such store: the ownership engine (`maxon-bin/opt/takenplaces.maxon`) reports a take that breaks this, and the interpreter ends the run with a use of a moved value. Copy elision makes it |
 | `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each String that owns its bytes or is a view, the same two words for any other (a literal, a String held in its words), and another owner of the same box for a frozen value |
 
 The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`, `__ManagedExceptionClaim`, `__ManagedHeldThreads`:
@@ -4867,7 +4889,8 @@ nothing.
   from, or never assigned, or whose `dropslot` has run, holds 0. Only the slots that SSA construction leaves in the frame are
   there to zero: a promoted slot's emptiness is a `const 0` where it is read, and a `drop` of a register that a 0 reaches
   through a block parameter does nothing. That includes a slot that a loop body declares: its `dropslot`
-  at the end of the body leaves it empty for the next pass. `dropslot` and `dropat` leave the place 0 too. A register is always
+  at the end of the body leaves it empty for the next pass. `dropslot` and `dropat` leave the place 0 too. `takeat` alone leaves
+  the word it was: the store that must follow it writes over it. A register is always
   written before it is dropped on every path, so a frame does not zero registers; the interpreter, which runs the IR as
   lowered, reports a drop of a register that holds nothing, which is how a hole in that would show.
 - **A routine for each type.** `drop` of a type `T` calls the drop routine of `T`, and `copy` its copy routine; each is generated
@@ -6353,7 +6376,8 @@ function for its source form has it too) rewrites each such `callruntime` of a f
 of the function `ast.functionNamed` finds by the name of the entry's link symbol, the call the runtime's source makes of any function of its
 own, so that the inliner, which copies only calls, sees it (`__Builtins.cpuHasAvx2()` in a runtime function is then a load and a test).
 The rule is by tier and module, never by entry: an entry of any other tier, one that stores a routine, one whose function passes or gives
-more than words, and every call outside the runtime's module (a program's, the library's, the interpreter's) stay a `callruntime`; the
+more than words, a call that passes or gives a value that may own memory (an await's promise: the entry's row says who owns it, and the function's
+declaration, which has a plain word, does not), and every call outside the runtime's module (a program's, the library's, the interpreter's) stay a `callruntime`; the
 checker has judged the call before (the guard of `E3980` is the built-in call itself).
 
 **Globals.** The entry stub keeps the process heap and the slots of the three standard handles (`g.heap`, `g.stdin`, `g.stdout`, `g.stderr`, each slot `slotBytes`, its handle in the first word and the runtime's own words after it; the runtime's heap uses no process heap, but the backend's test runtime does),

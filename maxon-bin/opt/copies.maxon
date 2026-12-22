@@ -17,10 +17,12 @@
 //
 // A copy of a field becomes the field's value where, later in the same block, the field is dropped and stored again, and
 // from the read of the field on nothing reads the field's value but to lend it and nothing changes memory but the stores
-// and drops of other fields of the same box, which own other values. The value then has one owner, the copy, and the
-// store fills the field. Until that store the field and the copy name one value, so the copy stays a copy where it is
-// dropped or given away before the drop, or where a check after it fails to a path that could leave the function or change
-// the value (endsUnchanged).
+// and drops of other fields of the same box, which own other values. The drop becomes a TakeAt, which gives the value
+// that the read of the field gave to a new register, right before the store that writes over the field, so the value has
+// one owner and nothing reads the word left in the field. Before the take the copy's reads are of the field's value, which
+// the field still owns, and from the take on they are of the value taken. So the copy stays a copy where it is dropped or
+// given away before the drop, or where a check before it fails to a path that could leave the function or change the value
+// (endsUnchanged).
 
 // maxLentWindow is the most instructions a lent copy's paths to its drops may hold, so the pass stays linear.
 let maxLentWindow = 256 as Count
@@ -53,8 +55,8 @@ export type Copies
 	var edgeTargets as Array with Count
 	var edgeSources as Array with Count
 	var starts as Array with Count
-	// The walk of one copy: the stamp of each block it entered, the blocks left to walk with the instruction to start at,
-	// the drops of the copy it found and the copies made on the way.
+	// The walk of one copy: the stamp of each block it entered, or that a check of its window fails to (moved), the blocks
+	// left to walk with the instruction to start at, the drops of the copy it found and the copies made on the way.
 	var visited as Array with Count
 	var stamp as Count
 	var pendingBlock as Array with Count
@@ -91,7 +93,7 @@ export type Copies
 		self.count(f)
 		editor.begin(f)
 		for b in 0 upto f.blocks.count() 'blocks'
-			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if f.instrAt(k).op == ir.Opcode.opCopy and not editor.isRemoved(k) 'copy'
 					let c = ir.regIndex(f.instrAt(k).dst)
 					let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
@@ -441,12 +443,17 @@ export type Copies
 	// goesOn is whether the walk of the copy c goes on past the end of block b: its terminator neither reads the copy nor
 	// leaves the function.
 	function goesOn(mutates self, f ir.IrFunction, b Count, c Count) returns bool
-		regs.clear()
-		ir.termReads(f, t: f.blockAt(b).term, out: regs)
-		if regs.contains(ir.regOf(c)) then return false
+		if self.termReadsReg(f, b: b, r: c) then return false
 		let kind = f.blockAt(b).term.kind
 		return kind != ir.TermKind.termRet and kind != ir.TermKind.termThrow
 	end 'goesOn'
+
+	// termReadsReg is whether the terminator of block b reads the register r, which it passes on, returns or tests.
+	function termReadsReg(mutates self, f ir.IrFunction, b Count, r Count) returns bool
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		return regs.contains(ir.regOf(r))
+	end 'termReadsReg'
 
 	// enter queues block t on the walk of a lent copy, which only the walk's own edge may enter.
 	function enter(mutates self, f ir.IrFunction, t Count) returns bool
@@ -472,8 +479,8 @@ export type Copies
 	// moved is whether the copy k, of what a field holds, is followed in its block by the drop and the store of that field,
 	// with nothing from the read of the field on that reads its value but to lend it or changes memory but other fields of
 	// the same box, the copy is only lent up to the drop, and each check after it fails only to an end of the program that
-	// changes nothing the copy names; where it is, the drop is removed.
-	function moved(mutates self, f ir.IrFunction, k Count) returns bool
+	// changes nothing the copy names; where it is, the drop becomes the take of the field's value (stateMove).
+	function moved(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
 		let link = table.itemAt(defAt, at: x)
 		if link == 0 then return false
@@ -483,13 +490,14 @@ export type Copies
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
 		let field = table.successor(ir.loadFieldOffset(f.instrAt(d)))
+		stamp = table.successor(stamp)
 		for j in table.successor(d) upto f.blockAt(b).endAt 'instrs'
 			if editor.isRemoved(j) or j == k then continue 'instrs'
 			if f.instrAt(j).op == ir.Opcode.opDropAt 'dropAt'
 				let at = self.fieldOf(f, addr: ir.dropAtAddr(f.instrAt(j)), base: base)
 				if at == field and j > k 'same'
 					if not self.storedNext(f, j: j, b: b, base: base, field: field) then return false
-					editor.remove(j)
+					self.stateMove(f, k: k, j: j, b: b)
 					return true
 				end 'same'
 				if at == noField or at == field then return false
@@ -510,12 +518,61 @@ export type Copies
 		return false
 	end 'moved'
 
+	// stateMove puts, in place of the drop j in block b of the field that the copy k copied, the take of its value into a new
+	// register, which every read of the copy from there on takes. The reads before it, in b and on the paths that the
+	// window's checks fail to, stay reads of the copy, which replace makes reads of the field's value. A path leaves b
+	// between the copy and j only by those checks, so the move dominates every other read.
+	function stateMove(mutates self, mutates f ir.IrFunction, k Count, j Count, b Count)
+		let c = ir.regIndex(f.instrAt(k).dst)
+		let out = f.newReg(f.regAt(c))
+		// A copy of the value moved is left a copy, as a copy of the copy is.
+		repl.push(out)
+		involved.push(true)
+		defAt.push(table.successor(j))
+		editor.replace(j, x: ir.newTakeAt(out, addr: ir.dropAtAddr(f.instrAt(j)), src: ir.copySrc(f.instrAt(k))))
+		self.nameMoved(f, c: c, out: out, j: j, b: b)
+		try repl.set(c, value: out) otherwise panic("repl: index out of range")
+		let instrs = f.instrs.count()
+		for e in readers.rowStart(c) upto readers.rowEnd(c) 'reads'
+			let site = table.itemAt(readSites, at: readers.entryAt(e))
+			if site >= instrs 'term'
+				if not self.failsTo(site - instrs) then ir.renameTermReads((try f.blocks.get(site - instrs) otherwise panic("opt: a read past the function's blocks")).term, args: f.args, cases: f.cases, names: repl)
+			end 'term' else 'instr'
+				let home = table.itemAt(blockOf, at: site)
+				if not self.failsTo(home) and (home != b or site > j) then ir.renameInstrReads(f.instrs.get(site), args: f.args, names: repl)
+			end 'instr'
+		end 'reads'
+	end 'stateMove'
+
+	// failsTo is whether block b is on a path that a check of the window of the copy being moved fails to.
+	function failsTo(b Count) returns bool
+		return table.itemAt(visited, at: b) == stamp
+	end 'failsTo'
+
+	// nameMoved gives each debug entry that holds the copy c from the drop j of block b on the register out, and names out,
+	// past the move, each binding that holds c there.
+	function nameMoved(mutates self, mutates f ir.IrFunction, c Count, out ir.Reg, j Count, b Count)
+		let at = try j - f.blockAt(b).first otherwise panic("opt: a drop before its block")
+		for i in 0 upto f.debug.count() 'entries'
+			let entry = f.debugAt(i)
+			if not entry.holdsRegister() or ir.regIndex(entry.reg) != c or entry.block == ir.noAnchor or self.failsTo(entry.block) then continue 'entries'
+			if entry.edge != ir.noAnchor or entry.block != b or entry.offset > at 'past'
+				(try f.debug.get(i) otherwise panic("opt: a debug entry past the list")).reg = out
+			end 'past' else if lastsPast(f, i: i, at: at) 'held'
+				let binding = entry.binding
+				ir.holdIn(f, binding: binding, r: out, block: b, offset: table.successor(at))
+			end 'held'
+		end 'entries'
+	end 'nameMoved'
+
 	// endsUnchanged is whether the path from block t ends the program having changed nothing that c names, which is the
 	// field's value too until the store: a chain of jumps to a trap, on which no check fails elsewhere, no instruction takes
-	// or writes c or changes memory, and each runtime entry only reads, or builds or writes out the trap's message.
+	// or writes c or changes memory, no jump passes c on, and each runtime entry only reads, or builds or writes out the
+	// trap's message. It stamps each block of the path (failsTo).
 	function endsUnchanged(mutates self, f ir.IrFunction, t Count, c Count) returns bool
 		var b = t
 		for _ in 0 upto f.blocks.count() 'path'
+			try visited.set(b, value: stamp) otherwise panic("opt: a block past the function's")
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if editor.isRemoved(k) then continue 'instrs'
 				let x = f.instrAt(k)
@@ -528,7 +585,7 @@ export type Copies
 			end 'instrs'
 			let kind = f.blockAt(b).term.kind
 			if kind == ir.TermKind.termTrap then return true
-			if kind != ir.TermKind.termJump then return false
+			if kind != ir.TermKind.termJump or self.termReadsReg(f, b: b, r: c) then return false
 			b = ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
 		end 'path'
 		return false
@@ -559,6 +616,20 @@ export type Copies
 		return false
 	end 'storedNext'
 end 'Copies'
+
+// lastsPast is whether the definition i, anchored in its block at or before offset at, still gives its binding its value
+// past offset at: no later definition or end of the binding, or end of its scope, comes between.
+function lastsPast(f ir.IrFunction, i Count, at Count) returns bool
+	let def = f.debugAt(i)
+	for n in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(n)
+		if not e.anchored() or e.block != def.block or e.edge != ir.noAnchor or e.offset > table.successor(at) then continue 'entries'
+		if e.offset < def.offset or (e.offset == def.offset and n <= i) then continue 'entries'
+		let ends = e.endsScopeOf(f.debugAt(def.binding)) if e.endsScopes() else e.binding == def.binding
+		if ends then return false
+	end 'entries'
+	return true
+end 'lastsPast'
 
 // lendsTo is whether an operand put to use stays the value it was: a copy of it read so is read as well in its place.
 function lendsTo(use ir.OperandUse) returns bool

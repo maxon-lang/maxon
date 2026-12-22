@@ -18,19 +18,31 @@ end 'viewOfCall'
 // newView is a view of count elements of the array arr from start on, in a frame area of its own.
 function newView(mutates l Lowerer, arr Reg, start Reg, count Reg) returns Reg
 	let area = newArea(l, words: viewWords)
-	emit(l, i: newStoreField(area, offset: wordOffset(viewSourceWord), src: arr, borrow: true))
-	emit(l, i: newStoreField(area, offset: wordOffset(viewStartWord), src: start, borrow: false))
-	emit(l, i: newStoreField(area, offset: wordOffset(viewCountWord), src: count, borrow: false))
+	fillView(l, view: area, arr: arr, start: start, count: count, borrow: true)
 	return area
 end 'newView'
+
+// fillView writes the words of the view at view, which borrows the array arr or, where borrow is false, owns it.
+function fillView(mutates l Lowerer, view Reg, arr Reg, start Reg, count Reg, borrow bool)
+	emit(l, i: newStoreField(view, offset: wordOffset(viewSourceWord), src: arr, borrow: borrow))
+	emit(l, i: newStoreField(view, offset: wordOffset(viewStartWord), src: start, borrow: false))
+	emit(l, i: newStoreField(view, offset: wordOffset(viewCountWord), src: count, borrow: false))
+end 'fillView'
+
+// fillWholeView is fillView of a view of every element of arr, an array of the type t.
+function fillWholeView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, view Reg, arr Reg, t ast.TypeID, borrow bool)
+	let box = arrayOf(l, p: p, ms: ms, site: site, t: t)
+	let count = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let start = konst(l, value: 0 as Word)
+	fillView(l, view: view, arr: arr, start: start, count: count, borrow: borrow)
+end 'fillWholeView'
 
 // wholeView is a view of every element of the array arr, which an `Array with T` given to a let parameter of `ArrayView
 // with T` lends.
 function wholeView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, arr Reg, t ast.TypeID) returns Reg
-	let box = arrayOf(l, p: p, ms: ms, site: site, t: t)
-	let count = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-	let start = konst(l, value: 0 as Word)
-	return newView(l, arr: arr, start: start, count: count)
+	let area = newArea(l, words: viewWords)
+	fillWholeView(l, p: p, ms: ms, site: site, view: area, arr: arr, t: t, borrow: true)
+	return area
 end 'wholeView'
 
 // viewSource is the array a view sees, lent: a managed register that owns nothing.

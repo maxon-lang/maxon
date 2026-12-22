@@ -1,15 +1,22 @@
-typealias Marks = Array with bool
+// Hold is what a cell has of the value its second word names: it owns it, it lends it, or a TakeAt took it, after which
+// nothing may read the cell before the write that fills it again.
+enum Hold
+	owns
+	lends
+	taken
+end 'Hold'
 
-// Words are the value of every cell of the interpreter's heap: two words, and whether the cell lends what its second names
-// rather than owns it. They are a module of their own so that no other code writes a column: the one write, set, gives all
-// three, so a word that does not lend always clears the mark.
+typealias Holds = Array with Hold
+
+// Words are the value of every cell of the interpreter's heap: two words, and what the cell has of the value they name.
+// They are a module of their own so that no other code writes a column: set gives all three, so a write always ends a take.
 export type Words
 	var numbers as ir.WordList
 	var refs as ir.WordList
-	var lends as Marks
+	var holds as Holds
 
 	export static function create() returns Self
-		return Self{numbers: ir.WordList.create(0), refs: ir.WordList.create(0), lends: Marks.create(0)}
+		return Self{numbers: ir.WordList.create(0), refs: ir.WordList.create(0), holds: Holds.create(0)}
 	end 'create'
 
 	export function count() returns Count
@@ -20,7 +27,7 @@ export type Words
 	export function push(mutates self)
 		numbers.push(0)
 		refs.push(0)
-		lends.push(false)
+		holds.push(Hold.owns)
 	end 'push'
 
 	export function nAt(at Count) returns borrowed ir.Word
@@ -31,13 +38,23 @@ export type Words
 		return try refs.get(at) otherwise panic("Heap.cellR: an index past the end")
 	end 'rAt'
 
-	export function lentAt(at Count) returns borrowed bool
-		return try lends.get(at) otherwise panic("Heap.cellLent: an index past the end")
+	export function lentAt(at Count) returns bool
+		return (try holds.get(at) otherwise panic("Heap.cellHolds: an index past the end")) == Hold.lends
 	end 'lentAt'
+
+	export function takenAt(at Count) returns bool
+		return (try holds.get(at) otherwise panic("Heap.cellHolds: an index past the end")) == Hold.taken
+	end 'takenAt'
 
 	export function set(mutates self, at Count, n ir.Word, r ir.Word, lent bool)
 		try numbers.set(at, value: n) otherwise panic("Heap.cellN: an index past the end")
 		try refs.set(at, value: r) otherwise panic("Heap.cellR: an index past the end")
-		try lends.set(at, value: lent) otherwise panic("Heap.cellLent: an index past the end")
+		try holds.set(at, value: Hold.lends if lent else Hold.owns) otherwise panic("Heap.cellHolds: an index past the end")
 	end 'set'
+
+	// take leaves a cell, whose value a TakeAt gave away, holding nothing that may be read.
+	export function take(mutates self, at Count)
+		self.set(at, n: 0, r: 0, lent: false)
+		try holds.set(at, value: Hold.taken) otherwise panic("Heap.cellHolds: an index past the end")
+	end 'take'
 end 'Words'

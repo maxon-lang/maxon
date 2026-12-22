@@ -197,7 +197,7 @@ function boxMain(decl ast.FuncID, pair ast.TypeID) returns ir.IrFunction
 	let args = ir.regs2(out, b: copiedText)
 	let count = try args.count() as ir.Reg otherwise panic("too many arguments")
 	let start = b.pushArgs(args)
-	b.emit(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtWrite, argsStart: start, argsCount: count, routine: ir.noRoutine, proven: false))
+	b.emit(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtWrite, argsStart: start, argsCount: count, routine: ir.noRoutine, proven: false, ownedResult: false))
 	b.emit(ir.newDrop(copied, ty: pairIndex))
 	let held = b.reg()
 	b.emit(ir.newMoveSlot(held, slot: kept))
@@ -562,6 +562,44 @@ test 'an element read at a displaced index is the read and one add on arm64'
 	let instructionBytes = 4 as Count
 	expectDisplacedGrowth(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), disp: -3, growth: instructionBytes, what: "less 3", more: "one instruction")
 end 'an element read at a displaced index is the read and one add on arm64'
+
+// replacer stores the value that the second box it is given holds over the first box's, and the first's, which it takes out
+// of its place where taken and only read otherwise, in the second.
+function replacer(decl ast.FuncID, kind ir.IrKind, taken bool) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "replacer", paramCount: 2)
+	let box = loadedParam(b, param: 0)
+	let other = loadedParam(b, param: 1)
+	var old = b.regOf(kind)
+	b.emit(ir.newLoadField(old, obj: box, offset: 0))
+	let next = b.regOf(kind)
+	b.emit(ir.newLoadField(next, obj: other, offset: 0))
+	let place = b.reg()
+	b.emit(ir.newFieldAddr(place, obj: box, offset: 0))
+	if taken 'taken'
+		let owned = b.regOf(kind)
+		b.emit(ir.newTakeAt(owned, addr: place, src: old))
+		old = owned
+	end 'taken'
+	b.storeWord(box, offset: 0, src: next)
+	b.storeWord(other, offset: 0, src: old)
+	let zero = b.constant(0)
+	b.finish(ir.newRet(zero))
+	return b.f
+end 'replacer'
+
+// A take touches no memory, and the register it gives is the one the value was read into.
+test 'a value taken out of its place costs no code'
+	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		for kind in [ir.IrKind.kindManaged, ir.IrKind.kindString, ir.IrKind.kindTagged] 'kinds'
+			var p = ir.irProject(target: target.clone())
+			let read = addFunction(p, name: "read", errTy: ast.noType)
+			let taken = addFunction(p, name: "taken", errTy: ast.noType)
+			let readUnit = unitOf(p, f: replacer(read, kind: kind, taken: false))
+			let takenUnit = unitOf(p, f: replacer(taken, kind: kind, taken: true))
+			if takenUnit.asm.code != readUnit.asm.code then panic("{target.name()}: a {kind.name} taken out of its place is {takenUnit.asm.code.count()} bytes of code, and only read {readUnit.asm.code.count()}, not the same code")
+		end 'kinds'
+	end 'targets'
+end 'a value taken out of its place costs no code'
 
 // wordReader reads a word of width bits of the bytes it is given, at the index it is given or, where constant, at index: by a
 // wordat, or where raw by a loadraw at the sum of the bytes and the index, the runtime's own read of memory.

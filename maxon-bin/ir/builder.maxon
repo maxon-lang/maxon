@@ -405,7 +405,7 @@ export type Builder
 		let start = self.arguments(args)
 		var stored = noRoutine
 		if routine != ast.noFunc then stored = self.callee(routine)
-		return newCallRuntime(dst, symbol: symbol, argsStart: start, argsCount: regOf(args.count()), routine: stored, proven: proven)
+		return newCallRuntime(dst, symbol: symbol, argsStart: start, argsCount: regOf(args.count()), routine: stored, proven: proven, ownedResult: rtResult(symbol) != RtResult.unowned and self.holdsOwned(dst))
 	end 'callRuntime'
 
 	// body adds the body of a `when` or of a closure to the function, which the instruction that schedules or makes it
@@ -436,8 +436,13 @@ export type Builder
 	// function type, the closure at place 0.
 	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature, owns table.ArgSet) returns Instr
 		let start = self.callArguments(target, args: args, floats: sig.args, owns: owns)
-		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result)
+		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result, ownedResult: self.holdsOwned(dst))
 	end 'callValueInstr'
+
+	// holdsOwned is whether dst, the result of a call that lends none or noReg, is a register of a value that may own something.
+	function holdsOwned(dst Reg) returns bool
+		return dst != noReg and owning(f.kindAt(dst))
+	end 'holdsOwned'
 
 	// asyncInstr starts target with args as a coroutine, which owns the args whose places owns holds as well as what target
 	// consumes, and gives its promise in dst. Its arguments are words, which the checker holds to: no float is passed to a
@@ -488,7 +493,7 @@ export type Builder
 	// is noReg for a method that does not throw, and lends says the requirement lends its result.
 	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature, owns table.ArgSet, lends bool) returns Instr
 		let start = self.callArguments(recv, args: args, floats: sig.args, owns: owns)
-		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result, lends: lends)
+		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result, lends: lends, ownedResult: not lends and self.holdsOwned(dst), fallible: err != noReg)
 	end 'callWitness'
 
 	// drop drops the owned value in a register, such as a temporary that nothing took, a removed element, or the old
