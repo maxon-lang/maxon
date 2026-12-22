@@ -367,6 +367,12 @@ export typealias Steps = Array with Step
 
 export typealias Phases = Array with StringArray
 
+// ScheduledDirs are the directories that corpus steps which passed kept the executables of the programs that schedule behaviours
+// in, by the step's target, empty for the host's own.
+typealias ScheduledDirs = Map with String, String
+
+let scheduledPrefix = "minimaxon-scheduled-"
+
 // Suite is one run of the suites: the repository's root, the host, the compiler, the arguments for `maxon corpus`, and how the run
 // goes. Every program of a run starts in the root, where the repository-relative paths of the steps and of the arguments hold.
 export type Suite
@@ -384,9 +390,11 @@ export type Suite
 	export var change as Option with dupes.Change
 	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
 	var env as EnvMap
+	// scheduled are the directories that the behaviours steps still to run take their executables from.
+	var scheduled as ScheduledDirs
 
 	export static function make(root String, consumes host Host, compiler String) returns Suite
-		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: Option.none, env: specs.environment()}
+		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: Option.none, env: specs.environment(), scheduled: ScheduledDirs.create()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -505,7 +513,7 @@ export type Suite
 	end 'kept'
 
 	// perform does the work of a step.
-	function perform(work Work) throws sys.Failure
+	function perform(mutates self, work Work) throws sys.Failure
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.compile(words("selftest"))
@@ -541,7 +549,7 @@ export type Suite
 			debugInfo then try DebugInfoCheck.run(self)
 			specs then try specs.required(root, compiler: compiler, recording: false, sanitize: true, namesScoped: true)
 			specsUnshared then try self.specsUnshared()
-			corpus then try self.compile(self.withTestArgs(words("corpus {compilers.verifyIrFlag}")))
+			corpus then try self.corpusKeeping(words("corpus {compilers.verifyIrFlag}"), target: "")
 			behaviours then try self.behaviours("")
 			compilesFor(t) then try self.compilesFor(t)
 			stdlibCompilesFor(t) then try self.compileLibraryFor(t)
@@ -555,7 +563,7 @@ export type Suite
 	end 'perform'
 
 	// failureOfStep does the work of the step and gives its verdict.
-	export function failureOfStep(s Step) returns sys.StepVerdict
+	export function failureOfStep(mutates self, s Step) returns sys.StepVerdict
 		try self.perform(s.work) otherwise (error) 'failed'
 			return sys.StepVerdict.failed(error.text())
 		end 'failed'
@@ -635,14 +643,51 @@ export type Suite
 		end 'targets'
 	end 'eachCheckedTarget'
 
-	// behaviours runs the programs that schedule behaviours again under each of behaviourWorkers: they are compiled once for all
-	// counts and each executable is run under each count in turn, the runner giving it its count for itself alone.
-	function behaviours(target String) throws sys.Failure
+	// corpusKeeping runs the corpus with args and keeps, for the behaviours step of the target (empty for the host's own), the
+	// executables of the programs that schedule behaviours. A run that fails keeps none, and its behaviours step compiles.
+	function corpusKeeping(mutates self, consumes args StringArray, target String) throws sys.Failure
+		let dir = try sys.scratchDirectory(scheduledPrefix)
+		var keeping = args
+		keeping.push("{compilers.scheduledDirFlag}{dir}")
+		try self.compile(self.withTestArgs(keeping)) otherwise (error) 'failed'
+			sys.removeTree(dir)
+			throw error
+		end 'failed'
+		self.scheduled.upsert(target.clone(), value: dir)
+	end 'corpusKeeping'
+
+	// behaviours runs the programs that schedule behaviours again under each of behaviourWorkers. It runs the executables that
+	// the target's corpus step kept, where this run had one that passed, and compiles them once for all counts otherwise; each
+	// executable is run under each count in turn, the runner giving it its count for itself alone.
+	function behaviours(mutates self, target String) throws sys.Failure
 		var args = words("corpus --behaviours")
 		if target != "" then args.push("--target={target}")
 		args.push("--worker-counts={behaviourWorkers}")
-		try self.compile(self.withTestArgs(args))
+		let dir = try self.scheduled.get(target) otherwise 'compiling'
+			try self.compile(self.withTestArgs(args))
+			return
+		end 'compiling'
+		try self.behavioursKept(args, dir: dir.clone())
+		_ = self.scheduled.remove(target)
 	end 'behaviours'
+
+	function behavioursKept(consumes args StringArray, dir String) throws sys.Failure
+		var running = args
+		running.push("{compilers.scheduledDirFlag}{dir}")
+		try self.compile(self.withTestArgs(running)) otherwise (error) 'failed'
+			sys.removeTree(dir)
+			throw error
+		end 'failed'
+		sys.removeTree(dir)
+	end 'behavioursKept'
+
+	// removeScheduled removes the directories that no behaviours step took, as after a failed step between the two.
+	export function removeScheduled(mutates self)
+		for (_, dir) in self.scheduled 'kept'
+			sys.removeTree(dir)
+		end 'kept'
+		self.scheduled = ScheduledDirs.create()
+	end 'removeScheduled'
 
 	// compilesFor compiles the corpus for a target, every unit of the table but the library (crossUnits) and every spec test where
 	// specsCompiledFor names the target for the host, runs nothing, and fails at a compiler panic or a compile that does not go as it
@@ -830,14 +875,14 @@ export type Suite
 	end 'specsOnWasm'
 
 	// otherCorpus runs the corpus for another target that the host runs.
-	function otherCorpus(t String) throws sys.Failure
+	function otherCorpus(mutates self, t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
 			some(why) then skip("corpus on {t}", why: why)
-			none then try self.compile(self.withTestArgs(words("corpus --target={t} {compilers.verifyIrFlag}")))
+			none then try self.corpusKeeping(words("corpus --target={t} {compilers.verifyIrFlag}"), target: t)
 		end 'why'
 	end 'otherCorpus'
 
-	function otherBehaviours(t String) throws sys.Failure
+	function otherBehaviours(mutates self, t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
 			some(why) then skip("behaviours on {t}", why: why)
 			none then try self.behaviours(t)
@@ -987,7 +1032,7 @@ function printSuiteFailure(why String) returns ExitCode
 end 'printSuiteFailure'
 
 // failureOf runs the suites, each step timed into times, and gives their verdict.
-export function failureOf(suite Suite, mutates times Times) returns sys.StepVerdict
+export function failureOf(mutates suite Suite, mutates times Times) returns sys.StepVerdict
 	let steps = suite.steps()
 	let phases = suite.phases()
 	let h = suite.host.clone()
@@ -1009,7 +1054,9 @@ export function failureOf(suite Suite, mutates times Times) returns sys.StepVerd
 	for phase in phases 'phases'
 		lanes.append(phase.clone())
 	end 'phases'
-	return laneFailure(suite, steps: steps, lanes: lanes, phases: phases, times: times)
+	let verdict = laneFailure(suite, steps: steps, lanes: lanes, phases: phases, times: times)
+	suite.removeScheduled()
+	return verdict
 end 'failureOf'
 
 function skipOutsidePart(h Host, partName String, steps Steps)
@@ -1020,7 +1067,7 @@ function skipOutsidePart(h Host, partName String, steps Steps)
 end 'skipOutsidePart'
 
 // laneFailure runs the steps of the lanes, in order, each timed, and stops at the first that fails, giving its verdict.
-function laneFailure(suite Suite, steps Steps, lanes StringArray, phases Phases, mutates times Times) returns sys.StepVerdict
+function laneFailure(mutates suite Suite, steps Steps, lanes StringArray, phases Phases, mutates times Times) returns sys.StepVerdict
 	for s in steps 'steps'
 		if not lanes.contains(s.lane) then continue 'steps'
 		let start = Mark.take()

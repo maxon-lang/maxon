@@ -1,0 +1,207 @@
+// The directory of commandline.scheduledDirFlag, where a run of the corpus keeps the executables of the programs that schedule
+// behaviours for a run of the behaviours given the same directory, which compiles no program of the corpus and runs those. Each
+// program that the first run compiled and a run of the behaviours would compile is a file `<stem>.case` there, with its
+// executable `<stem>` beside it where its link gave it the scheduler. `record` says what compiled them, and is written when the
+// run has ended, so that the directory of a run that did not end holds none.
+
+// ScheduledDir is the directory that a run of the corpus was given, and what the run does with it.
+union ScheduledDir
+	none
+	keeps(dir String)
+	runs(dir String, kept KeptCases)
+end 'ScheduledDir'
+
+// KeptCase is what the directory holds of one program: the name of its files without their suffix, whether its link gave it the
+// scheduler, what its run is held to that only the link says, and the digest of the files it was compiled from.
+type KeptCase
+	var stem as String
+	var scheduled as bool
+	var startsHostProcess as bool
+	var digest as String
+
+	static function make(consumes stem String, scheduled bool, startsHostProcess bool, consumes digest String) returns KeptCase
+		return KeptCase{stem: stem, scheduled: scheduled, startsHostProcess: startsHostProcess, digest: digest}
+	end 'make'
+end 'KeptCase'
+
+// KeptCases are the programs that a directory holds, by their paths.
+typealias KeptCases = table.StringMap with KeptCase
+
+let scheduledRecordName = "record"
+
+let scheduledCaseSuffix = ".case"
+
+let keptScheduled = "scheduled"
+
+let keptUnscheduled = "unscheduled"
+
+// scheduledRecordLines are what the record says of the compiles that made the executables. A run of them must be for the same target, by
+// the same compiler and with the same runtime switches, and may verify the IR only where those compiles did, since it compiles
+// nothing itself.
+function scheduledRecordLines(options CorpusOptions) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	lines.push("target {options.target.name()}")
+	lines.push("compiler {compilerIdentity().hex()}")
+	lines.push("switches {options.runtimeSwitches.text()}")
+	lines.push(verifiedLine(options.verifiesIr))
+	return lines
+end 'scheduledRecordLines'
+
+function verifiedLine(verifies bool) returns String
+	return "verifies-ir {verifies}"
+end 'verifiedLine'
+
+// programDigest is the digest of the files of a program, those its directives are read from, and of the support files of home
+// that each names, which are compiled with it.
+function programDigest(files ast.StringList, home ast.Home) returns String
+	var hasher = table.Hasher.new()
+	var walk = project.Walk.new()
+	// A name of no support file fails the compile of the program, which then has no case to hold a digest.
+	var unnamed = diag.ErrorList.create(0)
+	for file in files 'files'
+		let text = readText(file)
+		hasher.addText(text)
+		for support in project.supportFilesOf(home, path: file, text: text, memory: project.SourceFiles.disk(), walk: walk, errs: unnamed) 'support'
+			hasher.addText(readText(support))
+		end 'support'
+	end 'files'
+	return hasher.digest().hex()
+end 'programDigest'
+
+// emptyScheduledDirectory makes dir the empty directory that a run keeps its executables in, or is why it cannot: a directory
+// that holds anything is not one it may write its record over.
+function emptyScheduledDirectory(dir String) returns Option with String
+	let at = try FilePath.from(dir) otherwise return Option.some("{dir} is not a path")
+	if not project.isOnDisk(dir) 'absent'
+		try Directory.createAll(at) otherwise return Option.some("the directory {dir} cannot be made")
+		return Option.none
+	end 'absent'
+	let listed = try Directory.list(at) otherwise return Option.some("{dir} is no directory that can be listed")
+	for _ in listed 'entries'
+		return Option.some("the directory {dir} is not empty, and a run keeps its executables in an empty one")
+	end 'entries'
+	return Option.none
+end 'emptyScheduledDirectory'
+
+function keptPath(dir String, name String) returns FilePath
+	let path = FilePath.joinedSpelling(dir, name: name)
+	return try FilePath.from(path) otherwise panic("test: {path} is not a path")
+end 'keptPath'
+
+// keepCase writes into the directory of a run that keeps executables what a run of the behaviours is to find of the program
+// expect of file, test index of the run, whose executable is at exe, where that run would compile it; or is why it cannot. The
+// executable is kept only where the link gave the program the scheduler.
+function keepCase(options CorpusOptions, index Count, expect Expectation, file String, scheduled bool, startsHostProcess bool, exe String) returns Option with String
+	match options.scheduled 'scheduled'
+		keeps(dir) then return writeKeptCase(dir, index: index, expect: expect, file: file, scheduled: scheduled, startsHostProcess: startsHostProcess, exe: exe, options: options)
+		none or
+		runs then return Option.none
+	end 'scheduled'
+end 'keepCase'
+
+function writeKeptCase(dir String, index Count, expect Expectation, file String, scheduled bool, startsHostProcess bool, exe String, options CorpusOptions) returns Option with String
+	if not mayScheduleBehaviours(expect, file: file) then return Option.none
+	if scheduled 'runnable'
+		let held = keptPath(dir, name: "{index}{executableExtension(options.target)}")
+		let uncopied = copyFileTo(exe, destination: held.path, mode: FilePermission.executable)
+		if uncopied.isSome() then return uncopied
+	end 'runnable'
+	let link = keptScheduled if scheduled else keptUnscheduled
+	let digest = programDigest(expect.files, home: options.base.home)
+	try File.writeText(keptPath(dir, name: "{index}{scheduledCaseSuffix}"), content: "{file}\n{link}\n{startsHostProcess}\n{digest}\n") otherwise return Option.some("cannot write the case of {file} into {dir}")
+	return Option.none
+end 'writeKeptCase'
+
+// writeScheduledRecord writes the record of the executables that a run kept, or is why it cannot.
+function writeScheduledRecord(options CorpusOptions) returns Option with String
+	match options.scheduled 'scheduled'
+		keeps(dir) then return writeRecord(dir, options: options)
+		none or
+		runs then return Option.none
+	end 'scheduled'
+end 'writeScheduledRecord'
+
+function writeRecord(dir String, options CorpusOptions) returns Option with String
+	let text = "{scheduledRecordLines(options).joined(separator: newlineText)}\n"
+	try File.writeText(keptPath(dir, name: scheduledRecordName), content: text) otherwise return Option.some("cannot write the record of {dir}")
+	return Option.none
+end 'writeRecord'
+
+// recordRefusal is why the run of options cannot run what the record of dir says was compiled, or none.
+function recordRefusal(dir String, options CorpusOptions) returns Option with String
+	let held = try File.readText(keptPath(dir, name: scheduledRecordName)) otherwise return Option.some("{dir} holds no record: give the directory of a run of the corpus that ran to its end, without {commandline.behavioursFlag}")
+	let lines = held.split(newlineText)
+	let wanted = scheduledRecordLines(options)
+	// The last line says whether the compiles verified, which a run that asks for no verification does not care about.
+	let verified = table.predecessor(wanted.count())
+	for i in 0 upto wanted.count() 'lines'
+		let line = try lines.get(i) otherwise return Option.some("the record of {dir} is cut short")
+		if i == verified and not (options.verifiesIr and line != wanted.get(i)) then continue 'lines'
+		if line != wanted.get(i) then return Option.some("the executables of {dir} were compiled with `{line}`, and this run has `{wanted.get(i)}`")
+	end 'lines'
+	return Option.none
+end 'recordRefusal'
+
+// readKeptCases adds to kept what dir holds, for a run of options, or is why that run cannot run it.
+function readKeptCases(dir String, options CorpusOptions, mutates kept KeptCases) returns Option with String
+	let refusal = recordRefusal(dir, options: options)
+	if refusal.isSome() then return refusal
+	let at = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
+	let listed = try Directory.list(at) otherwise return Option.some("{dir} cannot be listed")
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if not name.endsWith(scheduledCaseSuffix) then continue 'entries'
+		let malformed = "{entry.path} is no case of a run of the corpus"
+		let text = try File.readText(entry) otherwise return Option.some(malformed)
+		let lines = text.split(newlineText)
+		let file = try lines.get(0) otherwise return Option.some(malformed)
+		let link = try lines.get(1) otherwise return Option.some(malformed)
+		let starts = try lines.get(2) otherwise return Option.some(malformed)
+		let digest = try lines.get(3) otherwise return Option.some(malformed)
+		if (link != keptScheduled and link != keptUnscheduled) or (starts != "true" and starts != "false") then return Option.some(malformed)
+		kept.insert(file.clone(), value: KeptCase.make(withoutSuffix(name, suffix: scheduledCaseSuffix).clone(), scheduled: link == keptScheduled, startsHostProcess: starts == "true", digest: digest.clone()))
+	end 'entries'
+	return Option.none
+end 'readKeptCases'
+
+// keptDifference is how what the run of jobs compiles differs from what its directory holds, or none where a run of the
+// behaviours from the directory runs exactly what one that compiles would: every program it would compile is held, unchanged, and
+// every executable the directory holds is one it runs.
+function keptDifference(jobs Jobs, kept KeptCases, options CorpusOptions) returns Option with String
+	var differences = ast.StringList.create(0)
+	var claimed = TestSet.new()
+	for job in jobs 'jobs'
+		if isLeftOut(job) then continue 'jobs'
+		match job 'job'
+			corpus(value) then checkKeptJob(value, kept: kept, options: options, claimed: claimed, differences: differences)
+			spec(_) then panic("test: a spec test in a run of the corpus")
+		end 'job'
+	end 'jobs'
+	for slot in kept.inKeyOrder() 'held'
+		let file = kept.keyAt(slot)
+		if kept.valueAt(slot).scheduled and not claimed.has(file) then differences.push("{file}: the directory holds its executable, and this run does not run it")
+	end 'held'
+	if differences.count() == 0 then return Option.none
+	return Option.some(differences.joined(separator: newlineText))
+end 'keptDifference'
+
+function checkKeptJob(job CorpusJob, kept KeptCases, options CorpusOptions, mutates claimed TestSet, mutates differences ast.StringList)
+	match stagingOf(job, options: options) 'staging'
+		compiles then checkKeptCase(job, kept: kept, home: options.base.home, claimed: claimed, differences: differences)
+		refused or
+		modelled or
+		skipped or
+		fixCase or
+		command then return
+	end 'staging'
+end 'checkKeptJob'
+
+function checkKeptCase(job CorpusJob, kept KeptCases, home ast.Home, mutates claimed TestSet, mutates differences ast.StringList)
+	var slot as Count
+	if not kept.find(job.file, slot: slot) 'unkept'
+		differences.push("{job.name}: the directory holds no case of it, as the run that kept it did not compile it")
+		return
+	end 'unkept'
+	if kept.valueAt(slot).digest != programDigest(job.expect.files, home: home) then differences.push("{job.name}: its files changed since its executable was kept")
+	claimed.insert(job.file.clone(), value: setMember)
+end 'checkKeptCase'

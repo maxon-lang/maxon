@@ -773,9 +773,11 @@ type CorpusOptions
 	// compiler is the run's copy of the compiler (checkout.compilerOfRun), which its command cases run (runBuildCase); none in a
 	// run that has none.
 	var compiler as Option with String
+	// scheduled is the directory of commandline.scheduledDirFlag, and whether the run keeps executables there or runs those it holds.
+	var scheduled as ScheduledDir
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing()}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none}
 	end 'new'
 end 'CorpusOptions'
 
@@ -800,6 +802,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var corpusFlags = false
 	var resultsPathless = false
 	var executables = 0 as Count
+	var scheduledDir = Option.none as Option with String
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
@@ -811,7 +814,15 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
 				return refused
 			end 'malformed'
-		end 'executables' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
+		end 'executables' else if rest.get(i).startsWith(commandline.scheduledDirFlag) 'scheduledDir'
+			let dir = afterPrefix(rest.get(i), prefix: commandline.scheduledDirFlag)
+			if dir == "" 'unnamed'
+				printError("test: {commandline.scheduledDirFlag} takes a directory\n")
+				return refused
+			end 'unnamed'
+			scheduledDir = Option.some(dir.clone())
+			corpusFlags = true
+		end 'scheduledDir' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
 			for w in 0 upto words.count() 'counts'
 				let count = match consumes parseCount(words.get(w)) 'count'
@@ -977,7 +988,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	corpus.runtimeSwitches.sanitizes = false
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
-			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
+			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, {commandline.scheduledDirFlag}<dir> and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
 			return refused
 		end 'corpusFlags'
 		if corpus.compilesOnly and (options.needsList() or resultsFlagged) 'compileOnlyList'
@@ -989,6 +1000,14 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
 	end 'specs'
 	corpus.verbose = options.verbose
+	if scheduledDir.isSome() 'scheduled'
+		if corpus.compilesOnly 'compileOnlyScheduled'
+			printError("{command}: {commandline.scheduledDirFlag} holds the executables of programs that run, and {commandline.compileOnlyFlag} runs none: give one\n")
+			return refused
+		end 'compileOnlyScheduled'
+		let dir = scheduledDir.unwrap()
+		corpus.scheduled = ScheduledDir.runs(dir.clone(), kept: KeptCases.new()) if corpus.behavioursOnly else ScheduledDir.keeps(dir.clone())
+	end 'scheduled'
 	if paths.count() == 0 'nearest'
 		let nearest = given.home.tests.clone()
 		if not nearest.isSome() 'none'
@@ -1206,6 +1225,8 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
 	var corpus = options.clone()
 	corpus.honours = try probedHonours(options, jobs: jobs, shared: shared)
+	let unready = prepareScheduled(corpus, jobs: jobs)
+	if unready.isSome() then return refusedCorpus(unready.unwrap())
 	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone(), pins: options.pins.clone())
 	let runScratch = try Scratch.make(options.base.scratches, store: options.base.store, kind: "test", suffix: executableExtension(options.target))
 	if runsCommands 'commands'
@@ -1218,8 +1239,32 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	var sanitized = SharedRuntime.none(options.base.scratches)
 	if options.sanitizes or holdsFreeLog(jobs) then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
 	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
-	return runJobs(runtimes, jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.corpus(tally))
+	let code = runJobs(runtimes, jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.corpus(tally))
+	let unrecorded = writeScheduledRecord(options)
+	if unrecorded.isSome() then return refusedCorpus(unrecorded.unwrap())
+	return code
 end 'runTests'
+
+// prepareScheduled readies the run's directory, where it has one: one to keep executables in must be empty, and one to run them
+// from must hold exactly what the run would compile. It is why the run is refused, or none.
+function prepareScheduled(mutates options CorpusOptions, jobs Jobs) returns Option with String
+	match consumes options.scheduled.clone() 'scheduled'
+		none then return Option.none
+		keeps(dir) then return emptyScheduledDirectory(dir)
+		runs(dir, _) then return takeKeptCases(options, jobs: jobs, dir: dir)
+	end 'scheduled'
+end 'prepareScheduled'
+
+// takeKeptCases gives the run the programs that dir holds, or is why it cannot run them.
+function takeKeptCases(mutates options CorpusOptions, jobs Jobs, dir String) returns Option with String
+	var kept = KeptCases.new()
+	let unread = readKeptCases(dir, options: options, kept: kept)
+	if unread.isSome() then return unread
+	let differs = keptDifference(jobs, kept: kept, options: options)
+	if differs.isSome() then return differs
+	options.scheduled = ScheduledDir.runs(dir.clone(), kept: kept)
+	return Option.none
+end 'takeKeptCases'
 
 function refusedCorpus(reason String) returns ExitCode
 	printError("{commandline.corpusCommandName}: {reason}\n")
@@ -1313,31 +1358,52 @@ end 'positionText'
 // scheduler: one that is run, and has a word that every program that runs the scheduler has, or is a test of the
 // runtime, which may run it without one.
 function mayScheduleBehaviours(expect Expectation, file String) returns bool
-	if expect.errors.count() > 0 or expect.checkOnly or file.endsWith(fixCaseExtension) then return false
+	if expect.errors.count() > 0 or expect.checkOnly or expect.irTier or file.endsWith(fixCaseExtension) then return false
 	return expect.runtimeTier or expect.mentionsConcurrency
 end 'mayScheduleBehaviours'
+
+// Staging is what the run does with a program before it has compiled any of it.
+union Staging
+	refused(detail String)
+	modelled
+	skipped(reason String)
+	fixCase
+	command
+	compiles
+end 'Staging'
+
+// stagingOf is what the run does with the program of job, one that it does not leave out.
+function stagingOf(job CorpusJob, options CorpusOptions) returns Staging
+	if job.expect.refusals.count() > 0 then return Staging.refused(job.expect.refusals.joined(separator: newlineText))
+	if job.expect.modelled then return Staging.modelled
+	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
+	let lacked = options.honours.hostSkipOf(job.expect.hosts)
+	if lacked.isSome() then return Staging.skipped(lacked.unwrap())
+	if not corpusRunsOn(job.expect, target: options.target) then return Staging.skipped("unsupported on {options.target.name()}")
+	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
+		return Staging.skipped("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")
+	end 'foreign'
+	if job.file.endsWith(fixCaseExtension) then return Staging.fixCase
+	if job.expect.buildCase then return Staging.command
+	return Staging.compiles
+end 'stagingOf'
 
 // stageProgram compiles the test program of job, which is test index of the run, to the executable at exe, and checks what
 // it can against what its directives say before the executable runs. The executable lives only as long as the test.
 function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
-	if job.expect.refusals.count() > 0 then return Staged.done(TestResult.failed(job.expect.refusals.joined(separator: newlineText)))
-	if job.expect.modelled then return stageModelRun(shared, job: job, options: options)
-	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
-	let lacked = options.honours.hostSkipOf(job.expect.hosts)
-	if lacked.isSome() then return Staged.done(TestResult.unsupported(lacked.unwrap()))
-	if not corpusRunsOn(job.expect, target: options.target) 'unsupported'
-		return Staged.done(TestResult.unsupported("unsupported on {options.target.name()}"))
-	end 'unsupported'
-	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
-		return Staged.done(TestResult.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}"))
-	end 'foreign'
-	if job.file.endsWith(fixCaseExtension) then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: shared.blankOptions()))
-	if job.expect.buildCase 'build'
-		if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
-		let compiler = options.compiler.clone()
-		if not compiler.isSome() then panic("test: a command case in a run that made no copy of the compiler")
-		return Staged.done(runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins))
-	end 'build'
+	match consumes stagingOf(job, options: options) 'staging'
+		refused(detail) then return Staged.done(TestResult.failed(detail))
+		modelled then return stageModelRun(shared, job: job, options: options)
+		skipped(reason) then return Staged.done(TestResult.unsupported(reason))
+		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: shared.blankOptions()))
+		command then return stageCommandCase(shared, job: job, index: index, options: options)
+		compiles then break
+	end 'staging'
+	match options.scheduled 'scheduled'
+		runs(dir, kept) then return stageKept(dir, kept: kept, job: job, index: index, exe: exe, options: options)
+		none or
+		keeps then break
+	end 'scheduled'
 	var errs = diag.ErrorList.create(0)
 	var compiled as CompiledProgram
 	if job.expect.runtimeTier 'runtimeTier'
@@ -1352,6 +1418,32 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 	end 'program'
 	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, exe: exe, options: options)
 end 'stageProgram'
+
+function stageCommandCase(shared SharedRuntime, job CorpusJob, index Count, options CorpusOptions) returns Staged
+	if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
+	let compiler = options.compiler.clone()
+	if not compiler.isSome() then panic("test: a command case in a run that made no copy of the compiler")
+	return Staged.done(runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins))
+end 'stageCommandCase'
+
+// stageKept takes the program of job from the directory dir, in place of compiling it: it runs the executable that the
+// directory holds, copied to exe, and leaves out a program whose link gave it no scheduler.
+function stageKept(dir String, kept KeptCases, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+	var slot as Count
+	if not kept.find(job.file, slot: slot) then panic("test: {job.file} is staged from a directory whose check held it to have a case")
+	if not kept.valueAt(slot).scheduled then return Staged.done(TestResult.of(TestOutcome.testLeftOut))
+	let held = FilePath.joinedSpelling(dir, name: "{kept.valueAt(slot).stem}{executableExtension(options.target)}")
+	let uncopied = copyFileTo(held, destination: exe, mode: FilePermission.executable)
+	if uncopied.isSome() then return Staged.done(TestResult.failed(uncopied.unwrap()))
+	return pendingRun(job.expect, compiled: CompiledProgram.nothing(), startsHostProcess: kept.valueAt(slot).startsHostProcess, index: index, exe: exe, runs: options.repeats, interprets: false, sanitizes: false, options: options)
+end 'stageKept'
+
+// pendingRun is the run of the executable at exe of a program that compiled.
+function pendingRun(expect Expectation, consumes compiled CompiledProgram, startsHostProcess bool, index Count, exe String, runs Count, interprets bool, sanitizes bool, options CorpusOptions) returns Staged
+	var expected = expect.clone()
+	expected.deadlineMs = runDeadlineMs(expect.statedDeadlineMs, startsHostProcess: startsHostProcess)
+	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expected, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
+end 'pendingRun'
 
 // holdsIrClaims is whether the compile of a test of the runtime or a project for target is held to the expect-ir directives it
 // carries before it runs: those are of the host's IR, which a compile for another target does not make.
@@ -1399,9 +1491,10 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	// natively alone.
 	let interprets = not (expect.runtimeTier or options.behavioursOnly) and interp.hostHoldsPathRules(interp.targetOf(compiled.p).system)
 	let sanitizes = (options.sanitizes or expect.frees.count() > 0) and not (expect.runtimeTier or options.behavioursOnly)
-	var expected = expect.clone()
-	expected.deadlineMs = runDeadlineMs(expect.statedDeadlineMs, startsHostProcess: compiled.generated.startsHostProcess)
-	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expected, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
+	let startsHostProcess = compiled.generated.startsHostProcess
+	let unkept = keepCase(options, index: index, expect: expect, file: file, scheduled: scheduling, startsHostProcess: startsHostProcess, exe: exe)
+	if unkept.isSome() then return doneBuilt(TestResult.failed(unkept.unwrap()), exe: exe, built: built)
+	return pendingRun(expect, compiled: compiled, startsHostProcess: startsHostProcess, index: index, exe: exe, runs: runs, interprets: interprets, sanitizes: sanitizes, options: options)
 end 'checkTest'
 
 // runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run

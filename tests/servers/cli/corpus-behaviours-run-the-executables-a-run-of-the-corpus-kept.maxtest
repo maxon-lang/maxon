@@ -1,0 +1,149 @@
+let KeptCaseDirName = "cli-corpus-behaviours-run-kept-executables"
+
+let KeptExecutablesDirName = "kept"
+
+let KeptFirstPath = "tests/run/a-first.maxon"
+
+let KeptSecondPath = "tests/run/a-second.maxon"
+
+let KeptSupportPath = "tests/support/pauses.maxon"
+
+let ScheduledDirFlag = "--scheduled-dir="
+
+let BehavioursFlag = "--behaviours"
+
+let WorkerCountsFlag = "--worker-counts=1,2"
+
+let KeptTestsDir = "tests"
+
+let KeptCaseSuffix = ".case"
+
+let KeptRecordName = "record"
+
+// keptSleeper is a program that runs the scheduler and prints word.
+function keptSleeper(word String) returns String
+	return harness.sourceText(["//> {word}", "function main() returns ExitCode", "\tsleep(1)", "\tprint(\"{word}\\n\")", "\treturn 0", "end 'main'", ""])
+end 'keptSleeper'
+
+// helped names a support file, whose function it calls, so a run of the behaviours compiles it.
+function keptHelped() returns String
+	return harness.sourceText(["// with: pauses", "function main() returns ExitCode", "\tpause()", "\treturn 0", "end 'main'", ""])
+end 'keptHelped'
+
+function keptSupport(milliseconds String) returns String
+	return harness.sourceText(["export function pause()", "\tsleep({milliseconds})", "end 'pause'", ""])
+end 'keptSupport'
+
+// A run of the behaviours compiles it, for the word in its comment, and its link gives it no scheduler.
+function keptAwake() returns String
+	return harness.sourceText(["// no sleep here", "function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+end 'keptAwake'
+
+function keptQuiet() returns String
+	return harness.sourceText(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+end 'keptQuiet'
+
+// KeptHome is a home with a corpus and the directory that its runs keep executables in.
+type KeptHome
+	let home as CorpusHomeCase
+	let kept as FilePath
+	let target as String
+
+	static function staged(name String) returns KeptHome
+		let files = [harness.TreeFile.make(KeptFirstPath, content: keptSleeper("first")), harness.TreeFile.make(KeptSecondPath, content: keptSleeper("second")), harness.TreeFile.make("tests/run/an-awake.maxon", content: keptAwake()), harness.TreeFile.make("tests/run/a-quiet.maxon", content: keptQuiet()), harness.TreeFile.make("tests/run/a-helped.maxon", content: keptHelped()), harness.TreeFile.make(KeptSupportPath, content: keptSupport("1"))]
+		let home = CorpusHomeCase.staged("{KeptCaseDirName}-{name}", files: files)
+		let kept = home.commands.root.join(KeptExecutablesDirName)
+		return Self{home: home, kept: kept, target: "--target={harness.hostTarget()}"}
+	end 'staged'
+
+	// keeping is a run of the corpus that keeps executables in the directory.
+	function keeping() returns MxCollectedOutput
+		return self.home.run([CorpusWord, self.target.clone(), "{ScheduledDirFlag}{self.kept.path}", KeptTestsDir])
+	end 'keeping'
+
+	function behaviours(more StringArray) returns MxCollectedOutput
+		var arguments = [CorpusWord, self.target.clone(), BehavioursFlag, WorkerCountsFlag]
+		arguments.append(more.clone())
+		return self.home.run(arguments)
+	end 'behaviours'
+
+	// fromKept is behaviours that runs the executables of the directory, over paths.
+	function fromKept(paths StringArray) returns MxCollectedOutput
+		var arguments = ["{ScheduledDirFlag}{self.kept.path}"]
+		arguments.append(paths.clone())
+		return self.behaviours(arguments)
+	end 'fromKept'
+
+	// executables are the files of the directory that are executables.
+	function executables() returns FilePathArray
+		var found = FilePathArray.create(0)
+		for file in harness.filesUnder(self.kept) 'files'
+			if file.filename() != KeptRecordName and not file.filename().endsWith(KeptCaseSuffix) then found.push(file.clone())
+		end 'files'
+		return found
+	end 'executables'
+
+	function discard()
+		self.home.discard()
+	end 'discard'
+end 'KeptHome'
+
+function keptPrinted(ran MxCollectedOutput) returns String
+	return "exit {ran.exitCode()}, stdout: {ran.stdout}, stderr: {ran.stderr}"
+end 'keptPrinted'
+
+function requireKeptRan(ran MxCollectedOutput, what String)
+	if not ran.succeeded() then panic("{what} failed: {keptPrinted(ran)}")
+end 'requireKeptRan'
+
+function requireKeptRefused(ran MxCollectedOutput, holding String, what String)
+	if ran.succeeded() or not "{ran.stdout}{ran.stderr}".contains(holding) then panic("{what} was not refused with `{holding}`: {keptPrinted(ran)}")
+end 'requireKeptRefused'
+
+test 'a run of the behaviours runs the executables that a run of the corpus kept, and runs what a compiling run runs'
+	let home = KeptHome.staged("equal")
+	let kept = home.keeping()
+	let compiling = home.behaviours([KeptTestsDir])
+	let running = home.fromKept([KeptTestsDir])
+	let executables = home.executables()
+	// Each kept executable is put where the other is, so that only a run of the kept ones can see it.
+	let first = harness.fileBytes(try executables.get(0) otherwise panic("no executable was kept: {keptPrinted(kept)}"))
+	let second = harness.fileBytes(try executables.get(1) otherwise panic("one executable was kept: {keptPrinted(kept)}"))
+	try File.writeBinary(try executables.get(0) otherwise panic("no executable was kept"), content: second) otherwise panic("could not write a kept executable")
+	try File.writeBinary(try executables.get(1) otherwise panic("one executable was kept"), content: first) otherwise panic("could not write a kept executable")
+	let swapped = home.fromKept([KeptTestsDir])
+	home.discard()
+	requireKeptRan(kept, what: "the corpus that keeps executables")
+	requireKeptRan(compiling, what: "the compiling run of the behaviours")
+	requireKeptRan(running, what: "the run of the behaviours from the kept executables")
+	if executables.count() != 3 then panic("{executables.count()} executables were kept, not the three that schedule")
+	if running.stdout != compiling.stdout then panic("the run from the directory wrote {running.stdout}, and the compiling run {compiling.stdout}")
+	if not running.stdout.contains("a-first.maxon") or not running.stdout.contains("a-second.maxon") or not running.stdout.contains("a-helped.maxon") or running.stdout.contains("an-awake.maxon") or running.stdout.contains("a-quiet.maxon") then panic("the run did not run the three programs that schedule alone: {running.stdout}")
+	requireKeptRefused(swapped, holding: "stdout differs", what: "a run of executables that were swapped")
+end 'a run of the behaviours runs the executables that a run of the corpus kept, and runs what a compiling run runs'
+
+test 'a run of the behaviours is refused unless its directory holds exactly what it would compile'
+	let home = KeptHome.staged("refused")
+	let unrecorded = home.fromKept([KeptTestsDir])
+	let kept = home.keeping()
+	let again = home.keeping()
+	let narrower = home.fromKept([KeptFirstPath])
+	let verifying = home.fromKept(["--verify-ir", KeptTestsDir])
+	let compileOnly = home.fromKept(["--compile-only", KeptTestsDir])
+	harness.writeStagedFile(home.home.commands.tree.join(FilePath.fromSlash("tests/run/a-third.maxon")), content: keptSleeper("third"))
+	let added = home.fromKept([KeptTestsDir])
+	harness.writeStagedFile(home.home.commands.tree.join(FilePath.fromSlash(KeptSupportPath)), content: keptSupport("2"))
+	let supportChanged = home.fromKept([KeptTestsDir])
+	harness.writeStagedFile(home.home.commands.tree.join(FilePath.fromSlash(KeptSecondPath)), content: keptSleeper("changed"))
+	let changed = home.fromKept([KeptTestsDir])
+	home.discard()
+	requireKeptRan(kept, what: "the corpus that keeps executables")
+	requireKeptRefused(unrecorded, holding: "holds no record", what: "a run from a directory that no run kept")
+	requireKeptRefused(again, holding: "is not empty", what: "a second run keeping into the same directory")
+	requireKeptRefused(narrower, holding: "this run does not run it", what: "a run over fewer programs than were kept")
+	requireKeptRefused(verifying, holding: "verifies-ir", what: "a run that verifies what was compiled unverified")
+	requireKeptRefused(compileOnly, holding: "give one", what: "a run that runs nothing")
+	requireKeptRefused(supportChanged, holding: "a-helped.maxon: its files changed", what: "a run over a program whose support file changed since")
+	requireKeptRefused(added, holding: "a-third.maxon: the directory holds no case of it", what: "a run over a program that was not kept")
+	requireKeptRefused(changed, holding: "a-second.maxon: its files changed", what: "a run over a program changed since")
+end 'a run of the behaviours is refused unless its directory holds exactly what it would compile'

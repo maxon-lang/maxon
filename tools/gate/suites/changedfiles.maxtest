@@ -8,18 +8,27 @@ let unparsable = "function (\n"
 
 // verdictOf runs the step of the name, in the repository at root, over the changed files, and gives what it failed with, or "".
 function verdictOf(root String, step String, changed StringArray) returns String
-	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
-	var suite = Suite.make(root, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.none), compiler: compiler.path)
+	var suite = suiteAt(root, hostOnly: true)
 	suite.checkedFiles = CheckedFiles.only(changed.clone())
-	for s in suite.steps() 'steps'
-		if s.name != step then continue 'steps'
-		return match suite.failureOfStep(s) 'verdict'
-			passed gives ""
-			failed(why) gives why.clone()
-		end 'verdict'
-	end 'steps'
-	panic("there is no step {step}")
+	return match verdictOfStep(suite, name: step) 'verdict'
+		passed gives ""
+		failed(why) gives why.clone()
+	end 'verdict'
 end 'verdictOf'
+
+// suiteAt is a suite of the repository at root under the compiler that runs the test.
+function suiteAt(root String, hostOnly bool) returns Suite
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	return Suite.make(root, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: hostOnly, part: Option.none), compiler: compiler.path)
+end 'suiteAt'
+
+// verdictOfStep runs the step of the name of the suite.
+function verdictOfStep(mutates suite Suite, name String) returns sys.StepVerdict
+	for s in suite.steps() 'steps'
+		if s.name == name then return suite.failureOfStep(s)
+	end 'steps'
+	panic("there is no step {name}")
+end 'verdictOfStep'
 
 function expectPasses(root String, step String, changed StringArray)
 	let why = verdictOf(root, step: step, changed: changed)

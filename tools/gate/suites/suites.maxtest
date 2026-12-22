@@ -407,3 +407,34 @@ test 'a table of a host without the machine processor time says n/a and sums no 
 	requireLines(table, wanted: wanted)
 	if table.contains("% of the") then panic("a share of an unknown bound is written:\n{table}")
 end 'a table of a host without the machine processor time says n/a and sums no bound'
+
+// scheduledProgram runs the scheduler, so a run of the behaviours runs it again.
+function scheduledProgram(expected String) returns String
+	return ["//> {expected}", "function main() returns ExitCode", "\tsleep(1)", "\tprint(\"slept\\n\")", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+end 'scheduledProgram'
+
+// corpusSuite is a suite over a tree whose corpus is the program.
+function corpusSuite(program String) returns Suite
+	let root = plainTree(["tests/run/a-sleeper.maxon"], texts: [program.clone()])
+	var suite = suiteAt(root, hostOnly: true)
+	// The compiler under test is a copy outside any checkout, so the corpus it is to run is named.
+	suite.testArgs.push("{root}/tests")
+	return suite
+end 'corpusSuite'
+
+test 'the behaviours step runs from the directory that the corpus step kept, and removes it'
+	var suite = corpusSuite(scheduledProgram("slept"))
+	if not verdictOfStep(suite, name: "corpus").isPassed() then panic("the corpus step failed")
+	let kept = (try suite.scheduled.get("") otherwise panic("the corpus step kept no directory")).clone()
+	if not File.exists(try sys.pathOf("{kept}/record") otherwise panic("{kept} is not a path")) then panic("{kept} holds no record")
+	if not verdictOfStep(suite, name: "behaviours").isPassed() then panic("the behaviours step failed from {kept}")
+	if Directory.isDirectory(try sys.pathOf(kept) otherwise panic("{kept} is not a path")) or suite.scheduled.count() != 0 then panic("the behaviours step left {kept}")
+	sys.removeTree(suite.root)
+end 'the behaviours step runs from the directory that the corpus step kept, and removes it'
+
+test 'a corpus step that fails keeps no directory'
+	var suite = corpusSuite(scheduledProgram("other"))
+	if verdictOfStep(suite, name: "corpus").isPassed() then panic("the corpus step passed a program that prints the wrong thing")
+	if suite.scheduled.count() != 0 then panic("a corpus step that failed kept a directory")
+	sys.removeTree(suite.root)
+end 'a corpus step that fails keeps no directory'
