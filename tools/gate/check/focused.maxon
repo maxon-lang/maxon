@@ -1,10 +1,10 @@
 // The focused gate (`gate check --focused`, docs/COMPILER.md "Tests", .claude/skills/land) is what a landing runs on its branch,
 // and on its rebased tip over the paths the rebase calls for (rebasedPaths), where CI runs the full gate on main. It is the gate's
 // own steps (those of `gate check` before the suites, the suites' steps and the proof that the compiler reproduces itself) and its
-// case steps, which run the change's own cases (Selection). ruleOf says, for each step by its name and by whether it runs `maxon test`,
-// whether the focused gate always runs it or only when a path that the run is over, or its generator change, is one that the step
-// reads; a step with no rule is CI's and named as such. A test holds every name of the rules
-// to a step, so a renamed step cannot leave a rule behind.
+// case steps, which run the change's own cases (Selection). ruleOf says, for each step by its name, whether the focused gate always
+// runs it or only when a path that the run is over, or its generator change, is the step's subject: what the step tests, not
+// everything that could change its verdict, which CI's full gate holds. A step with no rule is CI's and named as such. A test holds
+// every name of the rules to a step, so a renamed step cannot leave a rule behind.
 
 let focusedFlag = "--focused"
 
@@ -185,16 +185,6 @@ export function rebasedPaths(root String, own StringArray, over StringArray, res
 	return Rebased.make(paths, generatorPaths: generators, resolved: resolved.count() > 0)
 end 'rebasedPaths'
 
-// testRunnerChange is a change to the sources of `maxon test` that decide where and how a test process starts.
-function testRunnerChange() returns Trigger
-	return Trigger.under("maxon-bin/driver/testrun.maxon maxon-bin/driver/unittests.maxon")
-end 'testRunnerChange'
-
-// lintInputsChange is a change to the compiler, its runtime or its library: the lint rules and what a lint judges every tree against.
-function lintInputsChange() returns Trigger
-	return Trigger.under("maxon-bin/ runtime/ stdlib/")
-end 'lintInputsChange'
-
 // waitsLedgerChange is a change to what the waits ledger holds: a source below tests/, a spec file, a file of tests of another tree, a
 // list of what the scan leaves out, the ledger, or the scan, the reader of spec files that it uses and the step themselves.
 function waitsLedgerChange() returns Trigger
@@ -212,46 +202,29 @@ union Rule
 	when(trigger Trigger)
 	onGeneratorChange
 	none
-
-	// withTestRunner is the rule of a step that runs `maxon test`: its own, and a change of the test runner besides.
-	function withTestRunner() returns Rule
-		return match self 'rule'
-			always gives Rule.always
-			when(t) gives Rule.when(t.plus(testRunnerChange()))
-			none gives Rule.when(testRunnerChange())
-			onGeneratorChange gives panic("gate: the step of a generator change runs no `maxon test`")
-		end 'rule'
-	end 'withTestRunner'
 end 'Rule'
 
-// ruleOf is the rule of the step: the rule of its name, and a change of the test runner besides for a step that runs `maxon test`.
+// ruleOf is the rule of the step. What always runs is the compiler through C1, the layout and single-line ifs of the changed files,
+// and the change's own cases. By path run the proof that the compiler reproduces itself, the steps whose output the landing commits
+// and each step whose subject changed: a tree's lint, the compile of the library for every target, the tests of a changed module of
+// the library. The compiler's and the gate's tests are not steps of their own here: `test files` runs those of each changed source's
+// directory (Selection). A test holds every step that this leaves out or narrows to a lane of CI's.
 function ruleOf(c Candidate) returns Rule
-	let named = namedRule(c.name)
-	if c.runsTests() then return named.withTestRunner()
-	return named
-end 'ruleOf'
-
-// namedRule is the rule of the step of the name. What always runs is what no later run can fix forward: the compiler through C1,
-// the proof that it reproduces itself, the layout, and the change's own cases; by path, the steps whose output the landing
-// commits, the gate's own tests, since a broken gate cannot be fixed forward, the compiler's tests, which a change of the
-// compiler can break where its build and the chain pass, and the tests of a changed module of the library. A test
-// holds every step that this leaves out or narrows to a lane of CI's.
-function namedRule(name String) returns Rule
-	for each in [compilerThroughC1Step, chainStep().name.clone(), "layout", "single-line ifs"] 'always'
+	let name = c.name.clone()
+	for each in [compilerThroughC1Step, "layout", "single-line ifs"] 'always'
 		if name == each then return Rule.always
 	end 'always'
-	for c in CaseStep.allCases 'cases'
-		if name == c.name() then return Rule.always
+	for step in CaseStep.allCases 'cases'
+		if name == step.name() then return Rule.always
 	end 'cases'
+	// The chain builds the compiler with the pinned seed, so its subject is what that build reads and the pin.
+	if name == chainStep().name then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/ tools/scripts/seed-tag"))
 	if name == generatorsStep then return Rule.onGeneratorChange
-	if name == "gate's tests" then return Rule.when(Trigger.of("{gateDirectory} but a test file", kind: Match.classedAs(PathKind.gateSource)))
 	// The landing, its git and its lock, run on repositories of their own, with what a rebase merges by tool (the rows of the tables),
 	// the regeneration after one (gate generate and the build of tools/gen/) and the record of the focused gates that --gated reads. A
 	// test file is a case of its own.
-	if name == "real git tests" then return Rule.when(Trigger.within("the sources of tools/gate/land/, main.maxon, programs/, rows/, passedrows/, selftime/table.maxon, check/record.maxon", prefixes: "tools/gate/land/ tools/gate/main.maxon tools/gate/programs/ tools/gate/rows/ tools/gate/passedrows/ tools/gate/selftime/table.maxon tools/gate/check/record.maxon", suffixes: programExtension))
+	if name == "real git tests" then return Rule.when(Trigger.within("the sources of tools/gate/land/, main.maxon, programs/, rows/, passedrows/, selftime/, check/record.maxon", prefixes: "tools/gate/land/ tools/gate/main.maxon tools/gate/programs/ tools/gate/rows/ tools/gate/passedrows/ tools/gate/selftime/ tools/gate/check/record.maxon", suffixes: programExtension))
 	if name == "generators' tests" then return Rule.when(generatorChange())
-	// The compiler's tests hold docs/STDLIB_REFERENCE.md to the library's public declarations (the driver's stdlibreference.maxtest).
-	if name == suites.selftestStep then return Rule.when(Trigger.under("maxon-bin/ stdlib/ docs/STDLIB_REFERENCE.md"))
 	// The step runs the tests of each module that a changed path names (Focused.make).
 	if name == suites.libraryTestsStep then return Rule.when(Trigger.of("the modules of stdlib/ that hold files of tests", kind: Match.testedLibraryModule))
 	// The scan reads the Maxon source of its roots, which a .maxonignore below them leaves out of it, and the ledger is tools/dupes/.
@@ -259,20 +232,21 @@ function namedRule(name String) returns Rule
 	// The scan reads the programs and projects of tests/, the cases of specs/ and the files of tests of the other trees, as the compiler's
 	// walk lists them, and the ledger is tools/waits/, with the union of the states in tests/support/.
 	if name == suites.waitsLedgerStep then return Rule.when(waitsLedgerChange())
-	// The ladder is compiled and linted by the compiler under test, so a change to it, to what it builds with or to the ladder bends it.
-	if name == suites.growthStep then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/ tools/gate/scale/"))
+	// The ladder is what the step tests; what the compiler's own growth does to it is CI's.
+	if name == suites.growthStep then return Rule.when(Trigger.under("tools/gate/scale/"))
+	// The entry that `test` generates for the whole library calls every module's tests, so what it makes of the modules together,
+	// a cycle of them among it (E2012), shows in no program of one module's tests.
+	if name == suites.libraryTestsCompileStep then return Rule.when(Trigger.under("stdlib/ maxon-bin/driver/testrun.maxon"))
 	// The build, the chain and the library's tests compile the library for the host alone, and only what they reach of it: a branch
-	// that only another target compiles meets a change of the library, or of the compiler or runtime that compile it, here.
-	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/"))
-	// `check`, `build` and `test` leave the lint tier out, so each tree that a step compiles has a lint step of its own: a change below
-	// the tree or of what it uses calls for it, and one of the compiler, its runtime or its library, which hold the lint rules and
-	// what every tree is judged against, calls for every tree's. The library-tier cases (Selection.addLibraryTierCases) hold the
-	// library's lint in the spec runner.
+	// that only another target compiles meets a change of the library here.
+	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("stdlib/"))
+	// `check`, `build` and `test` leave the lint tier out, so each tree that a step compiles has a lint step of its own, which a change
+	// below the tree or of what uses it calls for.
 	for tree in suites.trees() 'trees'
-		if name == tree.lintStep() then return Rule.when(Trigger.under(tree.lintPrefixes().joined(separator: " ")).plus(lintInputsChange()))
+		if name == tree.lintStep() then return Rule.when(Trigger.under(tree.lintPrefixes().joined(separator: " ")))
 	end 'trees'
-	if name == suites.lintDriverFilesStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile).plus(lintInputsChange()))
-	if name == suites.lintSupportFilesStep then return Rule.when(Trigger.of("a support file of the corpus", kind: Match.classedAs(PathKind.supportFile)).plus(lintInputsChange()))
+	if name == suites.lintDriverFilesStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile))
+	if name == suites.lintSupportFilesStep then return Rule.when(Trigger.of("a support file of the corpus", kind: Match.classedAs(PathKind.supportFile)))
 	if name == suites.examplesStep then return Rule.when(Trigger.under("examples/ bench/"))
 	if name == suites.scriptProgramsStep then return Rule.when(Trigger.under("tools/scripts/"))
 	// sync-docs checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
@@ -288,7 +262,7 @@ function namedRule(name String) returns Rule
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
 	return Rule.none
-end 'namedRule'
+end 'ruleOf'
 
 // Doing is what a step of the focused gate does: a step of `gate check`, a step of the suites, or a case step.
 union Doing
@@ -304,14 +278,6 @@ export type Candidate
 	static function make(name String, consumes doing Doing) returns Candidate
 		return Candidate{name: name.clone(), doing: doing}
 	end 'make'
-
-	function runsTests() returns bool
-		return match doing 'doing'
-			gate(work) gives work.runsTests()
-			suite(s) gives s.runsTests()
-			cases(step) gives step.runsTests()
-		end 'doing'
-	end 'runsTests'
 end 'Candidate'
 
 export typealias Candidates = Array with Candidate
@@ -353,8 +319,13 @@ export type Focused
 			if isSampleDocument(root, path: path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
-		let runnerChanged = testRunnerChange().matching(root, changed: changed).count() > 0
-		suite.libraryModules = suites.LibraryModules.every if runnerChanged else suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
+		var present = StringArray.create(0)
+		for path in changed 'present'
+			let at = try sys.pathOf(sys.inRoot(root, path: path))
+			if File.exists(at) and not Directory.isDirectory(at) then present.push(path.clone())
+		end 'present'
+		suite.checkedFiles = suites.CheckedFiles.only(present)
+		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
 		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), root: root.clone(), skip: Option.none}
 	end 'make'

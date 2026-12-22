@@ -110,35 +110,14 @@ naming the step. At the end it prints one line to paste to the coordinating
 session:
 
 ```
-Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines compiled); its row is on main)
+Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>)
 ```
 
-(`tier <x>` is `none` or `rebased`, the highest of any round.) The push is made when `Landing time:` is printed; the `Landed:` line follows the timing
-of the build (`Timing the build of maxon-bin/ ...`), which can wait for the machine's lock, so wait for the command to end and do not report
-the landing from the lines before it.
+(`tier <x>` is `none` or `rebased`, the highest of any round.) The `Landed:` line follows `Landing time:` at once: a landing times nothing.
 
-**The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
-specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
-(the median of three C2 builds and of three cached rebuilds after a touch, and one lint, after one wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
-and pushes it as a commit of its own that changes only that file (rounds of the landing's own kind: a fetch and a rebase, no check, and the push, which main refuses when it moved),
-and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
-own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
-lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
-coordinator's. When the landing's rebase changed `tools/gate/` or the seed's pin, the row is the pushed commit's gate's (`bin/gate-pushed`,
-`gate land --time-row`), since the gate that runs the landing was built before the rebase and may not read that commit's table. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means a watched figure — C2's
-build time, C2's cached rebuild after a touch (the Cached column) the peak of C2's memory (Peak MB) or the wall time of C2's `lint maxon-bin --tests` (the Lint column) — per 1000 lines compiled
-rose over the median of this machine's last five rows that have it (at least three) by more than the wider of those rows' own spread
-(least to most, in percent of their median) and the widest spread of the runs of it of those rows and the landing's three (the row's spread columns; the lint is one run and has none of its own). No figure is compared in absolute terms,
-so a larger `maxon-bin/` alone marks nothing; the words say which figure rose and both spreads;
-quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
-does. That explanation is the whole duty: no `selftime` rerun to confirm it, since the next landings' rows settle it. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
-quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. **`growth BENT`, `growth lint HEAVY` and `growth NONDETERMINISTIC`**
-are the verdict of `gate scale` on the compiler the landing built (its row is in the second table of `docs/self-compile-times.md`, recorded whatever the verdict, and it never fails the landing):
-quote them in the report and name the stage that grew faster than the program (run `gate scale`, `--knob=<name>` finds the shape; `lint HEAVY` is a lint of one target that allocates more than the build of the same program, whose excess is the defect); the ladder is the one that the focused gate's step `compile grows linearly` measured of the pushed commit's compiler, and is measured again only when the rebase changed the compiler's or the ladder's sources;
-`growth ladder failed` says why no row was written. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
-the landing happened and the row did not (the clause says the row's outcome alone): say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
-that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool
-to the rows of both sides.
+**One dedicated machine times every commit on main** (`gate selftime --follow`, docs/COMPILER.md "Tests"), and it is the one writer of
+the rows of `docs/self-compile-times.md`. Workers do not run `selftime`, after a task or ever, and put no row in a commit of their own. A
+rebase over rows alone is tier `none`, and a conflict in the table is resolved by tool to the rows of both sides.
 
 `--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message and
 `--dry-run` runs the first round up to the push and stops there. Never push to `main` around it.
@@ -160,17 +139,17 @@ the end of the run say `skipped by --skip: <step>`. A name the plan does not hav
 `gate land` refuses `--skip`. The worker hands the branch, with the step named, to a host that runs every step, which runs the
 whole focused gate and lands.
 It is built from the gate's own step list (`tools/gate/check`), each step having a rule by its name (`ruleOf` in `tools/gate/check/focused.maxon`), so
-a step added to the gate is either left out of the landing or given its rule there, never listed a second time. It holds a
-change to what no later run can fix forward, and runs the change's own cases; everything else is CI's, fixed forward. A gate test
-(`tools/gate/check/ci.maxtest`) holds every step that it leaves out or narrows to a job of CI's gate as the rows of
-`tools/scripts/targets/targets.tsv` make them, so a change of the table cannot leave one to no lane.
+a step added to the gate is either left out of the landing or given its rule there, never listed a second time. A landing runs the
+tests the change touches: each rule names its step's subject, what the step tests, not everything that could change its verdict;
+everything else is CI's, fixed forward. A gate test (`tools/gate/check/ci.maxtest`) holds every step that it leaves out or narrows to a
+job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them, so a change of the table cannot leave one to no lane.
 
-**Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`), `single-line ifs`, the six case steps
-below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
-C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
-changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of its
-own: it selects the corpus's cases that claim the IR (`// expect-ir:`) or the compiler's verdict (`// expect-error:`, and the programs of `tests/check/`, which must compile clean), which no build or chain holds, a source of the spec runner
-its server tests, and a path of the library the library-tier cases (below).
+**Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`) and `single-line ifs` over the changed
+files that are still there, and the six case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
+them, so they check exactly the changed files that the whole-tree run would check. A case is a file the diff itself changes, a program
+that names a support file it changes, a server test of the spec runner for a change of its source, or a file of tests beside a changed
+source: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of the
+corpus.
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -182,18 +161,16 @@ its server tests, and a path of the library the library-tier cases (below).
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
-| `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources and the record of the focused gates (`tools/gate/check/record.maxon`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
-| any path under `stdlib/`, whatever row it is of besides, a document and a deleted one too | the library-tier cases: the spec files whose cases have a `// --- stdlib-overlay:` section (`spec cases`), each of which judges a library of its own whole as its lint does, and `tests/servers/cli/spec-test-library-tier-cases.maxtest` (`test files`); the files are the named set `libraryTierSpecFiles`, held by a gate test to the spec files with such a section; the `<!-- tier: -->` files are not run, since they compile on the shipped library, which no lint judges there |
-| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too: its change can move the optimized IR of any program and the verdict the compiler gives it | every program, project and fix case of the corpus, in any directory, with an `// expect-ir:` or an `// expect-error:` line, and every program of `tests/check/`, as a change of each selects it (`corpus cases`) |
 | a deleted case of any other kind; any other path | no case |
+| besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as Go runs a package's tests; a directory with none adds nothing |
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other
 target's executables names it as CI's. `wasm cases` compiles every program, project and fix case that a changed path names, the host's
-and the one it skips alike, and none that only a source of the compiler selects for its claims, for `wasm32-wasi`, none run
+and the one it skips alike, for `wasm32-wasi`, none run
 (`corpus <cases> --compile-only --target=wasm32-wasi --verify-ir`; the runner leaves out a case
 that lists `wasm32-wasi` among its unsupported targets, so one that fails there is a defect of the target or needs that marker for a
 facility the target lacks); CI's `wasm` part compiles the whole corpus (`corpus compiles for wasm32-wasi`). `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
@@ -204,11 +181,13 @@ for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `
 project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name; a changed
 file that declares no test runs its directory, or its project, unfiltered. A case step that selects nothing prints `ran no case` and why.
 
-**By the paths changed** (the landing commits their output, or they test the gate or the compiler): a generator change, a path of
+**By the paths changed** (each step whose subject changed): a path of `maxon-bin/`, `runtime/` or `stdlib/`, or the seed pin
+`tools/scripts/seed-tag`, adds the chain (`compiler reproduces itself`: C2 is built by the changed back end, linked with the changed
+runtime, and builds a byte-identical C3); `tools/gate/land/` or what a landing merges and regenerates by (`tools/gate/main.maxon`,
+`programs/`, `rows/`, `passedrows/`, `selftime/`, `check/record.maxon`) adds `real git tests`; a generator change, a path of
 `tools/gen/`, a generator's input or a `*_gen.*` file, adds `generators`, which fail on a stale generated file, and `generators' tests`;
 `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`,
-`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) adds `waits ledger`; any path under `maxon-bin/` or `stdlib/`, or `docs/STDLIB_REFERENCE.md`, adds `selftest` (the
-compiler's tests, which the build and the chain do not hold it to, and which hold the library reference to the library's public declarations); a `.maxon` file, or a `.maxtest` file but a manual one (a deleted
+`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) adds `waits ledger`; a `.maxon` file, or a `.maxtest` file but a manual one (a deleted
 one too), of a module of `stdlib/` whose directory holds files of tests adds `stdlib's tests`, run as `test stdlib/<module>` for each
 such module, the library's base (`core`, `_helpers`) as any other (a module whose files of tests declare no test, helpers its spec
 tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`,
@@ -216,11 +195,20 @@ tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, 
 repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs `node` on `PATH`
 and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc --noEmit` in
 `vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
-TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under a tree of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/benchrun/`, `tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`), or one under `maxon-bin/`, `runtime/` or `stdlib/`, which hold the lint rules and what every lint judges a tree against, adds that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules; the library's, ~10 s, judges it whole against its uses, so a path under `tests/library/` calls for it too, and a driver file adds `lint driver files`, which lints every driver file but `maxon.maxtasks`: the pinned release judges that one, and it has no `lint`); a path under `maxon-bin/`, `runtime/` or `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all: nothing else compiles a branch of the library or of its files of tests that only another target compiles, and `other targets` runs only selected corpus cases, which a library path never selects); `examples/` or `bench/` adds
-`examples`; `tools/scripts/` adds `script programs` (the programs under it built by the scripts that hold which they are, none run; `lint tools/scripts` lints them as the same scripts stage them); a changed `docs/*.md` adds `samples`, of the changed documents alone; a change of the test runner (`maxon-bin/driver/testrun.maxon`,
-`unittests.maxon`) adds every step that runs `maxon test`, as each step's work declares (`Work.runsTests` in `tools/gate/suites/suites.maxon`):
-`real git tests`, `selftest`, `stdlib's tests` of every module, `generators' tests`, `gate's tests`, `server tests`, `coverage tests`, `cache`
-and `cache after a rerun`. A step that needs `node` fails, naming what is missing
+TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `tools/gate/scale/`
+adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under a tree
+of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/benchrun/`,
+`tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) adds that tree's `lint <tree>` (`maxon lint`, with
+`--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules; the library's, ~10 s, judges it
+whole against its uses, so a path under `tests/library/` or `tests/support/` calls for it too); a driver file adds `lint driver files`,
+which lints every driver file but `maxon.maxtasks` (the pinned release judges that one, and it has no `lint`), and a support file of the
+corpus adds `lint support files`; a path under `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --tests
+--codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another
+target compiles is met here; a path under `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of
+tests, adds `stdlib's tests compile` (`test stdlib --compile-only`, every module's tests built as one program and none run), which meets
+a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show; `examples/` or `bench/` adds `examples`; `tools/scripts/` adds `script programs` (the programs under it built by the scripts that
+hold which they are, none run; `lint tools/scripts` lints them as the same scripts stage them); a changed `docs/*.md` adds `samples`, of
+the changed documents alone. A step that needs `node` fails, naming what is missing
 and the command that installs it, on a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its
 directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved
 a dependency). A driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`), `tools/gate.ps1`, `tools/gate.sh`,
@@ -232,13 +220,15 @@ of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/
 **On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
-**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the cases the change selects, both spec steps (the
-whole run with `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
-compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
-change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner; a change of the test runner runs it whole), `coverage tests` but for a change of the test runner, `generators' tests` but for a
-generator change, the converter, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
-the cache and `cache after a rerun` but for a change of the test runner, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every cross and other-target lane: the compiles of the corpus and of the other units of every
-target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
+**Left to CI**, named in one line: `selftest` and `gate's tests` (a changed source runs the files of tests of its own directory), the
+corpus but the cases the change touches, both spec steps (the whole run with `--sanitize`, and `specs unshared`) and every spec file the
+change does not touch, the behaviours, `benchmarks compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`,
+`check stdlib`, `stdlib's tests` of every module the change does not touch, `server tests` (a changed file of `tests/servers/` runs
+through `test files`, and so do the tests of `spec-test` for a change of the spec runner), `coverage tests`, `generators' tests` but for a
+generator change, the converter, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly
+runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for
+<target>` and the chain for a change outside what calls for them, and every cross and other-target lane: the compiles of the corpus and of
+the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then
 `gate time: total X min; slowest: ...`. The self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a
 lock or a hot path of the back end, the IR or the runtime moved.
@@ -257,6 +247,7 @@ green: a Mac change to the Windows timed wait is the example.
 - **The machine lock.** Several agents share the Mac. The gate's own lock keeps two gates (and `selftime`, `selfab`)
   from running at once; a build or test run by hand takes no lock, and `gate selftime`'s quiet wait and its system-wide
   check after each timed build catch it, with any other load, so a perturbed timing is retimed or marked, never a WATCH.
+  Run heavy hand commands as `./tools/gate.sh locked -- <program> [args...]`, which takes the lock.
 - **The environment.** `TMPDIR=/private/tmp/claude-502`,
   `MAXON_RUN_CACHE_ROOT=off`; tests get `< /dev/null`. Nothing ever runs with its working directory inside `~/Dev/maxon`,
   which is read-only: name its files by absolute path from elsewhere.

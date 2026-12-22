@@ -1,17 +1,13 @@
 // The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). A case is a file
-// the diff itself changes, or a program that names a support file it changes (PathKind.supportFile): nothing else is inferred from a
-// source file's text, and a change of the compiler, its runtime or its library
-// selects no case of its own, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but the cases of
-// what only cases pin: the IR it makes and the verdict it gives a program (PathKind.compilerSource), the spec runner's reads
-// (PathKind.specRunner) and, for any path of the library, the verdict of a compile that judges a library given whole
-// (Selection.addLibraryTierCases).
+// the diff itself changes, a program that names a support file it changes (PathKind.supportFile), a server test of the spec runner
+// for a change of its source (PathKind.specRunner), or a file of tests beside a changed source outside tests/ and stdlib/
+// (Selection.addPackageTests): nothing else is inferred from a source file's text. What else a change can move, the IR of the
+// programs the compiler builds and its verdict on them among it, CI's full gate holds.
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
 let debugInfoStepSource = "tools/gate/suites/debuginfo.maxon"
-
-let gateDirectory = "tools/gate/"
 
 let specsPrefix = "specs/"
 
@@ -30,20 +26,6 @@ let specRunnerPrefix = "maxon-bin/driver/spec"
 let specRunnerTestsDirectory = "tests/servers/cli"
 
 let specRunnerTestsPrefix = "spec-test-"
-
-let compilerSourceDirectories = "maxon-bin/ runtime/ stdlib/"
-
-// checkDirectory holds the programs that must compile clean, which the compiler's verdict alone decides: no line of theirs says so.
-let checkDirectory = "tests/check/"
-
-// libraryTierSpecFiles are the spec files that hold a case with a `// --- stdlib-overlay:` section, whose compile is given a library in
-// place of the shipped one and judges it whole, as the library's lint does: a change of the library that the lint refuses fails each
-// such case. The set is named here, since nothing is inferred from a file's text; the gate's test of the selection holds it to the
-// files of specs/ that hold such a section. A case with a tier line compiles on the shipped library, which no lint judges there.
-let libraryTierSpecFiles = "console-stdin.md enum-interface-conformance.md global-file-private-same-name.md interface-dispatch.md print-error-function.md reserved-double-underscore.md services.md stdlib-loading.md stdlib-user-shadows.md stream-reader.md type-name-collision.md typealias-collision.md unused-export.md"
-
-// libraryTierTests is the file of server tests of the spec runner's library-tier cases, each of which stages a library of its own.
-let libraryTierTests = "tests/servers/cli/spec-test-library-tier-cases.maxtest"
 
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
@@ -69,15 +51,9 @@ enum PathKind
 	passedRows
 	// specFile is a spec file, a deleted one included, whose rows a recording run then drops.
 	specFile
-	gateSource
 	// specRunner is a source of the spec runner, which decides what a spec-test run reads, skips and refuses: it selects the server
 	// tests of the command (addSpecRunnerTests), which the build and the chain never run and the compiler's own tests do not hold.
 	specRunner
-	// compilerSource is any other path of the compiler, its runtime or its library but a document, a deleted one too: it can move the
-	// optimized IR of any program and the verdict the checker, the resolver or the parser gives it. The build and the chain look at
-	// neither, as the compiler compiles only itself clean, and only the corpus's claims hold them, so it selects every program and
-	// project of the corpus that claims its IR, expects a diagnostic or must compile clean (addClaiming).
-	compilerSource
 	// noCase is a deleted case of any other kind, and any other path.
 	noCase
 end 'PathKind'
@@ -112,9 +88,7 @@ function classify(root String, path String) returns PathKind
 	if path == passedListPath then return PathKind.passedRows
 	let specName = try path.cutPrefix(specsPrefix) otherwise ""
 	if specName.endsWith(specExtension) and not specName.contains("/") then return PathKind.specFile
-	if path.startsWith(gateDirectory) then return PathKind.gateSource
 	if path.startsWith(specRunnerPrefix) and path.endsWith(programExtension) then return PathKind.specRunner
-	if startsWithOne(path, prefixes: suites.words(compilerSourceDirectories)) and not path.endsWith(documentExtension) then return PathKind.compilerSource
 	return PathKind.noCase
 end 'classify'
 
@@ -172,8 +146,8 @@ export type Selection
 	// targets` runs on a target the host runs.
 	export var hostSkipped as StringArray
 	// touched are the programs and projects that the changed paths name (a program, a project, a support file's users), the host's and
-	// the ones it skips, and not those that a source of the compiler selects for its claims (addClaiming): the step `wasm cases`
-	// compiles them for wasm32-wasi, as the compile of a benchmark for every target is of the benchmarks the change touches.
+	// the ones it skips: the step `wasm cases` compiles them for wasm32-wasi, as the compile of a benchmark for every target is of the
+	// benchmarks the change touches.
 	export var touched as StringArray
 	export var benchmarks as StringArray
 	export var testFiles as StringArray
@@ -182,18 +156,13 @@ export type Selection
 	export var host as String
 	// root is the root of the repository whose files the changed paths name.
 	var root as String
-	var claimingAdded as bool
-	// addingClaiming is whether the programs being added are those that addClaiming selects, which no changed path names.
-	var addingClaiming as bool
-	var libraryTierAdded as bool
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
-	// give the rows that changed, read only when the list is a changed path. claiming are the sources of the corpus that claim
-	// something of what the compiler makes of them (claimingSources), which a source of the compiler, its runtime or its library selects.
-	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String, claiming StringArray) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), touched: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone(), claimingAdded: false, addingClaiming: false, libraryTierAdded: false}
+	// give the rows that changed, read only when the list is a changed path.
+	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), touched: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone()}
 		for path in changed 'paths'
-			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter, claiming: claiming)
+			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
 		end 'paths'
 		return s
 	end 'of'
@@ -209,12 +178,12 @@ export type Selection
 			end 'before'
 			after = try sys.readText(sys.inRoot(root, path: passedListPath)) otherwise ""
 		end 'rows'
-		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after, claiming: try claimingFor(root, changed: changed))
+		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after)
 	end 'make'
 
-	// add adds the cases of the path's kind, and for any path of the library, whatever its kind, the library-tier cases besides.
-	function add(mutates self, path String, passedBefore String, passedAfter String, claiming StringArray) throws sys.Failure
-		if path.startsWith(libraryDirectory) then self.addLibraryTierCases()
+	// add adds the cases of the path's kind, and for a source outside tests/ and stdlib/ the files of tests beside it.
+	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
+		if path.endsWith(programExtension) and not path.startsWith(suites.corpusDirectory) and not path.startsWith(libraryDirectory) then try self.addPackageTests(path)
 		match classify(root, path: path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
@@ -225,9 +194,7 @@ export type Selection
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
 			specRunner then try self.addSpecRunnerTests()
-			compilerSource then try self.addClaiming(claiming)
 			libraryTest or
-			gateSource or
 			noCase then return
 		end 'kind'
 	end 'add'
@@ -238,9 +205,9 @@ export type Selection
 	end 'addDebugInfo'
 
 	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
-	// does not run on; and, unless addClaiming adds it, to the ones that the change touches.
+	// does not run on.
 	function addProgram(mutates self, unit String) throws sys.Failure
-		if not addingClaiming then once(touched, path: unit)
+		once(touched, path: unit)
 		let text = try unitText(root, unit: unit)
 		if suites.unsupportedOn(text, target: host) 'elsewhere'
 			once(hostSkipped, path: unit)
@@ -252,40 +219,25 @@ export type Selection
 	// addSupportUsers adds every program of the corpus that names the support file, as a change of the program would.
 	function addSupportUsers(mutates self, supportFile String) throws sys.Failure
 		for path in try supportUsers(root, supportFile: supportFile) 'users'
-			try self.add(path, passedBefore: "", passedAfter: "", claiming: StringArray.create(0))
+			try self.add(path, passedBefore: "", passedAfter: "")
 		end 'users'
 	end 'addSupportUsers'
 
 	// addSpecRunnerTests adds the server tests of the spec-test command, in the order of their names, but a manual one.
 	function addSpecRunnerTests(mutates self) throws sys.Failure
-		for name in try sys.sortedNames(sys.inRoot(root, path: specRunnerTestsDirectory)) 'names'
-			if name.startsWith(specRunnerTestsPrefix) and name.endsWith(suites.testFileExtension) and not name.endsWith(suites.manualTestFileSuffix) then once(testFiles, path: "{specRunnerTestsDirectory}/{name}")
+		for name in try suites.testFileNames(root, dir: specRunnerTestsDirectory) 'names'
+			if name.startsWith(specRunnerTestsPrefix) then once(testFiles, path: "{specRunnerTestsDirectory}/{name}")
 		end 'names'
 	end 'addSpecRunnerTests'
 
-	// addLibraryTierCases adds the spec files whose cases judge a library of their own whole (libraryTierSpecFiles) and the server tests
-	// of such cases, once however many paths of the library call for them: a change of the library can leave a declaration of it that
-	// nothing uses, which only a compile that judges the library whole refuses.
-	function addLibraryTierCases(mutates self)
-		if libraryTierAdded then return
-		libraryTierAdded = true
-		for file in suites.words(libraryTierSpecFiles) 'files'
-			once(specFiles, path: file)
-		end 'files'
-		once(testFiles, path: libraryTierTests)
-	end 'addLibraryTierCases'
-
-	// addClaiming adds every source that claims something of what the compiler makes of it as a change of it would add it, once however
-	// many sources call for them.
-	function addClaiming(mutates self, claiming StringArray) throws sys.Failure
-		if claimingAdded then return
-		claimingAdded = true
-		addingClaiming = true
-		for path in claiming 'claiming'
-			try self.add(path, passedBefore: "", passedAfter: "", claiming: claiming)
-		end 'claiming'
-		addingClaiming = false
-	end 'addClaiming'
+	// addPackageTests adds the files of tests but the manual ones of the directory of a changed or deleted source, which are the tests
+	// of its package.
+	function addPackageTests(mutates self, path String) throws sys.Failure
+		let dir = suites.directoryOfFile(path)
+		for name in try suites.testFileNames(root, dir: dir) 'names'
+			once(testFiles, path: name.clone() if dir == suites.workingDirectory else "{dir}/{name}")
+		end 'names'
+	end 'addPackageTests'
 
 	// lines are the cases, each its kind and its path.
 	export function lines() returns StringArray
@@ -299,44 +251,19 @@ export type Selection
 	end 'lines'
 end 'Selection'
 
-// claimingSources are the source files of the corpus that claim something of what the compiler makes of them, in the order of their
-// paths: its IR (`// expect-ir:`), a diagnostic that refuses it (`// expect-error:`, a fix case's included) or, in tests/check/, that it
-// compiles clean. Finding them reads every file of the corpus, so a gate run reads them once and hands them to its selection.
-function claimingSources(root String) returns StringArray throws sys.Failure
-	return try corpusSources(root, holds: function(path String, text String) gives path.startsWith(checkDirectory) or suites.claimsIr(text) or suites.claimsDiagnostic(text))
-end 'claimingSources'
-
 // supportUsers are the programs of the corpus that name the support file, in the order of their paths. A file of a project is none:
 // the line binds in a program of one file alone.
 function supportUsers(root String, supportFile String) returns StringArray throws sys.Failure
 	var users = StringArray.create(0)
-	for path in try corpusSources(root, holds: function(_ String, text String) gives suites.supportFilesNamed(text).contains(supportFile)) 'sources'
-		let kind = classify(root, path: path)
-		if kind == PathKind.program or kind == PathKind.benchmark or kind == PathKind.debugInfo then users.push(path.clone())
-	end 'sources'
-	return users
-end 'supportUsers'
-
-typealias SourceTest = function(String, String) returns bool
-
-// corpusSources are the programs and fix cases of the corpus whose path and text hold what holds asks, in the order of their paths.
-function corpusSources(root String, holds SourceTest) returns StringArray throws sys.Failure
-	var found = StringArray.create(0)
 	for listed in try sys.filesBelowRoot(root, dir: suites.corpusDirectory) 'files'
 		let path = FilePath.toSlash(listed)
-		if (path.endsWith(programExtension) or path.endsWith(fixExtension)) and holds(path, try sys.readText(sys.inRoot(root, path: path))) then found.push(path.clone())
+		if not path.endsWith(programExtension) and not path.endsWith(fixExtension) then continue 'files'
+		if not suites.supportFilesNamed(try sys.readText(sys.inRoot(root, path: path))).contains(supportFile) then continue 'files'
+		let kind = classify(root, path: path)
+		if kind == PathKind.program or kind == PathKind.benchmark or kind == PathKind.debugInfo then users.push(path.clone())
 	end 'files'
-	return found
-end 'corpusSources'
-
-// claimingFor are the sources that claim something of what the compiler makes of them when a changed path selects them, and none when
-// no path does, which then reads no file of the corpus.
-function claimingFor(root String, changed StringArray) returns StringArray throws sys.Failure
-	for path in changed 'paths'
-		if classify(root, path: path) == PathKind.compilerSource then return try claimingSources(root)
-	end 'paths'
-	return StringArray.create(0)
-end 'claimingFor'
+	return users
+end 'supportUsers'
 
 function addLines(mutates out StringArray, kind String, paths StringArray)
 	for path in paths 'paths'

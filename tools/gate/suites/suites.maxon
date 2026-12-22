@@ -99,9 +99,9 @@ let wasmtimeTool = "wasmtime"
 
 let fetchVendorScript = "tools/scripts/fetch-vendor.sh"
 
-// realGitTests are the tests of the landing that run git on repositories of their own (tools/gate/land): a manual file, which
-// the gate's tests leave out for their time.
-let realGitTests = "tools/gate/land/landing.manual.maxtest"
+// realGitTests are the tests of the landing and the follow that run git on repositories of their own (tools/gate/land): manual files,
+// which the gate's tests leave out for their time.
+let realGitTests = "tools/gate/land/landing.manual.maxtest tools/gate/land/follow.manual.maxtest"
 
 export let partMain = "main"
 
@@ -303,6 +303,7 @@ union Work
 	// lintsTree is the step of a row of the table of trees that lints the tree.
 	lintsTree(tree Tree)
 	libraryTests
+	libraryTestsCompile
 	driverFiles
 	lintsDriverFiles
 	lintsSupportFiles
@@ -341,55 +342,6 @@ union Work
 	corpusCompilesForWasm
 	specsOnWasm
 	memcheck
-
-	// runsTests is whether the work runs `maxon test`, whose runner decides where and how each of its test processes starts.
-	function runsTests() returns bool
-		return match self 'work'
-			realGit or
-			selftest or
-			libraryTests or
-			cache or
-			cacheRerun or
-			selftestOn gives true
-			compilesTree(tree) gives tree.upkeep.runsTests()
-			lintsTree or
-			driverFiles or
-			lintsDriverFiles or
-			lintsSupportFiles or
-			driverTasks or
-			tmpdirUnset or
-			unwritableOutput or
-			layout or
-			samples or
-			singleLineIfs or
-			duplicationLedger or
-			waitsLedger or
-			growsLinearly or
-			fuzz or
-			fuzzProofs or
-			fuzzServices or
-			fuzzWaits or
-			fuzzOwnership or
-			fuzzConcurrent or
-			benchmarksCompile or
-			examples or
-			sitePages or
-			extensionTypes or
-			selfForArm64 or
-			debugInfo or
-			specs or
-			specsUnshared or
-			corpus or
-			behaviours or
-			compilesFor or
-			stdlibCompilesFor or
-			corpusOn or
-			behavioursOn or
-			corpusCompilesForWasm or
-			specsOnWasm or
-			memcheck gives false
-		end 'work'
-	end 'runsTests'
 end 'Work'
 
 // Step is a step, the lane it runs in and what it does.
@@ -406,10 +358,6 @@ export type Step
 	export function focusedOnly() returns bool
 		return lane == focusedLane
 	end 'focusedOnly'
-
-	export function runsTests() returns bool
-		return work.runsTests()
-	end 'runsTests'
 end 'Step'
 
 export typealias Steps = Array with Step
@@ -427,20 +375,22 @@ export type Suite
 	export var samples as Documents
 	// libraryModules are the modules of the library whose tests the step `stdlib's tests` runs.
 	export var libraryModules as LibraryModules
+	// checkedFiles are the files that the steps `layout` and `single-line ifs` check.
+	export var checkedFiles as CheckedFiles
 	// change is a focused gate's change, by which the duplication ledger names the cause of a problem in an area it did not touch.
 	export var change as Option with dupes.Change
 	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
 	var env as EnvMap
 
 	export static function make(root String, consumes host Host, compiler String) returns Suite
-		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, change: Option.none, env: specs.environment()}
+		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: Option.none, env: specs.environment()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
 	// that no phase has).
 	export function steps() returns Steps
 		var all = Steps.create(0)
-		// The tests of the landing that run git are a manual file of tools/gate/land, which the gate's tests leave out for their time.
+		// The tests of tools/gate/land that run git are manual files, which the gate's tests leave out for their time.
 		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
 		all.push(Step.make(selftestStep, lane: checksLane, work: Work.selftest))
 		for tree in trees() 'trees'
@@ -449,6 +399,8 @@ export type Suite
 		end 'trees'
 		// A module of the library is the package its files of tests are compiled in, so they run module by module.
 		all.push(Step.make(libraryTestsStep, lane: checksLane, work: Work.libraryTests))
+		// CI's run of the step above builds this program on its way to running it.
+		all.push(Step.make(libraryTestsCompileStep, lane: focusedLane, work: Work.libraryTestsCompile))
 		all.push(Step.make(driverFilesStep, lane: checksLane, work: Work.driverFiles))
 		all.push(Step.make(lintDriverFilesStep, lane: checksLane, work: Work.lintsDriverFiles))
 		all.push(Step.make(lintSupportFilesStep, lane: checksLane, work: Work.lintsSupportFiles))
@@ -557,13 +509,14 @@ export type Suite
 			compilesTree(tree) then try self.compileTree(tree)
 			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
+			libraryTestsCompile then try self.compile(words("test {libraryUnit().root} --compile-only"))
 			driverFiles then try checkDriverFiles(self)
 			lintsDriverFiles then try lintDriverFiles(self)
 			lintsSupportFiles then try lintSupportFiles(self)
 			driverTasks then try checkDriverTasks(self)
 			tmpdirUnset then try self.compilesWithoutTmpdir()
 			unwritableOutput then try self.refusesUnwritableOutput()
-			layout then try self.compile(words("fmt --check ."))
+			layout then try self.checkLayout()
 			samples then try checkSamples(root, compiler: compiler, env: env, documents: samples)
 			singleLineIfs then try self.singleLineIfsAreWritten()
 			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
@@ -797,22 +750,55 @@ export type Suite
 		if built.output != want then throw sys.fail("{sys.commandText(compiler, args: args)}: want \"{want}\", got \"{built.output}\"")
 	end 'refusesUnwritableOutput'
 
-	// singleLineIfsAreWritten fails when the rewrite would write a block if of the compiler's trees as a single-line if
-	// (docs/SUBSET.md, "The subset"), naming each one and the command that writes them. The files of stdlib/ that the converter
-	// writes are held to it too: the conversion writes its ifs by the same rule, so a hit there is the converter diverging from
-	// the compiler's rule.
+	// checkLayout fails when `fmt` would write a file that the run checks.
+	function checkLayout() throws sys.Failure
+		let check = words("fmt --check .")
+		match checkedFiles 'files'
+			every then try self.compile(check)
+			only(paths) then try CopiedCheck.run(root, compiler: compiler, env: env.clone(), paths: paths, args: check, advice: "")
+		end 'files'
+	end 'checkLayout'
+
+	// singleLineIfsAreWritten fails when the rewrite would write a block if of a file that the run checks, of the compiler's trees, as a
+	// single-line if (docs/SUBSET.md, "The subset"), naming each one and the command that writes them. The files of stdlib/ that the
+	// converter writes are held to it too: the conversion writes its ifs by the same rule, so a hit there is the converter diverging
+	// from the compiler's rule.
 	function singleLineIfsAreWritten() throws sys.Failure
 		var check = words("rewrite --single-line-if --check")
-		// tests/ is left out: its programs are written to say what they test, in either form.
-		check.append(compilers.compilerTrees())
-		let out = try sys.ran(root, env: env, name: compiler, args: check)
-		if out.succeeded then return
 		var fix = StringArray.create(0)
 		fix.push(compiler.clone())
 		fix.append(words("rewrite --single-line-if"))
 		fix.append(compilers.compilerTrees())
-		throw sys.fail("{out.output}{sys.commandText(compiler, args: check)}: {out.ending}\nthe block ifs listed above say the same as a single-line if: write them with\n  {fix.joined(separator: " ")}")
+		let advice = "\nthe block ifs listed above say the same as a single-line if: write them with\n  {fix.joined(separator: " ")}"
+		// tests/ is left out: its programs are written to say what they test, in either form.
+		match checkedFiles 'files'
+			every then try self.writtenInTrees(check, advice: advice)
+			only(paths) then try self.writtenInFiles(check, paths: paths, advice: advice)
+		end 'files'
 	end 'singleLineIfsAreWritten'
+
+	function writtenInTrees(mutates check StringArray, advice String) throws sys.Failure
+		check.append(compilers.compilerTrees())
+		let out = try sys.ran(root, env: env, name: compiler, args: check)
+		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: check)}: {out.ending}{advice}")
+	end 'writtenInTrees'
+
+	// writtenInFiles checks those of the paths that the compiler's trees hold, naming each such tree as a run over the whole of them does.
+	function writtenInFiles(mutates check StringArray, paths StringArray, advice String) throws sys.Failure
+		var held = StringArray.create(0)
+		for tree in compilers.compilerTrees() 'trees'
+			let before = held.count()
+			for path in paths 'paths'
+				if path.startsWith("{tree}/") then held.push(path.clone())
+			end 'paths'
+			if held.count() > before then check.push(tree.clone())
+		end 'trees'
+		if held.count() == 0 'none'
+			print("{singleLineIfStep}: no changed file of {compilers.compilerTrees().joined(separator: ", ")} to check\n")
+			return
+		end 'none'
+		try CopiedCheck.run(root, compiler: compiler, env: env.clone(), paths: held, args: check, advice: advice)
+	end 'writtenInFiles'
 
 	// specsUnshared is the step that holds the spec tests to the reach that a user's program gets: the runner gives each test its
 	// own library and holds the listed tests to pass, for the tests that expect a compile error, where a module the reach lacks

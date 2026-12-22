@@ -118,10 +118,32 @@ type Repo
 		return (try self.git("diff --name-only --no-renames {base} {to}")).splitOn()
 	end 'changedPaths'
 
-	// changedSinceBase are the files that the commits from the merge base to the revision change.
-	export function changedSinceBase(to String) returns StringArray throws sys.Failure
-		return try self.changedPaths(try self.mergeBase(), to: to)
-	end 'changedSinceBase'
+	// commits are the commits of the first-parent history of the revision or range, the newest first.
+	export function commits(range String) returns StringArray throws sys.Failure
+		return (try self.git("rev-list --first-parent {range}")).splitOn()
+	end 'commits'
+
+	// commitsBeyond are those of commits that change, against their first parent, anything but the file.
+	export function commitsBeyond(range String, path String) returns StringArray throws sys.Failure
+		var args = "rev-list --first-parent".splitOn()
+		args.append([range.clone(), "--", ".", ":(exclude){path}"])
+		return (try self.out(args)).splitOn()
+	end 'commitsBeyond'
+
+	// checkOutDetached moves the checkout to the commit, without a branch, discarding what differs in its tracked files.
+	export function checkOutDetached(commit String) throws sys.Failure
+		_ = try self.git("checkout --quiet --force --detach {commit}")
+	end 'checkOutDetached'
+
+	// abbreviated is the commit's hash as the follow's lines give it.
+	export function abbreviated(commit String) returns String throws sys.Failure
+		return try self.git("rev-parse --short={tipAbbrev} {commit}")
+	end 'abbreviated'
+
+	// textOnMain is the file's content as origin/main has it.
+	export function textOnMain(path String) returns String throws sys.Failure
+		return try self.outRaw(words("show", then: "{main}:{path}"))
+	end 'textOnMain'
 
 	// squash makes the commits since base one commit, whose message is the file's.
 	export function squash(base String, messageFile String) throws sys.Failure
@@ -212,15 +234,15 @@ type Repo
 		_ = try self.git("commit --quiet --all --amend --no-edit")
 	end 'commitRegenerated'
 
-	// commitSelfTimes commits the table of the self compile times, which differs from the tip, as a commit of its own with the message.
-	// gateSource names what the gate is built from at HEAD: the trees of tools/gate/ and of the seed's pin, which name its library.
-	// A rebase changes it only where main changed them.
-	export function gateSource() returns String throws sys.Failure
+	// gateSource names what the gate is built from at the revision: the trees of tools/gate/ and of the seed's pin, which names its
+	// library.
+	export function gateSource(revision String) returns String throws sys.Failure
 		var args = StringArray.create(0)
-		args.append(["ls-tree", "HEAD", "--", programs.gateSource.clone(), compilers.seedPinFile.clone()])
+		args.append(["ls-tree", revision.clone(), "--", programs.gateSource.clone(), compilers.seedPinFile.clone()])
 		return try self.out(args)
 	end 'gateSource'
 
+	// commitSelfTimes commits the table of the self compile times, which differs from the tip, as a commit of its own with the message.
 	export function commitSelfTimes(message String) throws sys.Failure
 		_ = try self.git("add -- {selftime.tablePath}")
 		var args = StringArray.create(0)

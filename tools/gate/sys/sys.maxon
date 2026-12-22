@@ -113,19 +113,38 @@ end 'ranWithin'
 // fails: a step that read the cut text would fail for a reason that is not the program's.
 let keptBytes = 16 * 1024 * 1024
 
-function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline WaitDeadlineMs, consumes standardOutput OutputDestination) returns Ran throws Failure
+// configured is the run of the program in dir with the gate's environment updated by env, which its deadline ends.
+function configured(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs) returns Configuration throws Failure
 	#if bootstrap(true)
 		var config = Configuration.create(Executable.name(name.clone()))
 		config.deadline = MxWaitDeadline.within(deadline)
 	#else
 		var config = Configuration.create(Executable.name(name.clone()), deadline: deadline)
 	#endif
-	config.standardOutput = standardOutput
-	config.standardError = OutputDestination.collect(keptBytes)
-	if input != "" then config.standardInput = InputSource.bytes(input.clone())
 	config.arguments = args.clone()
 	config.environment = try childEnvironment(env)
 	config.workingDirectory = try childDirectory(dir)
+	return config
+end 'configured'
+
+// ranInheriting runs the program as ran does with the gate's own standard input, output and error, which it reads and writes as the
+// program does, and gives how it ended: for a program that a person runs through the gate and talks to, whose output is theirs as it comes.
+export function ranInheriting(dir String, env EnvMap, name String, args StringArray) returns TerminationStatus throws Failure
+	var config = try configured(dir, env: env, name: name, args: args, deadline: stepDeadlineMs)
+	config.standardInput = InputSource.inherit
+	config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
+	let out = try config.run() otherwise (e) 'unstarted'
+		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
+	end 'unstarted'
+	return out.status.clone()
+end 'ranInheriting'
+
+function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline WaitDeadlineMs, consumes standardOutput OutputDestination) returns Ran throws Failure
+	var config = try configured(dir, env: env, name: name, args: args, deadline: deadline)
+	config.standardOutput = standardOutput
+	config.standardError = OutputDestination.collect(keptBytes)
+	if input != "" then config.standardInput = InputSource.bytes(input.clone())
 	let out = try config.run() otherwise (e) 'unstarted'
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}{wroteBeforeItsEnd(e)}")
 	end 'unstarted'

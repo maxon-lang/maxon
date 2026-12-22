@@ -1,0 +1,53 @@
+// The runs of `layout` and `single-line ifs` over the changed files of a focused gate. Naming the files on the command line would not
+// check what a run over the whole tree checks: a named file is read though an ignore marker or a left-out directory hides it from the
+// walk, and `fmt` fails a named file that does not parse, where the walk skips it, as it must a program of the corpus that is refused
+// on purpose. So the files, with the ignore markers above them, are copied to a scratch tree at their own paths, and the command walks
+// that tree as it walks the repository.
+
+// CheckedFiles are the files whose layout and single-line ifs a run checks: every file of the trees, or the ones a focused gate's
+// change touched, each a path from the repository's root with slashes.
+export union CheckedFiles
+	every
+	only(paths StringArray)
+end 'CheckedFiles'
+
+// ignoreMarkersAbove are the ignore markers of the directories that hold the paths, below the repository's root, each once.
+function ignoreMarkersAbove(root String, paths StringArray) returns StringArray throws sys.Failure
+	var markers = StringArray.create(0)
+	for path in paths 'paths'
+		var parts = path.split("/")
+		_ = try parts.pop() otherwise panic("gate: a split path has a part")
+		var dir = ""
+		for part in parts 'directories'
+			dir = "{dir}{part}/"
+			let marker = "{dir}{ignoreMarker}"
+			if not markers.contains(marker) and File.exists(try sys.pathOf(sys.inRoot(root, path: marker))) then markers.push(marker.clone())
+		end 'directories'
+	end 'paths'
+	return markers
+end 'ignoreMarkersAbove'
+
+type CopiedCheck implements sys.DirectoryWork
+	var repository as String
+	var compiler as String
+	var env as EnvMap
+	var paths as StringArray
+	var args as StringArray
+	// advice is what the failure of the command adds to its output.
+	var advice as String
+
+	function runIn(mutates self, root String) throws sys.Failure
+		var copied = paths.clone()
+		for marker in try ignoreMarkersAbove(repository, paths: paths) 'markers'
+			if not copied.contains(marker) then copied.push(marker.clone())
+		end 'markers'
+		try sys.copyFiles(repository, to: root, paths: copied)
+		let out = try sys.ran(root, env: env, name: compiler, args: args)
+		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}{advice}")
+	end 'runIn'
+
+	static function run(repository String, compiler String, consumes env EnvMap, paths StringArray, args StringArray, advice String) throws sys.Failure
+		var check = CopiedCheck{repository: repository.clone(), compiler: compiler.clone(), env: env, paths: paths.clone(), args: args.clone(), advice: advice.clone()}
+		try sys.inScratch("minimaxon-changed-", work: check)
+	end 'run'
+end 'CopiedCheck'

@@ -10,16 +10,6 @@ function changedOf(text String) returns StringArray
 	return paths
 end 'changedOf'
 
-// fixtureClaiming are sources of the corpus that claim their IR or a diagnostic, a fix case and a program of tests/check/ among them,
-// which the tests select from in place of claimingSources, since that reads every file of the corpus. The test of the cases that
-// claim the compiler's verdict holds them to it.
-function fixtureClaiming() returns StringArray
-	return ["tests/check/accepts-a-correct-program.maxon", "tests/errors/zeroed-takes-a-literal-flag.maxon", "tests/fix/lending-throws.fix", "tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon", "tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled/main.maxon", "tests/modules/cycle/main.maxon", "tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon"]
-end 'fixtureClaiming'
-
-// fixtureClaimingLines are the cases that a change of the compiler selects from the fixture, as Selection.lines writes them.
-let fixtureClaimingLines = "corpus tests/check/accepts-a-correct-program.maxon; corpus tests/errors/zeroed-takes-a-literal-flag.maxon; corpus tests/fix/lending-throws.fix; corpus tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon; corpus tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled; corpus tests/modules/cycle; corpus tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon"
-
 function focusedOn(changed String) returns Focused
 	let paths = changedOf(changed)
 	return focusedOver(paths, generatorPaths: generatorChange().matching(repositoryRoot, changed: paths))
@@ -27,7 +17,7 @@ end 'focusedOn'
 
 // focusedOver is the focused gate over the paths, with the generator change of generatorPaths.
 function focusedOver(paths StringArray, generatorPaths StringArray) returns Focused
-	let selection = try Selection.of(repositoryRoot, changed: paths, host: hosts.target(), passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise panic("no selection")
+	let selection = try Selection.of(repositoryRoot, changed: paths, host: hosts.target(), passedBefore: "", passedAfter: "") otherwise panic("no selection")
 	return try Focused.make(repositoryRoot, changed: paths.clone(), since: "HEAD", selection: selection, generatorPaths: generatorPaths, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 end 'focusedOver'
 
@@ -64,7 +54,7 @@ end 'expectChosenBy'
 
 // casesOf are the cases that a change of the paths selects on the host, each as its kind and its path.
 function casesOf(changed String, host String) returns String
-	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise (error) 'refused'
+	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
 		panic("{changed}: {error.text()}")
 	end 'refused'
 	return selection.lines().joined(separator: "; ")
@@ -75,7 +65,7 @@ function expectCases(changed String, host String, want String)
 	if got != want then panic("{changed} on {host} selected \"{got}\", want \"{want}\"")
 end 'expectCases'
 
-let coreSteps = "compiler through C1, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself"
+let coreSteps = "compiler through C1, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases"
 
 // Every rule names a step of the gate: a step that is renamed does not leave its rule behind to match nothing.
 test 'every rule names a step'
@@ -87,49 +77,24 @@ test 'every rule names a step'
 		if not names.contains(name) then panic("no step {name}")
 	end 'names'
 	if not names.contains("{suites.stdlibCompilesStep}{hosts.target()}") then panic("no step {suites.stdlibCompilesStep}{hosts.target()}")
-	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.scriptProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
+	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.scriptProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
 		if not names.contains(name) then panic("no step {name}")
 	end 'named'
 end 'every rule names a step'
 
 // The steps that a landing always runs are there whatever changed, and in the order of the gate.
-test 'the focused gate always runs the build, the chain, the layout and the case steps'
+test 'the focused gate always runs the build, the layout and the case steps'
 	let got = chosen("CONTRIBUTING.md").joined(separator: ", ")
 	if got != coreSteps then panic("a change of CONTRIBUTING.md chose {got}")
-end 'the focused gate always runs the build, the chain, the layout and the case steps'
+end 'the focused gate always runs the build, the layout and the case steps'
 
-// A source of the compiler, its runtime or its library is held by the build and the chain on the host and by CI's lanes everywhere
-// else, but for the optimized IR of what it compiles and the verdict it gives a program, which the corpus's claims alone hold: it
-// selects every program, project and fix case of the corpus that claims its IR or expects a diagnostic, wherever it sits, and every
-// program of tests/check/, which must compile clean, as a change of each would, and of the steps by path the compiler's tests and
-// what reads its source. A document beside the sources selects no case.
-test 'a change of the compiler, its runtime or its library selects the cases that claim its IR or its verdict'
-	let sources = try claimingSources(repositoryRoot) otherwise (error) 'unread'
-		panic("the corpus was not read: {error.text()}")
-	end 'unread'
-	for path in fixtureClaiming() 'fixture'
-		if not sources.contains(path) then panic("the sources that claim the compiler's work hold no {path}")
-	end 'fixture'
-	let selection = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/opt/buffers.maxon maxon-bin/check/aliases.maxon maxon-bin/ast/types.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", claiming: sources) otherwise panic("no selection")
-	for unit in ["tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon", "tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon", "tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled"] 'claiming'
-		if not selection.corpus.contains(unit) then panic("a change of the optimizer selected no {unit}")
-	end 'claiming'
-	for unit in ["tests/errors/zeroed-takes-a-literal-flag.maxon", "tests/library/float-to-bits-refuses-an-integer.maxon", "tests/runtime/a-vector-is-held-across-no-call.maxon", "tests/modules/cycle", "tests/fix/lending-throws.fix", "tests/check/accepts-a-correct-program.maxon"] 'refusing'
-		if not selection.corpus.contains(unit) then panic("a change of the checker selected no {unit}")
-	end 'refusing'
-	for unit in selection.corpus 'units'
-		let text = try unitText(repositoryRoot, unit: unit) otherwise panic("no text of {unit}")
-		if not unit.startsWith(checkDirectory) and not suites.claimsIr(text) and not suites.claimsDiagnostic(text) then panic("a change of the compiler selected {unit}, which claims nothing of its work")
-	end 'units'
-	let claiming = casesOf("maxon-bin/opt/buffers.maxon", host: "x64-windows")
-	if claiming != fixtureClaimingLines then panic("a change of the optimizer selected \"{claiming}\" of the fixture")
-	expectCases("maxon-bin/ir/ops.tsv maxon-bin/check/access.maxon runtime/textops.maxon runtime/no-such-file.maxon", host: "x64-windows", want: claiming)
-	expectCases("maxon-bin/ir/ops.tsv runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon", host: "x64-windows", want: "{claiming}; {libraryTierLines()}")
-	expectCases("maxon-bin/AGENTS.md", host: "x64-windows", want: "")
-	expectCases("maxon-bin/AGENTS.md stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: libraryTierLines())
+// A source of the compiler, its runtime or its library selects no case of the corpus: the change's own cases are what the focused gate
+// runs, and CI's lanes hold what the compiler makes of every program.
+test 'a change of the compiler, its runtime or its library selects no case of the corpus'
+	expectCases("maxon-bin/ir/ops.tsv runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest stdlib/README.md stdlib/files.txt maxon-bin/AGENTS.md", host: "x64-windows", want: "")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
-	if got != "compiler through C1, selftest, {lintSteps().joined(separator: ", ")}, layout, single-line ifs, duplication ledger, compile grows linearly, site pages, {libraryCompiles().joined(separator: ", ")}, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself" then panic("a change of the checker chose {got}")
-end 'a change of the compiler, its runtime or its library selects the cases that claim its IR or its verdict'
+	if got != "compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself" then panic("a change of the checker chose {got}")
+end 'a change of the compiler, its runtime or its library selects no case of the corpus'
 
 // libraryCompiles are the steps that carry the library through code generation, one for each target of the table, in its order.
 function libraryCompiles() returns StringArray
@@ -140,13 +105,19 @@ function libraryCompiles() returns StringArray
 	return names
 end 'libraryCompiles'
 
-// A branch of the library that only another target compiles is compiled by nothing the host's build reaches: a change of the
-// library, or of the compiler or runtime that compile it, compiles the whole library for every target, and no other change does.
-test 'a change of the library, the compiler or the runtime compiles the library for every target'
+// A branch of the library that only another target compiles is met by the compile of the whole library for every target, which a
+// change of the library calls for and no other change does.
+test 'a change of the library compiles the whole library for every target'
 	for step in libraryCompiles() 'steps'
-		expectChosenBy(step, choosing: "stdlib/system/sampler/Sampler.maxon stdlib/net/tls/no-such.maxtest maxon-bin/check/access.maxon runtime/sched.maxon", notChoosing: "tools/gate/check/check.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/STDLIB_REFERENCE.md README.md")
+		expectChosenBy(step, choosing: "stdlib/system/sampler/Sampler.maxon stdlib/net/tls/no-such.maxtest stdlib/README.md", notChoosing: "maxon-bin/check/access.maxon runtime/sched.maxon tools/gate/check/check.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/STDLIB_REFERENCE.md README.md")
 	end 'steps'
-end 'a change of the library, the compiler or the runtime compiles the library for every target'
+end 'a change of the library compiles the whole library for every target'
+
+// The program of every module's tests is what shows a cycle that the entry of the tests makes, so a change of the library or of the
+// source that generates the entry builds it.
+test 'a change of the library or of the test entry builds the tests of the whole library together'
+	expectChosenBy(suites.libraryTestsCompileStep, choosing: "stdlib/system/sampler/Sampler.maxon stdlib/net/tls/no-such.maxtest maxon-bin/driver/testrun.maxon", notChoosing: "maxon-bin/driver/unittests.maxon maxon-bin/driver/testrun.maxtest maxon-bin/check/access.maxon runtime/sched.maxon tools/gate/check/check.maxon README.md")
+end 'a change of the library or of the test entry builds the tests of the whole library together'
 
 // The reason of every step the plan runs starts in one column, the longest name's included.
 test 'the lines of the plan put every reason in one column'
@@ -163,24 +134,21 @@ test 'the lines of the plan put every reason in one column'
 	if columns.count() != 1 then panic("the reasons of the plan start at the columns {columns.joined(separator: ", ")}")
 end 'the lines of the plan put every reason in one column'
 
-// The compiler's tests load and check its own source with the library, which its build and the chain do not test, and hold the
-// library's reference to the library's public declarations: any path of maxon-bin/ or stdlib/, or the reference, runs them, and no
-// other path does.
-test 'a change of the compiler, its library or the library reference runs its tests'
-	expectChosenBy(suites.selftestStep, choosing: "maxon-bin/check/access.maxon maxon-bin/resolve/resolve.maxtest maxon-bin/diag/codes.tsv stdlib/bytes/bytes.maxon docs/STDLIB_REFERENCE.md", notChoosing: "runtime/sched.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tools/gate/check/check.maxon docs/COMPILER.md")
-end 'a change of the compiler, its library or the library reference runs its tests'
-
 // The generators' tests run on a change of a generator, a file one reads or a file one writes, and on no other change of the code
 // the compiler generates.
 test 'the generators tests run on a generator change alone'
 	expectChosenBy("generators' tests", choosing: "maxon-bin/diag/codes.tsv tools/gen/main.maxon maxon-bin/ir/ops_gen.maxon", notChoosing: "maxon-bin/ir/graph.maxon maxon-bin/opt/thread.maxon maxon-bin/backend/liveness.maxon runtime/sched.maxon tests/runtime/a-program.maxon maxon-bin/check/access.maxon")
 end 'the generators tests run on a generator change alone'
 
-// The ladder of generated programs is built and linted by the compiler as it is, so a path of the compiler, its runtime, its library
-// or the ladder runs the step that holds its growth to linear, and no other path does.
-test 'a change of the compiler, its runtime, its library or the ladder runs the step that holds the compile to a linear growth'
-	expectChosenBy(suites.growthStep, choosing: "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon tools/gate/scale/scale.maxon tools/gate/scale/corpus.maxon", notChoosing: "tools/gate/check/check.maxon tools/gate/selftime/selftime.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/COMPILER.md")
-end 'a change of the compiler, its runtime, its library or the ladder runs the step that holds the compile to a linear growth'
+// The ladder is the subject of the step that holds the compile to a linear growth: what the compiler's own growth does to it is CI's.
+test 'a change of the ladder runs the step that holds the compile to a linear growth'
+	expectChosenBy(suites.growthStep, choosing: "tools/gate/scale/scale.maxon tools/gate/scale/corpus.maxon", notChoosing: "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon tools/gate/check/check.maxon tools/gate/selftime/selftime.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/COMPILER.md")
+end 'a change of the ladder runs the step that holds the compile to a linear growth'
+
+// The chain builds the compiler with the pinned seed, so it runs for what that build reads and for the pin.
+test 'a change of what the chain builds, or of the seed pin, runs the chain'
+	expectChosenBy(chainStep().name, choosing: "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon tools/scripts/seed-tag", notChoosing: "tools/scripts/fetch-seed.sh tools/gate/check/check.maxon tools/gen/main.maxon docs/COMPILER.md specs/abs.md")
+end 'a change of what the chain builds, or of the seed pin, runs the chain'
 
 // The programs of examples/ and bench/ are compiled by their own step, which no other path runs.
 test 'a change of an example or a benchmark compiles them'
@@ -192,24 +160,12 @@ test 'a change of a script or of its programs builds them'
 	expectChosenBy(suites.scriptProgramsStep, choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "examples/wc.maxon tools/gate/suites/examples.maxon maxon-bin/check/access.maxon docs/COMPILER.md")
 end 'a change of a script or of its programs builds them'
 
-// The test runner decides where and how every test process starts, so a change of it runs every step that runs `maxon test`, and no
-// other change of the compiler runs those that hold nothing else of it.
-test 'a change of the test runner runs every step that runs maxon test'
-	for step in ["coverage tests", "gate's tests", suites.serverTestsStep] 'steps'
-		expectChosenBy(step, choosing: "maxon-bin/driver/testrun.maxon maxon-bin/driver/unittests.maxon", notChoosing: "maxon-bin/driver/testrun.maxtest maxon-bin/check/access.maxon docs/COMPILER.md")
-	end 'steps'
-	let chosenByRunner = chosen("maxon-bin/driver/testrun.maxon")
-	for c in focusedOn("README.md").candidates() 'candidates'
-		if c.runsTests() and not chosenByRunner.contains(c.name) then panic("a change of the test runner chose no {c.name}, which runs `maxon test`")
-	end 'candidates'
-end 'a change of the test runner runs every step that runs maxon test'
-
 // A path that is no case selects none, a file of a project of tests of its own that is no case among them; a file of tests is a case of
 // its own, and a path of a project of the corpus selects the project.
 test 'a changed path selects its own case alone'
 	expectCases("tests/servers/lsp/NOTES.md tests/servers/lsp/fixtures/slotcompiler/main.maxon.fixture", host: "x64-windows", want: "")
 	expectCases("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
-	expectCases("tools/fuzzshards/main.maxon tools/gen/main.maxon", host: "x64-windows", want: "")
+	expectCases("tools/fuzzshards/main.maxon runtime/sched.maxon maxon-bin/main.maxon", host: "x64-windows", want: "")
 	expectCases("tests/modules/a-borrowed-place-returned-across-modules/main.maxon", host: "x64-windows", want: "corpus tests/modules/a-borrowed-place-returned-across-modules")
 	expectCases("docs/COMPILER.md README.md tests/run/no-such-program.maxon", host: "x64-windows", want: "")
 end 'a changed path selects its own case alone'
@@ -242,7 +198,7 @@ end 'a program the host skips is compiled for the other targets'
 
 // wasmCasesOf are the cases that the step `wasm cases` compiles for a change of the paths on the host, separated by commas.
 function wasmCasesOf(changed String, host String) returns String
-	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise (error) 'refused'
+	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
 		panic("{changed}: {error.text()}")
 	end 'refused'
 	return CaseStep.wasmCompiles.cases(selection).joined(separator: ", ")
@@ -279,8 +235,8 @@ end 'a test file is selected, a manual one too'
 // holds files of tests, the base of the library as any other, so such a file of tests, a deleted one too, is no case of `test files`;
 // the other trees' files of tests and a manual file of the library are runs of `test files`.
 test 'a file of tests of the library is held by the stdlib tests step, not by test files'
-	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: libraryTierLines())
-	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "test {libraryTierTests}; test stdlib/crypto/curves/Dudect.manual.maxtest; {libraryTierSpecLines()}")
+	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest stdlib/crypto/curves/NistCurves.maxon", host: "x64-windows", want: "")
+	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "test stdlib/crypto/curves/Dudect.manual.maxtest")
 	expectCases("maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest; test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
 	expectChosenBy(suites.libraryTestsStep, choosing: "stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest stdlib/crypto/curves/NistCurves.maxon stdlib/net/tls/no-such-file.maxon", notChoosing: "stdlib/crypto/curves/Dudect.manual.maxtest stdlib/files.txt stdlib/bytes/bytes.maxon stdlib/core/Array.maxon stdlib/no-such-module/a.maxon maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
 end 'a file of tests of the library is held by the stdlib tests step, not by test files'
@@ -335,72 +291,75 @@ end 'a spec file is selected, a deleted one too, and a deleted program is not'
 // A spec file is a case when the diff touches it or a row of it: a change of what every spec test compiles against runs no other, which
 // CI's spec step holds, but the library-tier spec files for a change of the library.
 test 'the spec cases are the spec files the change touches alone'
-	let compiler = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise panic("no selection")
+	let compiler = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
 	if CaseStep.specs.cases(compiler).count() != 0 then panic("a change of the compiler selected the spec files {CaseStep.specs.cases(compiler).joined(separator: ", ")}")
-	let named = try Selection.of(repositoryRoot, changed: changedOf("specs/abs.md docs/COMPILER.md runtime/sched.maxon tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise panic("no selection")
+	let named = try Selection.of(repositoryRoot, changed: changedOf("specs/abs.md docs/COMPILER.md runtime/sched.maxon tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
 	let cases = CaseStep.specs.cases(named).joined(separator: ", ")
 	if cases != "abs.md" then panic("the spec cases are \"{cases}\"")
 end 'the spec cases are the spec files the change touches alone'
 
-// libraryTierSpecLines are the lines of the spec files that a change of the library selects, and libraryTierLines those and the line
-// of their server tests, as Selection.lines writes them.
-function libraryTierSpecLines() returns String
+// The library's lint judges it against the tests of the library and the support files too, whose users such a test is.
+test 'a change of the library or of a test of it lints the library'
+	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/LoopbackPorts.maxtest stdlib/net/net/dial.maxon stdlib/README.md tests/library/a-nameserver-is-asked-over-udp-first.maxon tests/support/with_directive.maxon", notChoosing: "specs/abs.md tests/run/no-such-program.maxon docs/COMPILER.md maxon-bin/check/access.maxon runtime/sched.maxon tools/gate/check/check.maxon")
+end 'a change of the library or of a test of it lints the library'
+
+// testFilesBeside are the files of tests but the manual ones of the directory, as the lines of the cases that a change of a source of it
+// selects.
+function testFilesBeside(dir String) returns String
+	let names = try suites.testFileNames(repositoryRoot, dir: dir) otherwise panic("{dir} was not listed")
+	if names.count() == 0 then panic("{dir} holds no file of tests")
 	var lines = StringArray.create(0)
-	for file in suites.words(libraryTierSpecFiles) 'files'
-		lines.push("spec {file}")
-	end 'files'
+	for name in names 'names'
+		lines.push("test {dir}/{name}")
+	end 'names'
 	return lines.joined(separator: "; ")
-end 'libraryTierSpecLines'
+end 'testFilesBeside'
 
-function libraryTierLines() returns String
-	return "test {libraryTierTests}; {libraryTierSpecLines()}"
-end 'libraryTierLines'
+// A changed or deleted source outside tests/ and stdlib/ runs the files of tests of its own directory, and none of another, as a
+// package's tests are run for a change of it.
+test 'a changed or deleted source runs the files of tests of its own directory'
+	for dir in ["maxon-bin/check", "maxon-bin/opt", "tools/gate/check", "tools/gen"] 'directories'
+		expectCases("{dir}/a-deleted-source.maxon", host: "x64-windows", want: testFilesBeside(dir))
+	end 'directories'
+	expectCases("maxon-bin/check/access.maxon maxon-bin/check/aliases.maxon maxon-bin/check/rules.maxtest", host: "x64-windows", want: testFilesBeside("maxon-bin/check"))
+	expectCases("runtime/sched.maxon maxon-bin/main.maxon tools/fuzzshards/main.maxon maxon-bin/no-such-directory/a.maxon", host: "x64-windows", want: "")
+	expectCases("maxon-bin/check/access.tsv maxon-bin/check/NOTES.md", host: "x64-windows", want: "")
+	let ofTests = "test tools/gate/check/check.maxtest"
+	if not casesOf("tools/gate/check/check.maxon", host: "x64-windows").contains(ofTests) then panic("a source of the gate selected no {ofTests}")
+	let landing = casesOf("tools/gate/land/git.maxon", host: "x64-windows")
+	if landing.contains(suites.manualTestFileSuffix) then panic("a changed source selected a manual file of tests: {landing}")
+end 'a changed or deleted source runs the files of tests of its own directory'
 
-// Any path of the library, a document, a deleted file and a file of tests included, selects the spec files whose cases judge a
-// library of their own whole and the server tests of such cases, and has the library linted; a path outside the library and the
-// tests of the library does neither, and a test of the library lints it, whose users such a test is.
-test 'a change of the library selects the library-tier cases and lints the library'
-	for path in suites.words("stdlib/net/net/LoopbackPorts.maxtest stdlib/net/tls/no-such.maxtest stdlib/README.md") 'library'
-		expectCases(path, host: "x64-windows", want: libraryTierLines())
-	end 'library'
-	let claiming = casesOf("maxon-bin/opt/buffers.maxon", host: "x64-windows")
-	expectCases("stdlib/net/net/dial.maxon stdlib/no-such-module/a.maxon stdlib/files.txt", host: "x64-windows", want: "{claiming}; {libraryTierLines()}")
-	expectCases("maxon-bin/AGENTS.md runtime/README.md specs/abs.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", host: "x64-windows", want: "corpus tests/library/a-nameserver-is-asked-over-udp-first.maxon; spec abs.md")
-	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/LoopbackPorts.maxtest stdlib/net/net/dial.maxon stdlib/README.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", notChoosing: "specs/abs.md tests/run/no-such-program.maxon docs/COMPILER.md")
-end 'a change of the library selects the library-tier cases and lints the library'
+// The files of tests/ and stdlib/ are run as cases and as modules of the library, never beside a source.
+test 'a source of tests or of the library runs no files of tests beside it'
+	expectCases("tests/servers/harness/no-such.maxon stdlib/net/tls/TlsClient.maxon", host: "x64-windows", want: "")
+end 'a source of tests or of the library runs no files of tests beside it'
 
-// The named set of library-tier spec files is every spec file that holds a case with an overlay of the library, and no other.
-test 'the library-tier spec files are those that overlay the library'
-	var holding = StringArray.create(0)
-	let listed = try sys.filesBelowRoot(repositoryRoot, dir: "specs") otherwise (error) 'unlisted'
-		panic("the specs were not listed: {error.text()}")
-	end 'unlisted'
-	for each in listed 'files'
-		let path = FilePath.toSlash(each)
-		if not path.startsWith(specsPrefix) or not path.endsWith(specExtension) then continue 'files'
-		let name = path.sliceBytes(specsPrefix.byteLength(), endPos: path.byteLength()).clone()
-		if name.contains("/") then continue 'files'
-		let text = try sys.readText(sys.inRoot(repositoryRoot, path: path)) otherwise panic("{path} was not read")
-		if text.contains("\n// --- stdlib-overlay:") then holding.push(name.clone())
+// A step checks the changed files that are there, so a deleted one is none of them.
+test 'layout and single-line ifs check the changed files that are there'
+	let checked = match focusedOn("maxon-bin/check/access.maxon maxon-bin/check/no-such-file.maxon docs/COMPILER.md maxon-bin/check").suite.checkedFiles 'files'
+		only(paths) gives paths.joined(separator: ", ")
+		every gives "every file"
 	end 'files'
-	holding.sort()
-	var named = suites.words(libraryTierSpecFiles)
-	named.sort()
-	if holding.joined(separator: " ") != named.joined(separator: " ") then panic("the spec files that overlay the library are \"{holding.joined(separator: " ")}\", and libraryTierSpecFiles names \"{named.joined(separator: " ")}\"")
-end 'the library-tier spec files are those that overlay the library'
+	if checked != "maxon-bin/check/access.maxon, docs/COMPILER.md" then panic("the checked files are {checked}")
+end 'layout and single-line ifs check the changed files that are there'
 
 // What a spec-test run reads, skips and refuses is pinned by the server tests of the command alone, which no build or chain runs.
 test 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
-	let selection = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/driver/spec.maxon maxon-bin/driver/specread.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise panic("no selection")
+	let selection = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/driver/spec.maxon maxon-bin/driver/specread.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	var served = StringArray.create(0)
+	for file in selection.testFiles 'served'
+		if not file.startsWith("maxon-bin/driver/") then served.push(file.clone())
+	end 'served'
 	let selected = selection.testFiles.joined(separator: ", ")
-	if not selection.testFiles.contains("tests/servers/cli/spec-test-refuses-a-spec-its-strict-read-does-not-accept.maxtest") then panic("the spec runner selected {selected}")
+	if not served.contains("tests/servers/cli/spec-test-refuses-a-spec-its-strict-read-does-not-accept.maxtest") then panic("the spec runner selected {selected}")
 	var seen = StringArray.create(0)
-	for file in selection.testFiles 'files'
+	for file in served 'files'
 		if not file.startsWith("tests/servers/cli/spec-test-") or file.endsWith(suites.manualTestFileSuffix) then panic("the spec runner selected {file}")
 		if seen.contains(file) then panic("the spec runner selected {file} twice")
 		seen.push(file.clone())
 	end 'files'
-	let runs = try suites.testFileRuns(repositoryRoot, files: selection.testFiles, declaring: selection.testFiles) otherwise (error) 'refused'
+	let runs = try suites.testFileRuns(repositoryRoot, files: served, declaring: served) otherwise (error) 'refused'
 		panic("the runs were refused: {error.text()}")
 	end 'refused'
 	var ran = StringArray.create(0)
@@ -409,15 +368,15 @@ test 'a source of the spec runner selects the server tests of the spec-test comm
 	end 'runs'
 	let got = ran.joined(separator: "; ")
 	if ran.count() != 1 or not got.startsWith("test tests/servers --filter=") then panic("the spec runner's cases ran \"{got}\"")
-	let driver = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/driver/test.maxon maxon-bin/driver/spec.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "", claiming: fixtureClaiming()) otherwise panic("no selection")
-	if driver.testFiles.joined(separator: ", ") != "maxon-bin/driver/spec.maxtest" then panic("the driver's other sources selected the test files {driver.testFiles.joined(separator: ", ")}")
+	let driver = casesOf("maxon-bin/driver/test.maxon maxon-bin/driver/spec.maxtest", host: "x64-windows")
+	if driver.contains("tests/servers/") then panic("the driver's other sources selected the server tests: {driver}")
 end 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
 
 // A row of the list added, removed or rescoped selects its spec file; the rows that did not change select nothing.
 test 'the changed rows of the list of passes select their spec files'
 	let before = "abs.md: abs.float\nabs.md: abs.rt-float\nbits.md: bits.and\nbytes.md: bytes.len @x64-windows\n"
 	let after = "abs.md: abs.float\nabs.md: abs.rt-float\nbytes.md: bytes.len @x64-windows,x64-linux\ncasts.md: casts.int\n"
-	let selection = try Selection.of(repositoryRoot, changed: changedOf("specs/passed.txt"), host: "x64-windows", passedBefore: before, passedAfter: after, claiming: fixtureClaiming()) otherwise (error) 'refused'
+	let selection = try Selection.of(repositoryRoot, changed: changedOf("specs/passed.txt"), host: "x64-windows", passedBefore: before, passedAfter: after) otherwise (error) 'refused'
 		panic("the rows were refused: {error.text()}")
 	end 'refused'
 	let got = selection.lines().joined(separator: "; ")
@@ -429,17 +388,16 @@ test 'the debug info step is chosen by its own programs and its step alone'
 	expectCases("tests/check/debug-info-locals.maxon", host: "x64-windows", want: "corpus tests/check/debug-info-locals.maxon")
 end 'the debug info step is chosen by its own programs and its step alone'
 
-// The gate cannot be fixed forward: a change of it runs its tests, and of the landing's machinery the tests that run git.
-test 'a change of the gate runs its tests'
+// A change of the gate runs the tests beside each changed source, and of the landing's machinery the tests that run git.
+test 'a change of the gate runs the tests beside it, and the landing the tests that run git'
 	for path in suites.words("tools/gate/check/check.maxon tools/gate/land/git.maxon") 'gate'
-		if not chooses(path, step: "gate's tests") then panic("{path} chose no gate's tests")
+		if not casesOf(path, host: "x64-windows").contains("test {suites.directoryOfFile(path)}/") then panic("{path} selected no test beside it")
 	end 'gate'
-	for path in suites.words("tools/gate/land/git.maxon tools/gate/main.maxon tools/gate/programs/programs.maxon tools/gate/rows/rows.maxon tools/gate/selftime/table.maxon tools/gate/check/record.maxon") 'realGit'
+	for path in suites.words("tools/gate/land/git.maxon tools/gate/land/follow.maxon tools/gate/main.maxon tools/gate/programs/programs.maxon tools/gate/rows/rows.maxon tools/gate/selftime/table.maxon tools/gate/selftime/selftime.maxon tools/gate/check/record.maxon") 'realGit'
 		if not chooses(path, step: "real git tests") then panic("{path} chose no real git tests")
 	end 'realGit'
 	if chooses("tools/gate/check/check.maxon", step: "real git tests") then panic("check.maxon chose the real git tests")
-	if chooses("maxon-bin/check/access.maxon", step: "gate's tests") then panic("the checker chose the gate's tests")
-end 'a change of the gate runs its tests'
+end 'a change of the gate runs the tests beside it, and the landing the tests that run git'
 
 // The steps whose output the landing commits run when what they read changed, and the samples of the changed documents alone.
 test 'the steps whose output is committed are chosen by the paths'
@@ -469,28 +427,15 @@ test 'the steps whose output is committed are chosen by the paths'
 	if not chooses("maxon-bin/diag/codes.tsv", step: "generators") or not chooses("tools/gen/main.maxon", step: "generators' tests") then panic("the generators are misread")
 end 'the steps whose output is committed are chosen by the paths'
 
-// lintSteps are the steps that lint what the gate compiles, in the order of the steps: the trees of the table, the driver files, then the
-// support files.
-function lintSteps() returns StringArray
-	var names = StringArray.create(0)
-	for tree in suites.trees() 'trees'
-		names.push(tree.lintStep())
-	end 'trees'
-	names.push(suites.lintDriverFilesStep.clone())
-	names.push(suites.lintSupportFilesStep.clone())
-	return names
-end 'lintSteps'
-
 // Neither `check` nor `build` runs the lint rules, so a tree that a step compiles has a lint step of its own: a change below the tree
-// calls for it, and so does one of the compiler, its runtime or its library, which hold the rules and what every tree is judged
-// against. The library's lint judges it against the tests of the library too, and the scripts' lint reads the programs below them.
-test 'a change of a tree, or of the lint rules, lints that tree'
-	let judgedAgainst = ["maxon-bin", "runtime", "stdlib"]
+// calls for it, and one of another tree does not. The library's lint judges it against the tests of the library too, and the scripts'
+// lint reads the programs below them.
+test 'a change of a tree lints that tree'
 	for source in suites.trees() 'sources'
 		let path = "{source.root}/a-file.maxon"
 		let got = chosen(path)
 		for tree in suites.trees() 'trees'
-			let wanted = tree.root == source.root or judgedAgainst.contains(source.root)
+			let wanted = tree.root == source.root
 			if got.contains(tree.lintStep()) != wanted then panic("{path} {"chose" if not wanted else "chose no"} {tree.lintStep()}")
 		end 'trees'
 	end 'sources'
@@ -498,16 +443,15 @@ test 'a change of a tree, or of the lint rules, lints that tree'
 	for tree in suites.trees() 'trees'
 		if document.contains(tree.lintStep()) then panic("a document chose {tree.lintStep()}")
 	end 'trees'
-	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/addrselect.maxon tests/library/a-nameserver-is-asked-over-udp-first.maxon tests/support/with_directive.maxon", notChoosing: "tools/gate/check/check.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/COMPILER.md")
 	expectChosenBy("lint tools/scripts", choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "tests/library/a-nameserver-is-asked-over-udp-first.maxon examples/wc.maxon tools/gate/suites/examples.maxon docs/COMPILER.md")
-	expectChosenBy(suites.lintDriverFilesStep, choosing: "maxon.maxtasks tools/gate/gate.maxproj tools/gen/gen.maxproj maxon-bin/check/references.maxon", notChoosing: "tests/modules/a-project/app.maxproj tools/gate.sh docs/COMPILER.md")
-	expectChosenBy(suites.lintSupportFilesStep, choosing: "tests/support/with_directive.maxon tests/support/no-such-file.maxon maxon-bin/check/references.maxon", notChoosing: "tests/support/fixtures/holders/holders.ps1 tests/run/a-program-is-compiled-with-the-support-files-it-names.maxon docs/COMPILER.md")
-end 'a change of a tree, or of the lint rules, lints that tree'
+	expectChosenBy(suites.lintDriverFilesStep, choosing: "maxon.maxtasks tools/gate/gate.maxproj tools/gen/gen.maxproj", notChoosing: "tests/modules/a-project/app.maxproj tools/gate.sh docs/COMPILER.md maxon-bin/check/references.maxon")
+	expectChosenBy(suites.lintSupportFilesStep, choosing: "tests/support/with_directive.maxon tests/support/no-such-file.maxon", notChoosing: "tests/support/fixtures/holders/holders.ps1 tests/run/a-program-is-compiled-with-the-support-files-it-names.maxon docs/COMPILER.md maxon-bin/check/references.maxon")
+end 'a change of a tree lints that tree'
 
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'
 	let all = "maxon-bin/check/access.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon specs/abs.md tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon tests/bench/array-indexing.maxon tools/gate/check/check.maxon tools/convert/main.maxon maxon-bin/lsp/hover.maxon tests/servers/lsp/hover-docs.maxtest"
-	for name in ["corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", suites.driverFilesStep, "converter", suites.serverTestsStep, "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", suites.cacheRerunStep, "self compiles for arm64", suites.memcheckStep] 'ci'
+	for name in [suites.selftestStep, "gate's tests", "corpus", "specs", "specs unshared", "behaviours", "benchmarks compile", "runtime", "stdlib", "self", suites.driverFilesStep, "converter", suites.serverTestsStep, "nightly fuzz runner", "bench runner", "TMPDIR unset", "unwritable output", "cache", suites.cacheRerunStep, "self compiles for arm64", suites.memcheckStep] 'ci'
 		if chooses(all, step: name) then panic("the focused gate chose {name}")
 	end 'ci'
 end 'the whole-tree steps are left to CI'
@@ -600,9 +544,9 @@ test 'the focused gate on a rebased tip runs over the paths its rebase calls for
 	let disjoint = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon tools/gate/check/check.maxon"), over: changedOf("runtime/sched.maxon stdlib/bytes/bytes.maxon"), resolved: StringArray.create(0)))
 	if disjoint != coreSteps then panic("a disjoint rebase chose {disjoint}")
 	let generators = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon"), over: changedOf("maxon-bin/diag/codes.tsv"), resolved: StringArray.create(0)))
-	if generators != "compiler through C1, generators, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself" then panic("a rebase over a generator's input chose {generators}")
+	if generators != "compiler through C1, generators, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases" then panic("a rebase over a generator's input chose {generators}")
 	let overlap = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("tools/gate/check/check.maxon docs/COMPILER.md"), over: changedOf("tools/gate/check/check.maxon"), resolved: StringArray.create(0)))
-	if not overlap.contains("gate's tests") or overlap.contains(suites.samplesStep) then panic("a rebase that both sides change in the gate chose {overlap}")
+	if not overlap.contains("lint tools/gate") or overlap.contains(suites.samplesStep) then panic("a rebase that both sides change in the gate chose {overlap}")
 end 'the focused gate on a rebased tip runs over the paths its rebase calls for'
 
 // skipping is the focused gate over the paths with the step left out by --skip.

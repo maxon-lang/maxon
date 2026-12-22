@@ -64,7 +64,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   (`singleLineIfEditsOfFile` is the one place that decides, for the rewrite and for the check) and writes nothing: it prints
   `block if  <file>:<line>` for each if the rewrite would write and exits 1 when there is one. It is not a part of `fmt
   --check`, since `fmt` keeps either form as written and the corpus under `tests/` is laid out in both. The gate's step
-  `single-line ifs` (`tools/gate/suites`, in the focused gate too) runs it over `self runtime stdlib` and fails with
+  `single-line ifs` (`tools/gate/suites`, in the focused gate too, over the changed files) runs it over `self runtime stdlib` and fails with
   the command that fixes it, `maxon-bin\.maxon\maxon.exe rewrite --single-line-if maxon-bin runtime stdlib`; the converted files of
   `stdlib/` are checked like the rest, since the converter writes their ifs by the same rule.
   The converter writes a converted source file's ifs by the same rule (the library's `writeLineIfs`, `stdlib/text/lineif`, over

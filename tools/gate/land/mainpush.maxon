@@ -1,0 +1,100 @@
+// How commits of a checkout reach main of origin, which a landing (land.maxon) and the follow (follow.maxon) share: a rebase onto
+// origin/main with the conflicts that a tool merges resolved, and the one reading of a push that did not say it succeeded.
+
+// PushOutcome is how a round ended when it did not fail: pushed, stopped for a dry run, or refused because main moved.
+enum PushOutcome
+	pushed
+	dryRun
+	moved
+
+	// roundEnd is how the line of a landing's round says it ended: main moving in the last round stops the landing.
+	function roundEnd(last bool) returns String
+		if last and self == PushOutcome.moved then return "stopped"
+		return match self 'outcome'
+			pushed gives "pushed"
+			dryRun gives "dry run"
+			moved gives "main moved before the push, another round"
+		end 'outcome'
+	end 'roundEnd'
+end 'PushOutcome'
+
+// MainPush is the way to main of one checkout.
+type MainPush
+	var repo as Repo
+	// what begins each failure: what is being pushed.
+	var what as String
+
+	static function of(repo Repo, what String) returns MainPush
+		return MainPush{repo: repo.clone(), what: what.clone()}
+	end 'of'
+
+	// stopped is the failure of what is being pushed, with what to do about it where there is something to say.
+	function stopped(why String, fix String) returns String
+		return "{what} stopped{why}{fix}"
+	end 'stopped'
+
+	// movedInEvery is the failure of rounds that main moved in before each push.
+	function movedInEvery(rounds Count, fix String) returns String
+		return self.stopped(": main moved before the push in each of {rounds} rounds", fix: fix)
+	end 'movedInEvery'
+
+	function fetch() throws sys.Failure
+		try repo.fetchMain() otherwise (error) 'unfetched'
+			throw sys.fail(self.stopped(" at fetching main: {error.text()}", fix: ""))
+		end 'unfetched'
+	end 'fetch'
+
+	// rebase rebases the checkout onto main, and leaves it as it was when that conflicts in a file that no tool merges. It gives the files
+	// whose conflicts a tool resolved.
+	function rebase(conflictFix String) returns StringArray throws sys.Failure
+		let rebased = try repo.rebase() otherwise (error) 'failed'
+			throw sys.fail(self.stopped(" at the rebase onto {main}, which is aborted: {error.text()}", fix: ""))
+		end 'failed'
+		var conflicts = StringArray.create(0)
+		var resolved = StringArray.create(0)
+		match rebased 'rebased'
+			clean(files) then resolved = files.clone()
+			conflicted(files) then conflicts = files.clone()
+		end 'rebased'
+		if conflicts.count() > 0 then throw sys.fail(self.stopped(" at the rebase onto {main}, which conflicts in {conflicts.joined(separator: ", ")} and is aborted", fix: conflictFix))
+		return resolved
+	end 'rebase'
+
+	// push pushes the tip to main, which origin changes only by a fast-forward of the commit the checkout was rebased onto, and is the one
+	// place that tells what a push that git says failed did, by main as origin now has it: the tip, which origin took although git
+	// did not hear it (a hook or the network past the deadline); not in the tip, so main moved and another round rebases over it; or
+	// still in the tip, so origin refused for another reason, which fails.
+	function push() returns PushOutcome throws sys.Failure
+		var refused = false
+		var why = ""
+		try repo.pushMain() otherwise (error) 'refused'
+			refused = true
+			why = error.text().clone()
+		end 'refused'
+		if not refused then return PushOutcome.pushed
+		let failed = self.stopped(" at the push: {why}", fix: "")
+		try repo.fetchMain() otherwise (error) 'unfetched'
+			throw sys.fail("{failed}; main is not fetched: {error.text()}")
+		end 'unfetched'
+		let taken = try repo.mainIsHead() otherwise (error) 'unreadTip'
+			throw sys.fail("{failed}; whether main is the tip is not read: {error.text()}")
+		end 'unreadTip'
+		if taken 'taken'
+			print("Main is the tip, which origin took although git says the push failed: {why}\n")
+			return PushOutcome.pushed
+		end 'taken'
+		let contains = try repo.mainInHead() otherwise (error) 'unread'
+			throw sys.fail("{failed}; whether main moved is not read: {error.text()}")
+		end 'unread'
+		if contains then throw sys.fail(failed)
+		print("Origin refused the push, main having moved: {why}\n")
+		return PushOutcome.moved
+	end 'push'
+end 'MainPush'
+
+// sayResolved names the files whose conflicts a tool resolved in a rebase.
+function sayResolved(resolved StringArray)
+	for path in resolved 'resolved'
+		print("The rebase conflicted in {path}, resolved by tool: {resolutionOf(path).text()}\n")
+	end 'resolved'
+end 'sayResolved'

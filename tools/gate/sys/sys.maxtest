@@ -39,3 +39,53 @@ test 'a program that the gate starts is told the gates above this process, and t
 	end 'unstarted'
 	if not out.succeeded or out.standardOutput != wanted then panic("{commandText(program, args: args)}: {out.ending}, wanted {wanted}:\n{out.output}")
 end 'a program that the gate starts is told the gates above this process, and this process last, however it was started'
+
+// ranInheritingShell runs the script in the host's shell with the gate's own streams and gives how it ended.
+function ranInheritingShell(script String) returns TerminationStatus
+	var args = StringArray.create(0)
+	#if os(Windows)
+		let program = "powershell"
+		args.append(["-NoProfile", "-Command", script.clone()])
+	#else
+		let program = "sh"
+		args.append(["-c", script.clone()])
+	#endif
+	return try ranInheriting(repositoryRoot, env: noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
+		panic("{error.text()}")
+	end 'unstarted'
+end 'ranInheritingShell'
+
+// endedAs says how the status ended as Ran.ending does.
+function endedAs(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exit status {code}"
+		signalled(signal) gives "signal {signal}"
+	end 'status'
+end 'endedAs'
+
+test 'a program run with the gate streams gives the code it exited with'
+	for code in [0, 3, 42] 'codes'
+		let ended = endedAs(ranInheritingShell("exit {code}"))
+		if ended != "exit status {code}" then panic("exit {code} ended as {ended}")
+	end 'codes'
+end 'a program run with the gate streams gives the code it exited with'
+
+test 'a program run with the gate streams is named this process as the holder of the machine lock'
+	let pid = Process.id()
+	#if os(Windows)
+		let script = "exit (8 - [int]($env:{heavyOwnerVariable} -eq '{pid}'))"
+	#else
+		let script = "if [ \"${heavyOwnerVariable}\" = \"{pid}\" ]; then exit 7; fi; exit 8"
+	#endif
+	let ended = endedAs(ranInheritingShell(script))
+	if ended != "exit status 7" then panic("{heavyOwnerVariable} did not name this process, {pid}: {ended}")
+end 'a program run with the gate streams is named this process as the holder of the machine lock'
+
+test 'a program that cannot start is a failure that names it'
+	let missing = "no-such-program-for-the-gate"
+	let status = try ranInheriting(repositoryRoot, env: noEnvironment(), name: missing, args: StringArray.create(0)) otherwise (error) 'unstarted'
+		if not error.text().contains(missing) then panic("the failure does not name the program: {error.text()}")
+		return
+	end 'unstarted'
+	panic("a program that does not exist ended as {endedAs(status)}")
+end 'a program that cannot start is a failure that names it'

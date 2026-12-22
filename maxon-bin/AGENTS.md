@@ -47,12 +47,13 @@ root `AGENTS.md` says otherwise, this file wins for them.
 - **Generated code is allowed when its input is the source of truth** (for example the parser's dispatch generated
   from the grammar). The generator is a module of the Maxon program `tools/gen/` (`tools/gen/README.md`), its output is checked in
   and deterministic, and the gate regenerates it and fails if the checked-in file differs.
-- **Speed is a requirement.** Both the compiler's own build and its compile speed must stay fast. The landing measures it: `gate land`
-  times the build of `maxon-bin/` after each push that changes `maxon-bin/` or `runtime/` (`gate selftime`, one row of
-  `docs/self-compile-times.md`) and its `Landed:` line says `WATCH` when a figure per 1000 lines compiled (`maxon-bin/`'s and those of the runtime and library modules it builds) rose over the median
+- **Speed is a requirement.** Both the compiler's own build and its compile speed must stay fast. One dedicated machine measures it:
+  `gate selftime --follow` times the build of `maxon-bin/` for every commit on main (one row of `docs/self-compile-times.md`), and marks
+  `WATCH` when a figure per 1000 lines compiled (`maxon-bin/`'s and those of the runtime and library modules it builds) rose over the median
   of this machine's last five rows (a machine is its name and target) by more than the wider of those rows' spread and the widest spread of
-  the runs of those rows and the landing's own three: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),
-  the peak of C2's memory, or the wall time of C2's lint of `maxon-bin/` (one run: only the earlier rows' spread of runs counts); the line says which. Do not run `.\tools\gate.ps1 selftime` after a task; run it by hand only when asked.
+  the runs of those rows and the measurement's own three: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),
+  the peak of C2's memory, or the wall time of C2's lint of `maxon-bin/` (one run: only the earlier rows' spread of runs counts). A landing
+  times nothing, and a worker does not run `.\tools\gate.ps1 selftime`; run it by hand only when asked.
 - **The design is CPU-cache optimized.** A worker keeps a module on its core from one stage to the next while its data
   is hot, rather than sweeping every module through one phase. Data is flat and indexed by handles: small fixed-size
   records in slices (the 8-byte token is the model), frequently used fields apart from rarely used ones, and no
@@ -114,9 +115,10 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, then a
   fast-forward push: origin refuses it when main moved (that refusal is what makes agents on several machines land one at a
   time), and the next round, at most `--rounds` (default 5), rebases over the new main. Never push to `main` around it.
-- **Before a landing, the focused gate passes, through `gate land`.** It is the compiler through C1, the chain, the layout and the
-  change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
-  held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate
+- **Before a landing, the focused gate passes, through `gate land`.** It runs the tests the change touches: the compiler through C1,
+  the layout and single-line ifs of the changed files, the change's own cases (the tests and spec files it adds or changes, and the files
+  of tests of each changed source's own directory) and the steps whose subject changed, the chain among them for a change of the compiler,
+  its runtime, its library or the seed pin; the full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
 - **A new seed is published only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API or a
   macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on

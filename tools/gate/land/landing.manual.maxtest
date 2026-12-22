@@ -34,6 +34,7 @@ type Repos
 		git(w, args: ["init", "--quiet", "-b", "main"])
 		configure(w)
 		git(w, args: ["remote", "add", "origin", origin.clone()])
+		commitFile(w, path: ".gitignore", text: "/bin/\n", message: "the ignored")
 		commitFile(w, path: selftime.tablePath, text: tableWith("", growth: ""), message: "the table")
 		commitFile(w, path: "a.txt", text: "a\n", message: "a file")
 		commitFile(w, path: "specs/README.md", text: "specs\n", message: "the specs")
@@ -251,7 +252,7 @@ end 'expectUngated'
 test 'a branch on a main that did not move is gated and pushed'
 	let r = branch()
 	var l = landing(r, gated: false, failing: "")
-	expectLands(r, l: l, ran: "focused, selftime")
+	expectLands(r, l: l, ran: "focused")
 	r.remove()
 end 'a branch on a main that did not move is gated and pushed'
 
@@ -298,7 +299,7 @@ test 'a gated landing whose tip has a passing focused gate recorded is not gated
 	let r = branch()
 	recordPassed(r)
 	var l = landing(r, gated: true, failing: "")
-	expectLands(r, l: l, ran: "selftime")
+	expectLands(r, l: l, ran: "")
 	r.remove()
 end 'a gated landing whose tip has a passing focused gate recorded is not gated again'
 
@@ -315,25 +316,16 @@ end 'a rebased tip whose focused gate failed is refused when it is landed again 
 
 test 'a main that gained only rows of the self compile times calls for no check'
 	let buildsRow = "| 2026-11-02 | bbbbbbbb | second | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
-	expectLandsOverMain(selftime.tablePath, text: tableWith(buildsRow, growth: growthRow), ran: "selftime", tier: Tier.none)
+	expectLandsOverMain(selftime.tablePath, text: tableWith(buildsRow, growth: growthRow), ran: "", tier: Tier.none)
 end 'a main that gained only rows of the self compile times calls for no check'
 
 // The landing and main share no path and change no generator: the focused gate on the rebased tip runs over no path.
 test 'a main that moved in other files runs the focused gate on the rebased tip over no path'
-	expectLandsOverMain("maxon-bin/y.maxon", text: "y\n", ran: "rebased (disjoint), selftime", tier: Tier.rebased)
+	expectLandsOverMain("maxon-bin/y.maxon", text: "y\n", ran: "rebased (disjoint)", tier: Tier.rebased)
 end 'a main that moved in other files runs the focused gate on the rebased tip over no path'
 
-// The gate that runs the landing was built before the rebase, so the pushed commit's gate times the row, reading and writing the table
-// as that commit does; a main that changed neither tools/gate/ nor the seed's pin leaves the timing to the landing's own gate.
-test 'a main that moved in tools/gate/ or the seed pin has the pushed commit gate time the row'
-	for path in ["tools/gate/x.maxon", compilers.seedPinFile] 'gateInputs'
-		expectLandsOverMain(path, text: "x\n", ran: "rebased (disjoint), selftime by the pushed commit's gate", tier: Tier.rebased)
-	end 'gateInputs'
-	expectLandsOverMain("tools/convert/x.maxon", text: "x\n", ran: "rebased (disjoint), selftime", tier: Tier.rebased)
-end 'a main that moved in tools/gate/ or the seed pin has the pushed commit gate time the row'
-
 test 'a main that moved in an input of a generator writes the generated files again before the recheck'
-	expectLandsOverMain("maxon-bin/diag/codes.tsv", text: "a code\n", ran: "regenerate, rebased (a generator change: maxon-bin/diag/codes.tsv), selftime", tier: Tier.rebased)
+	expectLandsOverMain("maxon-bin/diag/codes.tsv", text: "a code\n", ran: "regenerate, rebased (a generator change: maxon-bin/diag/codes.tsv)", tier: Tier.rebased)
 end 'a main that moved in an input of a generator writes the generated files again before the recheck'
 
 test 'a conflict in a generated file is resolved by writing it again'
@@ -345,7 +337,7 @@ test 'a conflict in a generated file is resolved by writing it again'
 	recordPassed(r)
 	r.pushOther("maxon-bin/ir/ops_gen.maxon", text: "main\n")
 	var l = landing(r, gated: true, failing: "")
-	expectLands(r, l: l, ran: "regenerate, rebased (overlap: maxon-bin/ir/ops_gen.maxon; a generator change: maxon-bin/ir/ops.tsv, maxon-bin/ir/ops_gen.maxon), selftime")
+	expectLands(r, l: l, ran: "regenerate, rebased (overlap: maxon-bin/ir/ops_gen.maxon; a generator change: maxon-bin/ir/ops.tsv, maxon-bin/ir/ops_gen.maxon)")
 	r.remove()
 end 'a conflict in a generated file is resolved by writing it again'
 
@@ -397,12 +389,12 @@ end 'landsAfterMoveAtPush'
 
 // The first round finds main where the tip was gated, so only the second rebases and rechecks.
 test 'a main that moved in a compiler file before the push is rebased over and rechecked in the next round'
-	let r = landsAfterMoveAtPush("maxon-bin/y.maxon", text: "y\n", ran: "rebased (disjoint), selftime", tier: Tier.rebased)
+	let r = landsAfterMoveAtPush("maxon-bin/y.maxon", text: "y\n", ran: "rebased (disjoint)", tier: Tier.rebased)
 	r.remove()
 end 'a main that moved in a compiler file before the push is rebased over and rechecked in the next round'
 
 test 'a main that gained only a row of the self compile times before the push is rebased over in the next round with no check'
-	let r = landsAfterMoveAtPush(selftime.tablePath, text: growthRow, ran: "selftime", tier: Tier.none)
+	let r = landsAfterMoveAtPush(selftime.tablePath, text: growthRow, ran: "", tier: Tier.none)
 	let table = try sys.readText(FilePath.joinedSpelling(r.work.dir, name: selftime.tablePath)) otherwise panic("no table")
 	if not table.endsWith(growthRow) then panic("the pushed tip lacks the row that main gained: {table}")
 	r.remove()
@@ -432,7 +424,7 @@ end 'stopsOutOfRounds'
 test 'a landing that main moves before at every push stops after its rounds, naming --gated only when its pass is recorded'
 	let recorded = stopsOutOfRounds(1, want: "landing stopped: main moved before the push in each of 1 rounds: land again with --gated", ran: "")
 	var again = landing(recorded, gated: true, failing: "")
-	expectLands(recorded, l: again, ran: "rebased (disjoint), selftime")
+	expectLands(recorded, l: again, ran: "rebased (disjoint)")
 	recorded.remove()
 	let rechecked = stopsOutOfRounds(3, want: "landing stopped: main moved before the push in each of 3 rounds: land again", ran: "rebased (disjoint), rebased (disjoint)")
 	expectUngated(rechecked)
@@ -461,56 +453,10 @@ test 'a push that origin took but that git says failed is a landing that pushed'
 	makeRunnable(hook)
 	recordPassed(r)
 	var l = gatedLanding(Repo.within(r.work.dir, deadlineMs: hungGitMs), rounds: 1, failing: "")
-	expectLands(r, l: l, ran: "selftime")
+	expectLands(r, l: l, ran: "")
 	match l.landedText 'landed'
 		some then break
 		none then panic("the landing pushed and printed no Landed line")
 	end 'landed'
 	r.remove()
 end 'a push that origin took but that git says failed is a landing that pushed'
-
-// laterBuild is the row of the table of builds that a landing commits after its push, and rowSubject that commit's subject.
-let laterBuild = "| 2026-11-03 | cccccccc | later | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
-
-let rowSubject = "the row"
-
-// rowLanding is the repositories of a test whose work checkout has committed a row of the self compile times on main, as a landing
-// does after its push, with main moved before its push as moveMainAtPush has it.
-function rowLanding(every bool) returns Repos
-	let r = Repos.make()
-	try sys.writeText(FilePath.joinedSpelling(r.work.dir, name: selftime.tablePath), text: tableWith(laterBuild, growth: "")) otherwise panic("cannot write the table")
-	try r.work.commitSelfTimes(rowSubject) otherwise (error) 'uncommitted'
-		panic("the row is not committed: {error.text()}")
-	end 'uncommitted'
-	r.moveMainAtPush(selftime.tablePath, text: growthRow, every: every)
-	return r
-end 'rowLanding'
-
-test 'a row of the self compile times that main moved before at its push is rebased over in the next round with no check'
-	let r = rowLanding(false)
-	var l = gatedLanding(r.work, rounds: 2, failing: "")
-	let pushed = try l.inRounds(Pushing.row, subject: rowSubject) otherwise (error) 'failed'
-		panic("the row's rounds failed: {error.text()}")
-	end 'failed'
-	if not pushed then panic("the row's rounds pushed nothing")
-	r.expectMainMoved(1)
-	if not r.mainOfOrigin().startsWith(tipOf(r.work)) then panic("main of origin is {r.mainOfOrigin()}, not the row {tipOf(r.work)}")
-	let table = try sys.readText(FilePath.joinedSpelling(r.work.dir, name: selftime.tablePath)) otherwise panic("no table")
-	if not table.contains(laterBuild) or not table.endsWith(growthRow) then panic("the pushed row lacks a row of either side: {table}")
-	if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
-	r.remove()
-end 'a row of the self compile times that main moved before at its push is rebased over in the next round with no check'
-
-test 'a row of the self compile times that main moves before at every push stops after its rounds, and is not on main'
-	let r = rowLanding(true)
-	var l = gatedLanding(r.work, rounds: 2, failing: "")
-	let want = "the row stopped: main moved before the push in each of 2 rounds"
-	_ = try l.inRounds(Pushing.row, subject: rowSubject) otherwise (error) 'stopped'
-		if error.text() != want then panic("the row's rounds stopped saying \"{error.text()}\", want \"{want}\"")
-		if r.subjectsOfMain().contains(rowSubject) then panic("the row is on main")
-		r.expectMainMoved(2)
-		r.remove()
-		return
-	end 'stopped'
-	panic("the row's rounds pushed, where they should stop after their rounds")
-end 'a row of the self compile times that main moves before at every push stops after its rounds, and is not on main'

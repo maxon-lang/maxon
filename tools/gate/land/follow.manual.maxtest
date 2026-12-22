@@ -1,0 +1,362 @@
+// The follow run on the repositories of landing.manual.maxtest: its checkout is that test's work checkout on main, the other checkout
+// pushes to main meanwhile, and each timing is scripted, so that git is real and no compiler runs. The gate's step `real git tests`
+// runs this file.
+
+let testHost = "test-host x64-windows"
+
+// quietMillis is C2's time of a scripted measurement that no script names, and risenMillis one that the watch marks over it.
+let quietMillis = 2000 as Count
+
+let risenMillis = 3000 as Count
+
+let nanosPerMilli = 1000000 as sys.Nanos
+
+// scriptedRecord is a measurement of the test's host, whose C2 took the milliseconds.
+function scriptedRecord(date String, commit String, note String, millis Count) returns selftime.Record
+	var record = selftime.Record.empty()
+	record.date = date.clone()
+	record.commit = commit.clone()
+	record.note = note.clone()
+	record.host = testHost
+	record.lines = 190000
+	record.library = 10000
+	record.c2 = try (millis as sys.Nanos) * nanosPerMilli as sys.Nanos otherwise panic("a time past the clock")
+	return record
+end 'scriptedRecord'
+
+// ScriptedTimer times by a script: C2 takes quietMillis unless `rises` names the commit's subject, and a commit whose subject
+// `failing` names is not measured. Each script entry `subject=millis` is used once, in order.
+type ScriptedTimer implements CommitTimer
+	var checkout as String
+	export var rises as StringArray
+	export var failing as StringArray
+	// during is a row of the self compile times that the other checkout pushes to main while the first measurement is made.
+	export var during as Option with Repos
+	// events are the holds, the measurements and the releases, in order.
+	export var events as StringArray
+
+	static function make(checkout String) returns ScriptedTimer
+		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0)}
+	end 'make'
+
+	function host() returns String throws sys.Failure
+		return testHost.clone()
+	end 'host'
+
+	function hold(mutates self) returns Option with FileLock throws sys.Failure
+		events.push("hold")
+		return Option.none
+	end 'hold'
+
+	function release(mutates self, consumes held Option with FileLock)
+		// The rows are written and pushed after the lock is given up.
+		let changed = try Repo.at(checkout).trackedChanges() otherwise panic("no status")
+		if changed != "" then panic("the table is written under the lock: {changed}")
+		events.push("release")
+		sys.releaseMachineLock(held)
+	end 'release'
+
+	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+		let at = Repo.at(sys.inRoot(checkout, path: tree))
+		let said = (try at.out(args(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s"]))).lines()
+		let date = try said.get(1) otherwise panic("git log says no date")
+		let subject = (try said.get(2) otherwise panic("git log says no subject")).clone()
+		if (try at.currentBranch()) != "" then panic("the commit is timed on a branch")
+		events.push("measure {subject}")
+		match during 'during'
+			some(r) then otherAddsRow(r, note: "meanwhile")
+			none then break
+		end 'during'
+		during = Option.none
+		if failing.contains(subject) then throw sys.fail("{subject} does not build\nand says more")
+		let commit = try said.get(0) otherwise panic("git log says no commit")
+		return scriptedRecord(date, commit: commit, note: subject, millis: self.scripted(subject))
+	end 'measure'
+
+	function scripted(mutates self, subject String) returns Count
+		let prefix = "{subject}="
+		for (i, entry) in rises.clone().enumerated() 'rises'
+			let millis = try entry.cutPrefix(prefix) otherwise continue 'rises'
+			let taken = try Count.fromString(millis) otherwise panic("a script of no time: {entry}")
+			_ = try rises.remove(i) otherwise panic("a script entry that is not there")
+			return taken
+		end 'rises'
+		return quietMillis
+	end 'scripted'
+
+	// measured are the subjects of the commits measured, in order.
+	function measured() returns String
+		var subjects = StringArray.create(0)
+		for event in events 'events'
+			let subject = try event.cutPrefix("measure ") otherwise continue 'events'
+			subjects.push(subject.clone())
+		end 'events'
+		return subjects.joined(separator: ", ")
+	end 'measured'
+end 'ScriptedTimer'
+
+// commitRowIn writes a row of the table of builds in the checkout and commits it there.
+function commitRowIn(repo Repo, record selftime.Record, subject String)
+	try selftime.writeRow(repo.dir, table: selftime.tablePath, record: record) otherwise (error) 'unwritten'
+		panic("the row is not written: {error.text()}")
+	end 'unwritten'
+	try repo.commitSelfTimes(subject) otherwise panic("the row {subject} is not committed")
+end 'commitRowIn'
+
+// otherAddsRow has the other checkout add a row of another machine and push it to main.
+function otherAddsRow(r Repos, note String)
+	git(r.other, args: ["pull", "--quiet", "origin", "main"])
+	var record = scriptedRecord("2026-11-03", commit: "abababab", note: note, millis: quietMillis)
+	record.host = "other-machine x64-windows"
+	commitRowIn(r.other, record: record, subject: "a row of {note}")
+	git(r.other, args: ["push", "--quiet", "origin", "HEAD:main"])
+end 'otherAddsRow'
+
+// tableOfMain is the table of the self compile times as main of origin has it.
+function tableOfMain(r Repos) returns String
+	return try Repo.at(r.origin).outRaw(args(["show", "main:{selftime.tablePath}"])) otherwise panic("no table on main")
+end 'tableOfMain'
+
+// messageOfRow is the message of the commit of main that put the row of the commit with the subject.
+function messageOfRow(r Repos, subject String) returns String
+	let origin = Repo.at(r.origin)
+	let hash = try origin.out(args(["log", "-1", "--abbrev=8", "--format=%h", "--fixed-strings", "--grep={subject}", "main"])) otherwise panic("no commit {subject}")
+	return try origin.out(args(["log", "-1", "--format=%B", "--grep=Self compile time of {hash}:", "main"])) otherwise panic("no row of {subject}")
+end 'messageOfRow'
+
+typealias Steps = Array with Step
+
+// Bench is a follow of the test's repositories, whose checkout is on main, with the script that times it.
+type Bench
+	export var r as Repos
+	export var follower as Follower
+	export var timer as ScriptedTimer
+
+	static function on(r Repos) returns Bench
+		let follower = try Follower.make(r.work) otherwise (error) 'refused'
+			panic("the follow does not start: {error.text()}")
+		end 'refused'
+		return Bench{r: r.clone(), follower: follower, timer: ScriptedTimer.make(r.work.dir)}
+	end 'on'
+
+	static function start() returns Bench
+		return Bench.on(followed())
+	end 'start'
+
+	// steps takes the steps of the follow and fails unless each came to the end wanted.
+	function steps(mutates self, want Steps)
+		for (i, wanted) in want.enumerated() 'taken'
+			let got = try follower.step(timer) otherwise (error) 'failed'
+				panic("step {i} failed: {error.text()}")
+			end 'failed'
+			if got != wanted then panic("step {i} came to another end than wanted, having measured {timer.measured()}")
+		end 'taken'
+	end 'steps'
+
+	// expect fails unless the commits measured are the subjects, and the rows on main of the test's host are one for each row named.
+	function expect(measured String, rowed StringArray)
+		if timer.measured() != measured then panic("measured {timer.measured()}, want {measured}")
+		let table = tableOfMain(r)
+		for subject in rowed 'subjects'
+			if table.split("| {subject} |").count() != 2 then panic("main has not one row of {subject}:\n{table}")
+		end 'subjects'
+	end 'expect'
+
+	// stops fails unless the next step ends the follow, saying so, with nothing pushed.
+	function stops(mutates self, saying String)
+		let was = r.mainOfOrigin()
+		_ = try follower.step(timer) otherwise (error) 'stopped'
+			if not error.text().contains(saying) then panic("the follow stopped otherwise: {error.text()}")
+			if r.mainOfOrigin() != was then panic("main moved")
+			return
+		end 'stopped'
+		panic("the follow went on, where it should stop saying {saying}")
+	end 'stops'
+
+	function events() returns String
+		return timer.events.joined(separator: ", ")
+	end 'events'
+
+	function remove()
+		r.remove()
+	end 'remove'
+end 'Bench'
+
+// followed are the repositories of a test of the follow, its checkout on main.
+function followed() returns Repos
+	let r = Repos.make()
+	git(r.work, args: ["checkout", "--quiet", "main"])
+	return r
+end 'followed'
+
+function pendingRow(r Repos)
+	commitRowIn(r.work, record: scriptedRecord("2026-11-04", commit: "cdcdcdcd", note: "pending", millis: quietMillis), subject: "the row pending")
+end 'pendingRow'
+
+test 'the follow times the tip where main has no row of the machine, then each new commit, the oldest first'
+	var b = Bench.start()
+	b.steps([Step.timed, Step.caughtUp])
+	if b.events() != "hold, measure the specs, release" then panic("the events are {b.events()}")
+	// A commit of documents is timed; one that changes the table alone is not.
+	b.r.pushOther("maxon-bin/a.maxon", text: "a\n")
+	otherAddsRow(b.r, note: "by hand")
+	b.r.pushOther("docs/b.md", text: "b\n")
+	b.steps([Step.timed, Step.timed, Step.caughtUp])
+	b.expect("the specs, main moves in maxon-bin/a.maxon, main moves in docs/b.md", rowed: ["the specs", "main moves in maxon-bin/a.maxon", "main moves in docs/b.md", "by hand"])
+	if (try b.r.work.currentBranch() otherwise panic("no branch")) != "main" then panic("the checkout left its branch")
+	b.remove()
+end 'the follow times the tip where main has no row of the machine, then each new commit, the oldest first'
+
+test 'the follow starts after the newest commit that has a row of the machine, and a pending row is pushed at its start'
+	let r = followed()
+	let rowed = try r.work.git("rev-parse --short=8 HEAD~1") otherwise panic("no commit")
+	commitRowIn(r.work, record: scriptedRecord("2026-11-01", commit: rowed, note: "a file", millis: quietMillis), subject: "a row not yet pushed")
+	var b = Bench.on(r)
+	b.steps([Step.timed, Step.caughtUp])
+	if not r.subjectsOfMain().contains("a row not yet pushed") then panic("the pending row is not on main")
+	b.expect("the specs", rowed: ["a file", "the specs"])
+	b.remove()
+end 'the follow starts after the newest commit that has a row of the machine, and a pending row is pushed at its start'
+
+let movedSubject = "main moves in maxon-bin/a.maxon"
+
+// watched is a follow whose main has three quiet rows of the test's host, which the watch compares with, then a commit to time,
+// whose measurements are scripted to take the rises.
+function watched(rises StringArray) returns Bench
+	let r = followed()
+	for commit in ["00000001", "00000002", "00000003"] 'history'
+		commitRowIn(r.work, record: scriptedRecord("2026-10-01", commit: commit, note: "history", millis: quietMillis), subject: "the history {commit}")
+	end 'history'
+	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	r.pushOther("maxon-bin/a.maxon", text: "a\n")
+	var b = Bench.on(r)
+	b.timer.rises = rises.clone()
+	b.steps([Step.timed])
+	return b
+end 'watched'
+
+// expectWatched fails unless the commit was measured twice under one hold, only the second measurement has a row, and the message of
+// its commit says C2's time and a WATCH or none.
+function expectWatched(b Bench, c2 String, confirmed bool)
+	if b.events() != "hold, measure {movedSubject}, measure {movedSubject}, release" then panic("the events are {b.events()}")
+	let message = messageOfRow(b.r, subject: movedSubject)
+	if not message.contains("C2 {c2} ms") or message.contains("\nWATCH: C2's build took") != confirmed then panic("the message is\n{message}")
+	b.expect("{movedSubject}, {movedSubject}", rowed: [movedSubject])
+	if tableOfMain(b.r).contains("| {risenMillis} |") then panic("the first measurement has a row")
+end 'expectWatched'
+
+test 'a WATCH that a second measurement confirms under the same hold is in the commit message, and the second alone is the row'
+	let b = watched(["{movedSubject}={risenMillis}", "{movedSubject}=3100"])
+	expectWatched(b, c2: "3100", confirmed: true)
+	b.remove()
+end 'a WATCH that a second measurement confirms under the same hold is in the commit message, and the second alone is the row'
+
+test 'a WATCH that a second measurement does not confirm leaves the quiet row alone'
+	let b = watched(["{movedSubject}={risenMillis}"])
+	expectWatched(b, c2: "{quietMillis}", confirmed: false)
+	b.remove()
+end 'a WATCH that a second measurement does not confirm leaves the quiet row alone'
+
+test 'a commit whose measurement fails has no row and is not measured again, and the next is timed'
+	var b = Bench.start()
+	b.timer.failing = ["the specs", "main moves in maxon-bin/bad.maxon"]
+	// The tip that the follow begins at fails: it is not tried again, although main has no row of the machine.
+	b.steps([Step.timed, Step.caughtUp])
+	b.r.pushOther("maxon-bin/bad.maxon", text: "bad\n")
+	b.r.pushOther("maxon-bin/good.maxon", text: "good\n")
+	b.steps([Step.timed, Step.timed, Step.caughtUp])
+	b.expect("the specs, main moves in maxon-bin/bad.maxon, main moves in maxon-bin/good.maxon", rowed: ["main moves in maxon-bin/good.maxon"])
+	let table = tableOfMain(b.r)
+	if table.contains("bad.maxon") or table.contains("| the specs |") then panic("a failed measurement has a row:\n{table}")
+	b.remove()
+end 'a commit whose measurement fails has no row and is not measured again, and the next is timed'
+
+test 'a row that main refuses is rebased over, the two sides of the table united, and pushed with no check'
+	var b = Bench.start()
+	b.timer.during = Option.some(b.r.clone())
+	b.r.moveMainAtPush(selftime.tablePath, text: growthRow, every: false)
+	b.steps([Step.timed])
+	b.r.expectMainMoved(1)
+	let table = tableOfMain(b.r)
+	if not table.contains("| meanwhile |") or not table.contains("| the specs |") or not table.endsWith(growthRow) then panic("the pushed table lacks a row of a side: {table}")
+	if not b.r.mainOfOrigin().startsWith(tipOf(b.r.work)) then panic("main of origin is {b.r.mainOfOrigin()}, not the row {tipOf(b.r.work)}")
+	b.remove()
+end 'a row that main refuses is rebased over, the two sides of the table united, and pushed with no check'
+
+test 'a row that main moves before at every push stops after its rounds, stays on the branch, and goes with the next push'
+	var b = Bench.start()
+	b.r.moveMainAtPush(selftime.tablePath, text: growthRow, every: true)
+	b.steps([Step.timed])
+	if tableOfMain(b.r).contains("| the specs |") then panic("the row is on main")
+	b.r.expectMainMoved(5)
+	var said = ""
+	try b.follower.pushRows() otherwise (error) 'stopped'
+		said = error.text().clone()
+	end 'stopped'
+	if said != "the rows stopped: main moved before the push in each of 5 rounds" then panic("the rows' rounds stopped saying \"{said}\"")
+	sys.remove(b.r.prePushHook())
+	b.steps([Step.caughtUp])
+	b.expect("the specs", rowed: ["the specs"])
+	b.remove()
+end 'a row that main moves before at every push stops after its rounds, stays on the branch, and goes with the next push'
+
+test 'a checkout that is ahead of main by anything but rows stops the follow'
+	let r = followed()
+	pendingRow(r)
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "not a row")
+	var b = Bench.on(r)
+	b.stops("the follow pushes rows alone")
+	b.remove()
+end 'a checkout that is ahead of main by anything but rows stops the follow'
+
+test 'a checkout with a tracked file that differs, and a table of main that cannot be read, stop the follow'
+	var b = Bench.start()
+	try sys.writeText(FilePath.joinedSpelling(b.r.work.dir, name: "a.txt"), text: "changed\n") otherwise panic("cannot write")
+	b.stops("differ from the commit")
+	git(b.r.work, args: ["checkout", "--quiet", "--", "a.txt"])
+	b.r.pushOther(selftime.tablePath, text: "no table\n")
+	b.stops("no table of self compile times")
+	b.remove()
+end 'a checkout with a tracked file that differs, and a table of main that cannot be read, stop the follow'
+
+test 'a fetch that fails is tried again at the next poll'
+	var b = Bench.start()
+	git(b.r.work, args: ["remote", "set-url", "origin", FilePath.joinedSpelling(b.r.dir, name: "gone.git")])
+	b.steps([Step.gitFailed])
+	git(b.r.work, args: ["remote", "set-url", "origin", b.r.origin.clone()])
+	b.steps([Step.timed])
+	b.remove()
+end 'a fetch that fails is tried again at the next poll'
+
+test 'a main whose gate is not the one that runs ends the follow with its checkout on main, and a new start gets past it'
+	for path in ["tools/gate/x.maxon", compilers.seedPinFile] 'gateInputs'
+		var b = Bench.start()
+		b.steps([Step.timed])
+		pendingRow(b.r)
+		b.r.pushOther(path, text: "x\n")
+		b.steps([Step.gateMoved])
+		if not b.r.subjectsOfMain().contains("the row pending") then panic("the pending row is not pushed before the follow ends")
+		if not b.r.mainOfOrigin().startsWith(tipOf(b.r.work)) then panic("the checkout is not at main")
+		var restarted = Bench.on(b.r)
+		restarted.steps([Step.timed])
+		restarted.expect("main moves in {path}", rowed: ["main moves in {path}"])
+		b.remove()
+	end 'gateInputs'
+end 'a main whose gate is not the one that runs ends the follow with its checkout on main, and a new start gets past it'
+
+test 'the worktree is made again where it is missing, and is one that bin\'s clean keeps'
+	var b = Bench.start()
+	sys.removeTree(sys.inRoot(b.r.work.dir, path: treePath()))
+	b.steps([Step.timed])
+	bindir.cleanBin(b.r.work.dir, dir: compilers.binDirectory, keep: StringArray.create(0))
+	let kept = sys.inRoot(b.r.work.dir, path: FilePath.joinedSpelling(treePath(), name: "a.txt"))
+	if not File.exists(try sys.pathOf(kept) otherwise panic("no path")) then panic("the clean removed the worktree")
+	b.remove()
+end 'the worktree is made again where it is missing, and is one that bin\'s clean keeps'
+
+test 'the follow takes no other argument'
+	var given = StringArray.create(0)
+	given.append([followFlag, "--note=x"])
+	let table = try hosts.Targets.read("../../..") otherwise panic("no table of targets")
+	if follow(".", args: given, table: table) != 1 then panic("an argument beside the follow's is taken")
+end 'the follow takes no other argument'

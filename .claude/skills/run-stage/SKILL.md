@@ -116,10 +116,9 @@ every suite (docs/COMPILER.md "Tests"); it must end with `all checks passed`. AG
 
 ## Self compile time
 
-The landing records how long the seed, C1 and C2 take to build `maxon-bin/`: `gate land` runs `.\tools\gate.ps1 selftime`
-after each push that changes `maxon-bin/` or `runtime/` and pushes the row of `docs/self-compile-times.md` itself (docs/COMPILER.md,
-"Tests"). Do not run it after a task. Report the `Landed:` line's number with the task, and say so when it says `WATCH`: a
-jump is looked into only for an algorithmic blow-up.
+One dedicated machine records how long the seed, C1 and C2 take to build `maxon-bin/` for every commit on main
+(`gate selftime --follow`, docs/COMPILER.md "Tests"), one row of `docs/self-compile-times.md` each. A landing times nothing; do not run
+`selftime` after a task. A row commit whose message says `WATCH` is looked into only for an algorithmic blow-up.
 
 ## Brief template
 

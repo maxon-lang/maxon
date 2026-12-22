@@ -10,7 +10,9 @@ let exitUsage = 2 as ExitCode
 // runRoot is the repository's root as the gate names it: the directory it runs in, which atRoot holds it to.
 let runRoot = "."
 
-let usage = "usage: gate selfab [flags] | gate stdlib [--check] | gate selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>] | gate selftime union <base> <ours> <theirs> <out> | gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>] | gate build | gate generate | gate preempt [--runs=<n>] | gate program <source> [<compiler>] | gate selfargs <compiler> <path> [flags] | gate digest [--exclude=<file>] [--exclude-suffix=<suffix>] <path>... | gate cache <compiler> | gate specs --record [<file.md>...] | gate specstep [--record] [--sanitize] [--names-scoped] <compiler> | gate passedrows union <base> <ours> <theirs> <out> | gate chain | gate dupes | gate suites <compiler> [flags] [corpus args] | gate check [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args] | gate check --focused [--since=<rev>] | gate land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] | gate land --time-row"
+let usage = "usage: gate locked -- <program> [args...] | gate selfab [flags] | gate stdlib [--check] | gate selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>] | gate selftime --follow | gate selftime union <base> <ours> <theirs> <out> | gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>] | gate build | gate generate | gate preempt [--runs=<n>] | gate program <source> [<compiler>] | gate selfargs <compiler> <path> [flags] | gate digest [--exclude=<file>] [--exclude-suffix=<suffix>] <path>... | gate cache <compiler> | gate specs --record [<file.md>...] | gate specstep [--record] [--sanitize] [--names-scoped] <compiler> | gate passedrows union <base> <ours> <theirs> <out> | gate chain | gate dupes | gate suites <compiler> [flags] [corpus args] | gate check [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args] | gate check --focused [--since=<rev>] | gate land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]"
+
+let lockedCommand = "locked"
 
 let selfabCommand = "selfab"
 
@@ -56,15 +58,12 @@ let excludeSuffixFlag = "--exclude-suffix="
 
 // commands are the commands of the gate in Maxon.
 function commands() returns StringArray
-	return [selfabCommand, selfTimeCommand, scaleCommand, stdlibCommand, buildCommand, generateCommand, preemptCommand, programCommand, selfArgsCommand, digestCommand, cacheCommand, specsCommand, specStepCommand, passedRowsCommand, chainCommand, dupesCommand, suitesCommand, checkCommand, landCommand]
+	return [lockedCommand, selfabCommand, selfTimeCommand, scaleCommand, stdlibCommand, buildCommand, generateCommand, preemptCommand, programCommand, selfArgsCommand, digestCommand, cacheCommand, specsCommand, specStepCommand, passedRowsCommand, chainCommand, dupesCommand, suitesCommand, checkCommand, landCommand]
 end 'commands'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-	var rest = StringArray.create(0)
-	for (i, arg) in args.enumerated() 'args'
-		if i > 1 then rest.push(arg.clone())
-	end 'args'
+	let rest = wordsFrom(args, first: 2)
 	if args.count() < 2 'none'
 		printError("{usage}\n")
 		return exitUsage
@@ -78,6 +77,8 @@ function main() returns ExitCode
 		printError("gate: run it in the repository's root, which holds {rootMarks().joined(separator: " and ")}: .\\tools\\gate.ps1 or ./tools/gate.sh go there\n")
 		return exitUsage
 	end 'elsewhere'
+	// locked needs no seed or table, and leaves bin/ as it is: the programs it runs are the caller's.
+	if command == lockedCommand then return locked(rest)
 	let table = try hosts.Targets.read(runRoot) otherwise (error) 'unread'
 		printError("{error.text()}\n")
 		return exitFailed
@@ -93,6 +94,8 @@ function main() returns ExitCode
 	if command == selfArgsCommand then return ended(ran(runRoot, command: command, args: fromLaunchDirectory(rest), table: table))
 	// A landing holds the machine's lock only while it runs a step of the gate, so that its fetches, rebases and pushes hold up no other gate.
 	if command == landCommand then return land.run(runRoot, args: fromLaunchDirectory(rest), table: table)
+	// The follow stands for days: it holds the lock only while it measures a commit, and leaves bin/ to the commands that take it.
+	if command == selfTimeCommand and rest.contains(land.followFlag) then return land.follow(runRoot, args: rest, table: table)
 	if command == selfTimeCommand and rest.count() > 0 and rest.get(0) == "union" then return selftime.run(runRoot, args: rest, table: table)
 	let held = try sys.holdMachineLock() otherwise (error) 'unlocked'
 		printError("{error.text()}\n")
@@ -103,6 +106,60 @@ function main() returns ExitCode
 	sys.releaseMachineLock(held)
 	return code
 end 'main'
+
+// lockedSeparator ends the words of gate locked and starts the program it runs.
+let lockedSeparator = "--"
+
+// signalExitBase is what a shell adds to the number of the signal that ended a program for the exit code it reports.
+let signalExitBase = 128 as ExitInt
+
+// locked runs a program under the machine's lock and gives its exit code, so that a heavy command run by hand takes its turn as every gate
+// command does. The program names the gate as the lock's holder, and a gate it starts takes none.
+function locked(args StringArray) returns ExitCode
+	if args.count() < 2 or args.get(0) != lockedSeparator 'usage'
+		printError("{usage}\n")
+		return exitUsage
+	end 'usage'
+	let held = try sys.holdMachineLock() otherwise (error) 'unlocked'
+		printError("{error.text()}\n")
+		return exitFailed
+	end 'unlocked'
+	let code = lockedRan(args.get(1).clone(), args: wordsFrom(args, first: 2))
+	sys.releaseMachineLock(held)
+	return code
+end 'locked'
+
+// wordsFrom are the words from the one at index first on.
+function wordsFrom(words StringArray, first Count) returns StringArray
+	var from = StringArray.create(0)
+	for (i, word) in words.enumerated() 'words'
+		if i >= first then from.push(word.clone())
+	end 'words'
+	return from
+end 'wordsFrom'
+
+// lockedRan runs the program in the directory the gate was started from, which is the repository's root when nothing started it from elsewhere.
+function lockedRan(program String, args StringArray) returns ExitCode
+	let launch = try Process.environmentVariable(launchDirectoryVariable) otherwise ""
+	let status = try sys.ranInheriting(launch if launch != "" else runRoot, env: sys.noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
+		printError("{error.text()}\n")
+		return exitFailed
+	end 'unstarted'
+	return exitOf(status)
+end 'lockedRan'
+
+// exitOf is the exit code of a program that ended with the status: its own, or the signal's number after signalExitBase.
+function exitOf(status TerminationStatus) returns ExitCode
+	return match status 'status'
+		exited(code) gives exitCodeOf(code as Count)
+		signalled(signal) gives exitCodeOf((signalExitBase + signal) as Count)
+	end 'status'
+end 'exitOf'
+
+// exitCodeOf is the exit code of the status: the system keeps a program's status within its exit codes, so one past them is no status to hand on.
+function exitCodeOf(status Count) returns ExitCode
+	return try status as ExitCode otherwise panic("gate: the exit status {status} is past the exit codes of the system")
+end 'exitCodeOf'
 
 // rootMarks are the directories that the repository's root holds, where the gate runs.
 function rootMarks() returns StringArray

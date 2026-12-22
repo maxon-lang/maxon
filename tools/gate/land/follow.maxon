@@ -1,0 +1,310 @@
+// `gate selftime --follow` (docs/COMPILER.md "Tests") is the standing job of the one machine set aside to time every commit on main,
+// and the one writer of the rows of the self compile times. It takes the first-parent commits of origin/main after the newest that
+// this machine has a row of, the oldest first: each is checked out in a worktree of its own (bin/follow-tree/), measured under the
+// machine's lock, and its row committed on the checkout's branch and pushed. It waits for main to move once it has caught up, ends
+// with exit 0 when main's gate is not the one that runs, to be started again, and with exit 1 when it cannot go on.
+
+// followFlag is the argument of `gate selftime` that follows main.
+export let followFlag = "--follow"
+
+// pollMs is how long the follow waits before it fetches main again, once caught up or after git failed it.
+let pollMs = 60000
+
+// CommitTimer is what the follow times a commit with, which its tests script.
+interface CommitTimer
+	// host is the Host cell of the rows of the machine that times.
+	function host() returns String throws sys.Failure
+	// hold takes the machine's lock of the heavy commands for the measurements of one commit, and release gives it up.
+	function hold(mutates self) returns Option with FileLock throws sys.Failure
+	function release(mutates self, consumes held Option with FileLock)
+	// measure times the build of maxon-bin/ of the tree, a path from the repository's root, as it is checked out.
+	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+end 'CommitTimer'
+
+// MachineTimer times a commit on this machine, as `gate selftime` does.
+type MachineTimer implements CommitTimer
+	var root as String
+	var table as hosts.Targets
+
+	static function make(root String, table hosts.Targets) returns MachineTimer
+		return MachineTimer{root: root.clone(), table: table.clone()}
+	end 'make'
+
+	function host() returns String throws sys.Failure
+		return try selftime.thisHost()
+	end 'host'
+
+	function hold(mutates self) returns Option with FileLock throws sys.Failure
+		return try sys.holdMachineLock()
+	end 'hold'
+
+	function release(mutates self, consumes held Option with FileLock)
+		sys.releaseMachineLock(held)
+	end 'release'
+
+	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+		var o = selftime.Options.defaults()
+		o.tree = tree.clone()
+		return try selftime.measure(root, o: o, table: table, log: quiet.Log.printed)
+	end 'measure'
+end 'MachineTimer'
+
+// Step is what one step of the follow came to: a commit's turn taken, nothing left to time, a failure of git's that the next poll
+// tries again, or a main whose gate is not the one that runs.
+enum Step
+	timed
+	caughtUp
+	gitFailed
+	gateMoved
+end 'Step'
+
+// Judged is a measurement of a commit with what the watch says of it, and the words of a WATCH that a second measurement confirmed.
+type Judged
+	var record as selftime.Record
+	var watch as selftime.Watch
+	var confirmed as Option with String
+
+	static function make(consumes record selftime.Record, consumes watch selftime.Watch) returns Judged
+		return Judged{record: record, watch: watch, confirmed: Option.none}
+	end 'make'
+end 'Judged'
+
+// Follower is the follow of one checkout.
+type Follower
+	var repo as Repo
+	var push as MainPush
+	// built is what the gate that runs was built from (Repo.gateSource).
+	var built as String
+	// untimed are the commits whose measurement failed in this run, which is not made again.
+	var untimed as StringArray
+	// start is the tip that the follow began at, where main has no row of this machine.
+	var start as Option with String
+
+	static function make(repo Repo) returns Follower throws sys.Failure
+		var f = Follower{repo: repo.clone(), push: MainPush.of(repo, what: "the rows"), built: try repo.gateSource(head), untimed: StringArray.create(0), start: Option.none}
+		try f.requireClean()
+		_ = try f.worktree()
+		return f
+	end 'make'
+
+	// step brings the checkout up to main, pushing the rows that are not yet there, and gives the oldest commit that wants a row its turn.
+	function step(mutates self, mutates timer T) uses T returns Step throws sys.Failure where T implements CommitTimer
+		try push.fetch() otherwise (error) 'unfetched'
+			print("{error.text()}\n")
+			return Step.gitFailed
+		end 'unfetched'
+		try selftime.checkTableText(try repo.textOnMain(selftime.tablePath), table: "{main}:{selftime.tablePath}")
+		try self.requireClean()
+		if (try self.pendingRows()) > 0 then self.pushPending()
+		if not try repo.mainInHead() 'behind'
+			let resolved = try push.rebase("") otherwise (error) 'unrebased'
+				print("{error.text()}\n")
+				return Step.gitFailed
+			end 'unrebased'
+			sayResolved(resolved)
+		end 'behind'
+		// The checkout is at main now, so the gate that a new start builds from it is main's.
+		if (try repo.gateSource(main)) != built 'gate'
+			if (try self.pendingRows()) > 0 then return Step.gitFailed
+			print("the gate's sources moved at {try repo.abbreviated(main)}: start it again\n")
+			return Step.gateMoved
+		end 'gate'
+		let waiting = try self.waiting(try timer.host())
+		if waiting.count() == 0 then return Step.caughtUp
+		let commit = waiting.get(0)
+		let name = try repo.abbreviated(commit)
+		print("{waiting.count()} commits behind {main}: timing {name}\n")
+		try self.checkOut(commit) otherwise (error) 'unchecked'
+			print("{name} is not checked out: {error.text()}\n")
+			return Step.gitFailed
+		end 'unchecked'
+		let held = try timer.hold()
+		let judged = try self.measuredTwiceOnWatch(timer, name: name) otherwise (error) 'unjudged'
+			timer.release(held)
+			throw error
+		end 'unjudged'
+		timer.release(held)
+		match judged 'judged'
+			some(j) then try self.keep(j)
+			none then untimed.push(commit.clone())
+		end 'judged'
+		return Step.timed
+	end 'step'
+
+	// measuredTwiceOnWatch measures the commit that is checked out and judges it against the rows, and on a WATCH does so once more, of
+	// which the second measurement alone is kept. It is none for a commit whose measurement failed.
+	function measuredTwiceOnWatch(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
+		let first = try self.attempt(timer, name: name)
+		let rose = match first 'first'
+			some(j) gives j.watch.marked()
+			none gives false
+		end 'first'
+		if not rose then return first
+		print("WATCH at {name}: it is measured again\n")
+		let second = try self.attempt(timer, name: name)
+		match second 'second'
+			some(j) then return Option.some(confirmedBy(j, name: name))
+			none then return second
+		end 'second'
+	end 'measuredTwiceOnWatch'
+
+	// attempt is one measurement judged: a measurement that fails is the commit's, and a table that cannot be read ends the follow.
+	function attempt(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
+		var record = try timer.measure(treePath()) otherwise (error) 'unmeasured'
+			print("NOT TIMED {name}: {sys.firstLine(error.text())}\n")
+			return Option.none
+		end 'unmeasured'
+		let watch = try selftime.judgeRecord(repo.dir, table: selftime.tablePath, record: record)
+		return Option.some(Judged.make(record, watch: watch))
+	end 'attempt'
+
+	// keep writes the measurement's rows, commits them and pushes them.
+	function keep(mutates self, judged Judged) throws sys.Failure
+		try selftime.writeRow(repo.dir, table: selftime.tablePath, record: judged.record)
+		selftime.sayRecord(judged.record, watch: judged.watch)
+		try repo.commitSelfTimes(selftime.commitMessage(judged.record, confirmed: judged.confirmed))
+		self.pushPending()
+	end 'keep'
+
+	// waiting are the commits of main that want a row of the host, the oldest first: those after the newest that has one, or, with no
+	// such row on main, from the tip that the follow began at. A commit that changes the table alone wants none.
+	function waiting(mutates self, host String) returns StringArray throws sys.Failure
+		let rowed = try selftime.rowedCommits(try sys.readText(sys.inRoot(repo.dir, path: selftime.tablePath)), host: host)
+		let history = try repo.commits(main)
+		var newer = StringArray.create(0)
+		var found = false
+		for commit in history 'history'
+			if isRowed(commit, rowed: rowed) 'rowed'
+				found = true
+				break 'history'
+			end 'rowed'
+			newer.push(commit.clone())
+		end 'history'
+		if not found then newer = self.sinceStart(newer)
+		let changing = try repo.commitsBeyond(main, path: selftime.tablePath)
+		var waiting = StringArray.create(0)
+		for commit in newer 'newer'
+			if changing.contains(commit) and not untimed.contains(commit) then waiting.insert(0, value: commit.clone())
+		end 'newer'
+		return waiting
+	end 'waiting'
+
+	// sinceStart are the commits, the newest first, down to the tip that the follow began at.
+	function sinceStart(mutates self, history StringArray) returns StringArray
+		var newer = StringArray.create(0)
+		if history.count() == 0 then return newer
+		var began = history.first().clone()
+		match start 'start'
+			some(commit) then began = commit.clone()
+			none then start = Option.some(began.clone())
+		end 'start'
+		for commit in history 'history'
+			newer.push(commit.clone())
+			if commit == began then break 'history'
+		end 'history'
+		return newer
+	end 'sinceStart'
+
+	// pendingRows is how many commits of the checkout main lacks, all of which must be rows.
+	function pendingRows() returns Count throws sys.Failure
+		let ahead = "{main}..{head}"
+		let others = try repo.commitsBeyond(ahead, path: selftime.tablePath)
+		if others.count() > 0 then throw sys.fail("the checkout is ahead of {main} by commits that change more than {selftime.tablePath} ({others.joined(separator: ", ")}): the follow pushes rows alone; land them or take them off the branch")
+		return (try repo.commits(ahead)).count()
+	end 'pendingRows'
+
+	// pushPending pushes the rows, and says why when it cannot: they stay on the branch and go with the next push.
+	function pushPending(mutates self)
+		try self.pushRows() otherwise (error) 'unpushed'
+			print("The rows are not pushed, and go with the next push: {error.text()}\n")
+		end 'unpushed'
+	end 'pushPending'
+
+	// pushRows pushes the rows in rounds, each a rebase onto main, which is no change for a check, and the push.
+	function pushRows(mutates self) throws sys.Failure
+		for _ in 1 to defaultRounds 'rounds'
+			try push.fetch()
+			if not try repo.mainInHead() then sayResolved(try push.rebase(""))
+			if (try push.push()) == PushOutcome.pushed then return
+		end 'rounds'
+		throw sys.fail(push.movedInEvery(defaultRounds, fix: ""))
+	end 'pushRows'
+
+	// requireClean fails when the checkout has a tracked file that differs from its commit, which no rebase of the rows takes.
+	function requireClean() throws sys.Failure
+		let changed = try repo.trackedChanges()
+		if changed != "" then throw sys.fail("the follow stops: the checkout has tracked files that differ from the commit: commit a row of the self compile times, or restore them:\n{changed}")
+	end 'requireClean'
+
+	// worktree is the one that commits are timed in, made where it is missing: git run in a directory that is no worktree of its own
+	// would move the checkout itself.
+	function worktree() returns String throws sys.Failure
+		let tree = try sys.absolute(repo.dir, path: treePath())
+		if File.exists(try sys.pathOf(FilePath.joinedSpelling(tree, name: ".git"))) and isWorktreeAt(tree) then return tree
+		sys.removeTree(tree)
+		_ = try repo.git("worktree prune")
+		try sys.addWorktree(repo.dir, tree: tree, revision: head)
+		return tree
+	end 'worktree'
+
+	function checkOut(commit String) throws sys.Failure
+		try Repo.at(try self.worktree()).checkOutDetached(commit)
+	end 'checkOut'
+end 'Follower'
+
+// confirmedBy is the second measurement of a commit whose first said WATCH, with the words of its WATCH when it says so too.
+function confirmedBy(again Judged, name String) returns Judged
+	var judged = again.clone()
+	if not again.watch.marked() 'unmarked'
+		print("WATCH not confirmed at {name}\n")
+		return judged
+	end 'unmarked'
+	print("WATCH confirmed at {name}: {again.watch.words}\n")
+	judged.confirmed = Option.some(again.watch.words.clone())
+	return judged
+end 'confirmedBy'
+
+// isWorktreeAt is whether git takes the directory, which has a .git of its own, for a worktree.
+function isWorktreeAt(tree String) returns bool
+	_ = try Repo.at(tree).git("rev-parse --git-dir") otherwise (error) 'broken'
+		print("{error.text()}\n")
+		return false
+	end 'broken'
+	return true
+end 'isWorktreeAt'
+
+// treePath is the follow's worktree, a path from the repository's root.
+function treePath() returns String
+	return FilePath.joinedSpelling(compilers.binDirectory, name: bindir.followTreeCopy)
+end 'treePath'
+
+// isRowed is whether one of the rows' commits is the commit.
+function isRowed(commit String, rowed StringArray) returns bool
+	for row in rowed 'rowed'
+		if selftime.sameCommit(commit, b: row) then return true
+	end 'rowed'
+	return false
+end 'isRowed'
+
+// follow is `gate selftime --follow`.
+export function follow(root String, args StringArray, table hosts.Targets) returns ExitCode
+	try followMain(root, args: args, table: table) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'follow'
+
+function followMain(root String, args StringArray, table hosts.Targets) throws sys.Failure
+	if args.count() != 1 then throw sys.fail("selftime: {followFlag} takes no other argument")
+	var timer = MachineTimer.make(root, table: table)
+	var follower = try Follower.make(Repo.at(root))
+	while true 'following'
+		match try follower.step(timer) 'step'
+			timed then continue 'following'
+			caughtUp then sleep(pollMs)
+			gitFailed then sleep(pollMs)
+			gateMoved then return
+		end 'step'
+	end 'following'
+end 'followMain'

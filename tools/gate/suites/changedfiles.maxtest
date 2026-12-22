@@ -1,0 +1,56 @@
+let misformatted = "function main() returns ExitCode\n\treturn  0\nend 'main'\n"
+
+let formatted = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let blockIf = "function pick(x Count) returns Count\n\tif x > 0 'positive'\n\t\treturn x\n\tend 'positive'\n\treturn 0\nend 'pick'\n"
+
+let unparsable = "function (\n"
+
+// verdictOf runs the step of the name, in the repository at root, over the changed files, and gives what it failed with, or "".
+function verdictOf(root String, step String, changed StringArray) returns String
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	var suite = Suite.make(root, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.none), compiler: compiler.path)
+	suite.checkedFiles = CheckedFiles.only(changed.clone())
+	for s in suite.steps() 'steps'
+		if s.name != step then continue 'steps'
+		return match suite.failureOfStep(s) 'verdict'
+			passed gives ""
+			failed(why) gives why.clone()
+		end 'verdict'
+	end 'steps'
+	panic("there is no step {step}")
+end 'verdictOf'
+
+function expectPasses(root String, step String, changed StringArray)
+	let why = verdictOf(root, step: step, changed: changed)
+	if why != "" then panic("{step} of {changed.joined(separator: ", ")} failed: {why}")
+end 'expectPasses'
+
+// expectChecksOnly holds the step to passing the skipped files and no file, and to failing the refused one, naming it, and no other.
+function expectChecksOnly(root String, step String, skipped StringArray, refused String, unchanged String)
+	expectPasses(root, step: step, changed: skipped.clone())
+	expectPasses(root, step: step, changed: StringArray.create(0))
+	let why = FilePath.toSlash(verdictOf(root, step: step, changed: [refused.clone()]))
+	if not why.contains(refused) then panic("{step} of {refused} did not name it: \"{why}\"")
+	if why.contains(unchanged) then panic("{step} checked the unchanged {unchanged}: {why}")
+end 'expectChecksOnly'
+
+test 'layout checks the changed files alone, as a walk of the whole tree would check them'
+	let root = plainTree(["maxon-bin/good.maxon", "maxon-bin/bad.maxon", "maxon-bin/other.maxon", "ignored/.maxonignore", "ignored/deep/bad.maxon", "bin/bad.maxon", "tests/errors/refused.maxon"], texts: [formatted, misformatted, misformatted, "", misformatted, misformatted, unparsable])
+	expectPasses(root, step: "layout", changed: ["maxon-bin/good.maxon"])
+	expectChecksOnly(root, step: "layout", skipped: ["ignored/deep/bad.maxon", "bin/bad.maxon", "tests/errors/refused.maxon"], refused: "maxon-bin/bad.maxon", unchanged: "maxon-bin/other.maxon")
+	sys.removeTree(root)
+end 'layout checks the changed files alone, as a walk of the whole tree would check them'
+
+test 'single-line ifs checks the changed files of the compiler trees that a walk would read'
+	let root = plainTree(["maxon-bin/held.maxon", "maxon-bin/other.maxon", "maxon-bin/ignored/.maxonignore", "maxon-bin/ignored/held.maxon", "tools/held.maxon"], texts: [blockIf, blockIf, "", blockIf, blockIf])
+	expectChecksOnly(root, step: "single-line ifs", skipped: ["maxon-bin/ignored/held.maxon", "tools/held.maxon"], refused: "maxon-bin/held.maxon", unchanged: "maxon-bin/other.maxon")
+	sys.removeTree(root)
+end 'single-line ifs checks the changed files of the compiler trees that a walk would read'
+
+test 'the ignore markers above the files are found once'
+	let root = plainTree(["a/.maxonignore", "a/b/c.maxon", "a/b/d.maxon"], texts: ["", formatted, formatted])
+	let markers = try ignoreMarkersAbove(root, paths: ["a/b/c.maxon", "a/b/d.maxon"]) otherwise panic("the markers were not read")
+	sys.removeTree(root)
+	if markers.joined(separator: ", ") != "a/.maxonignore" then panic("the markers are {markers.joined(separator: ", ")}")
+end 'the ignore markers above the files are found once'

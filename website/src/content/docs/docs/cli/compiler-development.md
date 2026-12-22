@@ -105,9 +105,9 @@ The focused gate is not a list of steps of its own: each step of the full gate h
 to `maxon-bin/backend/` adds the debug-info step and the benchmarks' compile for every target, a change to `stdlib/` adds the
 library's compile for each target, a change to `tools/gen/` or to a generator's input adds the generators, and a change to a driver file the
 repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the
-repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository. After a landing that changes
-`maxon-bin/` or `runtime/`, `gate selftime` adds a row to `docs/self-compile-times.md`, `gate scale` adds a row to the same file's table of growth, and the landing says `WATCH` when the compile of
-the compiler is more than 3% slower than the median of the machine's last five rows.
+repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository. A landing times nothing: one machine set aside for it runs
+`gate selftime --follow`, which times every commit on `main`, adds a row to `docs/self-compile-times.md` and one to the same file's table of growth,
+and marks `WATCH` in the row when a figure rose past the noise of that machine's last five rows.
 
 ## Growth with the size of a program
 

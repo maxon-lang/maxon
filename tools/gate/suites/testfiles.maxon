@@ -14,7 +14,7 @@ let filterSeparator = ","
 
 let pathSeparator = "/"
 
-let workingDirectory = "."
+export let workingDirectory = "."
 
 export typealias TestRuns = Array with StringArray
 
@@ -75,11 +75,28 @@ function runDirectoryOf(root String, file String) returns String
 		some(root) then return root.clone()
 		none then break
 	end 'project'
+	return directoryOfFile(file)
+end 'runDirectoryOf'
+
+// directoryOfFile is the directory of the file, a path from the repository's root with slashes: workingDirectory for one of the root.
+export function directoryOfFile(file String) returns String
 	var parts = file.split(pathSeparator)
 	_ = try parts.pop() otherwise panic("gate: a split path has a part")
 	if parts.count() == 0 then return workingDirectory
 	return parts.joined(separator: pathSeparator)
-end 'runDirectoryOf'
+end 'directoryOfFile'
+
+// testFileNames are the names of the files of tests but the manual ones of the directory dir of the repository at root, in order: none
+// when the directory is not there.
+export function testFileNames(root String, dir String) returns StringArray throws sys.Failure
+	let listed = sys.inRoot(root, path: dir)
+	var names = StringArray.create(0)
+	if not Directory.isDirectory(try sys.pathOf(listed)) then return names
+	for name in try sys.sortedNames(listed) 'names'
+		if name.endsWith(testFileExtension) and not name.endsWith(manualTestFileSuffix) then names.push(name.clone())
+	end 'names'
+	return names
+end 'testFileNames'
 
 // declaringTests are the named files that declare a test in any branch of their directives, as the compiler's `test <file>
 // --list --json` lists them, whether or not the host builds it: a test that `#if` leaves out on one target runs on another. Only
@@ -109,11 +126,9 @@ end 'LibraryModules'
 // below stdlib/, each a path from the repository's root with slashes, in the order of their names: none when the directory is not there.
 export function libraryTestFiles(root String, module String) returns StringArray throws sys.Failure
 	let dir = "{libraryUnit().root}{pathSeparator}{module}"
-	let listed = sys.inRoot(root, path: dir)
 	var files = StringArray.create(0)
-	if not Directory.isDirectory(try sys.pathOf(listed)) then return files
-	for name in try sys.sortedNames(listed) 'names'
-		if name.endsWith(testFileExtension) and not name.endsWith(manualTestFileSuffix) then files.push("{dir}{pathSeparator}{name}")
+	for name in try testFileNames(root, dir: dir) 'names'
+		files.push("{dir}{pathSeparator}{name}")
 	end 'names'
 	return files
 end 'libraryTestFiles'

@@ -77,8 +77,8 @@ pushes to `main` around it. There is no landing workflow, no landing App and no 
 cannot build waits for a renewed seed, as above.
 
 CI (`ci.yml`, described in `docs/COMPILER.md`, "Continuous integration") runs on every push to `main`; the full gate
-(`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is its job, and `gate land` runs the focused one. `gate selftime` adds the row of
-`docs/self-compile-times.md` after a landing that changes `maxon-bin/` or `runtime/`.
+(`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is its job, and `gate land` runs the focused one. `gate selftime --follow`, on one
+machine set aside for it, adds a row of `docs/self-compile-times.md` for every commit on `main`.
 
 ---
 
