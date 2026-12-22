@@ -1264,6 +1264,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 18:33:24 | a255eb91 | An ask that finds a processor between two green threads is taken by the next to inherit the slice | 344604 | 6085 | 6951 | 6944 | 15360228 | 1388.9 | 1446.4 | eric-pc x64-windows | C2 +12.8%, Cached +23.1%, Lint +9.3% | 4401 | 89968 | 0.9 | 1.9 | 0.8 | 16551 | — |
 | 2026-12-22 18:51:37 | 4be2f1f3 | Require exclusive access to the promises that awaitAny waits on | 344605 | 6218 | 7007 | 6860 | 15360356 | 1404.4 | 1466.5 | eric-pc x64-windows | C2 +11.4% since a255eb91, Cached +24.2% since a255eb91, Lint +9.5% since a255eb91 | 4438 | 89968 | 1.9 | 1.7 | 2.3 | 16582 | — |
 | 2026-12-22 18:55:25 | cf7012cc | A run of the corpus kept the debug info of every program it had judged | 344607 | 6239 | 7017 | 6808 | 15360932 | 1396.8 | 1459.8 | eric-pc x64-windows | C2 +10.6% since a255eb91, Cached +19.1% since a255eb91, Lint +6.6% since a255eb91 | 4257 | 89968 | 1.2 | 1.2 | 0.7 | 16136 | — |
+| 2026-12-22 18:58:13 | cf6ad029 | A promise is put in an interface value in generic code no more than in code that names it | 344882 | 5884 | 6701 | 6611 | 15372452 | 1386.1 | 1450.8 | eric-pc x64-windows | C2 +7.3% since a255eb91, Cached +18.4% since a255eb91, Lint +4.4% since a255eb91 | 4235 | 89968 | 1.1 | 1.8 | 1.1 | 15824 | — |
 
 ## Accepted rises
 
@@ -1700,6 +1701,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 18:33:24 | a255eb91 | eric-pc x64-windows | 6 | 77642536 | 10856.5 | 14015 | 1157.2 | 2.023 | 1.97 | 1.82 | — | 57333048 | 2.028 |
 | 2026-12-22 18:51:37 | 4be2f1f3 | eric-pc x64-windows | 6 | 77642536 | 10856.5 | 14015 | 1157.2 | 2.023 | 1.82 | 1.78 | — | 57333048 | 2.028 |
 | 2026-12-22 18:55:25 | cf7012cc | eric-pc x64-windows | 6 | 77642536 | 10856.5 | 14812 | 1157.3 | 2.023 | 2.32 | 1.92 | — | 57333048 | 2.028 |
+| 2026-12-22 18:58:13 | cf6ad029 | eric-pc x64-windows | 6 | 77934196 | 10864.7 | 12625 | 1157.2 | 2.023 | 2.08 | 1.84 | — | 57577728 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
