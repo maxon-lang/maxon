@@ -1096,7 +1096,6 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 19:52:29 | 72a78fd4 | Share exit drop ladders in IR, cap multi-phi fan-in in SSA, and complete #421 drop audit | 302161 | 24306 | 21066 | 16242 | 13474852 | 1234.3 | 1286.6 | eric-pc x64-windows | busy machine | 5952 | 86792 | 135.3 | 75.7 | 2.5 | 19108 | 38.1 |
 | 2026-12-20 21:12:54 | 998f80ba | Follow opMoveSlot in opt/effects rootOf and bindingOf, and pin live box.nested in debug info | 302163 | 15270 | 6392 | 8825 | 13475172 | 1232.3 | 1283.4 | eric-pc x64-windows | busy machine | 3713 | 86792 | 286.5 | 20.8 | 0.7 | 15228 | 35.1 |
 | 2026-12-20 21:36:48 | 2bf3674b | A generic interface is written with its arguments after implements and extends (E2056) | 302156 | 6268 | 6307 | 6298 | 13492156 | 1206.3 | — | cloud x64-linux |  | 3271 | 86792 | 6.9 | 5.8 | 0.9 | 14448 | 3.5 |
-| 2026-12-21 | c813ba04 | The gate's behaviours run the executables that its corpus step kept | 324999 | 5758 | 6458 | 6445 | 14322916 | 1309.9 | 1364.6 | eric-pc x64-windows | C2 +9.9% since 42bc844c, Cached +15.0% since 42bc844c, Lint +18.5% since 42bc844c | 3916 | 88957 | 1.7 | 3.3 | 0.9 | 14683 | — |
 | 2026-12-21 00:23:26 | 4e185e8c | The machine model runs the runtime's threads, and fuzz --scheduler searches their schedules (#774 T2) | 306511 | 4417 | 4576 | 4376 | 13231788 | 1265.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1897 | 86733 | 6.2 | 6.7 | 1.5 | 7460 | 5.9 |
 | 2026-12-21 00:53:26 | 7bc042c6 | A value that cannot be dropped is never lost by a cancel, a drop or a conformance | 307038 | 7233 | 8727 | 10032 | 13630692 | 1244.1 | 1297.2 | eric-pc x64-windows | busy machine | 3711 | 86806 | 30.2 | 135.8 | 2.9 | 15996 | 8.5 |
 | 2026-12-21 02:02:31 | 9dc19d7e | A model run on a Windows host gets the host's search path as a Linux program reads it | 307069 | 3464 | 3536 | 3625 | 13248812 | 1268.0 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1722 | 86749 | 5.4 | 8.1 | 1.3 | 6221 | 1.5 |
@@ -1182,6 +1181,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 06:29:37 | dfee80f1 | A socket that the event queue refuses is closed only once its connect has ended | 324672 | 5739 | 6571 | 6459 | 14301540 | 1307.7 | 1368.6 | eric-pc x64-windows | C2 +10.2% since 42bc844c, Cached +13.1% since 42bc844c, Lint +15.6% since 42bc844c | 3846 | 88957 | 0.7 | 1.0 | 2.0 | 14316 | — |
 | 2026-12-22 06:42:19 | f109e5c8 | The focused gate runs its quick steps before its long ones | 324672 | 5503 | 6160 | 6117 | 14301540 | 1307.5 | 1366.3 | eric-pc x64-windows | C2 +4.4% since 42bc844c, Cached +13.5% since 42bc844c, Lint +13.7% since 42bc844c | 3861 | 88957 | 0.1 | 0.3 | 0.3 | 14084 | — |
 | 2026-12-22 07:19:54 | b2a41ce3 | Main compiles again what lends through a call from self, and what changes an array through its managed buffer | 324723 | 5436 | 6418 | 6195 | 14303652 | 1301.4 | 1356.8 | eric-pc x64-windows | busy machine | 3875 | 88957 | 3.8 | 2.6 | 1.0 | 14458 | — |
+| 2026-12-22 07:25:03 | c813ba04 | The gate's behaviours run the executables that its corpus step kept | 324999 | 5758 | 6458 | 6445 | 14322916 | 1309.9 | 1364.6 | eric-pc x64-windows | C2 +9.9% since 42bc844c, Cached +15.0% since 42bc844c, Lint +18.5% since 42bc844c | 3916 | 88957 | 1.7 | 3.3 | 0.9 | 14683 | — |
 
 ## Accepted rises
 
@@ -1450,7 +1450,6 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-20 19:52:29 | 72a78fd4 | eric-pc x64-windows | 6 | 69364762 | 10341.8 | 18078 | 1118.8 | 2.025 | 4.64 | 2.14 | — | 51134043 | 2.032 |
 | 2026-12-20 21:12:54 | 998f80ba | eric-pc x64-windows | 6 | 69364762 | 10341.8 | 12046 | 1128.0 | 2.025 | 1.95 | 1.85 | — | 51134444 | 2.032 |
 | 2026-12-20 21:36:48 | 2bf3674b | cloud x64-linux | 6 | 69258601 | 10328.2 | 11716 | 1123.1 | 2.025 | 1.84 | 1.87 | — | 51129716 | 2.032 |
-| 2026-12-21 | c813ba04 | eric-pc x64-windows | 6 | 77458572 | 10742.4 | 13000 | 1133.9 | 2.023 | 2.08 | 1.85 | — | 58041449 | 2.028 |
 | 2026-12-21 00:23:26 | 4e185e8c | joyces-macbook-pro.local arm64-macos | 6 | 69005023 | 10368.7 | 5829 | 1131.4 | 2.026 | 2.18 | 1.89 | — | 51130991 | 2.032 |
 | 2026-12-21 00:53:26 | 7bc042c6 | eric-pc x64-windows | 6 | 69398261 | 10349.2 | 12625 | 1124.3 | 2.025 | 1.35 | 1.58 | — | 51139740 | 2.032 |
 | 2026-12-21 02:02:31 | 9dc19d7e | joyces-macbook-pro.local arm64-macos | 6 | 69012247 | 10368.9 | 5643 | 1133.4 | 2.026 | 2.21 | 1.92 | — | 51134452 | 2.032 |
@@ -1536,6 +1535,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 06:29:37 | dfee80f1 | eric-pc x64-windows | 6 | 77458005 | 10742.4 | 13234 | 1133.2 | 2.023 | 1.78 | 1.79 | — | 58040894 | 2.028 |
 | 2026-12-22 06:42:19 | f109e5c8 | eric-pc x64-windows | 6 | 77458005 | 10742.4 | 12125 | 1133.1 | 2.023 | 2.06 | 1.85 | — | 58040894 | 2.028 |
 | 2026-12-22 07:19:54 | b2a41ce3 | eric-pc x64-windows | 6 | 77458544 | 10742.4 | 13203 | 1134.3 | 2.023 | 2.13 | 1.84 | — | 58041433 | 2.028 |
+| 2026-12-22 07:25:03 | c813ba04 | eric-pc x64-windows | 6 | 77458572 | 10742.4 | 13000 | 1133.9 | 2.023 | 2.08 | 1.85 | — | 58041449 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
