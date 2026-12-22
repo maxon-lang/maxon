@@ -324,7 +324,7 @@ test 'the first argument names the machine s executable and a child keeps its ot
 		var p = ir.irProject(target: target.clone())
 		p.root = "elsewhere/source.maxon"
 		var tree = Tree.begin(p)
-		let name = "C:\\bin\\program.exe" if target.system == ast.TargetSystem.windows else "/bin/program"
+		let name = "C:\\maxon\\program.exe" if target.system == ast.TargetSystem.windows else "/maxon/program"
 		reportEntry(tree.parts.net.b, index: 0, symbol: ir.Rt.rtOsCommandLineArg)
 		writeEntryText(tree.parts.net, symbol: ir.Rt.rtOsExecutablePath)
 		reportGiven(tree.parts.net, entry: ir.Rt.rtOsReadText, argument: "{name}.mxdbg", given: false)
@@ -711,20 +711,34 @@ test 'a program path of the host and a command line through the host s shell end
 	end 'line'
 end 'a program path of the host and a command line through the host s shell end the run, naming the row'
 
-test 'a spawn of /bin/sh fails because the machine has no shell beside its program'
-	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+function shellStart(path String) returns Tree
 	var tree = Tree.begin(ir.irProject(target: ast.Target.linuxX64()))
-	writesFailedStartIn(tree.parts.net.b, directory: "", program: "/bin/sh")
+	writesFailedStartIn(tree.parts.net.b, directory: "", program: path)
 	tree.child()
+	return tree
+end 'shellStart'
+
+test 'a spawn of a missing shell beside the machine s program fails at the program step'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = shellStart("/maxon/sh")
 	let wanted = recordedFailure(SpawnStep.program.number(), code: codeFileNotFound)
 	tree.ends("missing shell", code: 0, stdout: "{noHandleText} {wanted} ")
-end 'a spawn of /bin/sh fails because the machine has no shell beside its program'
+end 'a spawn of a missing shell beside the machine s program fails at the program step'
 
-// resolved is a run of a program that resolves the name over PATH, which holds the machine's program directory.
-function resolved(target ast.Target, name String) returns Outcome
+test 'a direct spawn of /bin/sh and a PATH search that reaches it end the run naming the host shell'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = shellStart("/bin/sh")
+	let halted = "{HaltReason.foreignProgram.text()}, reaching /bin/sh"
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.foreignProgram, fragment: "rt.subprocess.spawn {halted}")
+	let lookup = resolved(ast.Target.linuxX64(), name: "sh", path: "/maxon:/bin")
+	expectUnmodelled(lookup, why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {halted}")
+end 'a direct spawn of /bin/sh and a PATH search that reaches it end the run naming the host shell'
+
+// resolved is a run of a program that resolves the name over the given PATH.
+function resolved(target ast.Target, name String, path String) returns Outcome
 	var p = ir.irProject(target: target.clone())
 	var b = Fn.main(p)
-	setVariable(b, name: "PATH", value: programDirectory(target.system))
+	setVariable(b, name: "PATH", value: path)
 	let asked = b.text(name)
 	let found = b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs1(asked))
 	b.drop(asked)
@@ -743,11 +757,12 @@ end 'resolvedProgramOf'
 
 test 'resolveOnPath answers the machine s program for its name, and a name the machine does not hold ends the run'
 	for target in heldTargets() 'targets'
-		let found = resolved(target.clone(), name: "program")
+		let path = programDirectory(target.system)
+		let found = resolved(target.clone(), name: "program", path: path)
 		expectEnded("resolve on {ast.systemName(target.system)}", out: found)
 		if found.stdout != resolvedProgramOf(target.system) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
 		let reaching = "nothing-of-this-name"
-		expectUnmodelled(resolved(target.clone(), name: reaching), why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {HaltReason.foreignProgram.text()}, reaching {reaching}")
+		expectUnmodelled(resolved(target.clone(), name: reaching, path: path), why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {HaltReason.foreignProgram.text()}, reaching {reaching}")
 	end 'targets'
 end 'resolveOnPath answers the machine s program for its name, and a name the machine does not hold ends the run'
 
@@ -1076,7 +1091,7 @@ end 'a tree is the same under the same seed, and the processes of it draw from s
 
 // programDirectory is the directory of the machine's program.
 function programDirectory(system ast.TargetSystem) returns String
-	return "C:\\bin" if system == ast.TargetSystem.windows else "/bin"
+	return "C:\\maxon" if system == ast.TargetSystem.windows else "/maxon"
 end 'programDirectory'
 
 // runs is a call of rt.os.run of the machine's program with no argument, under ms milliseconds (0 for none), which writes the code

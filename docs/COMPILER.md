@@ -5506,16 +5506,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   check guards is a violation, above). A violation, a trap and a timeout end the run through a
   `Halt` that every function of the run throws.
 - **What a program sees.** A program sees the machine the interpreter models, never the state of the interpreter's own process.
-  The first word of the initial program's `CommandLine.args()` is the path that `Process.executablePath()` gives, `/bin/program` on POSIX or
-  `C:\bin\program.exe` on Windows, wherever the source lies on the host. The runners pass no further arguments to the
+  The first word of the initial program's `CommandLine.args()` is the path that `Process.executablePath()` gives,
+  `/maxon/program` on POSIX or `C:\maxon\program.exe` on Windows, wherever the source lies on the host. The runners pass no further arguments to the
   initial program. Its files are the run's own (`maxon-bin/interp/files.maxon`), a file system that starts as a
   fixed image of the target's system and that no other run and not the host shares. A POSIX machine's `/` holds `tmp` and `work`,
-  which a program may write, and `bin`, which holds its executable, `/bin/program`; a Linux one's also holds `etc`, with `hosts`
+  which a program may write, and `maxon`, which holds its executable, `/maxon/program`. A Linux machine also holds `etc`, with `hosts`
   (`localhost` at 127.0.0.1 and ::1), an empty `resolv.conf` and `nsswitch.conf` (`hosts: files dns`), and no `ssl` or `pki`: the
   machine has no certificate authority installed, so the bundles and directories that the library's system roots read
   (`TlsSystemRoots.maxon`) are not found, a load keeps no root and the system's trust is refused, as a macOS or Windows machine's
   is, whose platform verifier the interpreter cannot ask (`maxon-bin/interp/trust.maxon`). A Windows machine's `C:\`
-  holds `Temp`, `work` and `bin\program.exe`. On every system the machine holds `bin` exactly. A lookup of a missing file
+  holds `Temp`, `work` and `maxon\program.exe`. On every system the machine holds the program's directory exactly. A lookup of a missing file
   beside the executable gives `notFound` and the program can continue. For example, a Windows search can try `program.COM`
   before `program.EXE`. The working directory is `work`, the temporary directory `tmp` (`Temp`) unless the
   environment names another as the system's row reads it, the process id 1000 and the executable's path the image's. Every other
@@ -5552,8 +5552,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   refuses it, ERROR_DIRECTORY at the step of the directory, with the runtime's message of the limit (`directoryLimitMessage`). A
   program is found over the machine's files as the system's lookup finds it (a path in place, a name in each directory of `PATH`,
   and on Windows the program's directory and the working directory first, `PATHEXT` after): only the machine's own program
-  (`/bin/program`, `C:\bin\program.exe`) runs, with the arguments its parent supplied. A direct path to a missing program in
-  `bin`, such as `/bin/sh`, fails to start with a file-not-found error. A path outside the machine, a name that nothing in the
+  (`/maxon/program`, `C:\maxon\program.exe`) runs, with the arguments its parent supplied. The machine leaves the system's
+  `/bin` outside its image. Both a direct request for `/bin/sh` and a search that reaches `/bin` stop the run with
+  `foreignProgram`. Any other path outside the machine, a name that nothing in the
   search holds or a POSIX command line (which the native row hands to `/bin/sh -c`) stops the run naming the row.
   The child's program is the root's whole program run again as a separate process: a program tells its processes apart by
   `Process.id()`, which is 1000 for the root and 1001 on in the order the children were started, across every level of the tree.
