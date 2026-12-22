@@ -1,0 +1,165 @@
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Keys = Array with NodeKey
+
+type Node
+	export var up as Option with NodeKey
+	export var kids as Keys
+	export var n as Count
+
+	static function of(consumes up Option with NodeKey, consumes kids Keys, n Count) returns Self
+		return Self{up: up, kids: kids, n: n}
+	end 'of'
+
+	function kidList(mutates self) returns borrowed Keys
+		return self.kids
+	end 'kidList'
+end 'Node'
+
+type Pair
+	export var a as NodeKey
+	export var n as Count
+
+	static function of(a NodeKey, n Count) returns Self
+		return Self{a: a, n: n}
+	end 'of'
+end 'Pair'
+
+typealias Nodes = Table with (NodeKey, Node)
+
+typealias Pairs = Array with Pair
+
+// Arena holds keys only in its table's elements, so its own methods may replace the table.
+type Arena
+	export var nodes as Nodes
+	export var n as Count
+
+	static function new() returns Self
+		return Self{nodes: Nodes.create(), n: 0}
+	end 'new'
+
+	static function three() returns Self
+		var a = Self{nodes: Nodes.create(), n: 0}
+		a.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 0))
+		a.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 1))
+		a.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 2))
+		return a
+	end 'three'
+
+	function first(mutates self) returns borrowed Node
+		let k = try self.nodes.check(0) otherwise panic("empty")
+		return self.nodes.get(k)
+	end 'first'
+
+	function wipedFirst(mutates self) returns borrowed Node
+		self.nodes = Nodes.create()
+		let k = self.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 9))
+		return self.nodes.get(k)
+	end 'wipedFirst'
+
+	function wipe(mutates self) returns Count
+		self.nodes = Nodes.create()
+		_ = self.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 9))
+		return 0
+	end 'wipe'
+
+	function me(mutates self) returns borrowed Nodes
+		return self.nodes
+	end 'me'
+
+	function wipedMe(mutates self) returns borrowed Nodes
+		self.nodes = Nodes.create()
+		_ = self.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 9))
+		return self.nodes
+	end 'wipedMe'
+
+	function show()
+		for k in self.nodes.keys() 'keys'
+			print("{k}:")
+			match self.nodes.get(k).up 'up'
+				some(j) then print(" up {self.nodes.get(j).n}")
+				none then print(" none")
+			end 'up'
+			for j in self.nodes.get(k).kids.clone() 'kids'
+				print(" kid {try self.nodes.check(j) otherwise panic("BAD KEY")}")
+			end 'kids'
+			print("\n")
+		end 'keys'
+	end 'show'
+end 'Arena'
+
+// Tree holds keys beside its table, so only its holder replaces it, whole.
+type Tree
+	export var nodes as Nodes
+	export var up as Option with NodeKey
+	export var keys as Keys
+	export var pairs as Pairs
+
+	static function new() returns Self
+		return Self{nodes: Nodes.create(), up: Option.none, keys: Keys.create(0), pairs: Pairs.create(0)}
+	end 'new'
+
+	function list(mutates self) returns borrowed Keys
+		return self.keys
+	end 'list'
+
+	function pairList(mutates self) returns borrowed Pairs
+		return self.pairs
+	end 'pairList'
+
+	function top(mutates self) returns borrowed Option with NodeKey
+		return self.up
+	end 'top'
+
+	function show()
+		match self.up 'up'
+			some(k) then print("up {self.nodes.get(k).n}\n")
+			none then print("none\n")
+		end 'up'
+		for i in 0 upto self.keys.count() 'keys'
+			print("key {self.nodes.get(self.keys.get(i)).n}\n")
+		end 'keys'
+		for i in 0 upto self.pairs.count() 'pairs'
+			print("pair {self.nodes.get(self.pairs.get(i).a).n}\n")
+		end 'pairs'
+	end 'show'
+end 'Tree'
+
+function wipeTree(mutates t Tree) returns Count
+	t = Tree.new()
+	return 0
+end 'wipeTree'
+
+function wipeArena(mutates t Arena) returns Count
+	t = Arena.new()
+	return 0
+end 'wipeArena'
+
+function lastKey(t Arena) returns NodeKey
+	return try t.nodes.check(2) otherwise panic("empty")
+end 'lastKey'
+
+type Outer
+	export var nodes as Nodes
+	export var inner as Arena
+
+	static function new() returns Self
+		return Self{nodes: Nodes.create(), inner: Arena.three()}
+	end 'new'
+
+	function deep() returns borrowed Node
+		let k = try self.inner.nodes.check(0) otherwise panic("empty")
+		return self.inner.nodes.get(k)
+	end 'deep'
+end 'Outer'
+
+function main() returns ExitCode
+	var o = Outer.new()
+	for i in 0 upto 6 'fill'
+		_ = o.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: i))
+	end 'fill'
+	let k = o.nodes.push(Node.of(Option.none, kids: Keys.create(0), n: 7))
+	o.deep().kids.push(k)
+	o.inner.show()
+	return 0
+end 'main'

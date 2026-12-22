@@ -1,0 +1,92 @@
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Keys = Array with NodeKey
+
+type Link
+	export var to as NodeKey
+
+	static function make(to NodeKey) returns Self
+		return Self{to: to}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+type Owner
+	var nodes as Nodes
+	var links as Links
+	var kids as Keys
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), links: Links.create(0), kids: Keys.create(0)}
+	end 'make'
+
+	// the lend replaces the table, so a key of the table before it is not one after
+	function first(mutates self) returns borrowed Link
+		self.kids = Keys.create(0)
+		self.links = Links.create(0)
+		self.nodes = Nodes.create()
+		self.links.push(Link.make(self.nodes.push(1)))
+		return try self.links.get(0) otherwise panic("no link")
+	end 'first'
+
+	function list(mutates self) returns borrowed Keys
+		self.kids = Keys.create(0)
+		self.links = Links.create(0)
+		self.nodes = Nodes.create()
+		return self.kids
+	end 'list'
+
+	function wipe(mutates self) returns NodeKey
+		self.kids = Keys.create(0)
+		self.links = Links.create(0)
+		self.nodes = Nodes.create()
+		return self.nodes.push(1)
+	end 'wipe'
+
+	function at(mutates self) returns borrowed Link
+		return try self.links.get(0) otherwise panic("no link")
+	end 'at'
+end 'Owner'
+
+function firstReplaces()
+	var s = Owner.make()
+	_ = s.nodes.push(2)
+	_ = s.nodes.push(2)
+	let k = s.nodes.push(3)
+	s.links.push(Link.make(k))
+	s.first().to = k
+end 'firstReplaces'
+
+function listReplaces()
+	var s = Owner.make()
+	_ = s.nodes.push(2)
+	let k = s.nodes.push(3)
+	s.list().push(k)
+end 'listReplaces'
+
+function valueWipes()
+	var s = Owner.make()
+	let k = s.nodes.push(3)
+	s.links.push(Link.make(k))
+	s.at().to = s.wipe()
+end 'valueWipes'
+
+function pushValueWipes()
+	var s = Owner.make()
+	_ = s.nodes.push(2)
+	let k = s.nodes.push(3)
+	s.at().to = s.nodes.push(4)
+	s.kids.push(k)
+end 'pushValueWipes'
+
+function main() returns ExitCode
+	firstReplaces()
+	listReplaces()
+	valueWipes()
+	return 0
+end 'main'

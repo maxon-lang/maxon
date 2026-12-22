@@ -1,0 +1,356 @@
+diff --git b/maxon-bin/check/keyowners.maxon a/maxon-bin/check/keyowners.maxon
+index ce23cb2c4..8c29bbe06 100644
+--- b/maxon-bin/check/keyowners.maxon
++++ a/maxon-bin/check/keyowners.maxon
+@@ -805,21 +805,45 @@ function isNewTable(r Ranges, ms ast.ModuleState, e ast.NodeID) returns bool
+ 	return r.typing.calls.find(e as Count, slot: slot) and r.typing.calls.valueAt(slot).intrinsic == ast.Intrinsic.intrTableCreate
+ end 'isNewTable'
+ 
++// StoreSince is the count of the places written when the values that a call may store in a part it is given began: after the
++// part's own expression, whose lend changes what holds it before any of them is read, for a receiver and a first argument,
++// and when the arguments began for a later one.
++type StoreSince
++	var arguments as Count
++	var receiver as Count
++	var first as Count
++
++	static function make(arguments Count, receiver Count, first Count) returns StoreSince
++		return StoreSince{arguments: arguments, receiver: receiver, first: first}
++	end 'make'
++
++	// all is the StoreSince of a call whose receiver and arguments are walked as one.
++	static function all(since Count) returns StoreSince
++		return StoreSince{arguments: since, receiver: since, first: since}
++	end 'all'
++
++	function of(index Count) returns Count
++		if index == ast.selfIndex then return receiver
++		if index == 0 then return first
++		return arguments
++	end 'of'
++end 'StoreSince'
++
+ // rangeCheckCallStores judges what a call may store in the parts of owners it is given to change, its receiver and the arguments
+ // of its mutates and sets parameters: a built-in stores what it is given, so each key among its other arguments is proven one of
+ // the owner's table (rule 2), and any other function is given such a part only where it is inferred to store no key there
+ // (ParamFlag.storesNoKeys), and the owner's table itself only where it keeps it or the owner holds none of its keys elsewhere
+-// (rule 4). since is the count of the places written when the arguments began.
+-function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since Count)
++// (rule 4).
++function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since StoreSince)
+ 	if not r.tables or not rangeJudges(r) then return
+ 	if receiverChanges(info, receiver: receiver) and rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: receiver)) 'receiver'
+-		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since)
++		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since.of(ast.selfIndex))
+ 	end 'receiver'
+ 	for i in 0 upto info.ordered.count() 'args'
+ 		if r.failed then return
+ 		if not argumentChanges(info, i: i) then continue 'args'
+ 		let arg = info.ordered.get(i)
+-		if rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: arg)) then rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: arg, index: i, since: since)
++		if rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: arg)) then rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: arg, index: i, since: since.of(i))
+ 	end 'args'
+ end 'rangeCheckCallStores'
+ 
+diff --git b/maxon-bin/check/ranges.maxon a/maxon-bin/check/ranges.maxon
+index 8d8e549bb..fbdd52247 100644
+--- b/maxon-bin/check/ranges.maxon
++++ a/maxon-bin/check/ranges.maxon
+@@ -716,23 +716,27 @@ function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
+ end 'rangeLetStmt'
+ 
+ function rangeAssignStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+-	let since = r.written.count()
++	var since = r.written.count()
+ 	match consumes rangeAccumulation(r, p: p, ms: ms, s: s) 'accumulation'
+ 		some(a) then rangeAccumulate(r, p: p, ms: ms, s: s, a: a)
+-		none then rangeAssign(r, p: p, ms: ms, s: s)
++		none then since = rangeAssign(r, p: p, ms: ms, s: s)
+ 	end 'accumulation'
+ 	let target = ast.assignStmtTarget(ms.tree(), id: s)
+ 	rangeCheckStore(r, p: p, ms: ms, s: s, target: target, value: ast.assignStmtValue(ms.tree(), id: s), since: since)
+ 	rangeForgetAssigned(r, p: p, ms: ms, target: target)
+ end 'rangeAssignStmt'
+ 
+-function rangeAssign(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
++// rangeAssign walks the assignment s, and is the count of the places written when its value began: a target that calls a
++// lend changes what holds it before the value is read.
++function rangeAssign(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns Count
+ 	let target = ast.assignStmtTarget(ms.tree(), id: s)
+ 	let value = ast.assignStmtValue(ms.tree(), id: s)
++	var since = r.written.count()
+ 	match consumes rangePlaceOf(r, p: p, ms: ms, e: target) 'place'
+ 		some(place) then rangeAssignPlace(r, p: p, ms: ms, place: place, target: target, value: value)
+-		none then rangeAssignOther(r, p: p, ms: ms, target: target, value: value)
++		none then since = rangeAssignOther(r, p: p, ms: ms, target: target, value: value)
+ 	end 'place'
++	return since
+ end 'rangeAssign'
+ 
+ function rangeAssignPlace(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, target ast.NodeID, value ast.NodeID)
+@@ -851,9 +855,11 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState,
+ end 'rangeAssignOffset'
+ 
+ // rangeAssignOther analyses an assignment to a place the analysis does not follow, whose change rangeForgetAssigned finds.
+-function rangeAssignOther(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID, value ast.NodeID)
++function rangeAssignOther(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID, value ast.NodeID) returns Count
+ 	_ = rangeEval(r, p: p, ms: ms, e: target)
++	let since = r.written.count()
+ 	_ = rangeEval(r, p: p, ms: ms, e: value)
++	return since
+ end 'rangeAssignOther'
+ 
+ function rangeExprStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+diff --git b/maxon-bin/check/ranges_expr.maxon a/maxon-bin/check/ranges_expr.maxon
+index 438c39df9..d23e9eb09 100644
+--- b/maxon-bin/check/ranges_expr.maxon
++++ a/maxon-bin/check/ranges_expr.maxon
+@@ -535,6 +535,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
+ 	let sinceArgs = r.written.count()
+ 	if receiver != 0 then _ = rangeEval(r, p: p, ms: ms, e: receiver)
+ 	if call.kind == ast.CallKind.callValue then _ = rangeEval(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e))
++	let afterReceiver = r.written.count()
+ 	var first = anySpan()
+ 	var afterFirst = r.written.count()
+ 	var second = anySpan()
+@@ -551,7 +552,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
+ 			end 'second'
+ 		end 'given'
+ 	end 'args'
+-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs)
++	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs, stored: StoreSince.make(sinceArgs, receiver: afterReceiver, first: afterFirst))
+ 	var chosen = ast.Intrinsic.intrNone
+ 	var runs = ast.Intrinsic.intrNone
+ 	if receiver != 0 'receiver'
+@@ -576,10 +577,10 @@ end 'rangeCallFailure'
+ 
+ // rangeCallChecks holds the call e, which site makes, to what every call, written or made with no call syntax, proves where it
+ // is made: the precondition of its function and the stores of keys into what it changes. since is where the places written
+-// since its arguments began are.
+-function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
++// since its arguments began are, and stored where those written since each stored value began are.
++function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count, stored StoreSince)
+ 	rangeProvePreconditions(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
+-	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: since)
++	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: stored)
+ end 'rangeCallChecks'
+ 
+ // rangeCallEffects forgets what a call may change: each argument taken to change, and a receiver taken to change, by the count
+@@ -604,7 +605,7 @@ end 'rangeArgumentEffects'
+ // rangeImplicitCall walks a call that site makes with no call syntax, at the node e, whose arguments and receiver have been
+ // walked since since: it proves and changes what a written call does.
+ function rangeImplicitCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
+-	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
++	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since, stored: StoreSince.all(since))
+ 	rangeCallEffects(r, p: p, ms: ms, info: info, receiver: receiver, chosen: ast.Intrinsic.intrNone)
+ end 'rangeImplicitCall'
+ 
+@@ -665,7 +666,7 @@ function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
+ 	let call = r.typing.calls.expect(e as Count, what: "async call").clone()
+ 	let sinceArgs = r.written.count()
+ 	rangeEvalEach(r, p: p, ms: ms, values: call.ordered)
+-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
++	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs, stored: StoreSince.all(sinceArgs))
+ 	rangeArgumentEffects(r, p: p, ms: ms, info: call)
+ end 'rangeAsyncCall'
+ 
+diff --git b/maxon-bin/fuzz/lends.maxon a/maxon-bin/fuzz/lends.maxon
+index f20195234..8e00b2cbb 100644
+--- b/maxon-bin/fuzz/lends.maxon
++++ a/maxon-bin/fuzz/lends.maxon
+@@ -1589,6 +1589,7 @@ enum KeyStore
+ 	recordPushed
+ 	option
+ 	lentPushed
++	lentField
+ end 'KeyStore'
+ 
+ // KeyFrom is where a stored key comes from: the push that gave it, a number, a cast of one, or a let of one.
+@@ -1629,6 +1630,7 @@ function keyStoredCase(d CaseDraw, number Count, calm bool) returns CaseText
+ 	out.helpers.push([aliased(links, to: "Array {kwWith} {link}")])
+ 	var owned = joined(["{kwVar} nodes {kwAs} Nodes", "{kwVar} kids {kwAs} {keys}", "{kwVar} links {kwAs} {links}", "{kwVar} root {kwAs} Option {kwWith} NodeKey"], after: makeMethod("", fields: "nodes: Nodes.create(), kids: {keys}.create(0), links: {links}.create(0), root: Option.none"))
+ 	owned.append(member(block("{kwFunction} list() {kwReturns} {kwBorrowed} {keys}", label: "list", body: ["{kwReturn} {kwSelf}.kids"])))
++	owned.append(member(block("{kwFunction} first({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} {link}", label: "first", body: ["{kwReturn} {tried("{kwSelf}.links.get(0)", fallback: panicking("no link"))}"])))
+ 	out.helpers.push(block("{kwType} {owner}", label: owner, body: owned))
+ 	out.judged(ruled, broken: ruled, code: diag.errUncheckedFailure, shown: provenKinds())
+ 	return out
+@@ -1646,6 +1648,7 @@ function keyStoreText(store KeyStore) returns String
+ 		recordPushed gives "in a record pushed to an array"
+ 		option gives "in an Option"
+ 		lentPushed gives "pushed to an array a method lends"
++		lentField gives "assigned to a field of an element a mutates self method lends"
+ 	end 'store'
+ end 'keyStoreText'
+ 
+@@ -1671,6 +1674,7 @@ function keyStored(store KeyStore, key String, link String) returns StringList
+ 		recordPushed gives ["s.links.push({link}.make({key}))"]
+ 		option gives ["s.root = Option.some({key})"]
+ 		lentPushed gives ["s.list().push({key})"]
++		lentField gives ["s.links.push({link}.make(k))", "s.first().to = {key}"]
+ 	end 'store'
+ end 'keyStored'
+ 
+@@ -1686,7 +1690,8 @@ function keyRead(store KeyStore) returns StringList
+ 		inserted or
+ 		lentPushed gives held("s.kids", body: ["{kwLet} back = s.kids.get(0)", access])
+ 		recordField or
+-		recordPushed gives held("s.links", body: ["{kwLet} back = s.links.get(0).to", access])
++		recordPushed or
++		lentField gives held("s.links", body: ["{kwLet} back = s.links.get(0).to", access])
+ 		option gives ["{kwLet} back = s.root.clone().unwrap()", access]
+ 	end 'store'
+ end 'keyRead'
+diff --git b/tests/run/a-key-stored-through-what-a-mutates-self-method-lends-is-one-of-its-table-s.maxon a/tests/run/a-key-stored-through-what-a-mutates-self-method-lends-is-one-of-its-table-s.maxon
+new file mode 100644
+index 000000000..ca7ba4245
+--- /dev/null
++++ a/tests/run/a-key-stored-through-what-a-mutates-self-method-lends-is-one-of-its-table-s.maxon
+@@ -0,0 +1,66 @@
++// A store through what a 'mutates self' method lends, of a part or by a built-in, takes a key that the owner's table has: the
++// call that lends changes the owner before the key stored is read.
++typealias NodeKey = int(0 to i64.max) implements TableKey
++
++type Node
++	export var up as Option with NodeKey
++	export var n as Count
++
++	static function of(n Count) returns Self
++		return Self{up: Option.none, n: n}
++	end 'of'
++end 'Node'
++
++typealias Nodes = Table with (NodeKey, Count)
++
++typealias Links = Array with Node
++
++typealias Keys = Array with NodeKey
++
++type Tree
++	export var nodes as Nodes
++	export var links as Links
++	export var keys as Keys
++
++	static function new() returns Self
++		return Self{nodes: Nodes.create(), links: [Node.of(1)], keys: Keys.create(0)}
++	end 'new'
++
++	function first(mutates self) returns borrowed Node
++		return try self.links.get(0) otherwise panic("no link")
++	end 'first'
++
++	function list(mutates self) returns borrowed Keys
++		return self.keys
++	end 'list'
++
++	function text() returns String
++		var out = ""
++		if 0 < self.links.count() 'linked'
++			match self.links.get(0).up 'up'
++				some(k) then out = "{self.nodes.get(k)}"
++				none then out = "-"
++			end 'up'
++		end 'linked'
++		if 1 < self.keys.count() 'keyed'
++			out = "{out} {self.nodes.get(self.keys.get(0))} {self.nodes.get(self.keys.get(1))}"
++		end 'keyed'
++		return out
++	end 'text'
++end 'Tree'
++
++function main() returns ExitCode
++	var t = Tree.new()
++	let up = t.nodes.push(5)
++	t.first().up = Option.some(up)
++	let pushed = t.nodes.push(6)
++	t.list().push(pushed)
++	let again = t.nodes.push(7)
++	t.list().push(again)
++	let replaced = t.nodes.push(8)
++	try t.list().set(0, value: replaced) otherwise panic("no key")
++	print("{t.text()}\n")
++	return 0
++end 'main'
++
++//> 5 8 7
+diff --git b/tests/run/a-store-through-a-lend-that-keeps-the-table-takes-its-keys.maxon a/tests/run/a-store-through-a-lend-that-keeps-the-table-takes-its-keys.maxon
+new file mode 100644
+index 000000000..01b6bcfd7
+--- /dev/null
++++ a/tests/run/a-store-through-a-lend-that-keeps-the-table-takes-its-keys.maxon
+@@ -0,0 +1,64 @@
++// Each way a built-in stores a key through what a 'mutates self' method lends takes one that the table has and keeps.
++typealias NodeKey = int(0 to i64.max) implements TableKey
++
++typealias Keys = Array with NodeKey
++
++type Node
++	export var up as Option with NodeKey
++	export var kids as Keys
++
++	static function of(consumes up Option with NodeKey, consumes kids Keys) returns Self
++		return Self{up: up, kids: kids}
++	end 'of'
++end 'Node'
++
++typealias Nodes = Table with (NodeKey, Node)
++
++type Arena
++	export var nodes as Nodes
++
++	static function new() returns Self
++		var a = Self{nodes: Nodes.create()}
++		_ = a.nodes.push(Node.of(Option.none, kids: Keys.create(0)))
++		return a
++	end 'new'
++
++	function first(mutates self) returns borrowed Node
++		let k = try self.nodes.check(0) otherwise panic("empty")
++		return self.nodes.get(k)
++	end 'first'
++
++	function table(mutates self) returns borrowed Nodes
++		return self.nodes
++	end 'table'
++
++	function linked(mutates self) returns NodeKey
++		let k = nodes.push(Node.of(Option.none, kids: Keys.create(0)))
++		first().kids.push(k)
++		return k
++	end 'linked'
++end 'Arena'
++
++function main() returns ExitCode
++	var a = Arena.new()
++	let k = a.nodes.push(Node.of(Option.none, kids: Keys.create(0)))
++	_ = exchange(a.first().up, value: Option.some(k))
++	let j = a.nodes.push(Node.of(Option.none, kids: Keys.create(0)))
++	a.first().kids.growFilled(2, value: j)
++	let i = a.nodes.push(Node.of(Option.none, kids: Keys.create(0)))
++	let last = a.table().push(Node.of(Option.some(i), kids: Keys.create(0)))
++	_ = a.linked()
++	if 2 < a.nodes.count() then a.first().kids.insert(0, value: 2)
++	let up = a.first().up.clone()
++	print("{up.unwrap()} {last}\n")
++	for kid in a.first().kids.clone() 'kids'
++		print("{kid}\n")
++	end 'kids'
++	return 0
++end 'main'
++
++//> 1 4
++//> 2
++//> 2
++//> 2
++//> 5
+diff --git b/tools/dupes/maxon-bin.txt a/tools/dupes/maxon-bin.txt
+index 25703be74..09b9e5132 100644
+--- b/tools/dupes/maxon-bin.txt
++++ a/tools/dupes/maxon-bin.txt
+@@ -578,7 +578,6 @@ maxon-bin/driver/modelcorpus.maxtest	test 'a model-gap directive holds the run t
+ maxon-bin/driver/modelcorpus.maxtest	test 'a run on the machine model is judged as the native run is, by its output and its exit code'
+ 
+ reason the names of the members of different enums, each the words its own report prints, or the word the checker prints
+-maxon-bin/fuzz/lends.maxon	keyStoreText
+ maxon-bin/fuzz/lends.maxon	wordType
+ maxon-bin/fuzz/ownedcalls.maxon	betweenText
+ maxon-bin/mcp/arguments.maxon	kindPhrase
