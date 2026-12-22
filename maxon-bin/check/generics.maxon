@@ -328,11 +328,24 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// The 'where' of the interface and of each interface it extends bounds the types a conformance binds to its associated
 	// types, which the verify stage checks here, at the conformance, rather than at each use of it. An interface that an
 	// 'extends' clause refused (E2056) binds none of its parent's, which that parent's 'where' then says nothing of.
-	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)) 'links'
+	let root = ast.originOf(ms.types, reads: p.types, t: iface)
+	let bindings = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: root).typeParams.count() == bindings.count()
+	let names = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: root).typeParams) if declared else bindings.clone()
+	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: names) 'links'
 		if link.bindings.count() != ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams.count() then continue 'links'
 		var args = ast.oneType(own)
-		args.append(link.bindings.clone())
-		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.noFunc, params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args)
+		var inherited = ast.TypeIDList.create(0)
+		if not declared 'refused'
+			args.append(link.bindings.clone())
+		end 'refused' else if link.origin == root 'direct'
+			args.append(bindings.clone())
+		end 'direct' else 'parent'
+			args.append(ast.substituteTypes(ms.types, reads: p.types, ts: link.bindings, params: names, args: bindings))
+			inherited.push(own)
+			inherited.append(link.bindings.clone())
+		end 'parent'
+		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.noFunc, params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args, inherited: inherited)
 	end 'links'
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)

@@ -133,7 +133,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
   `maxon test maxon-bin/<module>` (all of them by `selftest`); a test of a generator or of the gate is a `.maxtest` file of its module in `tools/gen/` or `tools/gate/`.
 - **Corpus tests** under `tests/` run whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
-  `// expect-error: CODE [at L:C]`), programs that must only compile clean (`tests/check/`), claims about the optimized IR
+  one `// expect-error: CODE [at L:C] [containing text]` per reported error), programs that must only compile clean (`tests/check/`), claims about the optimized IR
   of a program's functions (`tests/ir/`, with `// expect-ir: <function> has no|has some|has N <op>` and `calls|does not call
   <symbol>`, names only, docs/COMPILER.md "Tests") and multi-module projects (`tests/modules/<case>/`). Maxon's spec tests (`specs/`) are the corpus that measures progress: the count that passes
   may only go up. The full gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that

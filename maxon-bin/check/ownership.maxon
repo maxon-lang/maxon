@@ -276,6 +276,8 @@ type OwnState
 	// emptied are the arrays that a walk of a drain left empty and nothing has used since, each a local or a field of one,
 	// in the order of pathBefore: such an array holds no element to drop, so it is dropped though its elements cannot be.
 	var emptied as AccessPaths
+	// A refused transfer gives its local nothing to drop. Unlike a drain, a read leaves this true until a write.
+	var refused as ast.LocalIDList
 	// holds are the locals that a var bound to a borrowed result was given a place in beyond what its binding holds
 	// (viewAssignOwn): a value its statement keeps, or a fallback that a lent try holds in its block.
 	var holds as OwnHolds
@@ -285,11 +287,13 @@ type OwnState
 	var changed as OwnChanges
 
 	static function clean() returns OwnState
-		return OwnState{dead: false, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), holds: OwnHolds.create(0), changed: OwnChanges.create(0)}
+		return OwnState{dead: false, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), refused: ast.LocalIDList.create(0), holds: OwnHolds.create(0), changed: OwnChanges.create(0)}
 	end 'clean'
 
 	static function unreachable() returns OwnState
-		return OwnState{dead: true, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), holds: OwnHolds.create(0), changed: OwnChanges.create(0)}
+		var out = OwnState.clean()
+		out.dead = true
+		return out
 	end 'unreachable'
 
 	// isEmptied is whether the place is an array that a drain left empty.
@@ -382,6 +386,10 @@ function without(consumes s OwnState, l ast.LocalID) returns OwnState
 		some(i) then _ = try out.facts.remove(i) otherwise panic("ownership: a fact vanished")
 		none then break
 	end 'hit'
+	if out.refused.count() > 0 'refused'
+		let i = try out.refused.findFirst(l) otherwise return out
+		_ = try out.refused.remove(i) otherwise panic("ownership: lost refused transfer at {i}")
+	end 'refused'
 	return out
 end 'without'
 
@@ -452,7 +460,12 @@ function mergeOwn(consumes a OwnState, consumes b OwnState, mutates steps Count)
 	steps = try steps + a.emptied.count() + j otherwise panic("ownership: a count of merge steps past memory")
 	let holds = unitedHolds(a.holds, b: b.holds)
 	let changed = unitedChanges(a.changed, b: b.changed)
+	var refused = ast.LocalIDList.create(0)
+	for l in a.refused 'refused'
+		if b.refused.contains(l) then refused.push(l)
+	end 'refused'
 	var out = mergeHeld(a, b: b, steps: steps)
+	out.refused = refused
 	out.emptied = common
 	out.holds = holds
 	out.changed = changed
@@ -495,6 +508,10 @@ end 'mergeHeld'
 
 // sameState is whether two states say the same: a loop whose next entry says nothing new needs no further walk.
 function sameState(a OwnState, b OwnState) returns bool
+	if a.refused.count() != b.refused.count() then return false
+	for l in a.refused 'refused'
+		if not b.refused.contains(l) then return false
+	end 'refused'
 	if a.dead != b.dead or a.facts.count() != b.facts.count() or not sameLends(a.lends, b: b.lends) or a.emptied.count() != b.emptied.count() or not sameHolds(a.holds, b: b.holds) 'differ'
 		return false
 	end 'differ'
@@ -1026,12 +1043,15 @@ type Ownership
 	// use, as maxon reports one read of each, so a use on another path, the way out of a loop that moved it in an earlier
 	// iteration among them, says nothing more of it. A compile for fix hears every use.
 	var movesSaid as BoolIntMap
+	// refusedValue is the last expression that gave no value to move. A binding checks its own
+	// source, since a call may still return a value even when one of its arguments was refused.
+	var refusedValue as Option with ast.NodeID
 	// mergeSteps counts the facts and emptied arrays that the joins of paths have walked, which the tests hold to grow with
 	// the states rather than with their squares.
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1499,6 +1519,7 @@ function requireEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		if holdsEndedDrainElement(o, l: ob.local, drains: drains) then continue 'each'
 		var at = site
 		if kind == OwnDropKind.dropScopeEnd then at = ob.site
+		if s.refused.contains(ob.local) then continue 'each'
 		if isOwnerArrayLocal(o, p: p, ms: ms, l: ob.local) and not s.has(ob.local) and not s.isEmptied(AccessPath.at(ob.local)) 'ownerArray'
 			if owners.count() == 0 then ownersAt = at
 			owners.push(ob.local)

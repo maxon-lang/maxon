@@ -124,11 +124,12 @@ end 'requireMayTakeApartFrom'
 // movePart moves a field out of the local that e's path starts at: the local is then partly moved, which a fact says by
 // listing the fields that are gone.
 function movePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	if wasRefused(o, e: e) then return s
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	requireNotProjected(o, p: p, ms: ms, path: path, site: site)
 	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
 	if not requireMayTakeApartFrom(o, p: p, ms: ms, e: e, what: "moving '{pathText(o, p: p, ms: ms, path: path)}'") 'refused'
-		return s
+		return refusedMove(o, e: e, s: s)
 	end 'refused'
 	let m = OwnMove.make(fieldsOf(path), ty: ownType(o, node: e), site: site, dest: dest)
 	var moves = OwnMoves.create(0)
@@ -163,6 +164,7 @@ function readPart(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.
 	let fact = s.factOf(path.root)
 	for i in 0 upto fact.moves.count() 'each'
 		if fact.moves.get(i).overlapsPath(path) 'gone'
+			o.refusedValue = Option.some(e)
 			let refusal = movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: false, remedy: "before using it")
 			keepRefusal(o, p: p, ms: ms, node: e, l: path.root, refusal: refusal.clone(), site: fact.moves.get(i).site, s: s)
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUseAfterMove, msg: refusal)
@@ -280,6 +282,7 @@ end 'requireHeld'
 // heldAtExit is whether the local l still holds what an exit with the state s drops: a promise that a path has not awaited,
 // cancelled or moved on, or any other value that is not emptied and is held whole or in part.
 function heldAtExit(s OwnState, l ast.LocalID, promise bool) returns bool
+	if s.refused.contains(l) then return false
 	if promise then return not s.has(l) or s.factOf(l).maybe
 	if s.isEmptied(AccessPath.at(l)) then return false
 	return s.hasPartial(l) or not s.has(l)

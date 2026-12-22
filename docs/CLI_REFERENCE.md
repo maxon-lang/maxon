@@ -245,9 +245,14 @@ makes depends on when it runs. `--verify-reads` (development only) names the tas
 function entry its view of the project does not hold (each task of a module always runs in a view that holds only the
 products of the stages it waited on, as the executor of services gives it), or a declaration of another module that the
 module's surface leaves out of its key (see "Build cache" in COMPILER.md); the output must be the same as without it
-(`tools/gate.ps1 check` checks `maxon-bin` with it). `--update-positions` makes `test` rewrite the `at L:C` of an
-`expect-error` whose code was reported at another place, and count the test as passed: each such directive takes the next error
-of its code that no other directive has taken.
+(`tools/gate.ps1 check` checks `maxon-bin` with it).
+
+In a corpus case, write one `// expect-error: CODE` directive per reported error. Add `at L:C` to pin its line and column.
+With or without a position, append `containing` followed by a literal, case-sensitive part of the message.
+For example, `// expect-error: E3102 at 7:5 containing use of moved value` checks both the position and the reason.
+`maxon corpus --update-positions` rewrites only the position, using an unclaimed error that matches the code and any
+message text the directive gives.
+Missing or unclaimed errors still fail the case. For each unclaimed error the runner suggests a directive with its position.
 
 
 ### The language server

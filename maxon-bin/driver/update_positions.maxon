@@ -1,31 +1,35 @@
 // moveExpectedError rewrites the expect-error directive of program, a file or a project directory, from old to replacement, in
 // the first of its files that holds it (Expectation.files).
 function moveExpectedError(program String, files ast.StringList, old String, replacement String) throws ast.OutputRefusal
-	let oldLine = "{expectErrorPrefix} {old}"
-	let newLine = "{expectErrorPrefix} {replacement}"
 	for i in 0 upto files.count() 'files'
 		let text = readText(files.get(i))
-		let found = findDirectiveLine(text, line: oldLine)
+		let found = findDirectiveLine(text, line: old)
 		if found.isSome() 'found'
 			let at = found.unwrap()
-			let stop = try at + oldLine.byteLength() otherwise panic("test: {files.get(i)} is too long")
-			let moved = "{text.sliceBytes(0, endPos: at)}{newLine}{text.sliceBytes(stop, endPos: text.byteLength())}"
+			let stop = try at + old.byteLength() otherwise panic("test: {files.get(i)} is too long")
+			let moved = "{text.sliceBytes(0, endPos: at)}{replacement}{text.sliceBytes(stop, endPos: text.byteLength())}"
 			try ast.writeOutputText(files.get(i), content: moved)
 			print("moved  {files.get(i)}: {old} -> {replacement}\n")
 			return
 		end 'found'
 	end 'files'
-	panic("test: no file of {program} holds '{oldLine}'")
+	panic("test: no file of {program} holds '{expectErrorPrefix} {old}'")
 end 'moveExpectedError'
 
-// findDirectiveLine is where the directive line starts in text, which ends where the line ends or at white space: `E3001 at 3:4`
-// is not the start of `E3001 at 3:45`, another directive's.
+// Match the whole directive. A shorter one may be the prefix of a message pin.
 function findDirectiveLine(text String, line String) returns Option with Count
-	for at in 0 upto text.byteLength() 'scan'
-		if matchesAt(text, at: at, needle: line) 'matches'
-			let stop = at + line.byteLength()
-			if stop == text.byteLength() or isSpaceByte(text.byteAt(stop)) then return Option.some(at)
-		end 'matches'
+	var start = byteOrderMarkBytes if hasByteOrderMark(text) else 0 as Count
+	while start < text.byteLength() 'scan'
+		var stop = start
+		while stop < text.byteLength() and text.byteAt(stop) != newlineByte and text.byteAt(stop) != carriageReturnByte 'line'
+			stop = stop + 1
+		end 'line'
+		let trimmed = trimLeft(text.sliceBytes(start, endPos: stop))
+		if trimmed.startsWith(expectErrorPrefix) 'directive'
+			let body = trimLeft(afterPrefix(trimmed, prefix: expectErrorPrefix))
+			if trimSpace(body) == line then return Option.some(try stop - body.byteLength() otherwise panic("test: directive past its line"))
+		end 'directive'
+		start = table.successor(stop)
 	end 'scan'
 	return Option.none
 end 'findDirectiveLine'

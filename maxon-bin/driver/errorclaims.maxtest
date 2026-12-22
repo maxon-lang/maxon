@@ -58,11 +58,20 @@ test 'a directive of a code alone does not take the error that a positioned one 
 	requireVerdict(["E3001 at 9:1", "E3001", "E3001 at 3:5"], errs: errs, outcome: TestOutcome.testFailed, what: "three directives were satisfied by two errors")
 end 'a directive of a code alone does not take the error that a positioned one needs'
 
-test 'an error that no directive names does not fail the program'
+test 'each error left over names the directive that would claim it'
 	var errs = reportedErrors("E3001", lines: [3], cols: [5])
-	errs.append(reportedErrors("E3002", lines: [4], cols: [1]))
-	requireVerdict(["E3001 at 3:5"], errs: errs, outcome: TestOutcome.testPassed, what: "an error that no directive names failed the program")
-end 'an error that no directive names does not fail the program'
+	errs.append(reportedErrors("E3002", lines: [4, 7], cols: [1, 3]))
+	let result = checkExpectedErrors(expectingErrors(["E3001 at 3:5"]), file: "", errs: errs, updatePositions: false)
+	if result.outcome != TestOutcome.testFailed then panic("the two extra errors passed")
+	if not result.detail.contains("reported") or not result.detail.contains("// expect-error: E3002 at 4:1") or not result.detail.contains("// expect-error: E3002 at 7:3") or result.detail.contains("E3001") 'wrong'
+		panic("the failure must name the two extra diagnostics and their directives: {result.detail}")
+	end 'wrong'
+end 'each error left over names the directive that would claim it'
+
+test 'a duplicate diagnostic needs a second directive even at the same position'
+	let errs = reportedErrors("E3001", lines: [3, 3], cols: [5, 5])
+	requireVerdict(["E3001 at 3:5"], errs: errs, outcome: TestOutcome.testFailed, what: "a single directive claimed two identical errors")
+end 'a duplicate diagnostic needs a second directive even at the same position'
 
 test 'a directive whose error another directive holds says so'
 	let errs = reportedErrors("E3001", lines: [3], cols: [5])
@@ -71,6 +80,27 @@ test 'a directive whose error another directive holds says so'
 		panic("the failure does not say that the error is another directive's: {result.detail}")
 	end 'says'
 end 'a directive whose error another directive holds says so'
+
+test 'a message pin that misses gives the directive to write'
+	let errs = reportedErrors("E3001", lines: [3], cols: [5])
+	let result = checkExpectedErrors(expectingErrors(["E3001 at 3:5 containing wrong"]), file: "", errs: errs, updatePositions: false)
+	if result.outcome != TestOutcome.testFailed or not result.detail.contains("containing wrong") or not result.detail.contains("// expect-error: E3001 at 3:5 containing reported") 'wrong'
+		panic("expected the requested and actual messages: {result.detail}")
+	end 'wrong'
+end 'a message pin that misses gives the directive to write'
+
+test 'a message pin can claim the only matching error after a broader directive'
+	var errs = reportedErrors("E3001", lines: [3], cols: [5])
+	errs.push(diag.CompileError.at("E3001", message: "report at sea", file: "program.maxon", line: 3, col: 5))
+	requireVerdict(["E3001 at 3:5 containing report", "E3001 containing ported"], errs: errs, outcome: TestOutcome.testPassed, what: "the first directive took the only error of the second")
+	requireVerdict(["E3001 containing ported", "E3001 containing ported"], errs: errs, outcome: TestOutcome.testFailed, what: "a message matched twice")
+end 'a message pin can claim the only matching error after a broader directive'
+
+test 'a message pin survives a position update beside a shorter directive'
+	var errs = reportedErrors("E3001", lines: [3], cols: [5])
+	errs.push(diag.CompileError.at("E3001", message: "report at sea", file: "program.maxon", line: 4, col: 1))
+	requireUpdated("message", text: "// expect-error: E3001 at 1:1 containing at sea\n// expect-error: E3001 at 1:1\n", texts: ["E3001 at 1:1 containing at sea", "E3001 at 1:1"], errs: errs, outcome: TestOutcome.testPassed, want: "// expect-error: E3001 at 4:1 containing at sea\n// expect-error: E3001 at 3:5\n")
+end 'a message pin survives a position update beside a shorter directive'
 
 test 'update-positions gives each directive of a code the next error of that code, and rewrites the line it names whole'
 	let errs = reportedErrors("E3001", lines: [1, 7, 8, 2], cols: [10, 3, 4, 2])

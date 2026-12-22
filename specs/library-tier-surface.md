@@ -985,7 +985,7 @@ end 'main'
 <!-- test: error.a-self-managed-read-bound-in-an-array-extension-is-refused-in-the-library-tier -->
 <!-- tier: stdlib -->
 The same program as the refusal outside the library tiers, with its binding: the buffer is the array seen as one, so a name
-cannot take it from the borrowed receiver, and the local would end holding an array of an element that may not be dropped.
+cannot take it from the borrowed receiver. The refused move leaves the local with nothing to drop.
 ```maxon
 extension Array
 	function probe() returns bool
@@ -1001,7 +1001,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: <fragment>:4:11: 'self' is borrowed, not owned, so it cannot be moved into variable 'm'; use 'self.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3919: <fragment>:5:3: 'm' still holds its value at this 'return', which drops it, but '__ManagedMemory with Element' cannot be dropped ('__ManagedMemory with Element' holds 'Element' as its elements; the type parameter 'Element' is not known to be Droppable); add the bound 'where Element implements Droppable', or end it with one of its destructors or move it on
 ```
 
 <!-- test: error.a-self-managed-call-in-an-array-extension-is-refused-at-the-field -->

@@ -53,7 +53,9 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if s.dead then return s
 	let state = rereadConstant(o, l: l, s: s)
 	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: state)
+	if state.refused.count() > 0 and state.refused.contains(l) then return refusedMove(o, e: node, s: state)
 	if not state.has(l) then return state
+	o.refusedValue = Option.some(node)
 	let fact = state.factOf(l)
 	if fact.said then return state
 	if fact.kind == OwnFactKind.factLentChanged 'stale'
@@ -201,29 +203,53 @@ function refuseLentElement(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	fail(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{dest.name}' is given an element of what '{lender}' lends, which is borrowed, not owned, so '{dest.name}' cannot own it; copy the tuple with '.clone()'")
 end 'refuseLentElement'
 
+function wasRefused(o Ownership, e ast.NodeID) returns bool
+	return match o.refusedValue 'value'
+		some(node) gives node == e
+		none gives false
+	end 'value'
+end 'wasRefused'
+
+function refusedMove(mutates o Ownership, e ast.NodeID, consumes s OwnState) returns OwnState
+	o.refusedValue = Option.some(e)
+	return s
+end 'refusedMove'
+
+function refusedPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, lead String, e ast.NodeID, t ast.TypeID, ifCopyable String, consumes s OwnState) returns OwnState
+	failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: lead, e: e, t: t, ifCopyable: ifCopyable, fallback: "")
+	return refusedMove(o, e: e, s: s)
+end 'refusedPart'
+
+function consumeThrough(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, inner ast.NodeID, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	let out = consume(o, p: p, ms: ms, e: inner, dest: dest, s: s)
+	if wasRefused(o, e: inner) then return refusedMove(o, e: e, s: out)
+	return out
+end 'consumeThrough'
+
 // consume is an expression whose value is stored, passed to a consumes parameter or returned. Code that can run marks
 // the expression consumed, which is how lowering learns where a value changes owner. A scalar is copied, and a fresh
 // value needs nothing. A place holding a managed value is moved out of, which only a whole local that owns its value
 // allows; everything else is refused and says to copy.
 function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	if wasRefused(o, e: e) then o.refusedValue = Option.none
 	if ms.tree().kindOf(e) == ast.NodeKind.tryExpr 'try'
 		let failure = ast.tryFailure(ms.tree(), e: e)
 		if failure.transparent(ms.tree()) 'transparent'
 			refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
 			let mark = o.inFlight.count()
 			let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
-			let after = consume(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
+			let after = consumeThrough(o, p: p, ms: ms, e: e, inner: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
 			_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
 			return after
 		end 'transparent'
 	end 'try'
 	if isView(o, ms: ms, e: e) 'view'
-		return consume(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), dest: dest, s: s)
+		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.memberExprObj(ms.tree(), id: e), dest: dest, s: s)
 	end 'view'
 	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'rebrand'
 		var through = dest
 		through.viaCast = true
-		return consume(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), dest: through, s: s)
+		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.castExprE(ms.tree(), id: e), dest: through, s: s)
 	end 'rebrand'
 	var out = eval(o, p: p, ms: ms, e: e, s: s)
 	if out.dead then return out
@@ -241,14 +267,14 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	let projection = projectionOf(o, ms: ms, e: e)
 	if projection != 0 'projection'
 		moveOfProjection(o, p: p, ms: ms, e: e, call: projection, t: t, dest: dest)
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'projection'
 	if lacksDroppable(o, p: p, ms: ms, t: t) then o.inFlight.push(e)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() 'fresh'
 		if ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'part'
-			failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "a part of a temporary value cannot be moved out of it into {dest.text()}, because the temporary is dropped when the statement ends", e: e, t: t, ifCopyable: copyIt, fallback: "")
+			return refusedPart(o, p: p, ms: ms, site: site, lead: "a part of a temporary value cannot be moved out of it into {dest.text()}, because the temporary is dropped when the statement ends", e: e, t: t, ifCopyable: copyIt, s: out)
 		end 'part'
 		return out
 	end 'fresh'
@@ -260,15 +286,14 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	end 'copied'
 	if o.lazyArgs > 0 'lazy'
 		fail(o, p: p, site: site, code: diag.errLazyArgumentChanges, msg: lazyArgumentChange("moves '{text}' into {dest.text()}"))
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'lazy'
 	if not parallelAllows(o, place: path) 'parallel'
 		fail(o, p: p, site: site, code: diag.errParallelWrite, msg: parallelWriteText(text))
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'parallel'
 	if path.crossesFrozen() 'frozen'
-		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: "")
-		return out
+		return refusedPart(o, p: p, ms: ms, site: site, lead: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", s: out)
 	end 'frozen'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) and ast.holdsPromise(ms.types, reads: p.types, t: t) 'borrowedPromise'
 		let root = o.c.typing.localAt(path.root as Count).clone()
@@ -278,30 +303,30 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		end 'whole'
 		let holder = promiseHolderOf(o, p: p, ms: ms, local: path.root)
 		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: borrowedPromiseText(ms.tree(), text: text, root: root, dest: dest.text(), holder: holder), fix: fix)
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'borrowedPromise'
 	let lentTuple = lentTupleCall(o, ms: ms, root: path.root)
 	if lentTuple.isSome() 'lentTuple'
 		refuseLentElement(o, p: p, ms: ms, site: site, call: lentTuple.unwrap(), dest: dest)
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'lentTuple'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) 'borrowed'
 		let fix = borrowedMoveFix(o, p: p, ms: ms, e: e, t: t, path: path)
 		failAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfBorrow, lead: "'{text}' is borrowed, not owned, so it cannot be moved into {dest.text()}", t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: "", fix: fix)
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'borrowed'
 	if path.crossesElement() 'element'
 		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'element'
 	if constant then o.constantTakes.push(OwnTake.make(path.root, e: e))
 	if path.steps.count() > 0 then return movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
 	if o.c.typing.localAt(path.root as Count).isSelf and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isDestructor and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
 		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'destructor'
 	if dest.kind == OwnDestKind.destClosure and refuseCaptureOfHeldArgument(o, p: p, ms: ms, path: path, text: text, dest: dest) 'heldArgument'
-		return out
+		return refusedMove(o, e: e, s: out)
 	end 'heldArgument'
 	requireNotProjected(o, p: p, ms: ms, path: path, site: site)
 	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: out)

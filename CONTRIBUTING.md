@@ -203,8 +203,9 @@ Maxon's tests are of four kinds, all run by the gate:
 - **Tests of a part of the compiler** — `test 'name'` declarations in the `.maxtest` files beside its module, run with
   `maxon test maxon-bin/<module>` (all of them by `maxon selftest`).
 - **The corpus** under [`tests/`](tests/) — whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
-  `// expect-error: CODE`), programs that must only compile (`tests/check/`), claims about the optimized IR (`tests/ir/`)
-  and multi-module projects (`tests/modules/`).
+  one `// expect-error: CODE [at L:C] [containing text]` per reported error), programs that must only compile (`tests/check/`),
+  claims about the optimized IR (`tests/ir/`) and multi-module projects (`tests/modules/`). When the same code and position
+  could mean another error, use `containing` to pin the part of the message that distinguishes them.
 - **Spec tests** in [`specs/`](specs/) — each language feature's documentation and its executable cases together (see
   [`docs/SPECS.md`](docs/SPECS.md) for the format). `maxon spec-test` runs them, and the count that passes may only go up.
 - **Fuzz** — `maxon fuzz`.

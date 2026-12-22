@@ -1993,7 +1993,7 @@ end 'typeParamBound'
 
 // queueBounds queues the check of each type argument against its parameter's bounds, which are read at the arguments: a
 // bound may bind an interface's associated type to another of the parameters.
-function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList)
+function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList, inherited ast.TypeIDList = ast.TypeIDList.create(0))
 	let at = c.aliasAt if c.declaringAlias else off
 	for i in 0 upto params.count() 'each'
 		// An erased argument meets no bound: the code it is erased in never reads it (inferRest).
@@ -2008,6 +2008,15 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			if bi == 0 and stdB == ast.noType then continue 'eachB'
 			if bi > 0 'declared'
 				let declared = ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).ifaceTy
+				// takesInheritedBounds gives a parent's bound to the child's parameter. Compare before substitution
+				// at the conformance, where distinct parameters may have been given the same type.
+				if i > 0 and i < inherited.count() 'parent'
+					let child = inherited.get(i)
+					if ast.typeKind(ms.types, reads: p.types, t: child) == ast.TypeKind.typeParam 'parameter'
+						let given = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: inherited)
+						if holdsBound(p, ms: ms, param: child, iface: given) then continue 'eachB'
+					end 'parameter'
+				end 'parent'
 				iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
 			end 'declared'
 			var bound = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee)

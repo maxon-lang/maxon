@@ -176,8 +176,15 @@ function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	bindHolder(o, p: p, ms: ms, local: sym, e: init)
 	bindBorrowHolder(o, p: p, ms: ms, local: sym, e: init)
 	oblige(o, p: p, ms: ms, l: sym, site: site)
-	return bindLends(without(out, l: sym), holder: sym)
+	return bindLends(afterTransfer(o, local: sym, e: init, s: out), holder: sym)
 end 'letStmtOwn'
+
+// A refused move still counts as an assignment where paths meet.
+function afterTransfer(o Ownership, local ast.LocalID, e ast.NodeID, consumes s OwnState) returns OwnState
+	var assigned = without(s, l: local)
+	if wasRefused(o, e: e) and isObliged(o, l: local) then assigned.refused.push(local)
+	return assigned
+end 'afterTransfer'
 
 // lentLetOwn checks a let that borrows what it is bound to (check.bindsLent): a borrowed result, such as a view of a
 // String's bytes, or what a destructuring of a lent tuple makes (check/destructure.maxon), an element of the tuple or the
@@ -504,7 +511,8 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			if not out.dead 'live'
 				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
 			end 'live'
-			return unemptied(without(out, l: name.local), path: AccessPath.at(name.local))
+			let cleared = unemptied(out, path: AccessPath.at(name.local))
+			return afterTransfer(o, local: name.local, e: value, s: cleared)
 		end 'local'
 		if name.kind == ast.NameKind.nameSelfField 'selfField'
 			let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: targetName), s: s)
