@@ -96,6 +96,10 @@ function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'awaitExpr'
 	if k == ast.NodeKind.spawnExpr 'spawnExpr'
 		noteAct(c)
+		if namesRefused(p, ms: ms, e: ast.callExprCallee(ms.tree(), id: ast.spawnExprCall(ms.tree(), id: e))) 'refused'
+			diag.pushConsequence(errs, code: diag.errSpawnTarget, message: "this spawn names what the resolve refused, so it starts no service", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
+			return ast.noType
+		end 'refused'
 		return checkSpawn(c, p: p, ms: ms, e: e, errs: errs)
 	end 'spawnExpr'
 	if k == ast.NodeKind.condExpr then return checkCond(c, p: p, ms: ms, e: e, errs: errs)
@@ -249,7 +253,7 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if refusesAmbiguous(c, p: p, ms: ms, node: part, t: t, name: toStringMethod, takesText: takesText, errs: errs) then return false
 	var change = diag.Fix.none()
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: t, bound: stringableBound)
-	failUnlessRefused(c, p: p, ms: ms, t: t, off: off, code: diag.errConformance, msg: diag.interpolatedWithoutText(nameOfType(p, ms: ms, t: t)), fix: change, errs: errs)
+	failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(toStringMethod.clone()), off: off, code: diag.errConformance, msg: diag.interpolatedWithoutText(nameOfType(p, ms: ms, t: t)), fix: change, errs: errs)
 	return false
 end 'checkInterpolation'
 
@@ -362,7 +366,7 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 			view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
 			nothing then break
 		end 'field'
-		if refusedReaching(c, p: p, ms: ms, t: rt) 'refused'
+		if refusalMayGive(c, p: p, ms: ms, t: rt, wanted: ast.Wanted.member(name.clone())) 'refused'
 			// The receiver's type lacks what an error refused, which may be the field the name reads.
 			diag.pushConsequence(errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off)
 			return ast.noType
@@ -401,6 +405,10 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return ast.noType
 	end 'refused'
 	if refusedAsHidden(c, p: p, ms: ms, node: e, name: name, off: off, errs: errs) then return ast.noType
+	if ownerMayHaveLost(c, p: p, ms: ms, name: name) 'lost'
+		diag.pushConsequence(errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off)
+		return ast.noType
+	end 'lost'
 	ast.pushNameMiss(p, errs: errs, code: diag.errExpressionError, message: diag.undefinedVariable(name), module: c.modID, offset: off, name: name.clone(), at: off)
 	return ast.noType
 end 'checkNameExpr'

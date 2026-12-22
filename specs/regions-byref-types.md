@@ -897,6 +897,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3008: app/<fragment>:21:6: 'relay' is not exported from module lib: mark it 'export' to use it from module app
+error E3005: lib/<fragment>:10:2: argument type mismatch for 'n': expected 'Wide', got 'T'
+error E3016: lib/<fragment>:11:10: Type 'T' used in string interpolation must have a toString method
 ```
 
 <!-- test: a-private-function-of-another-file-is-refused-as-not-exported-before-its-parameters-are-judged -->

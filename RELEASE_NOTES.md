@@ -81,6 +81,12 @@ release's version as its heading when the release is cut.
   finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled
   these programs.
   Fix: rename the message, and the interface requirement it meets where it meets one.
+
+- `__DebugStream.nameId("name")` is an `int(0 to 65535)` whose value the check does not know, no longer the constant id: the
+  ids number the names of the whole program, so a module's errors changed with the names another module wrote. A program
+  that used the id where only some ids fit, as in `id as Small` or a `returns` of a narrower type, is `E3057`. A program of
+  more than 65534 names, or a name of more than 65535 bytes, is `E9000`.
+  Fix: give the value a type that holds `int(0 to 65535)`, or convert it with `try`.
 - A method that returns a borrowed place lends it to be changed only where the place's type is the declared result's,
   as a `mutates` argument's must be. A method with a read-only receiver that returns a place of another type (an `int`
   field as a `float`, a range as another typealias, a subtype as its parent, a byte of an array as a wider `int`) gives

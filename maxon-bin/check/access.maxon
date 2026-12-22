@@ -466,16 +466,16 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 		failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
 		return ast.noType
 	end 'method'
-	if k == ast.TypeKind.record and refusedReaching(c, p: p, ms: ms, t: named) 'refused'
-		// An error refused a member of the type's declaration, which its own error reported.
-		diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfType(p, ms: ms, t: named), member: member), module: c.modID, offset: off)
-		return ast.noType
-	end 'refused'
 	return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: named, obj: obj, member: member, errs: errs)
 end 'checkTypeMember'
 
 // refuseAbsentStatic refuses, at off, the static member read after the name obj of the type t, which has none of the name.
 function refuseAbsentStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, obj ast.NodeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+	if refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) 'refused'
+		// An error refused what may have given the type the member, which its own error reported.
+		diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfType(p, ms: ms, t: t), member: member), module: c.modID, offset: off)
+		return ast.noType
+	end 'refused'
 	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: t, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, errs: errs) then return ast.noType
 	if refusedAsUnnamed(c, p: p, ms: ms, t: t, member: member, isStatic: true, off: off, code: diag.errUnknownStaticMember, errs: errs) then return ast.noType
 	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfType(p, ms: ms, t: t), member: member), errs: errs)
@@ -843,11 +843,11 @@ function refuseMemberOfNonRecord(c Checker, p ast.Project, ms ast.ModuleState, e
 	return false
 end 'refuseMemberOfNonRecord'
 
-// failUnknownMember refuses a member that the type t lacks, or, where an error refused a member of t's declaration
-// (ast.TypeEntry.refused), makes the use a consequence of that error, which halts the body.
+// failUnknownMember refuses a member that the type t lacks, or, where an error refused what may have given it
+// (refusalMayGive), makes the use a consequence of that error, which halts the body.
 function failUnknownMember(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, field String, mutates errs diag.ErrorList)
 	let msg = diag.unknownField(nameAmongDeclarations(p, ms: ms, t: t), fieldName: field)
-	if refusedReaching(c, p: p, ms: ms, t: t) 'refused'
+	if refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(field.clone())) 'refused'
 		diag.pushConsequence(errs, code: diag.errUnknownField, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
 		return
 	end 'refused'

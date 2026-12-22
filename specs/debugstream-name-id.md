@@ -41,6 +41,13 @@ literal"*.
 its own — a hole is exactly the thing that cannot be known while the call is parsed. It is the same
 answer `__Builtins.ucdByteAt`'s label one door over gives.
 
+### Its type is every id a name may have
+
+The call is an `int(0 to 65535)`, what the 16-bit field of an event holds, and no constant: the ids number
+the names of the whole program, so what a module's check found would change with the names another module
+writes. A place that holds fewer of those values is reached with `try`, and a program writes at most 65534
+names, each of at most 65535 bytes (`E9000`).
+
 ### The ids are DENSE, deduped, and start at 1
 
 Index 0 is reserved for "no name", so a zeroed wire field never resolves to a real one. A fresh name

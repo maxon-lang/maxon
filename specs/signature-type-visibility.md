@@ -586,6 +586,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3008: api/specs/signature-type-visibility/error.a-stdlib-internal-alias-is-not-nameable-from-user-code.maxon:4:15: 'SeriesTermLimit' is not exported from module stdlib.math: mark it 'export' to use it from module api
+error E3004: app/specs/signature-type-visibility/error.a-stdlib-internal-alias-is-not-nameable-from-user-code.maxon:11:9: call to undefined function 'seriesLimit': a declaration of another module is named with its module, as 'api.seriesLimit'
 ```
 
 <!-- test: error.an-export-function-names-an-unmarked-type-declared-in-another-file -->
@@ -914,6 +915,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
+error E2004: app/specs/signature-type-visibility/error.an-extension-in-another-file-naming-a-file-private-inner-alias-is-refused.maxon:20:9: Undefined variable 'Wrapper': a declaration of another module is named with its module, as 'api.Wrapper'
+error E3011: more/specs/signature-type-visibility/error.an-extension-in-another-file-naming-a-file-private-inner-alias-is-refused.maxon:12:18: Unknown type 'Wrapper': a declaration of another module is named with its module, as 'api.Wrapper'
 error E3008: more/specs/signature-type-visibility/error.an-extension-in-another-file-naming-a-file-private-inner-alias-is-refused.maxon:13:23: 'Arr' is not exported from module api: mark it 'export' to use it from module more
 ```
 

@@ -310,7 +310,7 @@ end 'declareParentsOf'
 function declareParentsOfInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, tid ast.TypeID, mutates state ByteArray, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	extendParents(c, p: p, ms: ms, ifd: ifd, tid: tid, state: state, errs: errs)
-	if failedSince(errs, mark: mark) then ms.types.openEntry(tid).refused = true
+	if failedSince(errs, mark: mark) then ms.types.openEntry(tid).refusedParts.merge(refusedClauses(p, ms: ms, interfaces: ifd.parents))
 end 'declareParentsOfInterface'
 
 // extendParents records the interfaces that the interface tid extends, up to the first it refuses.
@@ -360,10 +360,10 @@ end 'refusesWrittenOverOwn'
 function declareInterfaceMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	let selfParam = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "Self"))
 	ms.types.openEntry(tid).selfParam = selfParam
-	let mark = errs.count()
 	for i in 0 upto ifd.methods.count() 'each'
+		let mark = errs.count()
 		declareSignature(c, p: p, ms: ms, it: tid, m: ifd.methods.get(i).clone(), errs: errs)
+		// A requirement whose signature an error refused is not declared, so the interface may lack it.
+		if failedSince(errs, mark: mark) then ms.types.openEntry(tid).refusedParts.addName(ifd.methods.get(i).name)
 	end 'each'
-	// A refused requirement is none, so a use of what the interface lacks is a consequence of its error.
-	if failedSince(errs, mark: mark) then ms.types.openEntry(tid).refused = true
 end 'declareInterfaceMembers'

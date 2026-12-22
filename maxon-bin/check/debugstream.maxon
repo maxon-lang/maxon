@@ -11,11 +11,43 @@ function emitsDebugStreamEvent(intrinsic ast.Intrinsic) returns bool
 	return intrinsic == ast.Intrinsic.intrDebugStreamPhaseBegin or intrinsic == ast.Intrinsic.intrDebugStreamPhaseEnd or intrinsic == ast.Intrinsic.intrDebugStreamEvent or intrinsic == ast.Intrinsic.intrDebugStreamText
 end 'emitsDebugStreamEvent'
 
+typealias NameIdMap = table.StringMap with Count
+
+// NameCall is a call of __DebugStream.nameId that the check typed, with the name it writes.
+export type NameCall
+	var node as ast.NodeID
+	var name as String
+
+	static function make(node ast.NodeID, consumes name String) returns NameCall
+		return NameCall{node: node, name: name}
+	end 'make'
+end 'NameCall'
+
+export typealias NameCallList = Array with NameCall
+
+// giveNameIds types each call of __DebugStream.nameId of the module as the constant id of its name, which the lowering emits. It
+// runs after the check has judged the module: the number is decided by the names of every module, so no finding may rest on it.
+export function giveNameIds(mutates state ModuleState, p ast.Project, ids ast.NameIds)
+	// The empty name is maxon's id of no name.
+	var byName = NameIdMap.new()
+	byName.insert("", value: 0)
+	for i in 0 upto ids.names.count() 'names'
+		byName.insert(ids.names.get(i).clone(), value: ids.idAt(i))
+	end 'names'
+	for call in state.checker.nameCalls 'calls'
+		var slot as Count
+		if not byName.find(call.name, slot: slot) then panic("check: the debug stream name '{call.name}' was given no id")
+		let constant = ast.internConstInt(state.unit.types, reads: p.types, val: ast.I128.fromCount(byName.valueAt(slot)))
+		ast.setNodeType(state.checker.typing, node: call.node, ty: constant)
+	end 'calls'
+end 'giveNameIds'
+
 // callDebugStream types a call of a member of __DebugStream. Each argument is typed by itself first, so that one of the wrong
 // kind is refused at the member with the kind it needs, a word or text's String, before it is bound to its parameter; a word
 // is any integer, as maxon's is, bound at its own type. A member
 // that writes an event is refused where its call is no statement of its own, since it gives no value (E2004). nameId's type is
-// the constant id that the order gave its name.
+// every id that a 16-bit field holds, as maxon gives an integer whose value the check does not know (giveNameIds), and a name
+// longer than such a field counts has no place in the table.
 function callDebugStream(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	if emitsDebugStreamEvent(info.intrinsic) and c.statementCall != call 'value'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errExpressionError, msg: diag.operandReturnsNoValue(callee), errs: errs)
@@ -48,8 +80,14 @@ function callDebugStream(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let target = typed.fn
 	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
 	if intrinsic == ast.Intrinsic.intrDebugStreamNameId 'id'
-		let name = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: try ordered.get(0) otherwise panic("ordered: index out of range")))
-		return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(c.nameIds.idOf(name)))
+		let arg = try ordered.get(0) otherwise panic("ordered: index out of range")
+		let name = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: arg))
+		if name.byteLength() > ast.debugStreamNameFieldMax 'long'
+			failAtStart(c, p: p, ms: ms, node: arg, code: diag.errUnsupported, msg: "Unsupported: a debug stream name of {name.byteLength()} bytes: a name has at most {ast.debugStreamNameFieldMax}", errs: errs)
+			return ast.noType
+		end 'long'
+		c.nameCalls.push(NameCall.make(call, name: name))
+		return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(ast.I128.zero(), hi: ast.I128.fromCount(ast.debugStreamNameFieldMax)), inferred: true)
 	end 'id'
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 end 'callDebugStream'

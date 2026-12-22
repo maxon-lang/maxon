@@ -13,7 +13,10 @@ A line that the lexer refuses takes nothing but itself: the parse goes on at the
 it is read. An error that takes the rest of a file, as a block comment that is never closed and a broken `#if` do, and a
 declaration abandoned before its name was read, leave the module's names unread in part. A use of a name that the module
 then does not declare follows from the syntax error, and only that error is reported: written qualified from another
-module or bare in the module itself, in a body or in a declaration. Where the module's names were all read, a name it
+module or bare in the module itself, in a body or in a declaration. A declaration or a member that a syntax error refused
+after its name was read is kept by that name, and so are the typealiases and static lets that the members of an abandoned
+declaration write, so that a use finds it, or is taken from the library's declaration of the name, as it is where the source
+is whole. Where the module's names were all read, a name it
 does not declare is reported as ever.
 
 ## Tests
@@ -355,6 +358,7 @@ end 'main'
 ```maxoncstderr
 error E2073: specs/syntax-error-lost-names/error.a-name-a-module-that-lost-none-does-not-declare-is-reported.maxon:14:11: module x declares no 'typo'
 error E1002: x/specs/syntax-error-lost-names/error.a-name-a-module-that-lost-none-does-not-declare-is-reported.maxon:4:10: Unterminated string literal
+error E3005: x/specs/syntax-error-lost-names/error.a-name-a-module-that-lost-none-does-not-declare-is-reported.maxon:9:2: Cannot return 'int' from function declared to return 'String'
 ```
 
 <!-- test: error.a-member-typealias-a-syntax-error-refused-is-no-second-error -->
@@ -496,4 +500,126 @@ end 'main'
 ```
 ```maxoncstderr
 error E2010: specs/syntax-error-lost-names/error.recovery-throws-a-union-with-a-refused-header.maxon:2:16: Expected a name but got '('
+```
+
+<!-- test: error.a-hidden-member-typealias-a-syntax-error-refused-is-still-found -->
+The refused typealias is kept by its name, so it takes the name from the library's `ElementArray` as the written one does:
+`main` and `user` are told that, and nothing of the library's type.
+```maxon
+// --- file: ext/ext.maxon
+extension Array
+	typealias ElementArray = List with
+end 'Array'
+
+// --- file: user/user.maxon
+extension Array
+	export function count3() returns Count
+		var xs = ElementArray.create(3)
+		return xs.count()
+	end 'count3'
+end 'Array'
+
+export function go() returns Count
+	return [1, 2].count3()
+end 'go'
+
+// --- file: main.maxon
+extension Array
+	export function spare() returns ElementArray
+		return ElementArray.create()
+	end 'spare'
+end 'Array'
+
+function main() returns ExitCode
+	print("{user.go()}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: ext/specs/syntax-error-lost-names/error.a-hidden-member-typealias-a-syntax-error-refused-is-still-found.maxon:4:36: Expected 'Self', 'export', 'int', '(' or a name but got '\n'
+error E3008: specs/syntax-error-lost-names/error.a-hidden-member-typealias-a-syntax-error-refused-is-still-found.maxon:21:34: 'ElementArray' is not exported from module ext: mark it 'export' to use it from the project root
+error E2004: user/specs/syntax-error-lost-names/error.a-hidden-member-typealias-a-syntax-error-refused-is-still-found.maxon:10:12: Undefined variable 'ElementArray'
+```
+
+<!-- test: error.the-members-of-an-extension-a-syntax-error-abandoned-are-kept -->
+The head of the extension is refused, so nothing of it is read but the names its members declare.
+```maxon
+// --- file: ext/ext.maxon
+extension Array where
+	typealias ElementArray = List with Element
+end 'Array'
+
+// --- file: main.maxon
+extension Array
+	export function spare() returns ElementArray
+		return ElementArray.create()
+	end 'spare'
+end 'Array'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: ext/specs/syntax-error-lost-names/error.the-members-of-an-extension-a-syntax-error-abandoned-are-kept.maxon:3:22: Expected a name but got '\n'
+error E3008: specs/syntax-error-lost-names/error.the-members-of-an-extension-a-syntax-error-abandoned-are-kept.maxon:9:34: 'ElementArray' is not exported from module ext: mark it 'export' to use it from the project root
+```
+
+<!-- test: error.the-members-of-a-type-a-syntax-error-abandoned-are-kept -->
+```maxon
+// --- file: its/its.maxon
+export type Box implements
+	export typealias Item = int(0 to 10)
+	export static let limit = 3
+	var n as Count
+
+	export static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Box'
+
+export interface Holds
+	export typealias Held = int(0 to )
+
+	function held() returns Held
+end 'Holds'
+
+// --- file: main.maxon
+extension its.Box
+	export function spare() returns Count
+		var i = 0 as Item
+		i = limit
+		return i
+	end 'spare'
+end 'Box'
+
+function main() returns ExitCode
+	print("{its.Box.make().spare()}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: its/specs/syntax-error-lost-names/error.the-members-of-a-type-a-syntax-error-abandoned-are-kept.maxon:3:27: Expected 'Self', 'export', 'int', '(' or a name but got '\n'
+error E2010: its/specs/syntax-error-lost-names/error.the-members-of-a-type-a-syntax-error-abandoned-are-kept.maxon:14:35: Expected a float, an integer or a name but got ')'
+```
+
+<!-- test: error.a-case-with-a-payload-that-a-syntax-error-refused-is-no-method -->
+```maxon
+// --- file: its/its.maxon
+export union Shape
+	dot
+	line(length Count
+end 'Shape'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let s = its.Shape.line(3)
+	match s 'shape'
+		dot then return 0
+		line(n) then return 1 if n > 2 else 0
+	end 'shape'
+end 'main'
+```
+```maxoncstderr
+error E2010: its/specs/syntax-error-lost-names/error.a-case-with-a-payload-that-a-syntax-error-refused-is-no-method.maxon:5:19: Expected ')' but got '\n'
 ```

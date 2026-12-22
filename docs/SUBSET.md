@@ -4369,8 +4369,11 @@ name, which only a string literal with no hole writes (a value is `E3005` at it,
 whole program are numbered from 1, in the order of its modules and, in each, of the calls (`ast.Resolution.debugStreamNames`,
 recorded by the resolve), so a name written twice, in any module, has one id, and the empty name is 0, maxon's id of no name.
 The order numbers them (`nameIdsOf`, `maxon-bin/driver/tasks.maxon`), since it is the one task that sees every module's resolve, and
-gives each module the ids of its own names, which its cache key holds, as another module's names decide them; the checker types
-the call as its id, a constant. `enabled()` answers whether a monitor reads the stream, and `phaseBegin(nameId, unitId)`,
+gives each module the ids of its own names, which its cache key holds, as another module's names decide them. No check reads an id:
+`nameId` is an `int(0 to 65535)`, what the 16-bit field of an event holds, so a place that holds fewer of those is reached with
+`try` (`E3057`), and a module's findings do not rest on the names another writes. A compile that makes code types each call as its
+id, a constant, once its check is done (`check.giveNameIds`). A program writes at most 65534 names and a name at most 65535 bytes,
+which is what the table it carries counts (`E9000`). `enabled()` answers whether a monitor reads the stream, and `phaseBegin(nameId, unitId)`,
 `phaseEnd(nameId, unitId)`, `event(nameId, cat, lvl, unitId, a0, a1)` and `text(cat, lvl, unitId, message)` write an event to
 it: each argument a word of any integer type but `text`'s message, a borrowed `String` (another kind is `E3005` at the
 member), and each a statement of its own, since it gives no value (`E2004`). A build without `--debugstream` is maxon's build

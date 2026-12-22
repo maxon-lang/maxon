@@ -171,7 +171,7 @@ end 'implementsNamed'
 // requireConformed is conformedNamed for the type t written at head before 'from', which it refuses where that is none.
 function requireConformed(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let declared = conformedNamed(c, p: p, ms: ms, t: t, name: name)
-	if declared == ast.noType then failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(nameOfType(p, ms: ms, t: t), interfaceName: name), errs: errs)
+	if declared == ast.noType then failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.conformance(name.clone()), node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(nameOfType(p, ms: ms, t: t), interfaceName: name), errs: errs)
 	return declared
 end 'requireConformed'
 
@@ -224,7 +224,7 @@ function literalBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, he
 	let interfaceName = nameOfType(p, ms: ms, t: origin)
 	match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: made, origin: origin)) 'binding'
 		found(only) then return only.reached
-		absent then failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: interfaceName), errs: errs)
+		absent then failAtUnlessRefused(c, p: p, ms: ms, t: made, wanted: ast.Wanted.conformance(interfaceName.clone()), node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: interfaceName), errs: errs)
 		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), subject: name, ifaceName: interfaceName, first: first, second: second, what: "'{name} from'", fix: "remove one of the two", errs: errs)
 	end 'binding'
 	return ast.noType
@@ -252,7 +252,7 @@ function literalInit(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast
 	if refusedHook(c, p: p, ms: ms, node: e, t: ty, name: LanguageMember.literalInit.written(), errs: errs) then return ast.noFunc
 	let init = languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit, from: from)
 	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 'missing'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
+		failAtUnlessRefused(c, p: p, ms: ms, t: ty, wanted: ast.Wanted.member(LanguageMember.literalInit.written()), node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
 		return ast.noFunc
 	end 'missing'
 	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) then return ast.noFunc

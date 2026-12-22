@@ -176,17 +176,81 @@ export function lostNames(p Project, module diag.ModuleID) returns bool
 	return module != diag.stdlibID and p.moduleAt(modIndex(module)).lostNames
 end 'lostNames'
 
-// lostMembers is whether the type t may lack a member that a syntax error left unread, as module from sees it: the module
-// that declares t, or one that from names, whose extensions it sees, lost names.
-export function lostMembers(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns bool
-	let entry = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t))
-	if entry.hasDecl and lostNames(p, module: entry.decl.module) then return true
+// partsMayGive is whether the refused parts of a declaration hold what wanted names, as code in the module from asks: a member
+// by its name, or what a refused clause would give, the requirements and the extensions of the interface it names; a
+// conformance by the clauses alone.
+export function partsMayGive(p Project, ms ModuleState, from diag.ModuleID, parts RefusedParts, wanted Wanted) returns bool
+	return match wanted 'wanted'
+		field(name) gives parts.mayName(name)
+		member(name) gives parts.mayName(name) or parts.unknownClause or clausesGive(p, ms: ms, from: from, clauses: parts.clauses, name: name)
+		conformance(iface) gives parts.unknownClause or clausesReach(p, ms: ms, clauses: parts.clauses, name: iface)
+	end 'wanted'
+end 'partsMayGive'
+
+function clausesGive(p Project, ms ModuleState, from diag.ModuleID, clauses TypeIDList, name String) returns bool
+	for clause in clauses 'each'
+		if requirementsNamed(ms.types, reads: p.types, iface: clause, name: name).count() > 0 then return true
+		var have = TypeIDList.create(0)
+		have.push(clause)
+		if not interfaceExtensionMethod(p, ms: ms, from: from, have: have, name: name).isAbsent() then return true
+	end 'each'
+	return false
+end 'clausesGive'
+
+function clausesReach(p Project, ms ModuleState, clauses TypeIDList, name String) returns bool
+	for clause in clauses 'each'
+		for origin in interfaceOrigins(ms.types, reads: p.types, iface: clause) 'chain'
+			if typeEntry(ms.types, reads: p.types, t: origin).name == name then return true
+		end 'chain'
+	end 'each'
+	return false
+end 'clausesReach'
+
+// extensionRefused is whether an extension that module from sees, its own or one of a module it names, may give t what wanted
+// names, itself or through an interface of have, where an error refused it in part or whole: the check refused a part of it,
+// or a syntax error left it unread. No extension gives a field.
+export function extensionRefused(p Project, ms ModuleState, from diag.ModuleID, t TypeID, have TypeIDList, wanted Wanted) returns bool
 	if from == diag.stdlibID then return false
+	let ofField = match wanted 'wanted'
+		field(_) gives true
+		member(_) gives false
+		conformance(_) gives false
+	end 'wanted'
+	if ofField then return false
+	var keys = TypeIDList.create(0)
+	match consumes extensionKey(p, ms: ms, t: t) 'own'
+		some(key) then keys.push(key)
+		none then break
+	end 'own'
+	for iface in have 'have'
+		keys.append(interfaceOrigins(ms.types, reads: p.types, iface: iface))
+	end 'have'
+	var names = StringList.create(0)
+	names.push(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).name.clone())
+	for key in keys 'keys'
+		names.push(typeEntry(ms.types, reads: p.types, t: key).name.clone())
+	end 'keys'
+	if refusedIn(p, ms: ms, from: from, module: from, keys: keys, names: names, wanted: wanted) then return true
 	for i in 0 upto namedCount(p, ms: ms, module: from) 'named'
-		if lostNames(p, module: namedModule(p, ms: ms, module: from, index: i)) then return true
+		if refusedIn(p, ms: ms, from: from, module: namedModule(p, ms: ms, module: from, index: i), keys: keys, names: names, wanted: wanted) then return true
 	end 'named'
 	return false
-end 'lostMembers'
+end 'extensionRefused'
+
+// refusedIn is extensionRefused for the extensions of one module. A type named by the syntax of an unread extension is taken
+// by its last name.
+function refusedIn(p Project, ms ModuleState, from diag.ModuleID, module diag.ModuleID, keys TypeIDList, names StringList, wanted Wanted) returns bool
+	let tables = tablesOf(p, ms: ms, module: module)
+	for k in 0 upto tables.partCount() 'parts'
+		for refused in tables.refusedExtensionsAt(k) 'refusals'
+			if (refused.anyType or keys.contains(refused.key)) and partsMayGive(p, ms: ms, from: from, parts: refused.parts, wanted: wanted) then return true
+		end 'refusals'
+	end 'parts'
+	for lost in treeOf(p, ms: ms, module: module).lostExtensions 'lost'
+		if (not lost.named or names.contains(lost.target)) and partsMayGive(p, ms: ms, from: from, parts: lost.parts, wanted: wanted) then return true
+	end 'lost'
+	return false
+end 'refusedIn'
 
 // pushNameMiss reports a name that module did not find (diag.pushUnqualifiedErrorAt), or a consequence where module lost names,
 // which the name may be one of.

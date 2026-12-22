@@ -130,18 +130,40 @@ function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'own'
 end 'declareGenerics'
 
+// FunctionHolder is what gives the function that addFunction declares: the module, the body of a type, or an extension filed
+// under a key.
+union FunctionHolder
+	module
+	body(tid ast.TypeID)
+	extension(key ast.TypeID)
+end 'FunctionHolder'
+
+// namedPart is the refused parts of a declaration that lost the member name alone.
+function namedPart(name String) returns ast.RefusedParts
+	var parts = ast.RefusedParts.none()
+	parts.addName(name)
+	return parts
+end 'namedPart'
+
 // addFunction declares the signature of f, whose entry is fid, and marks the entry refused where an error ended the signature
-// before it was declared.
-function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
-	if ms.tree().isAbandoned(f.id) 'abandoned'
-		// A syntax error refused the declaration, which stands by its name alone.
-		ms.funcs.openEntry(fid).refused = true
-		return
-	end 'abandoned'
-	let mark = errs.count()
-	let before = declared.count()
-	declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
-	if errs.count() != mark and declared.count() == before then ms.funcs.openEntry(fid).refused = true
+// before it was declared. A refused method is noted by its name in what gives it: a type that is then found to lack that
+// name may lack the method.
+function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, holder FunctionHolder, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	// A syntax error refused an abandoned declaration, which stands by its name alone.
+	var refused = ms.tree().isAbandoned(f.id)
+	if not refused 'written'
+		let mark = errs.count()
+		let before = declared.count()
+		declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
+		refused = errs.count() != mark and declared.count() == before
+	end 'written'
+	if not refused then return
+	ms.funcs.openEntry(fid).refused = true
+	match holder 'holder'
+		module then return
+		body(tid) then ms.types.openEntry(tid).refusedParts.addName(f.name)
+		extension(key) then ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: namedPart(f.name)))
+	end 'holder'
 end 'addFunction'
 
 function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
@@ -175,7 +197,10 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	end 'owned'
 	let mark = errs.count()
 	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
-	if failedSince(errs, mark: mark) then return
+	if failedSince(errs, mark: mark) 'generics'
+		ms.funcs.openEntry(fid).boundsRefused = true
+		return
+	end 'generics'
 	if nt != ast.noType and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'enumDestructor'
 		let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
 		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{tName}' is an enum, whose values are plain numbers with nothing to end; remove 'destructs', or make '{tName}' a type or a union", errs: errs)
@@ -305,7 +330,7 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
 	ms.types.openEntry(nt).addMethod(ast.MethodRef.make(m.name.clone(), func: fid))
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).dropFunc = fid
-	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
+	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, holder: FunctionHolder.body(nt), declared: declared, errs: errs)
 end 'addMethod'
 
 // mainDecl is the declaration of the entry function that the module declares, or none where it declares no function of

@@ -132,7 +132,8 @@ function refuseConstantCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'noReceiver'
 	var scratch = diag.ErrorList.create(0)
 	let t = typeCallAllowed(c, p: p, ms: ms, call: call, errs: scratch)
-	if scratch.count() > 0 and not diag.shownSince(scratch, mark: 0) 'consequence'
+	if namesRefused(p, ms: ms, e: call) or (scratch.count() > 0 and not diag.shownSince(scratch, mark: 0)) 'consequence'
+		// What the call is cannot be told where the errors that typing it met are all consequences.
 		errs.append(scratch)
 		return
 	end 'consequence'
@@ -481,14 +482,24 @@ end 'fieldIsFunction'
 // unknownFunction refuses the call of a bare name that nothing declares.
 function unknownFunction(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: call)
+	if ownerMayHaveLost(c, p: p, ms: ms, name: name) 'refused'
+		diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText(name), module: c.modID, offset: off)
+		return ast.noType
+	end 'refused'
 	ast.pushNameMiss(p, errs: errs, code: diag.errUnknownFunction, message: undefinedFunctionText(name), module: c.modID, offset: off, name: name.clone(), at: off)
 	let last = table.predecessor(errs.count())
 	(try errs.get(last) otherwise panic("check: no element {last} in errs")).provisional = true
 	return ast.noType
 end 'unknownFunction'
 
+// ownerMayHaveLost is whether a bare name that names nothing may be a member of the receiver's type that an error refused.
+function ownerMayHaveLost(c Checker, p ast.Project, ms ast.ModuleState, name String) returns bool
+	return c.owner != ast.noType and refusalMayGive(c, p: p, ms: ms, t: c.owner, wanted: ast.Wanted.member(name.clone()))
+end 'ownerMayHaveLost'
+
 // refuseAbsentFunction refuses the call written of a function that the type t has none of under name.
 function refuseAbsentFunction(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, written String, mutates errs diag.ErrorList) returns ast.TypeID
+	if lacksForRefusal(c, p: p, ms: ms, call: call, t: t, name: name, written: written, errs: errs) then return ast.noType
 	let off = offsetOf(c, p: p, ms: ms, node: call)
 	if not refusedAsUnnamed(c, p: p, ms: ms, t: t, member: name, isStatic: true, off: off, code: diag.errUnknownFunction, errs: errs) 'unknown'
 		checkFail(c.modID, off: off, code: diag.errUnknownFunction, msg: undefinedFunctionText(written), errs: errs)
@@ -512,6 +523,10 @@ function callNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if name == printWord or name == printErrorWord 'print'
 		return callPrint(c, p: p, ms: ms, call: call, name: name, errs: errs)
 	end 'print'
+	if ast.nameRefused(p, ms: ms, node: callee) 'refused'
+		diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText(name), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
+		return ast.noType
+	end 'refused'
 	if refusedAsHidden(c, p: p, ms: ms, node: callee, name: name, off: offsetOf(c, p: p, ms: ms, node: call), errs: errs) then return ast.noType
 	if refusedAsUnnamedSibling(c, p: p, ms: ms, name: name, off: offsetOf(c, p: p, ms: ms, node: call), errs: errs) then return ast.noType
 	return unknownFunction(c, p: p, ms: ms, call: call, name: name, errs: errs)
@@ -785,6 +800,18 @@ function chainHead(t ast.Tree, e ast.NodeID) returns ast.NodeID
 	return at if t.kindOf(at) == ast.NodeKind.nameExpr else 0 as ast.NodeID
 end 'chainHead'
 
+// namesRefused is whether e, a chain, a call of one or an operator over them, is written on a name the resolve refused
+// (ast.nameRefused), which a form that judges how an expression is written asks before it refuses the form.
+function namesRefused(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let t = ms.tree()
+	let kind = t.kindOf(e)
+	if kind == ast.NodeKind.binaryExpr then return namesRefused(p, ms: ms, e: ast.binaryExprL(t, id: e)) or namesRefused(p, ms: ms, e: ast.binaryExprR(t, id: e))
+	if kind == ast.NodeKind.unaryExpr then return namesRefused(p, ms: ms, e: ast.unaryExprE(t, id: e))
+	if kind == ast.NodeKind.callExpr then return namesRefused(p, ms: ms, e: ast.callExprCallee(t, id: e))
+	let head = chainHead(t, e: e)
+	return head != 0 as ast.NodeID and ast.nameRefused(p, ms: ms, node: head)
+end 'namesRefused'
+
 // chainNamesNothing refuses the call c.chainCall, whose receiver's chain starts with head, a name that stands for nothing, and
 // is whether it did, as maxon refuses it: a chain on an intrinsic's prefix is a call of no intrinsic, and one of two members
 // or more (`a.b.c()`) a call of a function nothing declares, at the name of the function. A name of one member is a variable
@@ -868,7 +895,7 @@ function callPrimitiveStatic(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		var held as ast.TypeID
 		if callsStaticLet(c, p: p, ms: ms, call: call, nt: memberHolder(p, ms: ms, t: t), name: name, result: held, errs: errs) then return held
 	end 'noFunction'
-	if refuseStaticOfNamedType(c, p: p, ms: ms, call: call, t: t, name: name, errs: errs) then return ast.noType
+	if refusedBeforeLacking(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfType(p, ms: ms, t: t)}.{name}", errs: errs) then return ast.noType
 	return refuseAbsentFunction(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfType(p, ms: ms, t: t)}.{name}", errs: errs)
 end 'callPrimitiveStatic'
 
@@ -1089,8 +1116,7 @@ function unknownTypeFunction(c Checker, p ast.Project, ms ast.ModuleState, call 
 		failAt(c, p: p, ms: ms, node: call, code: diag.errRawIntrinsicOutsideRuntime, msg: diag.rawIntrinsicOutsideRuntime(written), errs: errs)
 		return ast.noType
 	end 'raw'
-	if lacksForRefusal(c, p: p, ms: ms, call: call, t: nt, written: written, errs: errs) then return ast.noType
-	if refuseStaticOfNamedType(c, p: p, ms: ms, call: call, t: nt, name: name, errs: errs) then return ast.noType
+	if refusedBeforeLacking(c, p: p, ms: ms, call: call, t: nt, name: name, written: written, errs: errs) then return ast.noType
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	var builtIn = false
 	var qualified = false
@@ -1176,7 +1202,7 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'arrayCopy' else if viewLacksArrayMethod(p, ms: ms, content: content, name: name) 'view'
 		fix = viewCopyFix(c, p: p, ms: ms, call: call)
 	end 'view'
-	if lacksForRefusal(c, p: p, ms: ms, call: call, t: content, written: "{nameOfType(p, ms: ms, t: receiver)}.{name}", errs: errs) 'refused'
+	if lacksForRefusal(c, p: p, ms: ms, call: call, t: content, name: name, written: "{nameOfType(p, ms: ms, t: receiver)}.{name}", errs: errs) 'refused'
 		return ast.noType
 	end 'refused'
 	return refuseMissingMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, name: name, fix: fix, errs: errs)
@@ -1190,10 +1216,18 @@ function refuseStaticThroughValue(c Checker, p ast.Project, ms ast.ModuleState, 
 	return ast.noType
 end 'refuseStaticThroughValue'
 
-// lacksForRefusal is whether the type t, which lacks the function a call of written names, is one an error refused a member of
-// or of an interface it implements (refusedReaching): the call is then a consequence of that error, which halts the body.
-function lacksForRefusal(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, written String, mutates errs diag.ErrorList) returns bool
-	if not refusedReaching(c, p: p, ms: ms, t: t) then return false
+// refusedBeforeLacking refuses the call written of a static that the type t lacks under name where something says more than
+// that: an error that may have given it (lacksForRefusal), or maxon's words for a static of a type a bare name names
+// (refuseStaticOfNamedType). It says whether one did.
+function refusedBeforeLacking(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, written String, mutates errs diag.ErrorList) returns bool
+	if lacksForRefusal(c, p: p, ms: ms, call: call, t: t, name: name, written: written, errs: errs) then return true
+	return refuseStaticOfNamedType(c, p: p, ms: ms, call: call, t: t, name: name, errs: errs)
+end 'refusedBeforeLacking'
+
+// lacksForRefusal is whether the type t, which lacks the function name that a call of written names, is one an error
+// refused what may have given it (refusalMayGive): the call is then a consequence of that error, which halts the body.
+function lacksForRefusal(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, written String, mutates errs diag.ErrorList) returns bool
+	if not refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(name.clone())) then return false
 	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText(written), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 	return true
 end 'lacksForRefusal'
@@ -1426,7 +1460,10 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 	end 'declared'
 	c.typing.calls.insert(call as Count, value: info)
-	if not typeArgumentsOfOtherModule(c, p: p, ms: ms, call: call, fn: target, specs: specs, errs: errs) then return ast.noType
+	let mark = errs.count()
+	let typed = typeArgumentsOfOtherModule(c, p: p, ms: ms, call: call, fn: target, specs: specs, errs: errs)
+	if errs.count() != mark then callsRefused(c, p: p, ms: ms, call: call, target: target, mark: mark, errs: errs)
+	if not typed then return ast.noType
 	queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs)
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 end 'callFunction'
@@ -1451,10 +1488,17 @@ function typeArgumentsOfOtherModule(mutates c Checker, p ast.Project, mutates ms
 	for i in 0 upto count 'each'
 		let arg = ms.tree().listAt(argsRef, index: i) as ast.NodeID
 		var want = ast.noType
-		match consumes argSlot(i, label: ast.argLabel(ms.tree(), id: arg), names: ParamNames.declared(fn), p: p, ms: ms) 'slot'
-			some(slot) then want = expectedFor(specs, slot: slot, given: count)
-			none then break
-		end 'slot'
+		let slot = argSlot(i, label: ast.argLabel(ms.tree(), id: arg), names: ParamNames.declared(fn), p: p, ms: ms)
+		if slot.isSome() 'taken'
+			let at = slot.unwrap()
+			if at < specs.count() and specs.get(at).has(ast.ParamFlag.refused) 'refused'
+				// Typed as bindOrdered types the argument of a refused parameter.
+				noteReachesRefused(c)
+				checkRefusedArg(c, p: p, ms: ms, call: call, e: ast.argValue(ms.tree(), id: arg), errs: errs)
+				continue 'each'
+			end 'refused'
+			want = expectedFor(specs, slot: at, given: count)
+		end 'taken'
 		if checkArgExpecting(c, p: p, ms: ms, call: call, e: ast.argValue(ms.tree(), id: arg), want: want, errs: errs) == ast.noType 'failed'
 			return false
 		end 'failed'
@@ -1756,7 +1800,7 @@ end 'unrequiredBoundCall'
 function refuseUnrequired(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, consumes code String, consumes msg String, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: call)
 	if not refusedAsUnnamed(c, p: p, ms: ms, t: t, member: name, isStatic: false, off: off, code: code, errs: errs) 'unrequired'
-		failUnlessRefused(c, p: p, ms: ms, t: t, off: off, code: code, msg: msg, fix: diag.Fix.none(), errs: errs)
+		failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(name.clone()), off: off, code: code, msg: msg, fix: diag.Fix.none(), errs: errs)
 	end 'unrequired'
 	return ast.noType
 end 'refuseUnrequired'
@@ -1850,9 +1894,25 @@ end 'boundOperatorCall'
 // meets it.
 function unmetOperator(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, param ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: param, bound: operatorInterface(op))
-	failUnlessRefused(c, p: p, ms: ms, t: param, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
+	if refusalMayGive(c, p: p, ms: ms, t: param, wanted: ast.Wanted.member(operatorMethod(op))) 'required'
+		// A bound may lack the requirement that meets the operator, which an error refused.
+		diag.pushConsequence(errs, code: diag.errTypeMismatch, message: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
+		return ast.noType
+	end 'required'
+	failUnlessRefused(c, p: p, ms: ms, t: param, wanted: ast.Wanted.conformance(operatorInterface(op)), off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
 	return ast.noType
 end 'unmetOperator'
+
+// failOperatorMethod refuses the comparison op on values of the type t, whose method does not meet it. A type that has no
+// method of its own for it may lack one that an error refused.
+function failOperatorMethod(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, t ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList)
+	let msg = unusableOperatorMethodWords(p, ms: ms, op: op, t: t, method: method)
+	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'lacking'
+		failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(operatorMethod(op)), node: e, code: diag.errTypeMismatch, msg: msg, errs: errs)
+		return
+	end 'lacking'
+	failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: msg, errs: errs)
+end 'failOperatorMethod'
 
 // methodOperatorCall types a comparison on two values of the type t, a record or an array, as maxon's: a call of the type's
 // own 'equals' (for '==' and '!=') or 'compare' (for an ordering), which it need not declare a conformance for. A type
@@ -1863,7 +1923,7 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: t, name: name, node: e, method: method, errs: errs) then return ast.noType
 	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType or not meetsOperator(p, ms: ms, f: method, op: op) 'none'
-		failUnlessRefused(c, p: p, ms: ms, t: t, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: unusableOperatorMethodWords(p, ms: ms, op: op, t: t, method: method), fix: diag.Fix.none(), errs: errs)
+		failOperatorMethod(c, p: p, ms: ms, e: e, op: op, t: t, method: method, errs: errs)
 		return ast.noType
 	end 'none'
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)

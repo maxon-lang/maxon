@@ -1948,36 +1948,47 @@ function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.
 	for owner in owners 'owners'
 		refuseOwner(ms, p: p, modID: modID, owner: owner)
 	end 'owners'
-	if ms.parsed.tree.refusedMembers.count() > 0 then refuseMemberOwners(ms, p: p, modID: modID)
+	if ms.parsed.tree.lostMembers.count() > 0 then refuseMemberOwners(ms, p: p, modID: modID)
 	ast.indexFileScopeMembers(ms.parsed)
 end 'buildModuleTable'
 
-// refuseMemberOwners marks refused each type of which a syntax error refused a member (ast.Tree.refusedMembers), as a refused
-// member typealias refuses its type: the type keeps its other members, and a use of one it lacks is a consequence of the error.
+// refuseMemberOwners notes in each type the members a syntax error refused of its declaration (ast.Tree.lostMembers), by
+// their names where they were read, as a refused member typealias is noted: a use that finds the type to lack one is a
+// consequence of the error.
 function refuseMemberOwners(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID)
 	for i in 0 upto ms.parsed.decls.count() 'each'
-		if ms.parsed.tree.refusedMembers.contains(ms.parsed.declAt(i).nodeID()) 'refused'
-			refuseDeclType(ms, p: p, ref: ast.DeclRef.make(modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls")))
-		end 'refused'
+		var parts = ast.RefusedParts.none()
+		for member in ms.parsed.tree.lostMembers 'lost'
+			if member.owner != ms.parsed.declAt(i).nodeID() then continue 'lost'
+			if member.named 'named'
+				parts.addName(member.name)
+			end 'named' else 'unread'
+				parts.unnamed = true
+			end 'unread'
+		end 'lost'
+		if parts.isEmpty() then continue 'each'
+		refuseDeclParts(ms, p: p, ref: ast.DeclRef.make(modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls")), parts: parts)
 	end 'each'
 end 'refuseMemberOwners'
 
-// refuseOwner marks refused the type named owner, which declares a typealias twice in its body or its extensions, as a
-// refused member typealias refuses its type: a use of the type's members is a consequence of the duplicate.
+// refuseOwner marks refused the type that declares the member twice, a typealias or a static let written Owner.member, as
+// a refused member typealias refuses its type: a use of the type's members is a consequence of the duplicate.
 function refuseOwner(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, owner String)
 	var declSlot as Count
 	if ms.parsed.names.find(owner, slot: declSlot) 'foundDecl'
-		let ord = ms.parsed.names.valueAt(declSlot)
-		refuseDeclType(ms, p: p, ref: ast.DeclRef.make(modID, ordinal: ord))
+		match ast.declType(p, ms: ms, ref: ast.DeclRef.make(modID, ordinal: ms.parsed.names.valueAt(declSlot))) 'type'
+			some(t) then ms.types.openEntry(t).refused = true
+			none then break
+		end 'type'
 	end 'foundDecl'
 end 'refuseOwner'
 
-function refuseDeclType(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef)
+function refuseDeclParts(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, parts ast.RefusedParts)
 	match ast.declType(p, ms: ms, ref: ref) 'type'
-		some(t) then ms.types.openEntry(t).refused = true
+		some(t) then ms.types.openEntry(t).refusedParts.merge(parts)
 		none then break
 	end 'type'
-end 'refuseDeclType'
+end 'refuseDeclParts'
 
 // refuseDuplicate reports the declaration at later, whose name the module's index holds for one that precedes it in the source
 // (ast.ParsedModule.indexDecl), and marks both refused, so that the check goes on past both, each standing by its name alone:

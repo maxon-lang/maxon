@@ -51,7 +51,9 @@ function inferDiverging(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'rounds'
 end 'inferDiverging'
 
-// markDivergingCalls keeps each call statement between first and last whose function is known to never come back.
+// markDivergingCalls keeps each call statement between first and last whose function is known to never come back, and,
+// marked as unconfirmed (Checker.divergingCalls holds false), each whose function an error left unknown: a call of a name
+// the resolve refused or of a refused signature. What may never come back is not judged to come back.
 function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState, first ast.NodeID, last ast.NodeID, owner ast.TypeID)
 	for id in (first as Count) upto (last as Count) 'nodes'
 		let s = id as ast.NodeID
@@ -59,7 +61,11 @@ function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState
 		let e = ast.exprStmtE(ms.tree(), id: s)
 		if ms.tree().kindOf(e) != ast.NodeKind.callExpr then continue 'nodes'
 		let fid = namedCallee(c, p: p, ms: ms, callee: ast.callExprCallee(ms.tree(), id: e), owner: owner)
-		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges then c.divergingCalls.insert(id, value: true)
+		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).facts.diverges 'never'
+			c.divergingCalls.insert(id, value: true)
+		end 'never' else if namesRefused(p, ms: ms, e: e) or (fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused) 'unknown'
+			c.divergingCalls.insert(id, value: false)
+		end 'unknown'
 	end 'nodes'
 end 'markDivergingCalls'
 

@@ -211,6 +211,8 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var held = BoundArrivals.create(0)
 	for i in 0 upto constraints.count() 'each'
 		let cs = constraints.get(i).clone()
+		// The resolve reported a constraint of no type parameter.
+		if ast.nameRefused(p, ms: ms, node: cs.id) then continue 'each'
 		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
 		for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
 			let tr = ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID
@@ -610,12 +612,45 @@ end 'optOutAdvice'
 // implement, since every type has them unless it opts out or holds a part that lacks them. It is false where it refused one.
 function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, nt ast.TypeID, decl ast.NodeID, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
-	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) then return false
+	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) 'unknown'
+		ms.types.openEntry(nt).refusedParts.merge(refusedClauses(p, ms: ms, interfaces: interfaces))
+		return false
+	end 'unknown'
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
 	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, errs: errs)
 	ms.types.openEntry(nt).conforms.append(named)
-	return not failedSince(errs, mark: mark)
+	if not failedSince(errs, mark: mark) then return true
+	ms.types.openEntry(nt).refusedParts.merge(refusedClauses(p, ms: ms, interfaces: interfaces))
+	return false
 end 'declareConforms'
+
+// refusedClauses is what the clause at interfaces, which an error refused, may have given: the interfaces it names, or any
+// where an entry of it names none.
+function refusedClauses(p ast.Project, ms ast.ModuleState, interfaces diag.U32) returns ast.RefusedParts
+	var parts = ast.RefusedParts.none()
+	for i in 0 upto ms.tree().listLen(interfaces) 'each'
+		let tr = ms.tree().listAt(interfaces, index: i) as ast.NodeID
+		var named = ast.noType
+		match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'bound'
+			some(ref) then named = interfaceOfDecl(p, ms: ms, ref: ref)
+			none then break
+		end 'bound'
+		if named == ast.noType 'none'
+			parts.unknownClause = true
+		end 'none' else 'interface'
+			parts.clauses.push(named)
+		end 'interface'
+	end 'each'
+	return parts
+end 'refusedClauses'
+
+function interfaceOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
+	if ast.declKindOf(p, ref: ref) != ast.DeclKind.interfaceDecl then return ast.noType
+	return match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+		some(t) gives t
+		none gives ast.noType
+	end 'declared'
+end 'interfaceOfDecl'
 
 // conformedInterfaces are the interfaces a declaration or an extension names after 'implements', or an interface after
 // 'extends', up to the first that is not one. Only an interface names a capability, which every type that implements it
@@ -784,15 +819,15 @@ function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 		errs.append(unresolved)
 		return ast.noType
 	end 'serviceMember'
-	// A requirement's clause that names no error is refused at each method that meets it, as maxon refuses it.
-	if requirement and (t == ast.noType or (ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy and not ast.isErrorType(ms.types, reads: p.types, t: t))) 'deferred'
-		return ast.noType
-	end 'deferred'
 	if t == ast.noType and unresolved.count() > 0 and not diag.shownSince(unresolved, mark: 0) 'consequence'
 		// The clause's name follows from another error, which reported it.
 		errs.append(unresolved)
 		return ast.noType
 	end 'consequence'
+	// A requirement's clause that names no error is refused at each method that meets it, as maxon refuses it.
+	if requirement and (t == ast.noType or (ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy and not ast.isErrorType(ms.types, reads: p.types, t: t))) 'deferred'
+		return ast.noType
+	end 'deferred'
 	if t == ast.noType 'unresolved'
 		// A name that another module declares is written with its module, as any other type name is, which the error's fix does.
 		for missed in unresolved 'bare'
@@ -1149,7 +1184,7 @@ end 'declareDecl'
 
 function declareFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, ref ast.DeclRef, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let fid = newFuncEntry(c, p: p, ms: ms, f: f, ownerTy: ast.noType, ref: ref)
-	addFunction(c, p: p, ms: ms, f: f, fid: fid, nt: ast.noType, declared: declared, errs: errs)
+	addFunction(c, p: p, ms: ms, f: f, fid: fid, nt: ast.noType, holder: FunctionHolder.module, declared: declared, errs: errs)
 end 'declareFunction'
 
 function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
@@ -1160,6 +1195,10 @@ function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return
 	end 'abandoned'
 	if paramsOk then declareRecordMembers(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
+	if not paramsOk then refuseBounds(p, ms: ms, tid: tid)
+	for field in td.fields 'fields'
+		if not ast.typeEntry(ms.types, reads: p.types, t: tid).findField(field.name).isSome() then ms.types.openEntry(tid).refusedParts.addName(field.name)
+	end 'fields'
 	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: paramsOk, methods: td.methods, mark: mark, declared: declared, errs: errs)
 	declareFieldDefaults(c, p: p, ms: ms, tid: tid, errs: errs)
 end 'declareTypeDecl'
@@ -1167,6 +1206,7 @@ end 'declareTypeDecl'
 function declareEnumDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	declareCases(c, p: p, ms: ms, conforms: ed.conforms, decl: ed.id, tid: tid, cases: enumRawCases(ed), errs: errs)
+	noteUndeclaredCases(p, ms: ms, tid: tid, cases: enumRawCases(ed))
 	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: true, methods: ed.methods, mark: mark, declared: declared, errs: errs)
 	giveEnumKeys(c, p: p, ms: ms, ed: ed, tid: tid)
 end 'declareEnumDecl'
@@ -1174,13 +1214,30 @@ end 'declareEnumDecl'
 function declareUnionDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	if paramsOk then declareCases(c, p: p, ms: ms, conforms: ud.conforms, decl: ud.id, tid: tid, cases: unionRawCases(ud), errs: errs)
+	if not paramsOk then refuseBounds(p, ms: ms, tid: tid)
+	noteUndeclaredCases(p, ms: ms, tid: tid, cases: unionRawCases(ud))
 	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: paramsOk, methods: ud.methods, mark: mark, declared: declared, errs: errs)
 end 'declareUnionDecl'
 
+// refuseBounds notes that the type parameters of tid, whose bounds failed, may lack any of them.
+function refuseBounds(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID)
+	for param in ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).typeParams) 'params'
+		ms.types.openEntry(param).refusedParts.unknownClause = true
+	end 'params'
+end 'refuseBounds'
+
+// noteUndeclaredCases notes by name the cases of tid that an error kept from being declared.
+function noteUndeclaredCases(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, cases RawCases)
+	for cs in cases 'each'
+		if not ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(cs.name).isSome() then ms.types.openEntry(tid).refusedParts.addName(cs.name)
+	end 'each'
+end 'noteUndeclaredCases'
+
 // finishDeclMembers marks the type tid refused where its type parameters or the members declared since mark met an error, and
-// then declares its methods.
+// then declares its methods. A clause that alone was refused is noted as such (declareConforms), and refuses what it would
+// give.
 function finishDeclMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, paramsOk bool, methods ast.FuncDeclList, mark Count, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
-	if not paramsOk or errs.count() != mark then ms.types.openEntry(tid).refused = true
+	if not paramsOk or (errs.count() != mark and not ast.typeEntry(ms.types, reads: p.types, t: tid).refusedParts.lostClause()) then ms.types.openEntry(tid).refused = true
 	for i in 0 upto methods.count() 'methods'
 		addMethod(c, p: p, ms: ms, m: methods.get(i).clone(), nt: tid, declared: declared, errs: errs)
 	end 'methods'

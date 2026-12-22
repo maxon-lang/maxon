@@ -19,7 +19,7 @@ function declaredExtendedType(c Checker, p ast.Project, ms ast.ModuleState, ref 
 end 'declaredExtendedType'
 
 // extendedType is the type an extension extends, or none after it reported why it extends nothing.
-function extendedType(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.TypeID
+function extendedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.TypeID
 	if not xd.isInt 'named'
 		match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
 			some(ref) then return declaredExtendedType(c, p: p, ms: ms, ref: ref, name: ast.typeRefName(ms.tree(), id: xd.target), off: offsetOf(c, p: p, ms: ms, node: xd.target), errs: errs)
@@ -31,6 +31,8 @@ function extendedType(mutates c Checker, p ast.Project, ms ast.ModuleState, xd a
 		none then break
 	end 'primitive'
 	failUnknownType(c, p: p, ms: ms, tr: xd.target, errs: errs)
+	// What an extension whose target names nothing gives may be any type's.
+	ms.tables.refuseExtension(ast.RefusedExtension.ofAnyType(extensionGift(c, p: p, ms: ms, xd: xd)))
 	return ast.noType
 end 'extendedType'
 
@@ -169,14 +171,18 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		ms.funcs.openEntry(fid).extendedIface = key
 	end 'ofInterface'
 	ms.tables.pushExtMethod(ast.ExtMethod.make(key, name: m.name.clone(), func: fid))
-	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
+	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, holder: FunctionHolder.extension(key), declared: declared, errs: errs)
 	let member = serviceMemberOf(p, ms: ms, fid: fid)
 	if member.isSome() 'serviceMember'
 		// The member is filed refused, so that a body that calls it is never lowered (ir.hasSoundBody).
 		refuseDeclaredPart(c, p: p, ms: ms, part: member.unwrap(), t: key, off: off, errs: errs)
 		ms.funcs.openEntry(fid).refused = true
 	end 'serviceMember'
-	if not conditioned then return
+	if not conditioned 'unconditioned'
+		ms.funcs.openEntry(fid).refused = true
+		ms.funcs.openEntry(fid).boundsRefused = true
+		return
+	end 'unconditioned'
 	var conditional = 0 as Count
 	for i in 0 upto xd.whereList.count() 'conditions'
 		conditional = try conditional + ms.tree().listLen(xd.whereList.get(i).bounds) otherwise panic("too many bounds")
@@ -201,8 +207,12 @@ end 'addExtensionMethods'
 function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	let nt = extendedType(c, p: p, ms: ms, xd: xd, errs: errs)
-	if failedSince(errs, mark: mark) then return
+	if failedSince(errs, mark: mark) 'refused'
+		refuseAliasTarget(c, p: p, ms: ms, xd: xd)
+		return
+	end 'refused'
 	bindExtensionParams(c, p: p, ms: ms, xd: xd, nt: nt)
+	refuseLostMembers(p, ms: ms, xd: xd, nt: nt)
 	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.interfaceTy 'ofInterface'
 		declareInterfaceExtension(c, p: p, ms: ms, xd: xd, iface: nt, declared: declared, errs: errs)
 		return
@@ -217,9 +227,94 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone()))
 		end 'each'
 	end 'conforms'
+	if not conditioned or named.count() < ms.tree().listLen(xd.conforms) 'unsaid'
+		ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: unsaidClauses(p, ms: ms, xd: xd, named: named, interfaces: interfaces)))
+	end 'unsaid'
 	let familySelf = familySelfParam(c, p: p, ms: ms, xd: xd, family: nt)
 	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: nt, familySelf: familySelf, key: key, conditioned: conditioned, declared: declared, errs: errs)
 end 'declareExtension'
+
+// unsaidClauses is what the `implements` of the extension xd, which was refused in part, may have said: what it names but the
+// interfaces of named that interfaces lacks, which no extension may give a type.
+function unsaidClauses(p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, named ast.TypeIDList, interfaces ast.TypeIDList) returns ast.RefusedParts
+	var parts = refusedClauses(p, ms: ms, interfaces: xd.conforms)
+	var may = ast.TypeIDList.create(0)
+	for clause in parts.clauses 'clauses'
+		if interfaces.contains(clause) or not named.contains(clause) then may.push(clause)
+	end 'clauses'
+	parts.clauses = may
+	return parts
+end 'unsaidClauses'
+
+// refuseLostMembers files the members of the extension xd, of the type nt, that a syntax error refused.
+function refuseLostMembers(p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID)
+	var lost = ast.RefusedParts.none()
+	for member in ms.tree().lostMembers 'each'
+		if member.owner != xd.id then continue 'each'
+		if member.named 'named'
+			lost.addName(member.name)
+		end 'named' else 'unread'
+			lost.unnamed = true
+		end 'unread'
+	end 'each'
+	if lost.isEmpty() then return
+	var key = nt
+	match consumes ast.extensionKey(p, ms: ms, t: nt) 'extended'
+		some(extended) then key = extended
+		none then break
+	end 'extended'
+	ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: lost))
+end 'refuseLostMembers'
+
+// extensionGift is all that the extension xd, which no type takes, declares: its members by their names, and the interfaces
+// it says its type implements.
+function extensionGift(c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl) returns ast.RefusedParts
+	var parts = refusedClauses(p, ms: ms, interfaces: xd.conforms)
+	for i in 0 upto xd.methods.count() 'methods'
+		parts.addName(xd.methods.get(i).name)
+	end 'methods'
+	for i in 0 upto xd.aliases.count() 'aliases'
+		parts.addName(ast.nestedAliasMember(xd.aliases.get(i).name))
+	end 'aliases'
+	if not xd.isInt 'statics'
+		let target = ast.typeRefName(ms.tree(), id: xd.target)
+		for static_ in p.moduleAt(c.modIdx).nestedStatics 'lets'
+			if static_.owner == target then parts.addName(static_.member)
+		end 'lets'
+	end 'statics'
+	for member in ms.tree().lostMembers 'lost'
+		if member.owner != xd.id then continue 'lost'
+		if member.named 'named'
+			parts.addName(member.name)
+		end 'named' else 'unread'
+			parts.unnamed = true
+		end 'unread'
+	end 'lost'
+	return parts
+end 'extensionGift'
+
+// refuseAliasTarget marks refused what the extension xd gives where its target names a typealias, which no extension is of:
+// a use that finds the aliased type to lack it is then a consequence of that refusal. It asks in the declare stage, where
+// every typealias has its type.
+function refuseAliasTarget(c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl)
+	if xd.isInt then return
+	var ref as ast.DeclRef
+	match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
+		some(named) then ref = named
+		none then return
+	end 'bound'
+	if ast.declKindOf(p, ref: ref) != ast.DeclKind.aliasDecl then return
+	var key = Option.none as Option with ast.TypeID
+	match consumes ast.declType(p, ms: ms, ref: ref) 'aliased'
+		some(t) then key = ast.extensionKey(p, ms: ms, t: t)
+		none then break
+	end 'aliased'
+	let parts = extensionGift(c, p: p, ms: ms, xd: xd)
+	match consumes key 'keyed'
+		some(aliased) then ms.tables.refuseExtension(ast.RefusedExtension.ofType(aliased, parts: parts))
+		none then ms.tables.refuseExtension(ast.RefusedExtension.ofAnyType(parts))
+	end 'keyed'
+end 'refuseAliasTarget'
 
 // familySelfParam is the `Self` of an extension of the primitive family: of every member of an extension of the integers, and
 // of the static functions of an extension of another family, or none where the extension is of another type or adds no
@@ -247,6 +342,7 @@ end 'familySelfParam'
 function declareInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, iface ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
 	if ms.tree().listLen(xd.conforms) > 0 'conforms'
+		ms.tables.refuseExtension(ast.RefusedExtension.ofType(iface, parts: extensionGift(c, p: p, ms: ms, xd: xd)))
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: xd.id), code: diag.errUnsupportedFeature, msg: "Unsupported: `extension {name} implements ...` — an extension of an interface adds methods to the types that implement it and declares no conformance; let '{name}' extend the other interface, or say `implements` on each type", errs: errs)
 		return
 	end 'conforms'
@@ -288,7 +384,7 @@ function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms 
 	if refusesOtherBinding(c, p: p, ms: ms, entry: entry, errs: errs) then return
 	var lacks = Shortfall.new()
 	checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
-	failIncomplete(c, p: p, ms: ms, site: entry.site, owner: entry.owner, typeName: nameOfType(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
+	failIncomplete(c, p: p, ms: ms, site: entry.site, typeName: nameOfType(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
 end 'checkExtensionConformance'
 
 // refusesOtherBinding refuses the conformance entry that an extension of the module declares where it reaches an interface at
@@ -467,7 +563,7 @@ end 'extensionAliasKey'
 // declarations hold cases and methods only.
 function refuseExtensionAliases(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, code String, msg String, mutates errs diag.ErrorList)
 	for i in 0 upto xd.aliases.count() 'each'
-		checkFail(c.modID, off: ms.tree().startOf(xd.aliases.get(i).id), code: code.clone(), msg: msg.clone(), errs: errs)
+		if not ms.tree().isAbandoned(xd.aliases.get(i).id) then checkFail(c.modID, off: ms.tree().startOf(xd.aliases.get(i).id), code: code.clone(), msg: msg.clone(), errs: errs)
 	end 'each'
 end 'refuseExtensionAliases'
 
@@ -483,8 +579,10 @@ function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'fileExtensionAlias'
 
 // refuseExtensionAlias reports why an extension of the type nt may not declare the typealias a, and tells whether it did: the
-// body of the type may declare the name.
+// body of the type may declare the name. One that a syntax error abandoned contests no name: it stays filed under the type,
+// so that a lookup finds it refused and goes no further.
 function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.AliasDecl, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().isAbandoned(a.id) then return false
 	if ast.bodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
 		let owner = nameOfType(p, ms: ms, t: key)
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}`"), errs: errs)
@@ -624,7 +722,7 @@ end 'bindMemberOf'
 
 // refuseAbsentThrough refuses a type written spelling.member that names no typealias of the type ownerTy.
 function refuseAbsentThrough(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList)
-	if refusedReaching(c, p: p, ms: ms, t: ownerTy) 'refused'
+	if refusalMayGive(c, p: p, ms: ms, t: ownerTy, wanted: ast.Wanted.member(member.clone())) 'refused'
 		// An error refused what the typealias may be.
 		diag.pushConsequence(errs, code: diag.errUnknownType, message: diag.unknownType("{ast.declName(p, ref: spelling.written(owner))}.{member}"), module: c.modID, offset: off)
 		return

@@ -1,0 +1,110 @@
+// What the parts of a declaration that an error refused may have given it. A use that finds the declaration to lack what such
+// a part may have given, by its name, is a consequence of that error, and every other use is judged.
+
+// RefusedParts is what the refused parts of one declaration, a type, an interface or an extension, may have given.
+export type RefusedParts
+	// names are the refused members by name, and unnamed is whether one was refused whose name was not read, which may be any.
+	export var names as StringList
+	export var unnamed as bool
+	// clauses are the interfaces that the refused `implements`, `extends` and `where` clauses name, and unknownClause is
+	// whether one of those clauses names no interface, which may then be any.
+	export var clauses as TypeIDList
+	export var unknownClause as bool
+
+	export static function none() returns RefusedParts
+		return RefusedParts{names: StringList.create(0), unnamed: false, clauses: TypeIDList.create(0), unknownClause: false}
+	end 'none'
+
+	export function addName(mutates self, name String)
+		if not names.contains(name) then names.push(name.clone())
+	end 'addName'
+
+	export function merge(mutates self, other RefusedParts)
+		for name in other.names 'names'
+			addName(name)
+		end 'names'
+		for clause in other.clauses 'clauses'
+			if not clauses.contains(clause) then clauses.push(clause)
+		end 'clauses'
+		unnamed = unnamed or other.unnamed
+		unknownClause = unknownClause or other.unknownClause
+	end 'merge'
+
+	export function isEmpty() returns bool
+		return names.count() == 0 and not unnamed and not lostClause()
+	end 'isEmpty'
+
+	// lostClause is whether an error refused a clause.
+	export function lostClause() returns bool
+		return unknownClause or clauses.count() > 0
+	end 'lostClause'
+
+	// mayName is whether a refused member may be the one of name.
+	export function mayName(name String) returns bool
+		return unnamed or names.contains(name)
+	end 'mayName'
+end 'RefusedParts'
+
+// Wanted is what a use finds a type to lack.
+export union Wanted
+	// field is a field or a case, which the declaration of the type alone gives.
+	field(name String)
+	// member is a method, a static or a typealias, which the declaration, an extension or a conformance may give.
+	member(name String)
+	// conformance is that the type implements the interface named iface.
+	conformance(iface String)
+end 'Wanted'
+
+// RefusedExtension is what an extension that the check refused, in part or whole, may have given the types of key, or any
+// type where anyType says that the type it extends is unknown.
+export type RefusedExtension
+	export var anyType as bool
+	export var key as TypeID
+	export var parts as RefusedParts
+
+	export static function ofType(key TypeID, consumes parts RefusedParts) returns RefusedExtension
+		return RefusedExtension{anyType: false, key: key, parts: parts}
+	end 'ofType'
+
+	export static function ofAnyType(consumes parts RefusedParts) returns RefusedExtension
+		return RefusedExtension{anyType: true, key: noType, parts: parts}
+	end 'ofAnyType'
+end 'RefusedExtension'
+
+export typealias RefusedExtensionList = Array with RefusedExtension
+
+// LostExtension is what an extension that a syntax error left unread may have given: of the type named target, where
+// named says that its name was read, and of any type otherwise. It stands for any other stretch of a file that the parse
+// did not read and that may hold an extension.
+export type LostExtension
+	export var named as bool
+	export var target as String
+	export var parts as RefusedParts
+
+	export static function of(named bool, consumes target String, consumes parts RefusedParts) returns LostExtension
+		return LostExtension{named: named, target: target, parts: parts}
+	end 'of'
+
+	export static function anything() returns LostExtension
+		var parts = RefusedParts.none()
+		parts.unnamed = true
+		parts.unknownClause = true
+		return LostExtension{named: false, target: "", parts: parts}
+	end 'anything'
+end 'LostExtension'
+
+export typealias LostExtensionList = Array with LostExtension
+
+// LostMember is a member that a syntax error refused of the declaration at owner, by its name where named says that it was
+// read.
+export type LostMember
+	export var owner as NodeID
+	export var named as bool
+	export var name as String
+
+	export static function of(owner NodeID, named bool, consumes name String) returns LostMember
+		return LostMember{owner: owner, named: named, name: name}
+	end 'of'
+end 'LostMember'
+
+export typealias LostMemberList = Array with LostMember

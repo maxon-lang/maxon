@@ -293,6 +293,18 @@ function checkArgExpecting(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	return t
 end 'checkArgExpecting'
 
+// checkRefusedArg types the argument e of a parameter whose type was refused, which expects no type of it: an error that
+// follows from that is a consequence, and any other is the argument's own.
+function checkRefusedArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, mutates errs diag.ErrorList)
+	var found = diag.ErrorList.create(0)
+	_ = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: ast.noType, errs: found)
+	for one in found 'errors'
+		var error = one.clone()
+		if error.cause == diag.ErrorCause.needsExpectedType or error.code == diag.errCannotInfer or error.code == diag.errBareGenericSubjectUnbound then error.consequence = true
+		errs.push(error)
+	end 'errors'
+end 'checkRefusedArg'
+
 // bindOrdered checks each of a call's arguments, in the order of the parameters, against its parameter, typing it first
 // unless it was typed already, and tells whether every one passed.
 function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, ordered ast.NodeIDList, argsChecked bool, arguments Arguments, mutates errs diag.ErrorList) returns bool
@@ -303,8 +315,9 @@ function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'each'
 		end 'defaulted'
 		if specs.get(i).has(ast.ParamFlag.refused) 'refused'
-			// The argument is not typed: what it reads is unknown to the passes that follow values.
+			// What the argument reads is unknown to the passes that follow values.
 			noteReachesRefused(c)
+			if not argsChecked then checkRefusedArg(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), errs: errs)
 			continue 'each'
 		end 'refused'
 		if not argsChecked 'type'

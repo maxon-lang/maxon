@@ -30,7 +30,7 @@ let lowText = "export typealias Weights = Table with (Key, Count)\n\nexport type
 
 let sideText = "export function side(n Count) returns Count\n\treturn n\nend 'side'\n"
 
-let kText = "typealias Bit = int(0 to 1)\n\nexport function add(a Count, b Count) returns Count\n\treturn try a + b otherwise a\nend 'add'\n\nexport function bit() returns Bit\n\treturn __DebugStream.nameId(\"k\")\nend 'bit'\n"
+let kText = "typealias NameId = int(0 to 65535)\n\nexport function add(a Count, b Count) returns Count\n\treturn try a + b otherwise a\nend 'add'\n\nexport function bit() returns NameId\n\treturn __DebugStream.nameId(\"k\")\nend 'bit'\n"
 
 // EditSequence is the texts of the edited project, the store that checks them after each edit, the version of the last, and what
 // the store reported of it.
@@ -159,10 +159,15 @@ type EditSequence
 		process.ended()
 	end 'ended'
 
+	// editedTo is an edit (edited) after which the store reports the errors at places and no other.
+	function editedTo(mutates self, module String, file String, was String, now String, what String, rechecked StringArray, places StringArray)
+		self.edited(module, file: file, was: was, now: now, what: what, rechecked: rechecked)
+		self.reported(what, places: places)
+	end 'editedTo'
+
 	// sideEdited edits the module `side`, which the root alone names, and holds the check after it to places.
 	function sideEdited(mutates self, was String, now String, what String, places StringArray)
-		self.edited("side", file: "side.maxon", was: was, now: now, what: what, rechecked: ",side".split(commaText))
-		self.reported(what, places: places)
+		self.editedTo("side", file: "side.maxon", was: was, now: now, what: what, rechecked: ",side".split(commaText), places: places)
 	end 'sideEdited'
 end 'EditSequence'
 
@@ -252,7 +257,9 @@ test 'the store checks again exactly the edited modules and those that reach the
 	s.step("the second main removed", rechecked: "side".split(commaText))
 	s.edited("low", file: "low.maxon", was: "\tlet spare = m\n", now: "\tlet other = m\n", what: "an edit of the low module", rechecked: lowAndUp.split(commaText))
 	s.edited("top", file: "top.maxon", was: "\tlow.add(t, w: 5)\n", now: "\tlow.add(t, w: 6)\n", what: "then an edit of the top module, the middle one kept from the check before", rechecked: ",top".split(commaText))
-	s.edited("", file: "main.maxon", was: "\treturn 0\n", now: "\tlet named = __DebugStream.nameId(\"r\")\n\treturn 0\n", what: "a name that moves the name ids of k", rechecked: ",k".split(commaText))
+	s.edited("", file: "main.maxon", was: "\treturn 0\n", now: "\tlet named = __DebugStream.nameId(\"r\")\n\treturn 0\n", what: "a name that moves the id of the name that k writes, which no check reads", rechecked: [""])
+	s.edited("", file: "main.maxon", was: "nameId(\"r\")\n", now: "nameId(\"r\") +\n", what: "a syntax error that loses the name", rechecked: [""])
+	s.edited("", file: "main.maxon", was: "nameId(\"r\") +\n", now: "nameId(\"r\")\n", what: "the name read again", rechecked: [""])
 	s.step("nothing edited", rechecked: StringArray.create(0))
 	s.ended()
 end 'the store checks again exactly the edited modules and those that reach them, as a fresh check reports'
@@ -282,8 +289,7 @@ test 'while a module does not parse the store reports the needless try and the d
 	s.edited("side", file: "side.maxon", was: "\treturn n +\n", now: "\treturn n\n", what: "the broken module fixed", rechecked: ",side".split(commaText))
 	s.sideEdited("\treturn n\n", now: "\treturn n +\n", what: "the module broken again", places: [brokenBody, needlessTry, discardedPure])
 	s.edited("k", file: "judged.maxon", was: "\tdoubled(n)\n", now: "", what: "an edit of the unrelated module beside the broken one, which is kept", rechecked: ",k".split(commaText))
-	s.edited("k", file: "judged.maxon", was: "try 1 + 1 otherwise 0", now: "doubled(n)", what: "the unrelated module mended beside the broken one", rechecked: ",k".split(commaText))
-	s.reported("the unrelated module mended beside the broken one", places: [brokenBody])
+	s.editedTo("k", file: "judged.maxon", was: "try 1 + 1 otherwise 0", now: "doubled(n)", what: "the unrelated module mended beside the broken one", rechecked: ",k".split(commaText), places: [brokenBody])
 	s.ended()
 end 'while a module does not parse the store reports the needless try and the discarded results of one that does not reach it, and keeps it across the break and the fix'
 
@@ -302,6 +308,21 @@ test 'a lexical error reaches the module it is in and those that name it, across
 	s.sideEdited("/* never closed\n", now: "", what: "the comment mended", places: [needlessTry, discardedPure])
 	s.ended()
 end 'a lexical error reaches the module it is in and those that name it, across the break and the mend'
+
+let halfTypedInTop = "E2073: <edits>/top/top.maxon:2:18: "
+
+let halfTypedInRoot = "E2073: <edits>/main.maxon:2:28: "
+
+test 'a half-typed qualified name checks again the modules that reach its module, keeps the findings beside it, and is mended there or in the module it names'
+	var s = judgedSequence()
+	s.step("the first check", rechecked: everyModule.split(commaText))
+	s.editedTo("top", file: "top.maxon", was: "try mid.twice(n)", now: "try side.sid(n)", what: "a half-typed name in a module that the root reaches", rechecked: ",top".split(commaText), places: [needlessTry, discardedPure, halfTypedInTop])
+	s.editedTo("top", file: "top.maxon", was: "try side.sid(n)", now: "try mid.twice(n)", what: "the name mended where it is written", rechecked: ",top".split(commaText), places: [needlessTry, discardedPure])
+	s.editedTo("", file: "main.maxon", was: "side.side(1)", now: "side.sid(1)", what: "the root's one name of side half typed", rechecked: [""], places: [needlessTry, discardedPure, halfTypedInRoot])
+	// The root names side by the refused name alone, so only the dependency that the name records checks the root again.
+	s.sideEdited("export function side", now: "{fn("sid", header: "(n Count) returns Count", body: "\treturn n\n", exported: true)}\nexport function side", what: "side gives the name the root writes", places: [needlessTry, discardedPure])
+	s.ended()
+end 'a half-typed qualified name checks again the modules that reach its module, keeps the findings beside it, and is mended there or in the module it names'
 
 test 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
 	var s = EditSequence.start()

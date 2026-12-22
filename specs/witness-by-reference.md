@@ -1130,7 +1130,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E2015: <fragment>:20:11: Unsupported: `extension WideBox` — 'WideBox' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names
-error E3017: <fragment>:40:11: 'Box with Wide' must be Bumper for 'T': declare 'type Box implements Bumper' and add the method(s) bump
 ```
 
 <!-- test: witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared -->

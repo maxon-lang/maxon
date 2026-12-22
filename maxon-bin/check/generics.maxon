@@ -249,7 +249,9 @@ function checkConformance(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		checkInterface(c, p: p, ms: ms, site: site, nt: nt, iface: iface, conditions: ast.ParamBoundList.create(0), lacks: lacks, errs: errs)
 		if failedSince(errs, mark: mark) then return
 	end 'interfaces'
-	failIncomplete(c, p: p, ms: ms, site: site, owner: orig, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone(), lacks: lacks, errs: errs)
+	// A conformance check over a clause that an error refused in part judges what the author did not write.
+	if ast.typeEntry(ms.types, reads: p.types, t: orig).refusedParts.lostClause() then lacks.excuseAll()
+	failIncomplete(c, p: p, ms: ms, site: site, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone(), lacks: lacks, errs: errs)
 end 'checkConformance'
 
 // Shortfall is what a type lacks of the interfaces it implements: the methods it does not have, those whose signature
@@ -259,10 +261,19 @@ type Shortfall
 	var wrong as ast.StringList
 	var mends as diag.Fix
 	var unfixed as Count
+	// excused is how many methods the type lacks that an error refused may have given, which are no shortfall of its own.
+	var excused as Count
 
 	static function new() returns Shortfall
-		return Shortfall{missing: ast.StringList.create(0), wrong: ast.StringList.create(0), mends: diag.Fix.none(), unfixed: 0 as Count}
+		return Shortfall{missing: ast.StringList.create(0), wrong: ast.StringList.create(0), mends: diag.Fix.none(), unfixed: 0 as Count, excused: 0 as Count}
 	end 'new'
+
+	// excuseAll makes every shortfall found so far one that is no fault of the type's own.
+	function excuseAll(mutates self)
+		excused = try excused + missing.count() + wrong.count() otherwise panic("check: a shortfall past a count")
+		missing = ast.StringList.create(0)
+		wrong = ast.StringList.create(0)
+	end 'excuseAll'
 
 	// addWrong records a method whose signature differs, and the fix that mends it, if one does: a requirement that two
 	// interfaces of the type share, one extending the other, is recorded once.
@@ -280,14 +291,13 @@ type Shortfall
 end 'Shortfall'
 
 // failIncomplete files the one error for a type that implements an interface incompletely: the methods it lacks, or else the
-// methods whose signature differs, with the fix where every difference has one. Where an error refused a member of the
-// declaration of owner (ast.TypeEntry.refused), which may be the method, the shortfall is a consequence of that error.
-function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, owner ast.TypeID, typeName String, lacks Shortfall, mutates errs diag.ErrorList)
-	if lacks.missing.count() == 0 and lacks.wrong.count() == 0 then return
-	if refusedReaching(c, p: p, ms: ms, t: owner) 'refused'
-		diag.pushConsequence(errs, code: diag.errConformance, message: diag.missingMethods(typeName, count: "{lacks.missing.count() + lacks.wrong.count()}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: site))
+// methods whose signature differs, with the fix where every difference has one. Where every lack is of a method that an
+// error refused may have given, the shortfall is a consequence of that error.
+function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, typeName String, lacks Shortfall, mutates errs diag.ErrorList)
+	if lacks.missing.count() == 0 and lacks.wrong.count() == 0 'none'
+		if lacks.excused > 0 then diag.pushConsequence(errs, code: diag.errConformance, message: diag.missingMethods(typeName, count: "{lacks.excused}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: site))
 		return
-	end 'refused'
+	end 'none'
 	if lacks.missing.count() > 0 'missing'
 		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "{diag.missingMethods(typeName, count: "{lacks.missing.count()}")}\n{bulletLines(lacks.missing)}", errs: errs)
 	end 'missing' else if lacks.wrong.count() > 0 'wrong'
@@ -404,7 +414,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'ambiguous'
 	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
 	// reported.
-	if m != ast.noFunc and refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params) then return true
+	if m != ast.noFunc and (ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).refused or refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params)) then return true
 	// The instance a conformance is met for carries the conformances its conditions name and no others (ir.meetCarried), so
 	// the method's 'where' may ask no more than they and the type's declaration give: a call through the bound sees the
 	// requirement alone.
@@ -432,6 +442,10 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		let from = " (from {ifaceName})" if inherited else ""
 		let extended = declaredOnly and uniqueMethod(c, p: p, ms: ms, t: nt, name: sigName) != ast.noFunc
 		let note = ": an extension's '{sigName}' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of '{typeName}'" if extended else ""
+		if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(sigName.clone())) 'excused'
+			lacks.excused = table.successor(lacks.excused)
+			return true
+		end 'excused'
 		lacks.missing.push("{wanted}{from}{note}")
 		return true
 	end 'absent'
@@ -1191,7 +1205,7 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'parameter'
 		if not ast.isBounded(ms.types, reads: p.types, asked: asked, t: arg, iface: iface) 'unbounded'
 			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
-			failUnlessRefused(c, p: p, ms: ms, t: arg, off: off, code: diag.errBoundNotMet, msg: "the type parameter '{names.arg}' is not known to be {names.iface}, which the type argument for '{names.param}' must be: add the bound, '{names.arg} implements {names.iface}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: names.iface), errs: errs)
+			failUnlessRefused(c, p: p, ms: ms, t: arg, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface)), off: off, code: diag.errBoundNotMet, msg: "the type parameter '{names.arg}' is not known to be {names.iface}, which the type argument for '{names.param}' must be: add the bound, '{names.arg} implements {names.iface}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: names.iface), errs: errs)
 		end 'unbounded'
 		return
 	end 'parameter'
@@ -1214,7 +1228,7 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'source'
 		return
 	end 'seen'
-	if refusedReaching(c, p: p, ms: ms, t: arg) 'refused'
+	if refusalMayGive(c, p: p, ms: ms, t: arg, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface))) 'refused'
 		diag.pushConsequence(errs, code: diag.errBoundNotMet, message: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), module: c.modID, offset: off)
 		return
 	end 'refused'

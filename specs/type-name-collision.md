@@ -1045,8 +1045,7 @@ end 'main'
 
 <!-- test: error.crossfile-generic-and-ranged-alias-a-third-file-spells-it -->
 `c` declares neither `Thing`, and both declarations are unmarked in `a` and `b`, so no declaration of `Thing` is
-visible to it. The spelling in `c` is refused as an undefined name that another module's name would answer, and
-`a`'s alias is not exported.
+visible to it. The spelling in `c` is refused once, as naming `a`'s alias, which is not exported.
 ```maxon
 // --- file: base/base.maxon
 
@@ -1090,7 +1089,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: c/specs/type-name-collision/error.crossfile-generic-and-ranged-alias-a-third-file-spells-it.maxon:34:10: Undefined variable 'Thing': 'Thing' is not exported from module a: mark it 'export' to use it from module c; 'Thing' is not exported from module b: mark it 'export' to use it from module c
 error E3008: c/specs/type-name-collision/error.crossfile-generic-and-ranged-alias-a-third-file-spells-it.maxon:34:10: 'Thing' is not exported from module a: mark it 'export' to use it from module c
 ```
 
@@ -4605,6 +4603,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3008: specs/type-name-collision/error.a-hidden-literal-init-head-is-refused-at-top-level.maxon:11:9: 'OverlayPrivateTag' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E3900: core/specs/type-name-collision/error.a-hidden-literal-init-head-is-refused-at-top-level.maxon:7:21: 'value' is borrowed, not owned, so it cannot be moved into field 'text'; use 'value.clone()' to give it its own copy
 ```
 
 <!-- test: an-enum-case-beside-the-librarys-type-names-the-authors-at-top-level -->

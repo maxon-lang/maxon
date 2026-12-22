@@ -317,7 +317,8 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
 		return
 	end 'notCall'
-	let inferred = c.divergingCalls.has(s as Count)
+	var slot as Count
+	let inferred = c.divergingCalls.find(s as Count, slot: slot) and c.divergingCalls.valueAt(slot)
 	let outerCall = c.statementCall
 	c.statementCall = e
 	let checked = checkExpr(c, p: p, ms: ms, e: whole, errs: errs)
@@ -1010,18 +1011,17 @@ end 'iterationOf'
 // failNotIterable refuses a for over a value of type t that has no iteration protocol, in maxon's words. A value whose
 // methods are reached through interfaces, a type parameter or an interface value, walks only through what they require,
 // and where two of them require a method of the protocol the loop is refused as a written call of it is (E3114).
-function failNotIterable(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList)
+function failNotIterable(c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList)
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	for name in [currentMethod, advanceMethod, createIteratorMethod] 'names'
 		if refusesAmbiguous(c, p: p, ms: ms, node: s, t: content, name: name, takesText: false, errs: errs) then return
 		if refusedHook(c, p: p, ms: ms, node: s, t: content, name: name, errs: errs) then return
 	end 'names'
-	if lacksForRefusal(c, p: p, ms: ms, call: s, t: content, written: "{nameOfType(p, ms: ms, t: content)}.{createIteratorMethod}", errs: errs) then return
 	if isDispatched(p, ms: ms, t: content) 'dispatched'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a value dispatched through `{nameOfType(p, ms: ms, t: t)}`, which supplies neither the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError` nor a `{createIteratorMethod}()` factory as a zero-argument requirement — the traversal goes through what the interface requires, so add the requirement; a conformer declaring it is not enough", errs: errs)
+		failIteration(c, p: p, ms: ms, t: content, node: s, msg: "Unsupported: `for … in` over a value dispatched through `{nameOfType(p, ms: ms, t: t)}`, which supplies neither the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError` nor a `{createIteratorMethod}()` factory as a zero-argument requirement — the traversal goes through what the interface requires, so add the requirement; a conformer declaring it is not enough", errs: errs)
 		return
 	end 'dispatched'
-	failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}` value — the compiler iterates an `Array`, a `FixedArray`, a `List`, a `Map`'s `(key, value)` entries, a `String`'s grapheme clusters, the counted ranges `<lo> to <hi>` / `<lo> upto <hi>`, and any type declaring the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError`", errs: errs)
+	failIteration(c, p: p, ms: ms, t: content, node: s, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}` value — the compiler iterates an `Array`, a `FixedArray`, a `List`, a `Map`'s `(key, value)` entries, a `String`'s grapheme clusters, the counted ranges `<lo> to <hi>` / `<lo> upto <hi>`, and any type declaring the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError`", errs: errs)
 end 'failNotIterable'
 
 // isDispatched is whether the methods of a value of the type t are reached through interfaces: t is a type parameter or an
@@ -1052,6 +1052,20 @@ function refusesAmbiguous(c Checker, p ast.Project, ms ast.ModuleState, node ast
 	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {1 if takesText else 0} argument(s) is provided by both {requirementText(p, ms: ms, req: found.get(0))} and {requirementText(p, ms: ms, req: found.get(1))} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
 	return true
 end 'refusesAmbiguous'
+
+// failIteration refuses a for over a value of type t that has no iteration protocol, or files it as a consequence where an
+// error refused what may have given t the protocol: its factory, or each half of a cursor that it does not have already.
+function failIteration(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, node ast.NodeID, consumes msg String, mutates errs diag.ErrorList)
+	let mayFactory = refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(createIteratorMethod.clone()))
+	let mayCurrent = refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(currentMethod.clone()))
+	let mayAdvance = refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(advanceMethod.clone()))
+	let mayCursor = (mayCurrent or mayAdvance) and (mayCurrent or extendedProtocolCall(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false).found) and (mayAdvance or extendedProtocolCall(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false).found)
+	if mayFactory or mayCursor 'refused'
+		diag.pushConsequence(errs, code: diag.errUnsupportedFeature, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
+		return
+	end 'refused'
+	failAt(c, p: p, ms: ms, node: node, code: diag.errUnsupportedFeature, msg: msg, errs: errs)
+end 'failIteration'
 
 // refuseUnclaimed refuses a for over a value of the bare interface t whose call of the protocol method name, through the
 // requirement that call runs, names an associated type that the value does not say, as a written call of it is refused
@@ -1115,10 +1129,11 @@ function protocolCallTaking(c Checker, p ast.Project, mutates ms ast.ModuleState
 	return ownProtocolCall(p, ms: ms, t: t, method: method)
 end 'protocolCallTaking'
 
-// ownProtocolCall is the call of a type's own method on a value of type t, or not found where method is none.
+// ownProtocolCall is the call of a type's own method on a value of type t, or not found where method is none or its signature
+// was refused, which leaves no call to make: the type then lacks the method as a consequence of that refusal.
 function ownProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID) returns ProtocolCall
 	var out = ProtocolCall.none()
-	if method == ast.noFunc then return out
+	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return out
 	out.found = true
 	out.fn = method
 	out.info = methodCall(p, ms: ms, recv: t, method: method)

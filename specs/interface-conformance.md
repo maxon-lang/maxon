@@ -1141,7 +1141,7 @@ error E3016: <fragment>:8:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: error.throws-wider-than-concrete-requirement -->
-**The narrowing is one-directional.** The requirement names a concrete error type, so its ordinals are exactly what the `try` at the dispatch decodes; an implementation declaring `throws Error` is refused with the same sentence any other disagreeing pair of named types gets (`E3016`), and its own clause is refused too (`E3113`).
+**The narrowing is one-directional.** The requirement names a concrete error type, so its ordinals are exactly what the `try` at the dispatch decodes; an implementation declaring `throws Error` is refused at its own clause (`E3113`), and the conformance it would break follows from that refusal.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1173,8 +1173,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/interface-conformance/error.throws-wider-than-concrete-requirement.maxon:12:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
-  - digest() returns <invalid> (expected digest() returns Code throws DigestError)
 error E3113: specs/interface-conformance/error.throws-wider-than-concrete-requirement.maxon:19:11: 'throws Error' names an INTERFACE. A caught error is decoded off the DECLARED clause, and an interface declares no case to decode — a payload-carrying conformer arrives as a heap box pointer that would be read back as an ordinal and never released. Name the error enum or union this function actually throws
 ```
 

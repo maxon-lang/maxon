@@ -260,7 +260,6 @@ type ModuleWork
 		checkedName = held.checkedName
 		checkedFound = exchange(held.checked, value: FoundChecked.none)
 		order = exchange(held.inputs.order, value: OrderInputs.none())
-		checkState.checker.nameIds = order.nameIds.clone()
 		checkState.checker.tables = held.inputs.tables
 		settling = exchange(held.settling, value: HeldSettling.none)
 	end 'startCheck'
@@ -336,11 +335,14 @@ type CheckInputs
 		return CheckInputs.make(OrderInputs.none(), reach: Reach.whole, tables: true)
 	end 'none'
 
-	// orderPart is the digest of every input: a module whose order part is what it was checked under reads from the order what
-	// it read then.
+	// orderPart is the digest of every input that the check reads: a module whose order part is what it was checked under reads
+	// from the order what it read then. The ids of the debug stream's names are not among them, as the code alone reads them
+	// (check.giveNameIds): the names of any module decide them.
 	function orderPart() returns table.Digest
 		var h = table.Hasher.new()
-		digestOrderInputs(h, v: order)
+		var read = order.clone()
+		read.nameIds = ast.NameIds.none()
+		digestOrderInputs(h, v: read)
 		h.addCount(reach.ordinal)
 		h.addBool(tables)
 		return h.digest()
@@ -1301,6 +1303,8 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 	// The verify keeps the sites of its own errors itself, before the passes that follow values read them.
 	if stage != Stage.verify and errs.count() > 0 then check.noteErrorSites(work.checkState, errs: errs, mark: 0)
 	if stage == Stage.verify 'typed'
+		// The ids of the debug stream's names are the code's alone, so they are given once nothing is left to judge.
+		if readsLoweredIr(c.goal) then check.giveNameIds(work.checkState, p: view, ids: work.order.nameIds)
 		let typing = work.endCheck(view, keepsTests: c.options.runsTests)
 		// A refused module may hold two functions of one link name, and its facts are read only by a summary, which a compile
 		// that refused anything never makes.
@@ -1687,15 +1691,22 @@ end 'Ordered'
 typealias OrderParts = Array with table.Digest
 
 // orderTask sorts the modules by what they name, each after the modules it names, from what their resolve recorded, which
-// it knows, and decides which of them the broken ones reach (brokenModules). A cycle stops the compile here, with nothing ordered.
+// it knows, and decides which of them the broken ones reach (brokenModules). A cycle stops the compile here, with nothing
+// ordered, and so do more names of the debug stream than the table that the program carries counts.
 function orderTask(c Compile, known Known, broken project.CountList, mutates errs diag.ErrorList) returns Option with Ordered
 	let view = taskView(c, known: known, reader: "the order", held: ast.noneSlot, rule: readRule(c.options, stage: Stage.order))
 	let graph = project.newGraph(view)
-	match project.checkAcyclic(graph, p: view) 'cycle'
-		some(cycleError) then errs.push(cycleError.clone())
-		none then return Option.some(orderedOf(c, view: view, graph: graph, known: known, broken: broken))
-	end 'cycle'
-	return Option.none
+	let cycle = project.checkAcyclic(graph, p: view)
+	if cycle.isSome() 'cyclic'
+		errs.push(cycle.unwrap().clone())
+		return Option.none
+	end 'cyclic'
+	let names = debugStreamNamesOf(view).count()
+	if names >= ast.debugStreamNameFieldMax 'uncounted'
+		diag.pushUnplacedError(errs, code: diag.errUnsupported, message: "Unsupported: {names} names of the debug stream: a program writes at most {ast.debugStreamNameFieldMax - 1}")
+		return Option.none
+	end 'uncounted'
+	return Option.some(orderedOf(c, view: view, graph: graph, known: known, broken: broken))
 end 'orderTask'
 
 // orderedOf is what the order decides of the modules of view, whose graph has no cycle, over every module the compile has
