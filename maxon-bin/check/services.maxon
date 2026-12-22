@@ -98,7 +98,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs)
 		let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
 		if typed != ast.noType and (op == ast.Intrinsic.intrServiceShutdown or op == ast.Intrinsic.intrServiceStopNow) 'stop'
-			noteStateEnd(c, p: p, ms: ms, call: call)
+			noteStateEnd(c, p: p, ms: ms, call: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
 		end 'stop'
 		return typed
 	end 'handleMethod'
@@ -135,10 +135,10 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 	let awaited = ast.substituteType(ms.types, reads: p.types, t: ast.awaitErrorOf(entry), params: ast.cloneTypeArgs(entry.generics), args: info.typeArgs)
 	c.typing.calls.insert(call as Count, value: info)
-	if ast.hasGenericPolicy(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()) 'policies'
-		// The send runs the instances of its type's generic policies, which are found where the send is (ir.notePolicies).
-		recordUse(c, call: call)
-	end 'policies'
+	// The send runs the instances of its type's generic policies, and of a generic service's finish, which are found where the
+	// send is (ir.noteServiceRuns).
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
+	if isGenericService(p, ms: ms, state: state) or ast.hasGenericPolicy(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: declared) then recordUse(c, call: call)
 	if not replies then return p.builtins.voidTy
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
@@ -164,7 +164,7 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if op == ast.Intrinsic.intrServiceOwnerWait 'wait'
 		c.partyWaitNow = true
 	end 'wait' else 'stop'
-		noteStateEnd(c, p: p, ms: ms, call: call)
+		noteStateEnd(c, p: p, ms: ms, call: call, state: state)
 	end 'stop'
 	return typed
 end 'callOwner'
@@ -203,7 +203,7 @@ function callSelfStop(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if floor == ast.noFunc then panic("check: the built-ins have no floor of {name}")
 	let typed = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: floor, hasGiven: false, given: ast.TypeIDList.create(0), errs: errs)
 	if typed != ast.noType 'stop'
-		noteStateEnd(c, p: p, ms: ms, call: call)
+		noteStateEnd(c, p: p, ms: ms, call: call, state: content)
 		// The behaviour is queued on the service whose message stops it, a handle of the type.
 		var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a stop was typed without a record of what it calls")).clone()
 		info.receiverTy = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.serviceOrigin, arg: content, errs: errs)
@@ -214,12 +214,26 @@ end 'callSelfStop'
 
 // noteStateEnd gives a stop of a service the behaviour that its close queues after the queued messages (ir.endState), the
 // service's last: of a state that can hold a Reply, or whose type implements Ends, it ends the state, so its finish closes
-// what it holds, and the Replies it holds fail their senders' awaits then, as maxon's do when the service finishes.
-function noteStateEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID)
+// what it holds, and the Replies it holds fail their senders' awaits then, as maxon's do when the service finishes. state is the
+// state type of the service it stops.
+function noteStateEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, state ast.TypeID)
 	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a stop was typed without a record of what it calls")).clone()
 	info.body = serviceBody(c, p: p, ms: ms, node: call)
 	c.typing.calls.insert(call as Count, value: info)
+	noteServiceUse(c, p: p, ms: ms, node: call, state: state)
 end 'noteStateEnd'
+
+// noteServiceUse records node as a use where the service of the state type state is generic: what acting on it runs besides
+// the call, its finish and the handlers of a posted message, is found at the service's instance where the call is
+// (ir.noteServiceRuns).
+function noteServiceUse(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, state ast.TypeID)
+	if isGenericService(p, ms: ms, state: state) then recordUse(c, call: node)
+end 'noteServiceUse'
+
+// isGenericService is whether the state type state of a handle is an instance of a generic type.
+function isGenericService(p ast.Project, ms ast.ModuleState, state ast.TypeID) returns bool
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: state)).typeParams.count() > 0
+end 'isGenericService'
 
 // noteOneShot gives the one-shot `_ = spawn W.f()` the behaviour that its stop queues, as noteStateEnd gives a stop's, in a
 // record of the spawn itself (ir.lowerOneShot), with the handle type of the service it stops. The record names no function
@@ -229,6 +243,7 @@ function noteOneShot(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var info = ast.CallInfo.make(ast.CallKind.callValue, fn: ast.noFunc, receiverTy: handle)
 	info.body = serviceBody(c, p: p, ms: ms, node: spawn)
 	c.typing.calls.insert(spawn as Count, value: info)
+	noteServiceUse(c, p: p, ms: ms, node: spawn, state: ast.serviceState(ms.types, reads: p.types, t: owner))
 end 'noteOneShot'
 
 // writesSelfStop is whether a call of a raw floor is `self.stop()` or `self.stopNow()`, which callSelfStop made a call of its
@@ -304,6 +319,7 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if recordMethodCall(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: messageSpecs(messages), posts: true, errs: errs) == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
+	noteServiceUse(c, p: p, ms: ms, node: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
 	return posted
 end 'callPost'
 
@@ -320,35 +336,49 @@ function postedMessageType(p ast.Project, ms ast.ModuleState) returns ast.TypeID
 end 'postedMessageType'
 
 // postedUnion is the message union of the service of a handle, which a message posted to it is a value of: the union its
-// module declares where it names it, `Sup.Message`. A type whose module names none has none (E3954).
+// module declares where it names it, `Sup.Message`, at the service's instance. A type whose module names none has none (E3954).
 function postedUnion(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, handle ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let messages = ast.messageUnionOf(p, ms: ms, nt: decl)
 	if messages == ast.noType 'none'
 		let stateName = nameOfType(p, ms: ms, t: state)
-		failAt(c, p: p, ms: ms, node: node, code: diag.errPostedMessageOfOtherType, msg: "a message posted to '{stateName}' is a value of its message union, '{stateName}.Message', which its module names where it makes one: write the message as '{writableName(p, ms: ms, name: stateName.clone(), t: state)}.Message.kind(...)'", errs: errs)
+		let origin = ast.originOf(ms.types, reads: p.types, t: state)
+		let written = writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: origin), t: origin)
+		failAt(c, p: p, ms: ms, node: node, code: diag.errPostedMessageOfOtherType, msg: "a message posted to '{stateName}' is a value of its message union, which its module names where it makes one: write the message as '{written}.Message.kind(...)'", errs: errs)
+		return ast.noType
 	end 'none'
-	return messages
+	let own = atOwnParams(p, ms: ms, t: messages)
+	return ast.atInstance(ms.types, reads: p.types, instance: state, t: own)
 end 'postedUnion'
+
+// refuseOtherMessage refuses the message at e, of the type given, posted to the service of the state type state, whose own message
+// union is messages (E3954): one that is open (openParams) is of no instance.
+function refuseOtherMessage(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, state ast.TypeID, given ast.TypeID, messages ast.TypeID, mutates errs diag.ErrorList)
+	let stateName = nameOfType(p, ms: ms, t: state)
+	let open = ast.originOf(ms.types, reads: p.types, t: given) == ast.originOf(ms.types, reads: p.types, t: messages) and ast.mentionsType(ms.types, reads: p.types, t: given, target: p.builtins.erasedTy)
+	let why = "the message posted to '{stateName}' was made where nothing says which instance of '{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: state))}' it is for: write its case in the post, or make it of a typealias of '{writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: messages), t: messages)}'" if open else "the message posted to '{stateName}' is a '{nameOfType(p, ms: ms, t: given)}', and a service is posted only a value of its own message union, '{nameOfType(p, ms: ms, t: messages)}': name a kind of '{stateName}', or post to the service the message is of"
+	failAt(c, p: p, ms: ms, node: e, code: diag.errPostedMessageOfOtherType, msg: why, errs: errs)
+end 'refuseOtherMessage'
 
 // checkPostedMessage types the message a registration posts to the service of a handle: a value of that service's message
 // union (E3954), whose kind gives no reply (E3955). A kind written as a case of the union is that case; any other value may be
 // any case of it. The kinds it may be are kept as posted, for the fed-from-outside rule.
 function checkPostedMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handle ast.TypeID, messages ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let t = checkExpr(c, p: p, ms: ms, e: e, errs: errs)
+	let t = checkExpecting(c, p: p, ms: ms, e: e, want: messages, errs: errs)
 	if t == ast.noType then return false
 	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
 	let stateName = nameOfType(p, ms: ms, t: state)
-	if ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin() != ast.typeEntry(ms.types, reads: p.types, t: messages).effectiveOrigin() 'other'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errPostedMessageOfOtherType, msg: "the message posted to '{stateName}' is a '{nameOfType(p, ms: ms, t: t)}', and a service is posted only a value of its own message union, '{stateName}.Message': name a kind of '{stateName}', or post to the service the message is of", errs: errs)
+	if not ast.sameType(ms.types, reads: p.types, a: t, b: messages) and not opensInto(p, ms: ms, src: t, dst: messages) 'other'
+		refuseOtherMessage(c, p: p, ms: ms, e: e, state: state, given: t, messages: messages, errs: errs)
 		return false
 	end 'other'
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let named = writtenCase(c, ms: ms, e: e)
+	let declared = ast.originOf(ms.types, reads: p.types, t: messages)
 	var posted = PostedKindList.create(0)
-	for i in named.first() upto named.past(ast.typeEntry(ms.types, reads: p.types, t: messages).cases.count()) 'cases'
-		let kind = ast.typeEntry(ms.types, reads: p.types, t: messages).caseAt(i).name.clone()
+	for i in named.first() upto named.past(ast.typeEntry(ms.types, reads: p.types, t: declared).cases.count()) 'cases'
+		let kind = ast.typeEntry(ms.types, reads: p.types, t: declared).caseAt(i).name.clone()
 		let handler = methodNamed(p, ms: ms, t: decl, name: kind)
 		if handler != ast.noFunc and ast.hasReply(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler), voidTy: p.builtins.voidTy) 'replies'
 			failAt(c, p: p, ms: ms, node: e, code: diag.errPostedKindReplies, msg: "{postedKindPhrase(stateName, kind: kind, written: named.isWritten())} returns or throws, and nobody awaits a message the runtime posts: post a kind whose handler returns nothing and throws nothing, and send its answer on as a message of its own", errs: errs)
@@ -619,7 +649,7 @@ function nameStandsForNothing(c Checker, p ast.Project, ms ast.ModuleState, name
 	if lookupLocal(c, name: spelling) != ast.noLocal or ast.nodeDecl(p, ms: ms, node: name as Count).isSome() then return false
 	if typeParamNamed(c, p: p, ms: ms, e: name) != ast.noType or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
 	let rt = selfRecord(p, ms: ms, fn: c.fn)
-	return rt == ast.noType or not ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: spelling).isSome()
+	return rt == ast.noType or not ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling).isSome()
 end 'nameStandsForNothing'
 
 // refuseSpawnHead is E3134 at the spawn e, for the reason its target names no type, with the one form a spawn takes.

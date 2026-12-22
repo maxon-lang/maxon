@@ -12,8 +12,8 @@ category: language
 Three of `String`'s methods belong to the library tier alone, and are not `public`:
 `addressableBytes()`, which hands out a copy of the string's UTF-8 bytes as a buffer for the library's byte walkers;
 `setByte(index, value:)`, the only one that WRITES; and `hasSingleByteGraphemes()`, which reports a private field
-of the record. None is part of the language a user program may write: a call to any of the three is refused as
-not exported (`E3008`), by the visibility the compiler declares for it. No refusal sentence enumerates the members, so none can omit one.
+of the record. None is part of the language a user program may write, and for a program none of them exists: a call of
+one is refused as a call of a member `String` does not have (`E2015`), and the roster that refusal names leaves them out.
 
 The byte operations a program may use are `byteLength()`, `byteAt(index)`, `byteAtOrPanic(index)` and
 `sliceBytes`, which are public for every program: `byteAtOrPanic` is `byteAt` under the name Maxon's library
@@ -35,7 +35,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:3:12: function 'String.addressableBytes' is not exported
+error E2015: specs/stdlib-only-string-methods/error.addressable-bytes-is-stdlib-only.maxon:3:12: Unsupported: `String` member 'addressableBytes' — the compiler provides byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: byte-at-or-panic-is-served-to-every-program -->
@@ -71,7 +71,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:3:11: function 'String.hasSingleByteGraphemes' is not exported
+error E2015: specs/stdlib-only-string-methods/error.has-single-byte-graphemes-is-stdlib-only.maxon:3:11: Unsupported: `String` member 'hasSingleByteGraphemes' — the compiler provides byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.set-byte-is-stdlib-only -->
@@ -88,7 +88,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:4:8: function 'String.setByte' is not exported
+error E2015: specs/stdlib-only-string-methods/error.set-byte-is-stdlib-only.maxon:4:8: Unsupported: `String` member 'setByte' — the compiler provides byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.addressable-bytes-on-a-string-variable-is-stdlib-only -->
@@ -101,12 +101,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:5:8: function 'String.addressableBytes' is not exported
+error E2015: specs/stdlib-only-string-methods/error.addressable-bytes-on-a-string-variable-is-stdlib-only.maxon:5:8: Unsupported: `String` member 'addressableBytes' — the compiler provides byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/splitOn/startIndex/startsWith/toByteArray/toLower/toString/toUpper/trim/trimEnd/trimStart/utf16; that list IS the surface, so nothing else is served here
 ```
 
-A NEAR MISS of a served member — `addressableByte` for `addressableBytes` — is a typo and must be
-answered as one. Both spellings are off the roster, so both fall through to the library, which does not find
-either; the roster refusal is what a reader gets, and nobody is told they lack permission for a method nobody has.
+A NEAR MISS of one of the three — `addressableByte` for `addressableBytes` — is answered as the name itself is:
+both are off the roster, and nobody is told they lack permission for a method they cannot have.
 
 <!-- test: unknown-string-method-still-gets-the-roster -->
 ```maxon
@@ -117,10 +116,13 @@ end 'main'
 ```maxoncstderr
 error E2015: <fragment>:3:15: Unsupported: `String` member 'addressableByte' — the compiler provides addressableBytes/byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hasSingleByteGraphemes/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
 ```
+```Maxoncstderr:x64-linux
+error E2015: specs/stdlib-only-string-methods/unknown-string-method-still-gets-the-roster.maxon:3:15: Unsupported: `String` member 'addressableByte' — the compiler provides byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
+```
 
 The roster is the same sentence for every unknown member, whichever name was written.
 
-<!-- test: error.unknown-string-method-names-the-stdlib-only-pair -->
+<!-- test: error.unknown-string-method-roster-leaves-out-the-stdlib-only-members -->
 ```maxon
 function main() returns ExitCode
 	return "abc".frobnicate()
@@ -128,4 +130,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2015: <fragment>:3:15: Unsupported: `String` member 'frobnicate' — the compiler provides addressableBytes/byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hasSingleByteGraphemes/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
+```
+```Maxoncstderr:x64-linux
+error E2015: specs/stdlib-only-string-methods/error.unknown-string-method-roster-leaves-out-the-stdlib-only-members.maxon:3:15: Unsupported: `String` member 'frobnicate' — the compiler provides byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
 ```

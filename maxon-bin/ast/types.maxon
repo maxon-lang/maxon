@@ -561,6 +561,29 @@ end 'AssociatedRegionBound'
 
 export typealias AssociatedRegionBoundList = Array with AssociatedRegionBound
 
+// MemberRegionBound is a region bound that every call of method holds, a method that an extension of an interface adds, at arg,
+// which is over the associated types of that interface that the call's receiver binds. written is the bound where the module
+// writes it: in the method, in a typealias that it names, or in an added method that it calls, whose interface may be another.
+export type MemberRegionBound
+	export var method as FuncID
+	export var arg as TypeID
+	export var written as AssociatedRegionBound
+	export var module as diag.ModuleID
+
+	export static function make(method FuncID, arg TypeID, consumes written AssociatedRegionBound, module diag.ModuleID) returns MemberRegionBound
+		return MemberRegionBound{method: method, arg: arg, written: written, module: module}
+	end 'make'
+
+	// writesAs is whether other is the same bound of the source.
+	export function writesAs(other MemberRegionBound) returns bool
+		return self.module == other.module and self.written.off == other.written.off and self.written.param == other.written.param and self.written.arg == other.written.arg and self.written.word == other.written.word
+	end 'writesAs'
+end 'MemberRegionBound'
+
+export typealias MemberRegionBoundList = Array with MemberRegionBound
+
+typealias MethodBoundsMap = table.IntMap with MemberRegionBoundList
+
 // ConformanceHead is the instance of the interface iface that the 'implements' clause of the declaration at ordinal writes, the
 // conformer's own or an extension's, typed by the aliases stage of its module, where a type written Owner.member names a typealias that an extension of iface
 // declares for each conformer: what binds iface's associated types for Owner before the declare stage gives Owner its
@@ -697,6 +720,14 @@ export type TypeEntry
 	// generic type: every instance has the typealias as a type of its own, which its values tell apart by the brand of the
 	// instance they came through (memberBrandOf). It is none for any other type. Only the aliases stage writes it.
 	export var instanceMemberOf as TypeID
+	// sharedArg is, on the message union of a generic type no message of which names a type parameter, the erased type, the
+	// argument that instantiateType gives each of its parameters, so that every instance of the union is one type; none on any
+	// other type. It is written before anything names an instance (check.declareGenericSends).
+	export var sharedArg as TypeID
+	// takesOpen is, on the message union of a generic type, whether no message holds a value of a type parameter (holdsErased): the
+	// words of a case and its drop are then those of every instance, though the instances are types of their own. Only the
+	// declare stage writes it.
+	export var takesOpen as bool
 	// mayBorrow is, on a type parameter, whether the type it stands for may hold a borrow (docs/SUBSET.md, "Borrowing values"): the
 	// 'Self' of an extension of an interface, and an associated type that the interface hands out by value (check.interfaceParamMayBorrow).
 	// Code over one is checked as code over a value that holds a borrow.
@@ -729,7 +760,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -2220,6 +2251,17 @@ end 'funcInstanceKey'
 export function instantiateType(mutates tt TypeSlot, reads TypeTable, origin TypeID, args TypeIDList) returns TypeID
 	let baseOrigin = typeEntry(tt, reads: reads, t: origin).effectiveOrigin()
 	if args.count() == 0 then return baseOrigin
+	let shared = typeEntry(tt, reads: reads, t: baseOrigin).sharedArg
+	if shared == noType then return shapeOver(tt, reads: reads, baseOrigin: baseOrigin, args: args)
+	var one = TypeIDList.create(args.count())
+	for _ in args 'each'
+		one.push(shared)
+	end 'each'
+	return shapeOver(tt, reads: reads, baseOrigin: baseOrigin, args: one)
+end 'instantiateType'
+
+// shapeOver is the instance of the generic declaration baseOrigin over args, made where there is none yet.
+function shapeOver(mutates tt TypeSlot, reads TypeTable, baseOrigin TypeID, args TypeIDList) returns TypeID
 	let word = instanceWord(tt, reads: reads, origin: baseOrigin, args: args)
 	let found = instanceUnder(tt, reads: reads, word: word, origin: baseOrigin, args: args)
 	match takeShape(tt, reads: reads, hit: found) 'hit'
@@ -2253,7 +2295,7 @@ export function instantiateType(mutates tt TypeSlot, reads TypeTable, origin Typ
 		tt.openEntry(id).supertype = sup
 	end 'counted'
 	return id
-end 'instantiateType'
+end 'shapeOver'
 
 // sizeofWord is what sizeof gives for a value held in one word: an integer, a float, an enum, a handle, a function, and
 // the box of a value the place refers to.
@@ -2861,6 +2903,12 @@ export function paramsMention(tt TypeSlot, reads TypeTable, ft FuncSlot, funcRea
 	return false
 end 'paramsMention'
 
+// signatureMentions is whether a parameter or the result of the function f is of the type target or an instance with it anywhere
+// in its arguments.
+export function signatureMentions(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, target TypeID) returns bool
+	return paramsMention(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, target: target) or mentionsType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: f).retTy, target: target)
+end 'signatureMentions'
+
 // mentionsTypeParam is whether the type is a type parameter or an instance with one anywhere in its arguments.
 export function mentionsTypeParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if not forks(tt, reads: reads, t: t) then return chainMentionsParam(tt, reads: reads, t: t)
@@ -3459,6 +3507,20 @@ function serviceMemberOf(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	return serviceHandleMember if typeKind(tt, reads: reads, t: t) == TypeKind.builtinService else serviceOwnerMember
 end 'serviceMemberOf'
 
+// isSharedInstance is whether t is the one instance of a message union that no type argument tells apart (TypeEntry.sharedArg).
+function isSharedInstance(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).sharedArg != noType
+end 'isSharedInstance'
+
+// mentionsErased is whether t is the erased type or an instance with it anywhere in its arguments, but as those of a shared
+// instance, whose payloads name none.
+export function mentionsErased(tt TypeSlot, reads TypeTable, b Builtins, t TypeID) returns bool
+	if not mentionsType(tt, reads: reads, t: t, target: b.erasedTy) then return false
+	if t == b.erasedTy then return true
+	let unshared = function(part TypeID) gives not isSharedInstance(tt, reads: reads, t: part)
+	return unshared(t) and partsOf(tt, reads: reads, t: t, into: unshared).contains(b.erasedTy)
+end 'mentionsErased'
+
 // isNamedByParts is whether the name of t is made of the names of other types.
 function isNamedByParts(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if t == noType then return false
@@ -3466,7 +3528,7 @@ function isNamedByParts(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if k == TypeKind.funcTy then return not funcIsBrand(tt, reads: reads, t: t)
 	if isServiceName(tt, reads: reads, t: t) then return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0)).typeArgs.count() > 0
 	if k == TypeKind.intRange then return false
-	return typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0
+	return typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 and not isSharedInstance(tt, reads: reads, t: t)
 end 'isNamedByParts'
 
 // leafName is the name of a type that isNamedByParts denies.

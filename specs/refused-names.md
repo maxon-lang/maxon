@@ -640,7 +640,9 @@ error E2073: top/specs/refused-names/error.a-refused-name-s-dependency-may-close
 ```
 
 <!-- test: error.a-missing-library-name-and-a-hidden-one-are-each-refused-once -->
-A name that no module of the library declares and one that the library hides, in a module beside `side`'s finding.
+A name that no module of the library declares and one that the library hides, which is unknown to the program, in a module
+beside `side`'s finding. The hidden one stands in a function of its own, since a body that a refused name halts reports no
+call of an undefined function (`E3004`).
 ```maxon
 // --- file: side/side.maxon
 export function wrong() returns Count
@@ -648,9 +650,12 @@ export function wrong() returns Count
 end 'wrong'
 
 // --- file: top/top.maxon
+export function masked() returns Count
+	return maskOf(ProcessPriority.normal)
+end 'masked'
+
 export function t() returns Count
-	let m = maskOf(ProcessPriority.normal)
-	return stdlib.nosuch(m)
+	return stdlib.nosuch(2)
 end 't'
 
 export function u() returns Count
@@ -659,16 +664,16 @@ end 'u'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{top.t()} {top.u()}")
+	print("{top.masked()} {top.t()} {top.u()}")
 	print("{side.wrong()}")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
 error E3005: side/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:4:2: Cannot return 'String' from function declared to return 'Count'
-error E3008: top/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:9:10: 'maskOf' is not exported from module stdlib.system.process: mark it 'export' to use it from module top
-error E2073: top/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:10:16: module <stdlib> declares no 'nosuch'
-error E2073: top/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:14:16: module <stdlib> declares no 'nosuch'
+error E3004: top/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:9:9: call to undefined function 'maskOf'
+error E2073: top/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:13:16: module <stdlib> declares no 'nosuch'
+error E2073: top/specs/refused-names/error.a-missing-library-name-and-a-hidden-one-are-each-refused-once.maxon:17:16: module <stdlib> declares no 'nosuch'
 ```
 
 <!-- test: error.what-a-signature-a-syntax-error-refused-would-give-is-no-second-error -->
@@ -1018,7 +1023,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/refused-names/error.an-extension-of-a-typealias-is-the-only-error-at-its-uses.maxon:24:11: Unsupported: `extension HeldBox` — 'HeldBox' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names
+error E2015: specs/refused-names/error.an-extension-of-a-typealias-is-the-only-error-at-its-uses.maxon:24:11: Unsupported: `extension its.HeldBox` — 'its.HeldBox' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names
 ```
 
 <!-- test: error.a-service-whose-interface-is-unknown-is-refused-once-where-it-is-stopped -->

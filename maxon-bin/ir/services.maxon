@@ -52,7 +52,7 @@ function newService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let count = konst(l, value: try words as Word otherwise panic("ir: more pending words than a word"))
 		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNewPending, kind: IrKind.kindScalar, args: argsOf3(state, b: count, c: name))
 	end 'pending'
-	let finish = stateFinish(p, ms: ms, stateTy: applied)
+	let finish = stateFinish(l, p: p, ms: ms, stateTy: applied)
 	if finish != ast.noFunc 'ends'
 		emitEntry(l, p: p, site: site, dst: noReg, symbol: Rt.rtServiceEnding, args: argsOf1(handle), routine: finish)
 	end 'ends'
@@ -226,6 +226,7 @@ let sendBusyWord = 3 as Word
 function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, handleTy ast.TypeID, captures RegList, mark Count) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).clone()
+	let stateTy = ast.serviceState(ms.types, reads: p.types, t: handleTy)
 	let slot = handler.pendingSlot
 	let busy = ast.answersBusy(handler, voidTy: p.builtins.voidTy)
 	var pending = noBlock
@@ -249,8 +250,9 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let stopped = sendFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
 	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
 	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
-	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, captures: captures)
-	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, home: handler.module, policy: handler.policy, message: message)
+	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, stateTy: stateTy, captures: captures)
+	let policy = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: handler.policy)
+	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, home: handler.module, policy: policy, message: message)
 	let notQueue = l.b.newBlock()
 	let queues = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitQueue, unsigned: false)
 	branch(l, cond: queues, ifTrue: queue, ifFalse: notQueue, next: notQueue)
@@ -362,9 +364,59 @@ function policyMethodOf(p ast.Project, mutates ms ast.ModuleState, module diag.M
 	return witnessFor(p, ms: ms, module: module, site: site, recv: policy, name: name, witness: witness.unwrap(), errs: errs)
 end 'policyMethodOf'
 
-// notePolicies notes the instances of the methods of generic policies that a send of the message handler runs: its own
-// policy's admit, and the shed of each shedding policy of its type, which the start of each of its messages may call.
-function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+// noteServiceRuns notes what the call info at site runs besides the function it names, where it acts on a service or spawns
+// one: a send, the methods of its type's generic policies; a post, the handlers that the posted message may run; and any of
+// them, the finish of a generic service's state. It says whether the instances they need are finite.
+function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let written = actedOn(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs)
+	if written == ast.noType then return true
+	let acted = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
+	let stateTy = holderOf(p, ms: ms, t: acted)
+	let source = TypeSource.value(written)
+	if info.kind == ast.CallKind.callSend and not notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, found: found, errs: errs) then return false
+	if info.intrinsic == ast.Intrinsic.intrServicePost and not notePostedHandlers(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs) then return false
+	return noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+end 'noteServiceRuns'
+
+// actedOn is the type, as the code writes it, of what the call info at site acts on a service through: the state type of the
+// service that it spawns, or the handle or owner it is called on, and noType for any other call. A send through an interface
+// handle names no state: its stub does (noteFound).
+function actedOn(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.TypeID
+	if info.kind == ast.CallKind.callStatic and ast.isServiceFactory(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)) then return exprType(p, module: module, node: site)
+	if info.receiverTy == ast.noType then return ast.noType
+	let recv = ast.substituteType(ms.types, reads: p.types, t: info.receiverTy, params: bindParams, args: bindArgs)
+	let origin = ast.originOf(ms.types, reads: p.types, t: recv)
+	if (origin != p.builtins.serviceOrigin and origin != p.builtins.serviceOwnerOrigin) or ast.isInterfaceHandle(ms.types, reads: p.types, t: recv) then return ast.noType
+	return info.receiverTy
+end 'actedOn'
+
+// noteStateFinish notes the instance of the finish of the state type stateTy of a generic service, which the code that spawns,
+// stops or runs a message of the service calls or registers. The use at site has the state's type arguments by source.
+function noteStateFinish(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return true
+	let finish = declaredFinish(p, ms: ms, stateTy: stateTy)
+	if finish == ast.noFunc then return true
+	let info = instanceCall(p, ms: ms, method: finish, stateTy: stateTy)
+	return noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs)
+end 'noteStateFinish'
+
+// notePostedHandlers notes the handlers that the behaviour of a message posted to the service of stateTy may call, which is
+// made where the post is (lowerPostedBody).
+function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
+	let methods = ast.typeEntry(ms.types, reads: p.types, t: decl).methods.clone()
+	for m in methods 'methods'
+		if not ast.isServiceMessage(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func)) or not postedKind(p, ms: ms, decl: decl, kind: m.name) then continue 'methods'
+		let info = instanceCall(p, ms: ms, method: m.func, stateTy: stateTy)
+		if not noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs) then return false
+	end 'methods'
+	return true
+end 'notePostedHandlers'
+
+// notePolicies notes the instances of the methods of generic policies that a send of the message handler, to the service of
+// stateTy, runs: its own policy's admit, and the shed of each shedding policy of its type, which the start of each of its
+// messages may call.
+function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	let decl = serviceDecl(p, ms: ms, handler: handler)
 	let methods = ast.typeEntry(ms.types, reads: p.types, t: decl).methods.clone()
 	for m in methods 'methods'
@@ -376,8 +428,9 @@ function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 		var names = ast.StringList.create(0)
 		if m.func == handler then names.push(ast.admitName)
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).shedPolicy != ast.noShedPolicy then names.push(ast.shedName)
+		let applied = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: policy)
 		for name in names 'noted'
-			if not notePolicyMethod(p, ms: ms, module: module, site: site, home: home, policy: policy, name: name, found: found, errs: errs) then return false
+			if not notePolicyMethod(p, ms: ms, module: module, site: site, home: home, policy: applied, name: name, found: found, errs: errs) then return false
 		end 'noted'
 	end 'methods'
 	return true
@@ -390,12 +443,11 @@ function notePolicyMethod(p ast.Project, mutates ms ast.ModuleState, module diag
 	return noteInstance(p, ms: ms, module: module, site: site, target: method, source: TypeSource.concrete, found: found, errs: errs)
 end 'notePolicyMethod'
 
-// arrivingMessage is the message a send of the kind handler lends its policy's admit, a value of its type's message union: a
-// frame area of the words its behaviour holds from its case on, the case and the arguments, which the sender still owns and
-// the area borrows. It is made only while the service is behind.
-function arrivingMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, captures RegList) returns Reg
-	let decl = serviceDecl(p, ms: ms, handler: handler)
-	let messages = ast.messageUnionOf(p, ms: ms, nt: decl)
+// arrivingMessage is the message a send of the kind handler lends its policy's admit, a value of its type's message union at
+// the instance stateTy: a frame area of the words its behaviour holds from its case on, the case and the arguments, which the
+// sender still owns and the area borrows. It is made only while the service is behind.
+function arrivingMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, stateTy ast.TypeID, captures RegList) returns Reg
+	let messages = messageUnionAt(p, ms: ms, stateTy: stateTy)
 	let kind = ast.messageCase(ms.types, reads: p.types, u: messages, kind: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).name)
 	let words = caseBoxBytes(ms.types, reads: p.types, owner: messages, caseIndex: kind) / wordBytes
 	let area = newReg(l, kind: IrKind.kindManaged)
@@ -411,13 +463,14 @@ function arrivingMessage(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 end 'arrivingMessage'
 
 // pendingType is the box a message of a coalescing kind waits in, in its kind's pending word: a tuple of a word and its
-// arguments, as the behaviour's captures hold them, so that one drop routine drops what a replaced message held.
-function pendingType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID) returns ast.TypeID
+// arguments, as the behaviour's captures hold them at the instance stateTy, so that one drop routine drops what a replaced
+// message held.
+function pendingType(p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, stateTy ast.TypeID) returns ast.TypeID
 	var elems = ast.TypeIDList.create(0)
 	elems.push(p.builtins.countTy)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	for i in 0 upto fn.paramTypes.count() 'params'
-		elems.push(applyType(l, p: p, ms: ms, t: fn.paramTypes.get(i)))
+		elems.push(ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: fn.paramTypes.get(i)))
 	end 'params'
 	return ast.tupleType(ms.types, reads: p.types, elems: elems)
 end 'pendingType'
@@ -444,7 +497,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let site = siteOf(l, p: p, node: c.node)
 	let slot = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).pendingSlot
 	let zero = konst(l, value: 0 as Word)
-	let boxTy = pendingType(l, p: p, ms: ms, handler: c.info.fn)
+	let boxTy = pendingType(p, ms: ms, handler: c.info.fn, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy))
 	var values = RegList.create(0)
 	values.push(zero)
 	values.append(captures.clone())
@@ -500,7 +553,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let params = fn.params.count()
 	let pending = pendingSlot != ast.noPendingSlot
 	var boxTy = ast.noType
-	if pending then boxTy = pendingType(l, p: p, ms: ms, handler: target)
+	if pending then boxTy = pendingType(p, ms: ms, handler: target, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy))
 	let sheds = not factory and handlerSheds(p, ms: ms, handler: c.info.fn)
 	let stops = not factory and handlerStops(p, ms: ms, handler: c.info.fn)
 	// A message of a type with shedding kinds is given its mark word, enqueue time and case before its arguments.
@@ -512,7 +565,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
 	var args = RegList.create(0)
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: factory)
-	let unhandled = Unhandled.make(first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, ends: ends)
+	let unhandled = Unhandled.make(first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), ends: ends)
 	if sheds 'shedding'
 		startShedding(inner, l: l, p: p, ms: ms, c: c, state: state, unhandled: unhandled, stops: stops)
 	end 'shedding' else if stops 'stopping'
@@ -784,14 +837,47 @@ function lowerOneShot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'here'
 end 'lowerOneShot'
 
-// stateFinish is the finish of the service state type stateTy where it implements Ends, and noFunc where it does not.
-function stateFinish(p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.FuncID
+// stateFinish is the finish of the service state type stateTy where it implements Ends, at its instance, and noFunc where it
+// does not.
+function stateFinish(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.FuncID
+	let declared = declaredFinish(p, ms: ms, stateTy: stateTy)
+	if declared == ast.noFunc then return ast.noFunc
+	return instanceCallee(l, p: p, ms: ms, method: declared, stateTy: stateTy)
+end 'stateFinish'
+
+// declaredFinish is the finish that the service type of stateTy declares where it implements Ends, and noFunc where it does not.
+function declaredFinish(p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.FuncID
 	return match ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: stateTy) 'ending'
 		dropped gives ast.noFunc
 		finished(f) gives f
 		lacksFinish gives panic("ir: a service state that implements Ends has no finish, a refusal that hasSoundBody keeps from lowering")
 	end 'ending'
-end 'stateFinish'
+end 'declaredFinish'
+
+// A function of a generic service that no call of the source names, its finish or the handler of a posted message, runs at the
+// instance that the state type of the service is: instanceCall is the call of it there, which finding the instances and
+// lowering both resolve.
+function instanceCall(p ast.Project, ms ast.ModuleState, method ast.FuncID, stateTy ast.TypeID) returns ast.CallInfo
+	var info = ast.CallInfo.make(ast.CallKind.callMethod, fn: method, receiverTy: stateTy)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics.count() > 0 then info.typeArgs = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs)
+	return info
+end 'instanceCall'
+
+// instanceCallee is the function that the call instanceCall makes runs.
+function instanceCallee(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, stateTy ast.TypeID) returns ast.FuncID
+	let info = instanceCall(p, ms: ms, method: method, stateTy: stateTy)
+	return callee(l, p: p, ms: ms, node: 0 as ast.NodeID, info: info, receiver: 0 as ast.NodeID)
+end 'instanceCallee'
+
+// messageUnionAt is the message union of the service type of stateTy at that instance, whose payloads are the messages'
+// parameters there.
+function messageUnionAt(p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.TypeID
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
+	let messages = ast.messageUnionOf(p, ms: ms, nt: decl)
+	if messages == ast.noType then panic("ir: a message of a service whose type has no message union")
+	let own = ast.selfType(ms.types, reads: p.types, declTy: messages)
+	return ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: own)
+end 'messageUnionAt'
 
 // endStateIf queues, after the stop of the service of handle, of the type handleTy, that closed its mailbox (closed), the
 // behaviour of the function body whose place the close took in its gate (check.noteStateEnd): a behaviour on the service's
@@ -827,7 +913,7 @@ function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: false)
 	dropStateIfLast(inner, l: l, p: p, ms: ms, site: site, state: state, stateTy: ends)
 	var finish = ast.noFunc
-	if ends != ast.noType then finish = stateFinish(p, ms: ms, stateTy: ends)
+	if ends != ast.noType then finish = stateFinish(inner, p: p, ms: ms, stateTy: ends)
 	var start = GreenStart.stateDrop(handleTy)
 	if finish != ast.noFunc then start = GreenStart.running(finish)
 	let index = closeBehaviour(l, inner: inner, serviceType: handleTy, strings: table.noArgs, owned: table.noArgs, start: start, endsState: true)
@@ -864,7 +950,7 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 	emit(inner, i: newMoveAt(value, addr: state))
 	let empty = konst(inner, value: 0 as Word)
 	emit(inner, i: newStoreAt(state, src: empty))
-	let finish = stateFinish(p, ms: ms, stateTy: stateTy)
+	let finish = stateFinish(inner, p: p, ms: ms, stateTy: stateTy)
 	if finish != ast.noFunc 'finish'
 		// finish is given the state, which it ends: what it leaves, a Reply among it, is dropped where it returns.
 		emitCall(inner, p: p, ms: ms, dst: noReg, target: finish, args: argsOf1(value), err: noReg)
@@ -971,11 +1057,13 @@ type Unhandled
 	var pendingSlot as Count
 	var cellIndex as Count
 	var cell as bool
+	// stateTy is the state type of the service, at whose instance the message's arguments and reply are.
+	var stateTy as ast.TypeID
 	// ends is the state type whose drop the end of the message may be (endsState), or noType.
 	var ends as ast.TypeID
 
-	static function make(first Count, pendingSlot Count, cellIndex Count, cell bool, ends ast.TypeID) returns Self
-		return Self{first: first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, ends: ends}
+	static function make(first Count, pendingSlot Count, cellIndex Count, cell bool, stateTy ast.TypeID, ends ast.TypeID) returns Self
+		return Self{first: first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: stateTy, ends: ends}
 	end 'make'
 end 'Unhandled'
 
@@ -1008,7 +1096,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		inner.b.terminate(inner.cur, t: newJump(run))
 	end 'kept'
 	inner.cur = due
-	runSheds(inner, l: l, p: p, ms: ms, site: site, decl: decl, state: state, horizon: horizon)
+	runSheds(inner, l: l, p: p, ms: ms, site: site, stateTy: unhandled.stateTy, state: state, horizon: horizon)
 	if mayShed 'shedNow'
 		let marked = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedMarked, kind: IrKind.kindScalar, args: argsOf1(state))
 		branch(inner, cond: marked, ifTrue: dropped, ifFalse: run, next: dropped)
@@ -1049,9 +1137,10 @@ function leaveWhereStopped(mutates inner Lowerer, mutates l Lowerer, p ast.Proje
 	inner.cur = open
 end 'leaveWhereStopped'
 
-// runSheds calls the shed of each shedding policy of the service type decl, in their order, with a view of the union of
+// runSheds calls the shed of each shedding policy of the service type of stateTy, in their order, with a view of the union of
 // its kinds: on the field that holds it, or on a value of a policy type that holds nothing.
-function runSheds(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, decl ast.TypeID, state Reg, horizon Reg)
+function runSheds(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, stateTy ast.TypeID, state Reg, horizon Reg)
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
 	var number = 1 as Count
 	while true 'policies'
 		var found = false
@@ -1064,16 +1153,17 @@ function runSheds(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutat
 			end 'this'
 		end 'methods'
 		if not found then break 'policies'
-		runShed(inner, l: l, p: p, ms: ms, site: site, decl: decl, state: state, horizon: horizon, number: number, kind: rep)
+		runShed(inner, l: l, p: p, ms: ms, site: site, stateTy: stateTy, state: state, horizon: horizon, number: number, kind: rep)
 		number = table.successor(number)
 	end 'policies'
 	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceShedEnd, args: argsOf2(state, b: horizon))
 end 'runSheds'
 
-// runShed calls the shed of the shedding policy number of the service type decl, which the message kind names.
-function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, decl ast.TypeID, state Reg, horizon Reg, number Count, kind ast.FuncID)
+// runShed calls the shed of the shedding policy number of the service type of stateTy, which the message kind names.
+function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, stateTy ast.TypeID, state Reg, horizon Reg, number Count, kind ast.FuncID)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).clone()
-	let shed = policyMethod(inner, p: p, ms: ms, home: f.module, policy: f.policy, name: ast.shedName)
+	let policy = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: f.policy)
+	let shed = policyMethod(inner, p: p, ms: ms, home: f.module, policy: policy, name: ast.shedName)
 	let viewTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: shed).paramTypeAt(0)
 	let policyWord = konst(inner, value: try number as Word otherwise panic("ir: a shedding policy past a word"))
 	let view = entry(inner, p: p, site: site, symbol: Rt.rtServiceViewOpen, kind: IrKind.kindScalar, args: argsOf3(state, b: horizon, c: policyWord))
@@ -1092,14 +1182,14 @@ function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutate
 	if f.policyField != ast.noPolicyField 'field'
 		let index = f.policyField - 1
 		let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged)
-		let addr = fieldAddr(inner, p: p, ms: ms, obj: recv, owner: decl, index: index)
-		let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: decl).fieldAt(index).ty
-		args.push(fieldReceiver(inner, p: p, ms: ms, owner: decl, index: index, t: fieldTy, addr: addr))
+		let addr = fieldAddr(inner, p: p, ms: ms, obj: recv, owner: stateTy, index: index)
+		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: stateTy, index: index)
+		args.push(fieldReceiver(inner, p: p, ms: ms, owner: stateTy, index: index, t: fieldTy, addr: addr))
 	end 'field' else 'type'
 		// A receiver is given as a value: the policy's words, or its box, which nothing but the call holds.
-		made = builtinRecord(inner, p: p, ms: ms, t: f.policy, values: RegList.create(0))
+		made = builtinRecord(inner, p: p, ms: ms, t: policy, values: RegList.create(0))
 		args.push(made)
-		if owning(regKind(inner, v: made)) then policyDrop = dropType(l, p: p, ms: ms, t: f.policy)
+		if owning(regKind(inner, v: made)) then policyDrop = dropType(l, p: p, ms: ms, t: policy)
 	end 'type'
 	args.push(pending)
 	emitCall(inner, p: p, ms: ms, dst: noReg, target: shed, args: args, err: noReg)
@@ -1131,13 +1221,13 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	let pendingSlot = unhandled.pendingSlot
 	if pendingSlot != ast.noPendingSlot 'pending'
 		let box = pendingBox(inner, p: p, site: site, state: state, slot: pendingSlot)
-		let boxTy = pendingType(l, p: p, ms: ms, handler: handler)
+		let boxTy = pendingType(p, ms: ms, handler: handler, stateTy: unhandled.stateTy)
 		let drop = dropType(l, p: p, ms: ms, t: boxTy)
 		emitDropReg(inner, p: p, ms: ms, src: box, ty: drop)
 	end 'pending' else 'args'
 		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 		for i in 0 upto fn.paramTypes.count() 'params'
-			let ty = applyType(l, p: p, ms: ms, t: fn.paramTypes.get(i))
+			let ty = ast.atInstance(ms.types, reads: p.types, instance: unhandled.stateTy, t: fn.paramTypes.get(i))
 			let kind = holderKind(l, p: p, ms: ms, t: ty)
 			if owning(kind) 'owned'
 				let v = paramReg(inner, index: try i + first otherwise panic("ir: more parameters than a word"), kind: kind)
@@ -1151,7 +1241,7 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		let failed = konst(inner, value: try (ast.awaitFailureCase(ms.types, reads: p.types, f: f, name: failure) + 1) as Word otherwise panic("ir: an error case past a word"))
 		let cellReg = paramReg(inner, index: unhandled.cellIndex, kind: IrKind.kindScalar)
 		// The await of a String takes its words out of the box its value is, also where the reply failed: the empty String's.
-		let reply = applyType(l, p: p, ms: ms, t: ast.replyTypeOf(f))
+		let reply = ast.atInstance(ms.types, reads: p.types, instance: unhandled.stateTy, t: ast.replyTypeOf(f))
 		let value = strReg(inner, value: "") if kindOf(l, p: p, ms: ms, t: reply) == IrKind.kindString else zero
 		entryVoid(inner, p: p, site: site, symbol: Rt.rtReplyGive, args: argsOf3(cellReg, b: value, c: failed))
 	end 'reply'
@@ -1193,10 +1283,8 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let site = siteOf(l, p: p, node: c.node)
 	let state = applyType(l, p: p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: watcherTy))
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
-	let messages = ast.messageUnionOf(p, ms: ms, nt: decl)
-	if messages == ast.noType 'noUnion'
-		panic("ir: a posted message to a type with no message union, which the checker refuses")
-	end 'noUnion'
+	let messages = messageUnionAt(p, ms: ms, stateTy: state)
+	let declared = ast.originOf(ms.types, reads: p.types, t: messages)
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info.body, name: behaviourBodyName(l, p: p, ms: ms))
 	let unionIndex = postedLinkWords + 2
 	inner.b.f.paramCount = unionIndex + 1
@@ -1217,9 +1305,9 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	inner.b.terminate(inner.cur, t: newRet(zero))
 	inner.cur = run
 	let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
-	let cases = ast.typeEntry(ms.types, reads: p.types, t: messages).cases.count()
+	let cases = ast.typeEntry(ms.types, reads: p.types, t: declared).cases.count()
 	for i in 0 upto cases 'cases'
-		let kind = ast.typeEntry(ms.types, reads: p.types, t: messages).caseAt(i).name.clone()
+		let kind = ast.typeEntry(ms.types, reads: p.types, t: declared).caseAt(i).name.clone()
 		// Only a kind that gives no reply can be posted (E3955): a replying kind's handler takes the cell of a reply no post
 		// has, so it is never dispatched to, and its tag, which no post makes, falls to the drop past the cases.
 		if not postedKind(p, ms: ms, decl: decl, kind: kind) then continue 'cases'
@@ -1227,7 +1315,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let next = inner.b.newBlock()
 		let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: i as Word, unsigned: false)
 		branch(inner, cond: isCase, ifTrue: handles, ifFalse: next, next: handles)
-		postedHandler(inner, l: l, p: p, ms: ms, decl: decl, messages: messages, caseIndex: i, kind: kind, state: stateReg, box: box)
+		postedHandler(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: i, kind: kind, state: stateReg, box: box)
 		inner.b.terminate(inner.cur, t: newRet(zero))
 		inner.cur = next
 	end 'cases'
@@ -1247,13 +1335,15 @@ function postedKind(p ast.Project, ms ast.ModuleState, decl ast.TypeID, kind Str
 	end 'method'
 end 'postedKind'
 
-// postedHandler calls the handler of the case caseIndex of the union, the kind named so of the type decl, with the arguments
-// the case's box holds, which move out of it before it is dropped, and the state.
-function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, decl ast.TypeID, messages ast.TypeID, caseIndex Count, kind String, state Reg, box Reg)
-	let handler = match ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) 'method'
+// postedHandler calls the handler of the case caseIndex of the union, the kind named so of the service of stateTy, with the
+// arguments the case's box holds, which move out of it before it is dropped, and the state.
+function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, kind String, state Reg, box Reg)
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
+	let declared = match ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) 'method'
 		some(fid) gives fid
 		none panic("ir: the message union of a type has a case of no message")
 	end 'method'
+	let handler = instanceCallee(inner, p: p, ms: ms, method: declared, stateTy: stateTy)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	var args = RegList.create(0)
 	for j in 0 upto fn.params.count() 'params'

@@ -1,0 +1,322 @@
+// A generic service stopped with messages waiting, among them ones that wait in a pending word or that a shed marks, drops what
+// each holds at the service's instance: by shutdown, stopNow and self.stop() of either kind, by its owner and through an
+// interface handle, and as a one-shot. A type argument that only a destructor ends is held by no message that may be thrown
+// away, and a send that fails gives its arguments back.
+// schedules: 6
+//> finish
+//> answered or stopped
+//> finish
+//> said asked of 1
+//> refused after the end
+//> latest refused after the end
+//> finish
+//> finish
+//> finish
+//> finish
+//> answered or stopped
+//> finish
+//> said asked of 2
+//> refused after the end
+//> latest refused after the end
+//> finish
+//> finish
+//> finish
+//> one-shot of 1
+//> finish
+//> handled some: true
+//> finish
+//> handled some: true
+//> finish
+//> ended 1
+//> total 4
+//> given back with 5
+//> ended 2
+//> done
+
+typealias Tally = int(0 to 1000000)
+
+type Tag uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Tag'
+
+type Crate uses U
+	var items as frozen with (Array with U)
+	var label as String
+
+	static function make(items frozen with (Array with U), consumes label String) returns Self
+		return Self{items: share(items), label: label}
+	end 'make'
+
+	function count() returns Count
+		return self.items.count()
+	end 'count'
+end 'Crate'
+
+type Token
+	var id as Tally
+
+	static function make(id Tally) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Sink extends StopsNow
+	function take(mutates self, consumes label String, extra String)
+	function last(mutates self, consumes label String)
+end 'Sink'
+
+type OneClient uses M implements ClientKey with M
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function clientOf(message M) returns Count
+		return 0
+	end 'clientOf'
+end 'OneClient'
+
+service Keeper uses T implements Ends, StopsNow, Sink
+	typealias Single = OneClient with Keeper.Message
+	var seen as Tally
+	var held as Option with (frozen with (Array with T))
+	var fair as PerClientFair with (Keeper.Message, Single)
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{seen: 0, held: Option.none, fair: PerClientFair.create(Single.make())}
+	end 'create'
+
+	static function once(consumes like Tag with T, items frozen with (Array with T)) returns Self
+		print("one-shot of {items.count()}\n")
+		return Self{seen: 0, held: Option.some(share(items)), fair: PerClientFair.create(Single.make())}
+	end 'once'
+
+	function bump(mutates self)
+		self.seen = try self.seen + 1 otherwise 0
+	end 'bump'
+
+	@policy Latest
+	export function take(mutates self, consumes label String, extra String)
+		self.bump()
+	end 'take'
+
+	@policy self.fair
+	export function last(mutates self, consumes label String)
+		self.bump()
+	end 'last'
+
+	export function keep(mutates self, items frozen with (Array with T))
+		self.held = Option.some(share(items))
+		self.bump()
+	end 'keep'
+
+	@policy Latest
+	export function latest(mutates self, consumes crate Crate with T, consumes name String)
+		self.bump()
+	end 'latest'
+
+	@policy DropOldest
+	export function oldest(mutates self, consumes crate Crate with T, items frozen with (Array with T)) returns frozen with (Array with T)
+		self.bump()
+		return share(items)
+	end 'oldest'
+
+	export function ask(consumes crate Crate with T) returns String
+		return "{crate.label} of {crate.count()}"
+	end 'ask'
+
+	export function count() returns Tally
+		return self.seen
+	end 'count'
+
+	export function stopSelf(mutates self, items frozen with (Array with T))
+		try self.handle.keep(share(items)) otherwise ignore
+		try self.handle.latest(Crate.make(share(items), label: "self"), name: "self") otherwise ignore
+		self.stop()
+	end 'stopSelf'
+
+	export function stopSelfNow(mutates self, items frozen with (Array with T))
+		try self.handle.keep(share(items)) otherwise ignore
+		try self.handle.latest(Crate.make(share(items), label: "self"), name: "self") otherwise ignore
+		self.stopNow()
+	end 'stopSelfNow'
+
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Keeper'
+
+function flood(h Keeper.handle with T, items frozen with (Array with T)) uses T
+	for i in 0 upto 300 'n'
+		try h.keep(share(items)) otherwise ignore
+		try h.latest(Crate.make(share(items), label: "l{i}"), name: "latest {i}") otherwise ignore
+		_ = try h.oldest(Crate.make(share(items), label: "o{i}"), items: share(items)) otherwise (e) 'shed'
+			continue 'n'
+		end 'shed'
+	end 'n'
+end 'flood'
+
+function stoppedAtOnce(consumes like Tag with T, items frozen with (Array with T)) uses T
+	let g = spawn Keeper.create(like)
+	flood(g.handle, items: share(items))
+	let p = try g.ask(Crate.make(share(items), label: "asked")) otherwise panic("a send to a service that runs")
+	g.handle.stopNow()
+	_ = try await p otherwise "stopped"
+	g.wait()
+	print("answered or stopped\n")
+end 'stoppedAtOnce'
+
+function shut(consumes like Tag with T, items frozen with (Array with T)) uses T
+	let g = spawn Keeper.create(like)
+	flood(g.handle, items: share(items))
+	let p = try g.ask(Crate.make(share(items), label: "asked")) otherwise panic("a send to a service that runs")
+	g.handle.shutdown()
+	let said = try await p otherwise "stopped"
+	let h = g.handle
+	g.wait()
+	print("said {said}\n")
+	try h.keep(share(items)) otherwise 'kept'
+		print("refused after the end\n")
+	end 'kept'
+	try h.latest(Crate.make(share(items), label: "late"), name: "late") otherwise 'latest'
+		print("latest refused after the end\n")
+	end 'latest'
+end 'shut'
+
+function stopsItself(consumes like Tag with T, items frozen with (Array with T), atOnce bool) uses T
+	let g = spawn Keeper.create(like)
+	if atOnce 'now'
+		try g.stopSelfNow(share(items)) otherwise ignore
+	end 'now' else 'later'
+		try g.stopSelf(share(items)) otherwise ignore
+	end 'later'
+	g.wait()
+end 'stopsItself'
+
+function ownerStops(consumes like Tag with T, items frozen with (Array with T)) uses T
+	let g = spawn Keeper.create(like)
+	flood(g.handle, items: share(items))
+	let done = g.handle.stopped()
+	g.stopNow()
+	await done
+end 'ownerStops'
+
+typealias TallyTag = Tag with Tally
+
+typealias StringTag = Tag with String
+
+function ends(items frozen with (Array with T), consumes first Tag with T, consumes second Tag with T, consumes third Tag with T, consumes fourth Tag with T, consumes fifth Tag with T) uses T
+	stoppedAtOnce(first, items: share(items))
+	shut(second, items: share(items))
+	stopsItself(third, items: share(items), atOnce: false)
+	stopsItself(fourth, items: share(items), atOnce: true)
+	ownerStops(fifth, items: share(items))
+end 'ends'
+
+service Launcher
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function launch(consumes like Tag with String)
+		_ = spawn Keeper.once(like, items: freeze(["o"]))
+	end 'launch'
+end 'Launcher'
+
+function floodSink(h Sink.handle)
+	for i in 0 upto 300 'n'
+		try h.take("take {i}", extra: "x{i}") otherwise ignore
+		try h.last("last {i}") otherwise ignore
+	end 'n'
+end 'floodSink'
+
+function throughInterface(atOnce bool)
+	let g = spawn Keeper.create(StringTag.make(1))
+	try g.keep(freeze(["x", "y"])) otherwise ignore
+	floodSink(g.handle as Sink.handle)
+	let n = try await g.count() otherwise 0
+	print("handled some: {n > 0}\n")
+	let h = g.handle as Sink.handle
+	floodSink(g.handle as Sink.handle)
+	if atOnce 'now'
+		h.stopNow()
+	end 'now' else 'later'
+		h.shutdown()
+	end 'later'
+	g.wait()
+end 'throughInterface'
+
+// Holder's type argument is a type that only a destructor ends, so no message it takes may hold one that a policy throws away.
+service Holder uses T
+	var taken as Tally
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{taken: 0}
+	end 'create'
+
+	@policy Keep
+	export function take(mutates self, consumes token Token, consumes tag Tag with T)
+		self.taken = try self.taken + tag.n otherwise 0
+		token.end()
+	end 'take'
+
+	@policy Latest
+	export function latest(mutates self, consumes tag Tag with T)
+		self.taken = try self.taken + 1 otherwise 0
+	end 'latest'
+
+	export function total() returns Tally
+		return self.taken
+	end 'total'
+end 'Holder'
+
+function givenBack(consumes token Token, n Tally)
+	print("given back with {n}\n")
+	token.end()
+end 'givenBack'
+
+typealias TokenTag = Tag with Token
+
+function holds(consumes like Tag with T, consumes one Tag with T, consumes two Tag with T) uses T
+	let g = spawn Holder.create(like)
+	try g.take(Token.make(1), tag: one) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, tag) then givenBack(token, n: tag.n)
+			cancelled(token, tag) then givenBack(token, n: tag.n)
+		end 'why'
+	end 'refused'
+	let n = try await g.total() otherwise 0
+	print("total {n}\n")
+	let h = g.handle
+	g.handle.shutdown()
+	g.wait()
+	try h.take(Token.make(2), tag: two) otherwise (e) 'late'
+		match consumes e 'why'
+			serviceStopped(token, tag) then givenBack(token, n: tag.n)
+			cancelled(token, tag) then givenBack(token, n: tag.n)
+		end 'why'
+	end 'late'
+end 'holds'
+
+function main() returns ExitCode
+	ends(freeze([2 as Tally]), first: TallyTag.make(1), second: TallyTag.make(1), third: TallyTag.make(1), fourth: TallyTag.make(1), fifth: TallyTag.make(1))
+	ends(freeze(["x", "y"]), first: StringTag.make(1), second: StringTag.make(1), third: StringTag.make(1), fourth: StringTag.make(1), fifth: StringTag.make(1))
+	let launcher = spawn Launcher.create()
+	try launcher.launch(StringTag.make(1)) otherwise ignore
+	launcher.handle.shutdown()
+	launcher.wait()
+	throughInterface(false)
+	throughInterface(true)
+	holds(TokenTag.make(3), one: TokenTag.make(4), two: TokenTag.make(5))
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -403,7 +403,8 @@ Output: `total=7`.
   typealias, `typealias SmallBox = Box.handle with Small`. Every type the compiler makes for it is named at an instance
   the same way, the type arguments after the member being the service's: `Box.request with Small`,
   `Box.take.sendError with Small`, `Box.work.awaitError with Small`. Inside the service the member written bare is at
-  the service's own parameters; outside it, bare, it is **E2056**.
+  the service's own parameters; outside it, bare, it is **E2056**. The [`unionCases`](/docs/language/enums-unions/#union-cases-discriminant-as-an-enum)
+  of one of these unions takes no type argument and is written bare anywhere.
 - **A message may take these types too**, of its own service as of another. The request union holds what the messages take, so
   a message takes a request of its own service in a container, `consumes earlier Array with Store.request`, or directly
   where another message makes a request without one. Where no request can be made without another first, as where the one

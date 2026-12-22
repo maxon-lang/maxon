@@ -94,7 +94,7 @@ function verifyHandles(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		let stateName = nameOfType(p, ms: ms, t: state)
 		let ifaceName = spelled(c, p: p, ms: ms, iface: iface)
 		match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: state, iface: iface) 'source'
-			found(_) then requireHandleMessages(c, p: p, ms: ms, off: handles.get(i).off, state: state, iface: iface, errs: errs)
+			found(conformance) then requireHandleMessages(c, p: p, ms: ms, off: handles.get(i).off, state: state, declaring: conformance.module, iface: iface, errs: errs)
 			ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: handles.get(i).off, subject: stateName, ifaceName: ifaceName, first: first, second: second, what: "the handle", fix: "write the handle at one binding of the interface", errs: errs)
 			absent then failUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface)), off: handles.get(i).off, code: diag.errTypeMismatch, msg: "'{stateName}' does not implement '{ifaceName}', so its handle is no handle of '{ifaceName}': declare 'service {stateName} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'", fix: diag.Fix.none(), errs: errs)
 		end 'source'
@@ -103,8 +103,9 @@ end 'verifyHandles'
 
 // requireHandleMessages refuses a requirement of iface that the type state does not declare as a message (E3136), or
 // declares as one whose parameters, reply or the error of its await differ from the requirement's (E3177): a send through
-// the interface handle passes and awaits what the requirement says.
-function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList)
+// the interface handle passes and awaits what the requirement says. The method is the one that the module declaring the
+// conformance finds (ast.methodLookup).
+function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, declaring diag.ModuleID, iface ast.TypeID, mutates errs diag.ErrorList)
 	let stateName = nameOfType(p, ms: ms, t: state)
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
@@ -112,7 +113,7 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 	for i in 0 upto reqs.count() 'requirements'
 		let sig = reqs.get(i).sig
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-		let method = uniqueMethod(c, p: p, ms: ms, t: origin, name: name)
+		let method = onlyFound(ast.methodLookup(p, ms: ms, from: declaring, t: origin, name: name))
 		if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused 'conformance'
 			// The conformance or the declaration refuses a requirement the state lacks, that two extensions add, or whose
 			// declaration an error refused, and says why; the handle has no message to send for it.

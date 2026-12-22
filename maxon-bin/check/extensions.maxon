@@ -22,7 +22,7 @@ end 'declaredExtendedType'
 function extendedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.TypeID
 	if not xd.isInt 'named'
 		match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
-			some(ref) then return declaredExtendedType(c, p: p, ms: ms, ref: ref, name: ast.typeRefName(ms.tree(), id: xd.target), off: offsetOf(c, p: p, ms: ms, node: xd.target), errs: errs)
+			some(ref) then return declaredExtendedType(c, p: p, ms: ms, ref: ref, name: ast.typeRefWritten(ms.tree(), tr: xd.target), off: offsetOf(c, p: p, ms: ms, node: xd.target), errs: errs)
 			none then break
 		end 'bound'
 	end 'named'
@@ -439,13 +439,14 @@ function refuseLibraryRequirementsMet(mutates c Checker, p ast.Project, mutates 
 end 'refuseLibraryRequirementsMet'
 
 // verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares, and a static
-// member under a name the type gives something else. The type may be declared in another module, or after the extension, so
-// this waits for the verify stage, when its members are declared.
+// member under a name the type gives something else. A member of the body that does not exist for the module (ast.isConcealed)
+// takes no name: the module's calls find its own (ast.methodLookup) and the body's module finds the body's. The type may be
+// declared in another module, or after the extension, so this waits for the verify stage, when its members are declared.
 function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for k in 0 upto ms.tables.partCount() 'parts'
 		for entry in ms.tables.extMethodsAt(k) 'each'
 			let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID
-			if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
+			if bodyShows(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
 				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfExtended(p, ms: ms, t: entry.owner)), errs: errs)
 				continue 'each'
 			end 'dup'
@@ -494,7 +495,7 @@ end 'staticLetModule'
 
 // staticFunctionModule is staticLetModule of the static functions that extensions add.
 function staticFunctionModule(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns Option with diag.ModuleID
-	return match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: owner, name: name, staticsOnly: true) 'function'
+	return match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: owner, name: name, asker: ast.MethodAsker.code, staticsOnly: true) 'function'
 		found(fid) gives Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module)
 		ambiguous(first, _) gives Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: first).module)
 		absent gives Option.none
@@ -507,7 +508,7 @@ end 'staticFunctionModule'
 function verifyExtensionStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtAlias, mutates errs diag.ErrorList)
 	let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
 	var declaredBy = ""
-	if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) or bodyDeclaresValue(c.declMembers, p: p, ms: ms, owner: entry.owner, name: entry.name) 'body'
+	if bodyShows(p, ms: ms, owner: entry.owner, name: entry.name) or bodyDeclaresValue(c.declMembers, p: p, ms: ms, owner: entry.owner, name: entry.name) 'body'
 		declaredBy = "its declaration"
 	end 'body' else 'extensions'
 		let method = ast.methodIn(ms.tables, owner: entry.owner, name: entry.name)
@@ -557,28 +558,29 @@ end 'firstOtherStatic'
 
 // bodyStaticOfOtherKind is the node of the static let, for a static function judged, or of the static function, for a static
 // let judged, that the type origin's own body declares under the name, or none. A static function is judged against a body
-// static let of another module too, whose node is in no tree of this one and is never ordered against it.
+// static let of another module too, whose node is in no tree of this one and is never ordered against it. One that does not exist
+// for the module (ast.isConcealed) leaves its name to the module's own.
 function bodyStaticOfOtherKind(mutates c Checker, p ast.Project, ms ast.ModuleState, origin ast.TypeID, isFunction bool, name String) returns Option with ast.NodeID
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
 	if not isFunction 'function'
-		let method = entry.findMethod(name)
-		if not method.isSome() then return Option.none
-		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method.unwrap())
+		let method = methodNamed(p, ms: ms, t: origin, name: name)
+		if method == ast.noFunc then return Option.none
+		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 		if not declared.isStatic then return Option.none
 		return Option.some(declared.nodeID)
 	end 'function'
-	match consumes ast.declaredStatic(c.declMembers, p: p, ref: entry.decl, member: name) 'static'
+	match consumes ast.declaredStatic(c.declMembers, p: p, from: ms.module, ref: ast.typeEntry(ms.types, reads: p.types, t: origin).decl, member: name) 'static'
 		some(ref) then return Option.some(ast.declNodeID(p, ref: ref))
 		none then return Option.none
 	end 'static'
 end 'bodyStaticOfOtherKind'
 
-// bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name.
+// bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name that exists
+// for the module.
 function bodyDeclaresValue(mutates members ast.DeclMembersByDecl, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: owner)
-	if entry.findField(name).isSome() or declaresCase(p, ms: ms, t: owner, name: name) then return true
+	if ast.fieldNamed(p, ms: ms, from: ms.module, t: owner, name: name).isSome() or declaresCase(p, ms: ms, t: owner, name: name) then return true
 	if not ast.declaresItself(p, tt: ms.types, reads: p.types, t: owner) then return false
-	return ast.declaredStatic(members, p: p, ref: entry.decl, member: name).isSome()
+	return ast.declaredStatic(members, p: p, from: ms.module, ref: entry.decl, member: name).isSome()
 end 'bodyDeclaresValue'
 
 // declaresCase is whether the type t is an enum or a union, or an instance of one, with a case of the name.
@@ -597,11 +599,16 @@ end 'refusesStaticOfCase'
 
 // bodyDeclares is whether the declaration of the type owner has a method of that name of its own.
 function bodyDeclares(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
-	if ast.hasPrimitiveMethods(p.builtins, t: owner) 'primitive'
-		return primitiveMethodNamed(p, t: owner, name: name) != ast.noFunc
-	end 'primitive'
-	return ast.typeEntry(ms.types, reads: p.types, t: owner).findMethod(name).isSome()
+	return ast.bodyMethod(p, ms: ms, t: owner, name: name).isSome()
 end 'bodyDeclares'
+
+// bodyShows is bodyDeclares for a method that exists for the module (ast.methodConcealed).
+function bodyShows(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
+	return match ast.bodyMethod(p, ms: ms, t: owner, name: name) 'method'
+		some(fid) gives not ast.methodConcealed(p, ms: ms, f: fid, from: ms.module)
+		none gives false
+	end 'method'
+end 'bodyShows'
 
 // declareExtensionAliases files the typealiases that the module's extensions declare under the types they extend, which the
 // aliases stage needs before it gives the typealiases their types: an alias names the type parameters of the type it
@@ -697,7 +704,7 @@ end 'fileExtensionAlias'
 // so that a lookup finds it refused and goes no further.
 function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.AliasDecl, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().isAbandoned(a.id) then return false
-	if ast.bodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
+	if seenBodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
 		let owner = nameOfType(p, ms: ms, t: key)
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}`"), errs: errs)
 		return true
@@ -705,11 +712,22 @@ function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	return false
 end 'refuseExtensionAlias'
 
+// seenBodyAlias is the typealias that the body of the declaration of the type t declares under that name, or none where it
+// declares none that exists for the module (ast.isConcealed).
+function seenBodyAlias(p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns Option with ast.DeclRef
+	return match consumes ast.bodyAlias(p, ms: ms, t: t, member: member) 'body'
+		some(ref) gives ast.seenDecl(p, ref: ref, from: ms.module)
+		none gives Option.none
+	end 'body'
+end 'seenBodyAlias'
+
 // bindMemberRefs finds the typealias that each type written Owner.member in the module names: one that the body of Owner's
 // declaration declares, or one that an extension seen from the module adds, as its methods are found.
 function bindMemberRefs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
 		let ref = ast.resolutionOf(p, ms: ms).memberRefAt(i).clone()
+		// A companion with no declaration to bind (writtenUnionCases).
+		if namesUnboundCases(p, ms: ms, ref: ref) then continue 'each'
 		match ref.named 'named'
 			alias(word) then bindAliasRef(c, p: p, ms: ms, node: ref.node, owner: ref.owner, word: word, errs: errs)
 			service(_, _) then continue 'each'
@@ -884,9 +902,12 @@ end 'memberAlias'
 
 // admittedMemberAlias is the typealias decl found as spelling.member, unless the module may not name it, or the spelling is
 // the declaration's and names no instance for a member whose type may name the parameters of its generic type: a scalar's
-// names none.
+// names none, neither does the companion of a union, and a message union takes its own, named at an instance,
+// `Box.Message with Small`.
 function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes decl ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	if spelling.isDeclaration() and not isInstanceScalar(p, ms: ms, decl: decl) and refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return MemberAlias.refused
+	let companion = ast.declKindOf(p, ref: decl) == ast.DeclKind.enumDecl and ast.isUnionCasesCompanion(ast.declName(p, ref: decl))
+	let named = companion or ast.isMessageUnionDecl(p, decl: decl) or isInstanceScalar(p, ms: ms, decl: decl)
+	if spelling.isDeclaration() and not named and refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return MemberAlias.refused
 	if refusesHiddenDecl(c, p: p, ref: decl, off: off, bare: false, errs: errs) then return MemberAlias.refused
 	return MemberAlias.found(decl)
 end 'admittedMemberAlias'
@@ -894,7 +915,7 @@ end 'admittedMemberAlias'
 // declaredAlias is the typealias member that the body of the type ownerTy declares, or one that an extension seen from the
 // module adds to it: what Owner.member names short of a conformance (conformerAliases).
 function declaredAlias(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String) returns ast.AliasLookup
-	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
+	match consumes seenBodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
 		some(found) then return ast.AliasLookup.found(found)
 		none then break
 	end 'body'
@@ -1000,13 +1021,15 @@ end 'boundMemberAliasType'
 
 // memberTypeAt is the type that the typealias ref of the declaration owner, declared as target, gives as a member of the type
 // instance: at the conformer's binding where an extension of an interface declares it for owner (conformerAliasOf), then at
-// instance's type arguments, which are the type's own parameters where nothing names an instance.
+// instance's type arguments, which are the type's own parameters where nothing names an instance. A message union takes
+// parameters of its own (messagesAt).
 function memberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	match consumes conformerAliasOf(p, ms: ms, owner: owner, member: member, ref: ref) 'conformer'
 		some(found) then return conformerMemberTypeAt(c, p: p, ms: ms, owner: owner, found: found, instance: instance, member: member, off: off, ref: ref, target: target, errs: errs)
 		none then break
 	end 'conformer'
 	noteMemberUse(c, p: p, ms: ms, member: ref, instance: instance, receiver: ast.noType, off: off)
+	if isGenericMessages(p, ms: ms, t: target) then return messagesAt(p, ms: ms, instance: instance, u: target)
 	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: target)
 end 'memberTypeAt'
 

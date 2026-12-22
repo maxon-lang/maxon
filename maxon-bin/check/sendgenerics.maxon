@@ -1,17 +1,18 @@
 // Which errors of sends are generic (docs/SUBSET.md, "Services"): the error of a message of a generic service that takes a value
-// of one of its type parameters is over them. A header, or the target of a typealias, may name the error before the message's
-// own header is declared, and the message may take the error itself, so the answer is read from the parameters' types as they
-// are written and resolves none of them.
+// of one of its type parameters is over them. So is the message union of a generic type that has such a message, while every
+// instance of one that has none is one type (TypeEntry.sharedArg). A header, or the target of a typealias, may name the error
+// or the union before the message's own header is declared, and the message may take either itself, so the answer is read from
+// the parameters' types as they are written and resolves none of them.
 //
-// A parameter may name a type parameter through a typealias, or through the error of another message, and the typealias or the
-// message through others. Each is a NamingSource, whose types are followed once, and what names another waits until that one is
+// A parameter may name a type parameter through a typealias, or through the error of another message or the message union, and
+// the typealias, the union or the message through others. Each is a NamingSource, whose types are followed once, and what names another waits until that one is
 // found to name a type parameter, so that the order they are written in and met in decides nothing.
 
-// NamingSource is a message of a generic service of the module, whose types are its parameters', or a typealias that the
-// service's messages reach, whose types are its target's.
+// NamingSource is a message of a generic type of the module, whose types are its parameters', a typealias that the type's
+// messages reach, whose types are its target's, or the type's message union, which waits on each of its messages.
 type NamingSource
 	var owner as ast.DeclRef
-	// message is the message's name, or none for a typealias.
+	// message is the message's name, or none for a typealias and for a message union.
 	var message as Option with String
 	// inside is whether the types are written where 'Self' is the service, in its body or an extension of it: a generic type
 	// written there with no 'with' takes its type arguments from the service's by name (boundByName).
@@ -48,15 +49,20 @@ typealias NamingWork = table.GatedWork with NamingVisit
 
 typealias NamingNumbers = table.StringMap with Count
 
+typealias MessageUnionNumbers = table.IntMap with Count
+
 // NamingSearch is the search for the sources that name a type parameter of their service, whose numbers its work opens.
 type NamingSearch
 	var sources as NamingSources
 	var messages as NamingNumbers
 	var aliases as NamingNumbers
+	// unions are the message unions of the module's generic types, by the ordinal of the type, each of which names a type
+	// parameter where a message of the type does.
+	var unions as MessageUnionNumbers
 	var work as NamingWork
 
 	static function new() returns Self
-		return Self{sources: NamingSources.create(0), messages: NamingNumbers.new(), aliases: NamingNumbers.new(), work: NamingWork.new()}
+		return Self{sources: NamingSources.create(0), messages: NamingNumbers.new(), aliases: NamingNumbers.new(), unions: MessageUnionNumbers.new(), work: NamingWork.new()}
 	end 'new'
 
 	// addSource gives the number of a source that the search did not have.
@@ -67,12 +73,13 @@ type NamingSearch
 end 'NamingSearch'
 
 // declareGenericSends finds the messages of the module's generic services whose errors of a send are generic, and keeps them in
-// the module's tables (ast.sendErrorIsGeneric), before anything of the module names such an error.
+// the module's tables (ast.sendErrorIsGeneric), and the message unions of its generic types that name no type parameter, whose
+// instances are one type, before anything of the module names such an error or union.
 function declareGenericSends(p ast.Project, mutates ms ast.ModuleState)
 	var search = NamingSearch.new()
 	for (i, declared) in p.moduleAt(ast.modIndex(ms.module)).decls.enumerated() 'decls'
 		match declared 'declared'
-			typeDecl(td) then addMessages(search, td: td, ref: ast.DeclRef.make(ms.module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")))
+			typeDecl(td) then addMessages(p, ms: ms, search: search, td: td, ref: ast.DeclRef.make(ms.module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")))
 			funcDecl(_) then break
 			constDecl(_) then break
 			enumDecl(_) then break
@@ -85,18 +92,45 @@ function declareGenericSends(p ast.Project, mutates ms ast.ModuleState)
 	while true 'search'
 		match consumes search.work.next() 'next'
 			some(visit) then followNaming(p, ms: ms, search: search, visit: visit)
-			none then return
+			none then break 'search'
 		end 'next'
 	end 'search'
+	shareMessageUnions(p, ms: ms, search: search)
 end 'declareGenericSends'
 
-// addMessages adds the messages of td, declared at ref, where it is a generic service, with the types of their parameters.
-function addMessages(mutates search NamingSearch, td ast.TypeDecl, ref ast.DeclRef)
-	if not td.isService or td.typeParams.count() == 0 then return
+// shareMessageUnions has every instance of each message union that the search found to name no type parameter be one type.
+function shareMessageUnions(p ast.Project, mutates ms ast.ModuleState, search NamingSearch)
+	for at in search.unions.inTableOrder() 'unions'
+		if search.work.isOpen(search.unions.valueAt(at)) then continue 'unions'
+		let owner = ast.DeclRef.make(ms.module, ordinal: try search.unions.keyAt(at) as ast.DeclOrdinal otherwise panic("check: a message union of no declaration"))
+		let messages = messageUnionOfDecl(p, ms: ms, owner: owner)
+		ms.types.openEntry(messages).sharedArg = p.builtins.erasedTy
+	end 'unions'
+end 'shareMessageUnions'
+
+// messageUnionOfDecl is the message union of the type that owner declares, or noType where the parser gave it none.
+function messageUnionOfDecl(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns ast.TypeID
+	let declared = declTypeOrNone(p, ms: ms, ref: owner)
+	if declared == ast.noType or ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.record then return ast.noType
+	let named = ast.nestedTypeOf(p, ms: ms, nt: declared, member: ast.messageUnionMember)
+	return named if named != ast.noType and isGenericMessages(p, ms: ms, t: named) else ast.noType
+end 'messageUnionOfDecl'
+
+// addMessages adds the messages of td, declared at ref, where it is a generic service or a generic type with a message union,
+// with the types of their parameters, and that union, which names a type parameter where one of them does.
+function addMessages(p ast.Project, ms ast.ModuleState, mutates search NamingSearch, td ast.TypeDecl, ref ast.DeclRef)
+	if td.typeParams.count() == 0 then return
+	let hasUnion = messageUnionOfDecl(p, ms: ms, owner: ref) != ast.noType
+	if not td.isService and not hasUnion then return
+	if hasUnion 'union'
+		let messages = search.addSource(NamingSource.make(ref, message: Option.none, inside: true))
+		search.unions.insert(ref.ordinal as Count, value: messages)
+	end 'union'
 	for m in td.methods 'methods'
 		if not ast.isMessageKind(m) then continue 'methods'
 		let by = search.addSource(NamingSource.make(ref, message: Option.some(m.name.clone()), inside: true))
 		search.messages.insert(messageKey(ref, message: m.name), value: by)
+		if hasUnion then search.work.addBehind(by, work: NamingVisit.make(search.unions.expect(ref.ordinal as Count, what: "message union"), step: NamingStep.found))
 		for param in m.params 'params'
 			if param.typeRef != 0 then search.work.add(NamingVisit.make(by, step: NamingStep.written(param.typeRef)))
 		end 'params'
@@ -152,12 +186,33 @@ function followWritten(p ast.Project, mutates ms ast.ModuleState, mutates search
 	end 'member'
 end 'followWritten'
 
+// followMessageUnion follows tr, a type written Owner.member, where it names a message union, and is whether it does: it is over
+// the type arguments that tr gives Owner, or those of the instance that Owner is a typealias of, where a message of the union
+// names a type parameter.
+function followMessageUnion(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID, written ast.DeclRef) returns bool
+	if ast.typeRefName(ms.tree(), id: tr) != ast.messageUnionMember then return false
+	let instance = instanceOwner(p, ms: ms, alias: written)
+	let owner = instance.clone().unwrap() if instance.isSome() else written.clone()
+	let messages = messageUnionOfDecl(p, ms: ms, owner: owner)
+	if messages == ast.noType then return false
+	// A typealias of another module names no parameter of this one.
+	if instance.isSome() and written.module != ms.module then return true
+	let step = NamingStep.aliased(written.clone()) if instance.isSome() else NamingStep.arguments(tr, target: declTypeOf(p, ms: ms, ref: owner))
+	let visit = NamingVisit.make(by, step: step)
+	if owner.module == ms.module 'own'
+		search.work.addBehind(search.unions.expect(owner.ordinal as Count, what: "message union"), work: visit)
+	end 'own' else if ast.typeEntry(ms.types, reads: p.types, t: messages).sharedArg == ast.noType 'foreign'
+		search.work.add(visit)
+	end 'foreign'
+	return true
+end 'followMessageUnion'
+
 // followMemberAlias follows tr, a typealias written Owner.member. It is over a parameter of the service only where Owner is a
 // typealias of an instance, of this module, whose type arguments name one, and the member's type names a parameter of the type
 // that declares it, which the instance gives an argument.
 function followMemberAlias(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID)
 	let written = memberOwnerRef(p, ms: ms, tr: tr).unwrap()
-	if written.module != ms.module then return
+	if followMessageUnion(p, ms: ms, search: search, by: by, tr: tr, written: written) or written.module != ms.module then return
 	let generic = instanceOwner(p, ms: ms, alias: written)
 	if not generic.isSome() then return
 	let arguments = NamingVisit.make(by, step: NamingStep.aliased(written))
@@ -173,8 +228,8 @@ function followMemberAlias(p ast.Project, mutates ms ast.ModuleState, mutates se
 end 'followMemberAlias'
 
 // memberTypealiases are the typealiases named member that the body or an extension of the type owner declares, or an extension
-// of an interface that owner conforms to, in the modules the module sees. Which of them the member names is the aliases stage's
-// to say (bindMemberRefs).
+// of an interface that owner conforms to, in the modules the module sees, but for one that does not exist for the module
+// (ast.isConcealed). Which of them the member names is the aliases stage's to say (bindMemberRefs).
 function memberTypealiases(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns ast.DeclRefList
 	var owners = ast.StringList.create(0)
 	owners.push(ast.declName(p, ref: owner).clone())
@@ -194,7 +249,7 @@ function memberTypealiases(p ast.Project, ms ast.ModuleState, owner ast.DeclRef,
 	for declarer in owners 'owners'
 		for module in modules 'modules'
 			let found = ast.declarationNamed(p, module: module, name: ast.nestedAliasName(declarer, name: member))
-			if found.isSome() and ast.declIsAlias(p, ref: found.clone().unwrap()) then out.push(found.clone().unwrap())
+			if found.isSome() and ast.declIsAlias(p, ref: found.clone().unwrap()) and not ast.declConcealed(p, ref: found.clone().unwrap(), from: ms.module) then out.push(found.clone().unwrap())
 		end 'modules'
 	end 'owners'
 	return out

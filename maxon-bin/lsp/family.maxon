@@ -3,14 +3,20 @@
 // those of that name among the types and the interfaces that conformance joins.
 
 // FamilyMember is a declaration of a family's name: a requirement of an interface, a method of a type, or a default that an
-// extension of an interface gives. owner is the type or interface that declares it.
+// extension of an interface gives. owner is the type or interface that declares it, and level how visible it is.
 type FamilyMember
 	var owner as Count
 	var place as Place
+	var level as ast.Visibility
 
-	static function of(owner Count, consumes place Place) returns FamilyMember
-		return FamilyMember{owner: owner, place: place}
+	static function of(owner Count, consumes place Place, level ast.Visibility) returns FamilyMember
+		return FamilyMember{owner: owner, place: place, level: level}
 	end 'of'
+
+	// existsFor is whether the module from may be told of the declaration (ast.isConcealed).
+	function existsFor(from diag.ModuleID, p ast.Project) returns bool
+		return not ast.isConcealed(p, v: level, owner: place.module, from: from)
+	end 'existsFor'
 end 'FamilyMember'
 
 typealias FamilyMembers = Array with FamilyMember
@@ -96,15 +102,16 @@ type TypeParents
 	end 'children'
 end 'TypeParents'
 
-// familyOf is the family of the method or the requirement called name that target declares.
+// familyOf is the family of the method or the requirement called name that target declares. A declaration of the library that does
+// not exist for a module of the program (ast.isConcealed) is of no family of the module's own, which may take its name.
 function familyOf(p ast.Project, target Place, name String) returns Family
 	var members = FamilyMembers.create(0)
 	// A local, field or free function can rule out a family in its own module.
 	let home = moduleIndex(target.module)
 	addMembers(p, module: home, name: name, into: members)
-	var owner as Count
-	match consumes ownerDeclaringAt(members, place: target) 'declared'
-		some(found) then owner = found
+	var asking as FamilyMember
+	match consumes memberDeclaredAt(members, place: target) 'declared'
+		some(found) then asking = found
 		none then return Family.apart
 	end 'declared'
 	var parents = TypeParents.none()
@@ -123,6 +130,7 @@ function familyOf(p ast.Project, target Place, name String) returns Family
 		var first as Option with Count
 		first = Option.none
 		for above in parents.withAncestors(p, child: child) 'above'
+			if concealsType(p, owner: above, from: target.module) then continue 'above'
 			let ofLibrary = isRequiredByLibrary(p, owner: above, name: name)
 			if ofLibrary then required.push(above)
 			if not ofLibrary and not declaring.has(above) then continue 'above'
@@ -132,16 +140,16 @@ function familyOf(p ast.Project, target Place, name String) returns Family
 			end 'first'
 		end 'above'
 	end 'children'
-	let root = groups.rootOf(owner)
+	let root = groups.rootOf(asking.owner)
 	var joined = FamilyMembers.create(0)
 	var library = false
 	for member in members 'joining'
-		if groups.rootOf(member.owner) != root then continue 'joining'
+		if groups.rootOf(member.owner) != root or not member.existsFor(target.module, p: p) or not asking.existsFor(member.place.module, p: p) then continue 'joining'
 		if ast.isLibraryModule(p, modID: member.place.module) then library = true
 		joined.push(member.clone())
 	end 'joining'
-	for asking in required 'required'
-		if groups.rootOf(asking) == root then library = true
+	for requiring in required 'required'
+		if groups.rootOf(requiring) == root then library = true
 	end 'required'
 	return Family.ofLibrary(joined) if library else Family.ofProgram(joined)
 end 'familyOf'
@@ -160,12 +168,18 @@ function isRequiredByLibrary(p ast.Project, owner Count, name String) returns bo
 	return entry.hasSig(name)
 end 'isRequiredByLibrary'
 
-function ownerDeclaringAt(members FamilyMembers, place Place) returns Option with Count
+// concealsType is whether the type or the interface owner does not exist for the module from (ast.isConcealed).
+function concealsType(p ast.Project, owner Count, from diag.ModuleID) returns bool
+	let entry = typeEntryOf(p, t: try owner as ast.TypeID otherwise panic("concealsType: a count past the handles"))
+	return entry.hasDecl and ast.declConcealed(p, ref: entry.decl, from: from)
+end 'concealsType'
+
+function memberDeclaredAt(members FamilyMembers, place Place) returns Option with FamilyMember
 	for member in members 'members'
-		if member.place.sameAs(place) then return Option.some(member.owner)
+		if member.place.sameAs(place) then return Option.some(member.clone())
 	end 'members'
 	return Option.none
-end 'ownerDeclaringAt'
+end 'memberDeclaredAt'
 
 // typeHandleOf is the handle that stands for the type t and each instance of it.
 function typeHandleOf(p ast.Project, t ast.TypeID) returns Count
@@ -192,7 +206,7 @@ function addRequirements(p ast.Project, m ast.Module, ordinal Count, methods ast
 	for sig in methods 'requirements'
 		if sig.name != name then continue 'requirements'
 		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addRequirements: too many declarations")) 'declared'
-			some(iface) then into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id))))
+			some(iface) then into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id)), level: m.declAt(ordinal).level()))
 			none then continue 'requirements'
 		end 'declared'
 	end 'requirements'
@@ -210,7 +224,7 @@ function addMethods(p ast.Project, m ast.Module, methods ast.FuncDeclList, name 
 		let entry = ast.funcEntry(slot, funcReads: p.funcs, f: func)
 		let owner = entry.extendedIface if entry.extendedIface != ast.noType else entry.ownerTy
 		if owner == ast.noType then continue 'methods'
-		into.push(FamilyMember.of(typeHandleOf(p, t: owner), place: Place.of(m.id, at: nameStartOf(m.tree, id: method.id))))
+		into.push(FamilyMember.of(typeHandleOf(p, t: owner), place: Place.of(m.id, at: nameStartOf(m.tree, id: method.id)), level: ast.visibilityOf(entry.visibility)))
 	end 'methods'
 end 'addMethods'
 

@@ -245,11 +245,6 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		if not requireNotFrozenChange(c, p: p, ms: ms, call: part, recv: typed, conv: hook.info.selfConv, method: toStringMethod, errs: errs) then return false
 		if not recordCall(c, p: p, ms: ms, at: part, record: RecordedCall.hook(hook.info.clone()), errs: errs) then return false
 		queueProtocolBounds(c, p: p, ms: ms, off: off, call: hook)
-		if hook.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: hook.fn).extendedIface != ast.noType and (takesText or isDispatched(p, ms: ms, t: t)) 'added'
-			// A `for`, and a part with no format on a conformer, call what an extension of an interface adds without the region bounds
-			// written in the method, where the written call is E3215: a program that runs is not refused for them.
-			queueExtensionBounds(c, p: p, ms: ms, off: off, method: hook.fn, args: hook.info.typeArgs)
-		end 'added'
 		if hook.generic then recordUse(c, call: part)
 		return true
 	end 'text'
@@ -312,7 +307,7 @@ function localHasMember(c Checker, p ast.Project, ms ast.ModuleState, e ast.Node
 	let held = shadowingType(c, p: p, ms: ms, name: local)
 	if held == ast.noType then return false
 	let t = ast.contentType(ms.types, reads: p.types, t: held)
-	let isField = typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) and ast.fieldIndexOf(ms.types, reads: p.types, t: t, name: member).isSome()
+	let isField = typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) and ast.fieldNamed(p, ms: ms, from: ms.module, t: t, name: member).isSome()
 	let isMethod = typeIsNominal(ms.types, reads: p.types, t: t) and methodNamed(p, ms: ms, t: t, name: member) != ast.noFunc
 	if not isField and not isMethod then return false
 	failAt(c, p: p, ms: ms, node: e, code: diag.errAmbiguousQualifier, msg: "'{local}.{member}' is ambiguous: '{local}' names the module that declares the type '{member}' and a {shadowingKind(c, name: local)} whose type '{nameOfType(p, ms: ms, t: t)}' has a member '{member}'; rename the {shadowingKind(c, name: local)}", errs: errs)
@@ -326,9 +321,8 @@ function shadowingType(c Checker, p ast.Project, ms ast.ModuleState, name String
 	if id != ast.noLocal then return c.typing.localAt(id as Count).ty
 	let rt = selfRecord(p, ms: ms, fn: c.fn)
 	if rt == ast.noType then return ast.noType
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt))
-	match entry.findField(name) 'field'
-		some(index) then return entry.fieldAt(index).ty
+	match consumes ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) 'field'
+		some(index) then return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).fieldAt(index).ty
 		none then return ast.noType
 	end 'field'
 end 'shadowingType'
@@ -502,7 +496,7 @@ function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'perInstance'
 	c.typing.names.insert(e as Count, value: ast.NameInfo.constName(ref))
 	noteStoredReads(c, p: p, ms: ms, site: e)
-	return value.ty
+	return messagesHere(c, p: p, ms: ms, t: value.ty)
 end 'typeOfConstant'
 
 // typeOfInstanceConstant types a read of a static let that is one for each instance of its generic type, read through the
@@ -1247,7 +1241,7 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let owner = c.owner
 	let mark = errs.count()
 	if ms.tree().kindOf(operand) == ast.NodeKind.castExpr 'chained'
-		checkFail(c.modID, off: ms.tree().castKeywordStart(targetRef), code: diag.errCastOperandIsACast, msg: diag.castOperandIsACast(ast.typeRefName(ms.tree(), id: targetRef)), errs: errs)
+		checkFail(c.modID, off: ms.tree().castKeywordStart(targetRef), code: diag.errCastOperandIsACast, msg: diag.castOperandIsACast(ast.typeRefWritten(ms.tree(), tr: targetRef)), errs: errs)
 		return ast.noType
 	end 'chained'
 	let bare = bareNumber(ms, tr: targetRef)

@@ -1,7 +1,8 @@
 // Reads: which type parameters of a generic function its body reads. An instance of the function is keyed by its type
 // arguments at those positions alone (ast.instanceArgs), so a chain of instances that grows only a parameter nothing reads
 // is one instance. Position k of a function is read when
-//   (a) its parameters, result, error or, for a method, receiver mention it;
+//   (a) its parameters, result, error or, for a method, receiver mention it, and in (b), (d) and (e) a type mentions it apart
+//       from the message union of its type (readsParam);
 //   (b) a value of its body, the bodies of its closures included, has a type that mentions it (a node that only names a type,
 //       the head of a static call or a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read),
 //       and a body that reads by its bare name a static let that each instance of the type has reads the type's parameters:
@@ -79,12 +80,12 @@ function collectReads(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID
 		facts.marks.push(not tracked)
 	end 'marks'
 	if not tracked then return
-	markMentioned(p, ms: ms, t: entry.retTy, generics: generics, start: start, marks: facts.marks)
-	markMentioned(p, ms: ms, t: entry.errTy, generics: generics, start: start, marks: facts.marks)
+	markSignature(p, ms: ms, t: entry.retTy, generics: generics, start: start, marks: facts.marks)
+	markSignature(p, ms: ms, t: entry.errTy, generics: generics, start: start, marks: facts.marks)
 	for t in entry.paramTypes 'params'
-		markMentioned(p, ms: ms, t: t, generics: generics, start: start, marks: facts.marks)
+		markSignature(p, ms: ms, t: t, generics: generics, start: start, marks: facts.marks)
 	end 'params'
-	if entry.hasReceiver and not entry.isStatic then markMentioned(p, ms: ms, t: entry.ownerTy, generics: generics, start: start, marks: facts.marks)
+	if entry.hasReceiver and not entry.isStatic then markSignature(p, ms: ms, t: entry.ownerTy, generics: generics, start: start, marks: facts.marks)
 	for n in (entry.nodeID as Count) upto table.successor(entry.endNode as Count) 'nodes'
 		let node = try n as ast.NodeID otherwise panic("reads: a node past the tree")
 		if ms.tree().kindOf(node) == ast.NodeKind.typeRef then continue 'nodes'
@@ -141,21 +142,41 @@ function collectCallReads(p ast.Project, ms ast.ModuleState, info ast.CallInfo, 
 	end 'typeArgs'
 end 'collectCallReads'
 
-// markMentioned marks, among the marks of the function whose type parameters are generics, from start on, each that the type t
-// mentions.
-function markMentioned(p ast.Project, ms ast.ModuleState, t ast.TypeID, generics ast.TypeIDList, start Count, mutates marks Marks)
+// markSignature marks, among the marks of the function whose type parameters are generics, from start on, each that the type t
+// of its signature mentions.
+function markSignature(p ast.Project, ms ast.ModuleState, t ast.TypeID, generics ast.TypeIDList, start Count, mutates marks Marks)
 	if t == ast.noType or not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return
 	for k in 0 upto generics.count() 'positions'
 		if ast.mentionsType(ms.types, reads: p.types, t: t, target: table.itemAt(generics, at: k)) then table.setItemAt(marks, at: markPlace(start, position: k), value: true)
 	end 'positions'
+end 'markSignature'
+
+// markMentioned marks, as markSignature does, each that the type t of the body reads (readsParam).
+function markMentioned(p ast.Project, ms ast.ModuleState, t ast.TypeID, generics ast.TypeIDList, start Count, mutates marks Marks)
+	for place in mentionedPlaces(p, ms: ms, t: t, generics: generics, start: start) 'places'
+		table.setItemAt(marks, at: place, value: true)
+	end 'places'
 end 'markMentioned'
 
-// mentionedPlaces are the places among the marks of the type parameters of generics, from start on, that the type t mentions.
+// readsParam is whether a value of the type t in a body reads the type parameter param: t mentions it, apart from the message
+// union of a type at its own parameters. A body that names the parameter nowhere else, and whose signature does not, makes
+// each message it holds itself, of values that do not name it, which every instance of the union holds alike.
+function readsParam(p ast.Project, ms ast.ModuleState, t ast.TypeID, param ast.TypeID) returns bool
+	if t == param then return true
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.unionTy and isGenericMessages(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) then return false
+	for typeArg in ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs 'each'
+		if readsParam(p, ms: ms, t: typeArg, param: param) then return true
+	end 'each'
+	return false
+end 'readsParam'
+
+// mentionedPlaces are the places among the marks of the type parameters of generics, from start on, that a value of the type t
+// in a body reads (readsParam).
 function mentionedPlaces(p ast.Project, ms ast.ModuleState, t ast.TypeID, generics ast.TypeIDList, start Count) returns ast.ReadPositions
 	var places = ast.ReadPositions.create(0)
 	if t == ast.noType or not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return places
 	for k in 0 upto generics.count() 'positions'
-		if ast.mentionsType(ms.types, reads: p.types, t: t, target: table.itemAt(generics, at: k)) then places.push(markPlace(start, position: k))
+		if readsParam(p, ms: ms, t: t, param: table.itemAt(generics, at: k)) then places.push(markPlace(start, position: k))
 	end 'positions'
 	return places
 end 'mentionedPlaces'

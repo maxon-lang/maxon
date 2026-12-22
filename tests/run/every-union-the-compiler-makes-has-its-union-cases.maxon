@@ -1,0 +1,228 @@
+// A union the compiler makes has `unionCases` as a written one does: a service's message union and request union, the error of
+// a send and a built-in union, of a service that is generic and of one that is not, inside the service and outside it. The
+// companion holds no type parameter, so a generic union's is named bare, in a type and in a value, as a written generic union's
+// is, and every instance has the one.
+//> written: take #0, tick #1 of 2
+//> generic written: take #0, tick #1 of 2
+//> message: take #0, tick #1 of 2
+//> generic message: take #0, tick #1 of 3
+//> request: take #0, tick #1 of 2
+//> generic request: take #0, tick #1 of 3
+//> quiet message: poke 1, quiet request: poke 1
+//> send error: serviceStopped cancelled
+//> generic send error: serviceStopped cancelled
+//> built-in: none within, time notReported
+//> lists: tick take tick take tick show
+//> inside: tick 3, tick 3, take
+
+typealias Tally = int(0 to 1000000)
+
+union Written
+	take(n Tally)
+	tick
+end 'Written'
+
+union WrittenBox uses T
+	take(n T)
+	tick
+end 'WrittenBox'
+
+type Token
+	var id as Tally
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Api
+	var seen as Tally
+	var last as Api.Message.unionCases
+
+	static function create() returns Self
+		return Self{seen: 0, last: Api.Message.unionCases.tick}
+	end 'create'
+
+	@policy Keep
+	export function take(mutates self, n Tally)
+		self.seen = n
+	end 'take'
+
+	export function tick(mutates self)
+		self.seen = 1
+	end 'tick'
+end 'Api'
+
+service Box uses T
+	var seen as Tally
+	var last as Box.request.unionCases
+
+	static function create(seed T) returns Self
+		return Self{seen: 0, last: Box.request.unionCases.tick}
+	end 'create'
+
+	@policy Keep
+	export function take(mutates self, items frozen with (Array with T))
+		self.seen = 2
+	end 'take'
+
+	export function tick(mutates self)
+		self.seen = 1
+	end 'tick'
+
+	export function show()
+		let k = Box.Message.unionCases.tick
+		print("inside: {named(k)} {Box.Message.unionCases.allCases.count()}, {self.last.name} {Box.request.unionCases.allCaseNames.count()}, {Box.Message.unionCases.take.name}\n")
+	end 'show'
+
+	static function named(k Box.Message.unionCases) returns String
+		return k.name
+	end 'named'
+end 'Box'
+
+service Quiet
+	var seen as Tally
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function poke(mutates self)
+		self.seen = 1
+	end 'poke'
+end 'Quiet'
+
+service Store
+	var seen as Tally
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function put(mutates self, consumes token Token)
+		self.seen = 1
+		token.end()
+	end 'put'
+end 'Store'
+
+service Shelf uses T
+	var seen as Tally
+
+	static function create(seed T) returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function put(mutates self, consumes token Token, items frozen with (Array with T))
+		self.seen = 1
+		token.end()
+	end 'put'
+end 'Shelf'
+
+typealias TallyWritten = WrittenBox with Tally
+
+typealias BoxMessage = Box.Message with Tally
+
+typealias BoxRequest = Box.request with Tally
+
+typealias ApiKinds = Array with Api.request.unionCases
+
+typealias BoxKinds = Array with Box.Message.unionCases
+
+function written(k Written.unionCases) returns String
+	return match k 'kind'
+		take gives "take #{k.ordinal}"
+		tick gives "tick #{k.ordinal}"
+	end 'kind'
+end 'written'
+
+function genericWritten(k WrittenBox.unionCases, same TallyWritten.unionCases) returns String
+	return "{k.name} #{k.ordinal}, {same.name} #{same.rawValue}"
+end 'genericWritten'
+
+function message(k Api.Message.unionCases) returns String
+	return match k 'kind'
+		take gives "take #{k.ordinal}"
+		tick gives "tick #{k.ordinal}"
+	end 'kind'
+end 'message'
+
+function genericMessage(k Box.Message.unionCases, same BoxMessage.unionCases) returns String
+	return "{k.name} #{k.ordinal}, {same.name} #{same.rawValue}"
+end 'genericMessage'
+
+function request(k Api.request.unionCases) returns String
+	return match k 'kind'
+		take gives "take #{k.ordinal}"
+		tick gives "tick #{k.ordinal}"
+	end 'kind'
+end 'request'
+
+function genericRequest(k Box.request.unionCases, same BoxRequest.unionCases) returns String
+	return "{k.name} #{k.ordinal}, {same.name} #{same.rawValue}"
+end 'genericRequest'
+
+function quiet(m Quiet.Message.unionCases, r Quiet.request.unionCases) returns String
+	return "quiet message: {m.name} {Quiet.Message.unionCases.allCases.count()}, quiet request: {r.name} {Quiet.request.unionCases.allCases.count()}"
+end 'quiet'
+
+function sendError(k Store.put.sendError.unionCases) returns String
+	return match k 'kind'
+		serviceStopped gives "serviceStopped"
+		cancelled gives "cancelled"
+	end 'kind'
+end 'sendError'
+
+function genericSendError(k Shelf.put.sendError.unionCases) returns String
+	return k.name
+end 'genericSendError'
+
+function builtIn(d WaitDeadline.unionCases, t FileCreatedTime.unionCases) returns String
+	return "{WaitDeadline.unionCases.none.name} {d.name}, {FileCreatedTime.unionCases.time.name} {t.name}"
+end 'builtIn'
+
+function main() returns ExitCode
+	let w = try Written.unionCases.fromRawValue(1) otherwise panic("the second case")
+	print("written: {written(Written.unionCases.take)}, {written(w)} of {Written.unionCases.allCases.count()}\n")
+	let g = try WrittenBox.unionCases.fromName("tick") otherwise panic("a case")
+	print("generic written: {genericWritten(TallyWritten.unionCases.take, same: g)} of {WrittenBox.unionCases.allCases.count()}\n")
+	let m = try Api.Message.unionCases.fromRawValue(1) otherwise panic("the second case")
+	print("message: {message(Api.Message.unionCases.take)}, {message(m)} of {Api.Message.unionCases.allCaseNames.count()}\n")
+	let gm = try Box.Message.unionCases.fromName("tick") otherwise panic("a case")
+	print("generic message: {genericMessage(BoxMessage.unionCases.take, same: gm)} of {Box.Message.unionCases.allCases.count()}\n")
+	let r = try Api.request.unionCases.fromRawValue(1) otherwise panic("the second case")
+	print("request: {request(Api.request.unionCases.take)}, {request(r)} of {Api.request.unionCases.allCases.count()}\n")
+	let gr = try Box.request.unionCases.fromName("tick") otherwise panic("a case")
+	print("generic request: {genericRequest(BoxRequest.unionCases.take, same: gr)} of {Box.request.unionCases.allCases.count()}\n")
+	print("{quiet(Quiet.Message.unionCases.poke, r: Quiet.request.unionCases.poke)}\n")
+	print("send error: {sendError(Store.put.sendError.unionCases.serviceStopped)} {sendError(Store.put.sendError.unionCases.cancelled)}\n")
+	print("generic send error: {genericSendError(Shelf.put.sendError.unionCases.serviceStopped)} {genericSendError(Shelf.put.sendError.unionCases.cancelled)}\n")
+	print("built-in: {builtIn(WaitDeadline.unionCases.within, t: FileCreatedTime.unionCases.notReported)}\n")
+	var kinds = ApiKinds.create(0)
+	for k in Api.request.unionCases.allCases 'request'
+		kinds.push(k)
+	end 'request'
+	var boxed = BoxKinds.create(0)
+	for k in Box.Message.unionCases.allCases 'message'
+		boxed.push(k)
+	end 'message'
+	print("lists:")
+	for k in kinds 'first'
+		if k == Api.request.unionCases.take then print(" tick")
+		print(" {k.name}")
+	end 'first'
+	for k in boxed 'second'
+		print(" {k.name}")
+	end 'second'
+	print("\n")
+	let a = spawn Box.create(1 as Tally)
+	try a.show() otherwise ignore
+	a.handle.shutdown()
+	a.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

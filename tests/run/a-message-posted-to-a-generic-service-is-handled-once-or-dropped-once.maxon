@@ -1,0 +1,180 @@
+// A message posted to a generic service, with a payload built from its type parameter or without one, is handled by the service's
+// handler at its instance: a one-shot timer's, a re-armed and reset one's, a ticker's and a watch of another service's end. A
+// posted message that is cancelled, that a rearm replaces, that the service ends before, or that is armed for a service that
+// has ended is dropped unhandled. The service's finish runs at its instance too.
+// schedules: 6
+// with: waiters
+//> scalar timed of 1
+//> scalar rearmed of 1
+//> scalar ticked of 1
+//> finish after 3
+//> string timed of 2
+//> string rearmed of 2
+//> string ticked of 2
+//> finish after 3
+//> finish after 0
+//> told the other ended
+//> finish after 1
+//> done
+
+// hourMs is a wait that no timer of this program sees the end of.
+let hourMs = 3600000 as DurationMs
+
+type Tag uses U
+	var n as Amount
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+type Crate uses U
+	var items as frozen with (Array with U)
+	var label as String
+
+	static function make(items frozen with (Array with U), consumes label String) returns Self
+		return Self{items: share(items), label: label}
+	end 'make'
+
+	function count() returns Count
+		return self.items.count()
+	end 'count'
+end 'Crate'
+
+service Latch
+	var arrivals as Amount
+	var waiting as Waiters
+
+	static function create() returns Self
+		return Self{arrivals: 0, waiting: Waiters.none()}
+	end 'create'
+
+	@policy Keep
+	export function arrived(mutates self)
+		self.arrivals = try self.arrivals + 1 otherwise 0
+		self.waiting.reached(self.arrivals)
+	end 'arrived'
+
+	export function until(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: n, now: self.arrivals)
+		return
+	end 'until'
+end 'Latch'
+
+service Keeper uses T implements Ends
+	var seen as Amount
+	var latch as Latch.handle
+	var timer as Timer
+	var ticker as Ticker
+
+	static function create(consumes like Tag with T, consumes latch Latch.handle) returns Self
+		let h = self.handle
+		return Self{seen: 0, latch: latch, timer: Timer.notifyAfter(hourMs, message: h.post(Keeper.Message.tick)), ticker: Ticker.notifyEvery(hourMs, message: h.post(Keeper.Message.tick))}
+	end 'create'
+
+	function bump(mutates self)
+		self.seen = try self.seen + 1 otherwise 0
+		try self.latch.arrived() otherwise ignore
+	end 'bump'
+
+	export function told(mutates self, text String)
+		print("told {text}\n")
+		self.bump()
+	end 'told'
+
+	export function crated(mutates self, consumes crate Crate with T, consumes name String)
+		print("{name} of {crate.count()}\n")
+		self.bump()
+	end 'crated'
+
+	export function tick()
+		print("a tick of an hour\n")
+	end 'tick'
+
+	export function rearm(mutates self, items frozen with (Array with T), consumes what String)
+		self.handle.post(Keeper.Message.crated(Crate.make(share(items), label: "a"), name: "cancelled")).cancel()
+		self.handle.post(Keeper.Message.told("cancelled")).cancel()
+		self.timer.rearm(hourMs, message: self.handle.post(Keeper.Message.crated(Crate.make(share(items), label: "a"), name: "replaced")))
+		self.timer.rearm(hourMs, message: self.handle.post(Keeper.Message.crated(Crate.make(share(items), label: "a"), name: "{what} rearmed")))
+		if not self.timer.reset(1) then print("an armed timer was not reset\n")
+	end 'rearm'
+
+	export function retick(mutates self, items frozen with (Array with T), consumes what String)
+		self.ticker.reset(1, message: self.handle.post(Keeper.Message.crated(Crate.make(share(items), label: "a"), name: "{what} ticked")))
+	end 'retick'
+
+	// arm leaves a timer armed and a watch of the service's own end, neither of which is ever handled.
+	export function arm(mutates self, items frozen with (Array with T))
+		self.handle.notifyStopped(self.handle.post(Keeper.Message.crated(Crate.make(share(items), label: "a"), name: "its own end")))
+		self.timer.rearm(hourMs, message: self.handle.post(Keeper.Message.crated(Crate.make(share(items), label: "a"), name: "after its end")))
+	end 'arm'
+
+	function finish(consumes self)
+		print("finish after {self.seen}\n")
+		self.timer.cancel()
+		self.ticker.cancel()
+	end 'finish'
+end 'Keeper'
+
+function awaitArrivals(latch Latch.handle, n Amount)
+	let pending = try latch.until(n) otherwise panic("a send to a service that runs")
+	_ = try await pending otherwise panic("the latch ended before the arrivals")
+end 'awaitArrivals'
+
+function drive(consumes like Tag with T, items frozen with (Array with T), consumes what String) uses T
+	let latch = spawn Latch.create()
+	let g = spawn Keeper.create(like, latch: latch.handle.clone())
+	let h = g.handle
+	let timed = Timer.notifyAfter(1, message: h.post(Keeper.Message.crated(Crate.make(share(items), label: "t"), name: "{what} timed")))
+	awaitArrivals(latch.handle, n: 1)
+	timed.cancel()
+	let armed = Timer.notifyAfter(hourMs, message: h.post(Keeper.Message.crated(Crate.make(share(items), label: "g"), name: "cancelled, armed")))
+	armed.cancel()
+	h.post(Keeper.Message.crated(Crate.make(share(items), label: "c"), name: "cancelled, posted")).cancel()
+	try h.rearm(share(items), what: what.clone()) otherwise ignore
+	awaitArrivals(latch.handle, n: 2)
+	try h.retick(share(items), what: what) otherwise ignore
+	awaitArrivals(latch.handle, n: 3)
+	try h.arm(share(items)) otherwise ignore
+	g.handle.shutdown()
+	g.wait()
+	h.post(Keeper.Message.crated(Crate.make(share(items), label: "l"), name: "posted to the ended")).cancel()
+	let late = Timer.notifyAfter(1, message: h.post(Keeper.Message.crated(Crate.make(share(items), label: "l"), name: "timed to the ended")))
+	sleep(5)
+	late.cancel()
+	latch.handle.shutdown()
+	latch.wait()
+end 'drive'
+
+typealias AmountTag = Tag with Amount
+
+typealias StringTag = Tag with String
+
+// watch posts to one instance of the service once another instance's service has ended.
+function watch()
+	let latch = spawn Latch.create()
+	let other = spawn Latch.create()
+	let watcher = spawn Keeper.create(StringTag.make(), latch: latch.handle.clone())
+	let watched = spawn Keeper.create(AmountTag.make(), latch: other.handle.clone())
+	watched.handle.notifyStopped(watcher.handle.post(Keeper.Message.told("the other ended")))
+	watched.handle.shutdown()
+	watched.wait()
+	awaitArrivals(latch.handle, n: 1)
+	watcher.handle.shutdown()
+	watcher.wait()
+	latch.handle.shutdown()
+	latch.wait()
+	other.handle.shutdown()
+	other.wait()
+end 'watch'
+
+function main() returns ExitCode
+	drive(AmountTag.make(), items: freeze([2 as Amount]), what: "scalar")
+	drive(StringTag.make(), items: freeze(["x", "y"]), what: "string")
+	watch()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

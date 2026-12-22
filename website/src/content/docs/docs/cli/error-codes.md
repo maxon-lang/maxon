@@ -643,7 +643,7 @@ The compiler reports it as:
 
 ### E3008 — `symbolNotExported`
 
-A declaration is named from a module its visibility does not reach: by a qualified name, or by its bare name in an extension of its type, where a static let or typealias of the type is the member the name means and outranks the module's own declaration of that name. Mark it `export` (or `public` for a module under the directory), or, where the module's own declaration is the one meant, rename it or write it with its module's name.
+A declaration is named from a module its visibility does not reach: by a qualified name, or by its bare name in an extension of its type, where a static let or typealias of the type is the member the name means and outranks the module's own declaration of that name. Mark it `export` (or `public` for a module under the directory), or, where the module's own declaration is the one meant, rename it or write it with its module's name. It is raised between a program's own modules and inside the standard library, whose files the author can edit. A program that names a declaration of the standard library that it cannot name is told what it is told of a name that nothing declares (E2004, E3004, E3011, E2073 and their like): for the program the declaration does not exist.
 
 The compiler reports it as:
 
@@ -681,7 +681,7 @@ The compiler reports it as:
 
 ### E3014 — `unexportedFieldAccess`
 
-A field is read, written or given a value from a module its visibility does not reach: by `value.field`, by its bare name in an extension or in a closure inside one, by `self.field = value` in a static function of an extension, as a field of a record literal that an extension writes with `Self{...}`, or as a field of an enum or union's raw value. Mark the field `export` (or `public` for a module under the directory), or reach it through a method or a static function of the type's own directory.
+A field is read, written or given a value from a module its visibility does not reach: by `value.field`, by its bare name in an extension or in a closure inside one, by `self.field = value` in a static function of an extension, as a field of a record literal that an extension writes with `Self{...}`, or as a field of an enum or union's raw value. Mark the field `export` (or `public` for a module under the directory), or reach it through a method or a static function of the type's own directory. A program that names a field of a standard library type that it cannot name is told that the type has no such field (E3018), or, by its bare name, that the name is undefined (E2004).
 
 ### E3015 — `semanticUnknownInterface`
 
@@ -693,7 +693,7 @@ The compiler reports it as:
 
 ### E3016 — `semanticPartialInterfaceImpl`
 
-A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method; or meets one with a built-in or library method whose bounds on the type's parameters (a promise's cancel, the awaitAny of Slots) or, for an elementwise one (equals, contains), on its elements the conformance's conditions do not give: a call through the interface sees the requirement alone; or with a built-in method checked where it is called (the awaitAny of an array, the word reads and writes, the get and set of a Table or a SideTable, whose key nothing tests at run time), which a call through the interface skips. Declare the conformance with that `where`, add the method in the extension that declares it, or wrap a built-in type in one of your own whose method calls the built-in one.
+A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method; or meets one with a built-in or library method whose bounds on the type's parameters (a promise's cancel, the awaitAny of Slots) or, for an elementwise one (equals, contains), on its elements the conformance's conditions do not give: a call through the interface sees the requirement alone; or with a built-in method checked where it is called (the awaitAny of an array, the word reads and writes, the get and set of a Table or a SideTable, whose key nothing tests at run time), which a call through the interface skips. Declare the conformance with that `where`, add the method in the extension that declares it, or wrap a built-in type in one of your own whose method calls the built-in one. A method of a standard library type that a program cannot name meets no requirement of a conformance that the program declares: the message says that the type has a method of that name which its module does not export, and the extension declares the program's own.
 
 The compiler reports it as:
 

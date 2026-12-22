@@ -313,7 +313,7 @@ end 'placeMethod'
 // hasField is whether the record t, a generic or an instance of one too, has the field name.
 function hasField(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-	return ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.record and ast.typeEntry(ms.types, reads: p.types, t: origin).findField(name).isSome()
+	return ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.record and ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name).isSome()
 end 'hasField'
 
 // fieldType is the type of the field name of a record of the type t, or none where t has no such field or the declarations do
@@ -321,7 +321,7 @@ end 'hasField'
 function fieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
 	if t == ast.noType or not hasField(p, ms: ms, t: t, name: name) then return ast.noType
 	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-	let at = ast.typeEntry(ms.types, reads: p.types, t: origin).findField(name).unwrap()
+	let at = ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name).unwrap()
 	return typeWithin(p, ms: ms, holder: t, t: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(at).ty)
 end 'fieldType'
 
@@ -421,8 +421,8 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 		let receiver = breakingPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee), known: known)
 		if receiver.found and receiverBreaks(p, ms: ms, flow: subject.flow, t: receiver.ty, name: ast.memberExprName(ms.tree(), id: callee), args: ms.tree().listLen(argsRef)) then return true
 	end 'method' else if calleeKind == ast.NodeKind.nameExpr and subject.index == ast.selfIndex 'sibling'
-		let sibling = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).findMethod(ast.nameExprName(ms.tree(), id: callee))
-		if sibling.isSome() and changesReceiver(p, ms: ms, m: sibling.unwrap(), flag: subject.flow.flag()) then return true
+		let sibling = methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee))
+		if sibling != ast.noFunc and changesReceiver(p, ms: ms, m: sibling, flag: subject.flow.flag()) then return true
 	end 'sibling'
 	var target = ast.noFunc
 	var resolved = false
@@ -487,19 +487,16 @@ end 'receiverBreaks'
 function receiverReplaces(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
 	if ast.isGrowOnlyTable(p, ms: ms, t: t) then return false
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record then return true
-	return match consumes ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'found'
-		some(m) gives changesReceiver(p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables)
-		none gives true
-	end 'found'
+	let m = methodNamed(p, ms: ms, t: t, name: name)
+	return m == ast.noFunc or changesReceiver(p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables)
 end 'receiverReplaces'
 
 // receiverStores is whether the method name, called with args arguments on a place of the type t, may store a key in it: a
 // method of a built-in collection may where it changes its receiver and is given something to store, and a method of a record
 // unless it reads its receiver or is marked to store no key in it.
 function receiverStores(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, args Count) returns bool
-	let found = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name)
-	if not found.isSome() then return true
-	let m = found.unwrap()
+	let m = methodNamed(p, ms: ms, t: t, name: name)
+	if m == ast.noFunc then return true
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m)
 	if entry.intrinsic != ast.Intrinsic.intrNone then return entry.selfConv != ast.Convention.convLet and args > 0
 	return changesReceiver(p, ms: ms, m: m, flag: ast.ParamFlag.storesNoKeys)

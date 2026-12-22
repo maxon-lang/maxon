@@ -13,7 +13,7 @@ category: crypto
 takes one inbound record, and the `TlsSession` it exposes through `session()` drains the records to send
 (`takeRecords`), adds application data and close_notify once the handshake is done (`write`, `close`) and drains the
 application data (`takeReceived`). It is unexported code in
-`stdlib/`, so a program outside `stdlib/` cannot name it (E3008); the cases here are library-tier
+`stdlib/`, so a program outside `stdlib/` cannot name it; the cases here are library-tier
 (`<!-- tier: stdlib/net/tls -->`) and reach it, and the test seam, as a stdlib source file does.
 
 It follows the canra `tls-handshake` contract. The ClientHello offers X25519 and secp256r1 (X25519 key share),

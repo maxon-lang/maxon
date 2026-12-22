@@ -1103,21 +1103,20 @@ end 'coresVerdict'
 typealias VerdictEnd = Option with CompileVerdict
 
 // hiddenModules are what the retry of a failed compile adds to its reach (Options.reachesAlso): the library modules, by their
-// paths below the library's root and in the project's order, that the compile did not parse and that declare a name an
-// error of a program's module found undeclared (an error of any stage that names it, `unqualified`), with no visibility mark,
-// or exported to the library alone where that module is not compiled in the library tier. Such a name is no word that
-// reaches its module (libscan.maxon), so the compile that reached the modules the program's words name reports it
-// undeclared, where maxon, which compiles every module, says that it is hidden (E3008); the retry, which parses the modules
-// too, says what maxon says, and its errors are the compile's. A compile with no such error retries nothing, and one that
-// is the retry already is not retried. The modules' names are read by a scan of their files, on the failed compile's way
-// only, and the reach of a compile that succeeds is never widened: what the retry reaches the retry alone does.
+// paths below the library's root and in the project's order, that the compile did not parse and that declare a name that an
+// error of a module staged in the library tier found undeclared (an error of any stage that names it, `unqualified`), with no
+// visibility mark. Such a name is no word that reaches its module (libscan.maxon), so the compile that reached the modules
+// the program's words name reports it undeclared, where maxon, which compiles every module, says that it is hidden (E3008);
+// the retry, which parses the modules too, says what maxon says, and its errors are the compile's. To a module of the program
+// such a name is unknown as it stands (ast.isConcealed). A compile with no such error retries nothing, and one that is the
+// retry already is not retried. The modules' names are read by a scan of their files, on the failed compile's way only, and
+// the reach of a compile that succeeds is never widened: what the retry reaches the retry alone does.
 function hiddenModules(p ast.Project, errs diag.ErrorList, found ErrorLists) returns ast.StringList
 	var reaches = ast.StringList.create(0)
 	var unmarked = WordSet.new()
-	var exports = WordSet.new()
-	undeclaredNames(p, errs: errs, unmarked: unmarked, exports: exports)
+	undeclaredNames(p, errs: errs, into: unmarked)
 	for list in found 'lists'
-		undeclaredNames(p, errs: list, unmarked: unmarked, exports: exports)
+		undeclaredNames(p, errs: list, into: unmarked)
 	end 'lists'
 	if unmarked.count() == 0 then return reaches
 	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()))
@@ -1125,14 +1124,12 @@ function hiddenModules(p ast.Project, errs diag.ErrorList, found ErrorLists) ret
 		let module = p.moduleAt(modulePlace)
 		if not isUnparsedLibrary(module) then continue 'modules'
 		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.disk())
-		var hides = false
 		for name in scan.hiddenNames() 'hidden'
-			if unmarked.has(name) then hides = true
+			if unmarked.has(name) 'named'
+				reaches.push(ast.libraryPathOf(module))
+				break 'hidden'
+			end 'named'
 		end 'hidden'
-		for name in scan.exportedNames() 'exported'
-			if exports.has(name) then hides = true
-		end 'exported'
-		if hides then reaches.push(ast.libraryPathOf(module))
 	end 'modules'
 	return reaches
 end 'hiddenModules'
@@ -1151,15 +1148,17 @@ function holdsUnparsedLibrary(p ast.Project) returns bool
 	return false
 end 'holdsUnparsedLibrary'
 
-// undeclaredNames adds the names that errs of a program's module found undeclared to unmarked, and to exports those of a
-// module that is not compiled in the library tier, which an export to the library alone is hidden from.
-function undeclaredNames(p ast.Project, errs diag.ErrorList, mutates unmarked WordSet, mutates exports WordSet)
+// isStagedModule is whether the module of the id is one of the program's staged in the library tier, which is told of the
+// declarations that the library hides from it.
+function isStagedModule(p ast.Project, module diag.ModuleID) returns bool
+	return module != diag.stdlibID and ast.modIndex(module) < p.moduleCount() and p.moduleAt(ast.modIndex(module)).tier.stagedInLibrary
+end 'isStagedModule'
+
+// undeclaredNames adds to into the names that errs of a module staged in the library tier found undeclared.
+function undeclaredNames(p ast.Project, errs diag.ErrorList, mutates into WordSet)
 	for e in errs 'names'
-		if e.unqualified == "" then continue 'names'
-		let from = e.site.module
-		if from == diag.stdlibID or ast.modIndex(from) >= p.moduleCount() or p.moduleAt(ast.modIndex(from)).tier.isLibrary then continue 'names'
-		if not unmarked.has(e.unqualified) then unmarked.insert(e.unqualified.clone(), value: 1)
-		if not p.moduleAt(ast.modIndex(from)).tier.stagedInLibrary and not exports.has(e.unqualified) then exports.insert(e.unqualified.clone(), value: 1)
+		if e.unqualified == "" or not isStagedModule(p, module: e.site.module) then continue 'names'
+		if not into.has(e.unqualified) then into.insert(e.unqualified.clone(), value: 1)
 	end 'names'
 end 'undeclaredNames'
 
@@ -1177,21 +1176,19 @@ function locateAuthoredErrors(p ast.Project, mutates errs diag.ErrorList)
 	end 'each'
 end 'locateAuthoredErrors'
 
-// hiddenInLibrary makes each error of a program's module that a bare name is undeclared the error that maxon gives, that it
-// is hidden (E3008), where a module of the library declares the name with no visibility mark, or exports it to the library
-// alone and the program is not compiled in the library tier: the name is no word that
-// reaches the module (libscan.maxon), so the compile did not parse it, and only this, on the way to the diagnostics, reads
-// the names that the library hides, by a scan of the modules that it did not parse. A compile with no such error never scans
-// for them.
+// hiddenInLibrary makes each error of a module staged in the library tier that a bare name is undeclared the error that maxon
+// gives, that it is hidden (E3008), where a module of the library declares the name with no visibility mark: the name is no
+// word that reaches the module (libscan.maxon), so the compile did not parse it, and only this, on the way to the
+// diagnostics, reads the names that the library hides, by a scan of the modules that it did not parse. A compile with no such
+// error never scans for them.
 function hiddenInLibrary(mutates p ast.Project, mutates errs diag.ErrorList)
 	var wanted = false
 	for e in errs 'wanted'
-		if e.unqualified != "" then wanted = true
+		if e.unqualified != "" and isStagedModule(p, module: e.site.module) then wanted = true
 	end 'wanted'
 	if not wanted then return
 	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()))
 	var hidden = WordSet.new()
-	var exported = WordSet.new()
 	var m = 0 as Count
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let module = p.moduleAt(modulePlace)
@@ -1200,29 +1197,19 @@ function hiddenInLibrary(mutates p ast.Project, mutates errs diag.ErrorList)
 			for name in scan.hiddenNames() 'names'
 				if not hidden.has(name) then hidden.insert(name.clone(), value: m)
 			end 'names'
-			for name in scan.exportedNames() 'exports'
-				if not exported.has(name) then exported.insert(name.clone(), value: m)
-			end 'exports'
 		end 'unparsed'
 		m = table.successor(m)
 	end 'modules'
 	for i in 0 upto errs.count() 'errors'
 		let name = errs.get(i).unqualified.clone()
-		if name == "" then continue 'errors'
 		let from = errs.get(i).site.module
-		if from == diag.stdlibID or ast.modIndex(from) >= p.moduleCount() or p.moduleAt(ast.modIndex(from)).tier.isLibrary then continue 'errors'
-		var level = ast.Visibility.unexported
-		var owner = hidden.getOr(name, fallback: p.moduleCount())
-		if owner == p.moduleCount() and not p.moduleAt(ast.modIndex(from)).tier.stagedInLibrary 'export'
-			level = ast.Visibility.exported
-			owner = exported.getOr(name, fallback: p.moduleCount())
-		end 'export'
-		if owner < p.moduleCount() 'hidden'
-			errs.get(i).code = diag.errNotExported.clone()
-			errs.get(i).message = ast.notVisible(p, name: name, v: level, owner: p.moduleAt(owner).id, from: from)
-			errs.get(i).site.offset = errs.get(i).unqualifiedAt
-			errs.get(i).unqualified = ""
-		end 'hidden'
+		if name == "" or not isStagedModule(p, module: from) then continue 'errors'
+		let owner = hidden.getOr(name, fallback: p.moduleCount())
+		if owner == p.moduleCount() then continue 'errors'
+		errs.get(i).code = diag.errNotExported.clone()
+		errs.get(i).message = ast.notVisible(p, name: name, v: ast.Visibility.unexported, owner: p.moduleAt(owner).id, from: from).unwrap()
+		errs.get(i).site.offset = errs.get(i).unqualifiedAt
+		errs.get(i).unqualified = ""
 	end 'errors'
 end 'hiddenInLibrary'
 

@@ -1093,7 +1093,7 @@ All cases must share the same function signature, which becomes the enum's backi
 
 ## Unions
 
-Unions define a fixed set of named cases with optional associated values. Unions do NOT implement `Equatable` or `Hashable`, do not support `==`/`!=` comparison. Use `match` to inspect union values. Unions support `.name`, `.ordinal`, and the static `.allCaseNames` property (an `Array with String` of case names). They do not support `.allCases` directly (cases may carry associated values), but every union exposes a synthesized `.unionCases` companion enum — `U.unionCases` is a simple int-backed enum with one bare case per variant, providing `.allCases`, `.fromRawValue`, etc. for symmetric (de)serialization.
+Unions define a fixed set of named cases with optional associated values. Unions do NOT implement `Equatable` or `Hashable`, do not support `==`/`!=` comparison. Use `match` to inspect union values. Unions support `.name`, `.ordinal`, and the static `.allCaseNames` property (an `Array with String` of case names). They do not support `.allCases` directly (cases may carry associated values), but a union with a payload case, and every union the compiler makes, exposes a synthesized `.unionCases` companion enum — `U.unionCases` is a simple int-backed enum with one bare case per variant, providing `.allCases`, `.fromRawValue`, etc. for symmetric (de)serialization.
 
 Unions can also have a per-variant struct backing — see [Struct-Backed Unions](#struct-backed-unions) below.
 

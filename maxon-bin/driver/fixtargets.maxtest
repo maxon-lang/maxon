@@ -15,8 +15,9 @@ let targetSystemProgram = "function main() returns ExitCode\n\t_ = __Raw.callImp
 // A program that names only types of modules that read nothing of the target.
 let targetlessProgram = "typealias Names = Array with String\n\ntypealias Counts = Map with String, Count\n\nfunction counts() returns Counts\n\treturn [\"a\": 1]\nend 'counts'\n\nfunction main() returns ExitCode\n\tlet names = Names from [\"a\", \"b\"]\n\tprint(\"\{counts().count()\} \{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
 
-// A parse error, a name the library hides from the program (E3008, found by a second compile that reaches the module), and a
-// cycle of two types that every module is ordered by.
+// A parse error, a name the library hides, and a cycle of two types that every module is ordered by. The hidden name is unknown
+// to a program (E3011 written bare, E2073 written with stdlib); to one staged in the library tier it is hidden (E3008, found by
+// a second compile that reaches the module).
 let laneParseErrorProgram = "function main() returns ExitCode\n\treturn (\nend 'main'\n"
 
 let laneHiddenProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n\nfunction bare(s PemScanner) returns ExitCode\n\treturn 1\nend 'bare'\n\nfunction qualified(s stdlib.PemScanner) returns ExitCode\n\treturn 2\nend 'qualified'\n"
@@ -30,17 +31,18 @@ test 'a program found wrong is judged the same on every core and on its own lane
 	var process = TestProcess.start()
 	let given = process.options(checkoutHome())
 	requireLanesFind("parse.maxon", text: laneParseErrorProgram, code: "E2", given: given)
-	requireLanesFind("hidden.maxon", text: laneHiddenProgram, code: "E3008", given: given)
+	requireLanesFind("hidden.maxon", text: laneHiddenProgram, code: "E3011", given: given)
+	requireLanesFind("hidden.maxon", text: laneHiddenProgram, code: "E3008", given: given, inLibrary: true)
 	requireLanesFind("cycle.maxon", text: laneCycleProgram, code: "E2012", given: given)
 	requireLanesFind("pin.maxon", text: lanePinProgram, code: "E3217", given: given)
 	process.ended()
 end 'a program found wrong is judged the same on every core and on its own lane'
 
 // requireLanesFind holds the check of the program of text on every core and on its own lane to one verdict, whose first error
-// has a code that begins with code.
-function requireLanesFind(path String, text String, code String, given Options)
-	let everyCore = checkedSource(path, text: text, tier: diag.CodeTier.build, checks: Checks.cheap, lanes: CheckLanes.everyCore, given: given, libraries: noFixLibraries())
-	let ownLane = checkedSource(path, text: text, tier: diag.CodeTier.build, checks: Checks.cheap, lanes: CheckLanes.ownLane, given: given, libraries: noFixLibraries())
+// has a code that begins with code. inLibrary stages the program in the library tier.
+function requireLanesFind(path String, text String, code String, given Options, inLibrary bool = false)
+	let everyCore = checkedSource(path, text: text, tier: diag.CodeTier.build, checks: Checks.cheap, lanes: CheckLanes.everyCore, given: given, libraries: noFixLibraries(), inLibrary: inLibrary)
+	let ownLane = checkedSource(path, text: text, tier: diag.CodeTier.build, checks: Checks.cheap, lanes: CheckLanes.ownLane, given: given, libraries: noFixLibraries(), inLibrary: inLibrary)
 	if everyCore.errs.count() == 0 then panic("{path}: the check on every core found nothing")
 	if not everyCore.errs.get(0).code.startsWith(code) then panic("{path}: the check on every core found {formattedErrors(everyCore.errs)}, not {code}")
 	requireLanesAgree(path, everyCore: everyCore, ownLane: ownLane)
@@ -453,10 +455,11 @@ function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Chec
 end 'checkedAs'
 
 // checkedSource is the check of the program of text, called path, for the codes of tier, on libraries where they hold the
-// library of a target.
-function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, lanes CheckLanes, given Options, libraries FixLibraries) returns FixCheck
+// library of a target. inLibrary stages the program in the library tier.
+function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, lanes CheckLanes, given Options, libraries FixLibraries, inLibrary bool = false) returns FixCheck
 	var prog = FixProgram.ofText(path, text: text, given: given)
 	prog.checkedTier = tier
+	prog.inLibrary = inLibrary
 	return checkedAs(prog, libraries: libraries, checks: checks, lanes: lanes)
 end 'checkedSource'
 

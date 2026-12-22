@@ -1253,7 +1253,7 @@ conformer (`Digits.Items`), at that conformer's binding.
 A nested typealias follows the rule a method does (see [Static Methods](#static-methods)). An `extension` of a
 type that declares a nested typealias the type's own body declares is
 **E3061** at the extension's declaration, in any file and
-for a standard-library type too. An [interface extension](#interface-extensions)'s nested typealias is a
+for a standard-library type too, where the program can name the library's ([Visibility](#visibility)). An [interface extension](#interface-extensions)'s nested typealias is a
 default: a conforming type whose body declares the same member keeps its own, and the extension's methods,
 compiled for that type, read it.
 
@@ -1652,6 +1652,8 @@ end 'main'
 - A type lists every interface it conforms to: `type Foo implements A, B`. An `enum` or a `union` declares
   conformance the same way and on the same terms — see
   [Enum Interface Conformance](#enum-interface-conformance). A missing or mis-typed method is **E3016**.
+- A method with type parameters of its own meets no requirement (**E3016**), whether the type declares it or an
+  extension of an interface adds it: only a call written out gives those parameters, from its arguments and result.
 - A requirement's parameter and return types are matched as declared: a typealias is its own type, and a
   typealias of a generic instance is a [brand](#generic-instance-and-function-type-aliases-are-brands), so
   `make() returns IntArray` is not met by `make() returns Other` over the same instance (**E3016**). A call
@@ -2002,6 +2004,16 @@ end 'Tagged'
   declares it. Each written `Base with Args` is judged against them at the sites above, a typealias that a body, an
   extension or a conformer gives (`Pool with Digits.Items`) included, and an argument that fails is **E3215** there. Only
   a generic type's own `where` writes one: a function's, a method's or an extension's is **E3215**.
+- A region bound on an argument over an interface's associated type (`Pool with Item`, in the interface or in an extension of
+  it) is judged for each conformer, where a module sees the conformer and the extension together. It is judged too at each
+  call of a method that an extension adds, at the type the call's receiver binds `Item` to, with **E3215** at the call: for
+  what the method writes, for the typealiases it names (a type written `Owner.member` names `Owner` too), and for the added
+  methods it calls. Where methods call one another and a call among them passes a type argument on in another place than its
+  own, or wrapped or replaced, what the called method holds over the changed types is judged at that call, where an
+  associated type carries no bound. A `for` (its
+  `createIterator`, `current` and `advance`), an interpolation (its `toString`) and a call written out are judged alike,
+  whether or not the module that makes the call names the conformer's module. A failure already reported at the conformer is
+  not reported again at a call on it. Bind `Item` to a value, a service handle or a `frozen with` type to meet `sendable`.
 - A constraint can bind an associated type: `where S is Cursor with E`.
 - In the body, `T.member` reaches a member through the parameter, whatever top-level type or alias shares
   its spelling. A `static` requirement dispatches on a concrete type, so calling one through `T`
@@ -2012,7 +2024,9 @@ end 'Tagged'
 ### Generic Functions
 
 A free function or a `static` method declares type parameters with `uses` after its parameter list, and
-constrains them with `where` at the end of the declaration line:
+constrains them with `where` at the end of the declaration line. So does an instance method of a type that has no type
+parameters, and one that an [extension of an interface](#interface-extensions) adds, which a call on a value infers
+beside what the receiver gives:
 
 ```maxon
 typealias Score = int(0 to 100)
@@ -3161,9 +3175,12 @@ Every case uses the same record type and provides a value of compile-time consta
 
 ### Union Cases (Discriminant as an Enum)
 
-Every union `U` has a companion enum `U.unionCases` with one bare case per union case, in declaration
-order. It is an ordinary enum — `.allCases`, `.allCaseNames`, `.fromRawValue`, `.fromName`, `.name`,
-`.ordinal`, `.rawValue` — and a `match` over it is exhaustiveness-checked.
+A union `U` with a case that carries a payload has a companion enum `U.unionCases` with one bare case per union case, in
+declaration order. It is an ordinary enum — `.allCases`, `.allCaseNames`, `.fromRawValue`, `.fromName`, `.name`,
+`.ordinal`, `.rawValue` — and a `match` over it is exhaustiveness-checked. So does every union the compiler makes, whatever
+its cases carry: a [service](#services--spawn)'s message union and request union, the error of a send
+(`Store.put.sendError.unionCases`) and the built-in `WaitDeadline` and `FileCreatedTime`. The companion holds no type
+parameter, so a generic union's and a generic service's are named bare, `Box.Message.unionCases`, in a type as in a value.
 
 That makes serialization safe to extend: write a case's `rawValue` next to its payload, and on reading, lift
 the stored tag back with `fromRawValue` and `match` on it. Adding a case to `U` adds it to `U.unionCases`,
@@ -5334,6 +5351,17 @@ directory of its own, and so is `feature/internal/`. A file of another directory
 declaration is refused where it writes the name: **E3008** (`function 'helper' is not exported`). Program code
 and the standard library never see each other's unmarked declarations, whatever directories they sit in.
 
+A program cannot edit the standard library, so a declaration of it that the program cannot name does not exist for
+the program. Naming one is refused as naming what nothing declares: an undefined function or variable, an unknown
+type, a module that declares no such name, a member the type lacks. No refusal tells of the declaration or offers
+it, and its name is the program's to use. A bare name in an [extension](#extension-targets) of a library type that only such a member
+of the type has means the program's own function, `let` or type of the name, and the extension may give the type a method, a
+static or a typealias of it. The library's own code goes on using its own member, and so does a conformance that the library
+declares; a conformance that the program declares is met by the methods the program sees (**E3016** where one is missing).
+Where the type has a method of the missing name that the library keeps from the program, the **E3016** says so: the
+extension declares the program's own.
+**E3008** and **E3014**, which say what to mark, are for a program's own modules and for the library itself.
+
 An `export` reaches the tree rooted at the declaring directory's parent, as Go's `internal/` does: `share()`
 above is visible to `main.maxon`, because `feature/`'s parent is the project root, while an `export` in
 `feature/internal/` reaches `feature/` and every directory below it and not `main.maxon`.
@@ -5356,7 +5384,8 @@ the author's behalf: `toString` in an interpolation, `==` and `<`, the iteration
 over an enum or union value. Inside a [generic function](#generic-functions)'s copy, the interpolation, `==`,
 `<` and `for` over a value of a type parameter are judged for the caller that instantiated it instead. A value
 held at an interface type that is visible answers that interface's requirements. The standard library follows
-the same rule: a library type or interface without `public` is hidden from a program.
+the same rule: a library type or interface without `public` is hidden from a program, which can name neither it nor,
+on a value of a library type, a member that is not `public`.
 
 **A signature may not name a type less visible than the function itself.** Whoever may call a function has to
 be able to name what the call takes and gives back, so every type its parameters, its return type and its
@@ -5984,7 +6013,8 @@ Output: `total=7`.
   typealias, `typealias SmallBox = Box.handle with Small`. Every type the compiler makes for it is named at an instance
   the same way, the type arguments after the member being the service's: `Box.request with Small`,
   `Box.take.sendError with Small`, `Box.work.awaitError with Small`. Inside the service the member written bare is at
-  the service's own parameters; outside it, bare, it is **E2056**.
+  the service's own parameters; outside it, bare, it is **E2056**. The [`unionCases`](#union-cases-discriminant-as-an-enum)
+  of one of these unions takes no type argument and is written bare anywhere.
 - **A message may take these types too**, of its own service as of another. The request union holds what the messages take, so
   a message takes a request of its own service in a container, `consumes earlier Array with Store.request`, or directly
   where another message makes a request without one. Where no request can be made without another first, as where the one

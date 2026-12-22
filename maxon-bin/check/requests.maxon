@@ -1,8 +1,8 @@
 // The request union of a service (docs/SUBSET.md, "Services"): maxon's `Calc.request`, a union with a case for each message kind of
 // the service in source order, the first at 0, whose payload is the message's parameters, generic over the service's type
-// parameters, and its companion `Calc.request.unionCases`. Nothing declares either. The union is made with its service
-// (ast.TypeEntry.requestTy), before anything names it, so that a message may hold it and every module that names it has the one
-// type. The checker makes the companion where a module first names it, as a structure keyed by the union (ast.nestedShape).
+// parameters. Nothing declares it. The union is made with its service (ast.TypeEntry.requestTy), before anything names it,
+// so that a message may hold it and every module that names it has the one type. Its companion `Calc.request.unionCases` is
+// that of any union the compiler makes (unionCasesOf).
 
 // declareRequestUnions gives the request union of each service of the module its cases, once every header of the module is
 // declared, since a header may name the union that holds its parameters. What the module learnt of which types can be dropped
@@ -13,7 +13,6 @@ function declareRequestUnions(mutates c Checker, p ast.Project, mutates ms ast.M
 		declareRequestUnion(p, ms: ms, service: t)
 		c.caps.forget()
 	end 'types'
-	c.requestsMade = true
 end 'declareRequestUnions'
 
 // declareRequestUnion gives the request union of the service a case for each of its message kinds, with the parameters that the
@@ -59,19 +58,3 @@ function requestServiceOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) retur
 	if owner == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: owner).requestTy != u then return ast.noType
 	return owner
 end 'requestServiceOf'
-
-// requestCasesOf is the companion of the request union u, `Calc.request.unionCases`: an enum with a case for each of the
-// union's, in its order, whose raw value is its place, made the first time a module names it, one for every instance of a
-// generic service's union. The copy is kept, so it is made only of a union that has its cases: the module's own once
-// declareRequestUnions ran, and another module's once this one's declare stage runs, which waits for that module's.
-function requestCasesOf(c Checker, mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
-	let origin = ast.originOf(ms.types, reads: p.types, t: u)
-	let filled = c.requestsMade if ast.declaringModuleIn(ms.types, reads: p.types, t: origin) == c.modID else c.typing.declared
-	if not filled then panic("check: the companion of '{ast.typeName(ms.types, reads: p.types, t: origin)}' is named before the union has its cases")
-	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: origin), name: ast.unionCasesMember)
-	let made = ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: ast.unionCasesMember, name: name)
-	if made.isSome() then return made.unwrap()
-	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: name, owner: ast.typeEntry(ms.types, reads: p.types, t: origin))
-	e.copyBareCases(ast.typeEntry(ms.types, reads: p.types, t: origin))
-	return ast.makeNestedShape(ms.types, owner: origin, member: ast.unionCasesMember, e: e)
-end 'requestCasesOf'

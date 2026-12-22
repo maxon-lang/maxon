@@ -13,7 +13,7 @@ category: crypto
 counterpart of `TlsClientHandshake` (`specs/tls-handshake.md`): `receive` takes one inbound record, and the
 `TlsSession` it exposes through `session()` gives back the records to send (`takeRecords`), the application data
 received (`takeReceived`), and `write` and `close` for the connected state. It is unexported code in `stdlib/`, so a
-program outside `stdlib/` cannot name it (E3008); the cases here are library-tier (`<!-- tier: stdlib/net/tls -->`) and
+program outside `stdlib/` cannot name it; the cases here are library-tier (`<!-- tier: stdlib/net/tls -->`) and
 reach it, and the test seams, as a stdlib source file does.
 
 It follows the canra `tls-handshake-server` contract. It negotiates in the contract's order, in the server's own

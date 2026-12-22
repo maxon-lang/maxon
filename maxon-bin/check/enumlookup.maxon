@@ -27,7 +27,7 @@ function callEnumFromName(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			return ast.noType
 		end 'literal'
 	end 'named'
-	return fromNameLookup(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
+	return fromNameLookup(c, p: p, ms: ms, call: call, named: nt, errs: errs)
 end 'callEnumFromName'
 
 // fromNameOfCase types `Type.fromName("name", payload...)` whose literal names the case at caseIndex: the arguments after the
@@ -39,7 +39,7 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if refusesArgCount(c, p: p, ms: ms, call: call, want: payloads + 1, msg: "wrong argument count: 'case '{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}' requires {payloads} associated value(s)'", errs: errs) then return ast.noType
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
 	let given = ms.tree().listLen(args)
-	if payloads == 0 then return fromNameLookup(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
+	if payloads == 0 then return fromNameLookup(c, p: p, ms: ms, call: call, named: nt, errs: errs)
 	let mark = errs.count()
 	if checkExpecting(c, p: p, ms: ms, e: ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: 0) as ast.NodeID), want: p.builtins.stringTy, errs: errs) == ast.noType 'badName'
 		return ast.noType
@@ -48,6 +48,7 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	for k in 1 upto given 'payload'
 		ordered.push(ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: k) as ast.NodeID))
 	end 'payload'
+	if isGenericMessages(p, ms: ms, t: nt) then return constructMessage(c, p: p, ms: ms, call: call, ut: nt, caseIndex: caseIndex, ordered: ordered, errs: errs)
 	let generic = ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0
 	if generic 'generic'
 		for k in 0 upto ordered.count() 'each'
@@ -64,7 +65,10 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'fromNameOfCase'
 
 // fromNameLookup types the call of the lookup of the name its one argument gives, among the cases without a payload.
-function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, named ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let messages = isGenericMessages(p, ms: ms, t: named)
+	let nt = instantiateInferred(c, p: p, ms: ms, obj: call, ut: named, member: fromNameMethod, errs: errs) if messages else unionGiven(c, p: p, ms: ms, node: call, ut: named, errs: errs)
+	if nt == ast.noType then return ast.noType
 	let info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName)
 	let lookup = info.fn
 	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}", info: info, names: ParamNames.declared(lookup), argsChecked: false, sends: false, errs: errs) then return ast.noType

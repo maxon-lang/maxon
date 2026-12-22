@@ -1851,7 +1851,7 @@ function createShellType(mutates ms ast.ModuleState, p ast.Project, modID diag.M
 	match d 'k'
 		typeDecl(td) then allocRecordShell(ms, p: p, ref: ref, td: td, errs: errs)
 		enumDecl(ed) then allocDeclShell(ms, ref: ref, e: ast.TypeEntry.make(ast.TypeKind.enumTy, name: ed.name.clone()), tps: ast.TypeParamList.create(0), errs: errs)
-		unionDecl(ud) then allocDeclShell(ms, ref: ref, e: unionEntry(ud), tps: ud.typeParams, errs: errs)
+		unionDecl(ud) then allocUnionShell(ms, p: p, ref: ref, ud: ud, errs: errs)
 		interfaceDecl(ifd) then allocDeclShell(ms, ref: ref, e: interfaceEntry(ifd), tps: ifd.typeParams, errs: errs)
 		extensionDecl(_) then break
 		aliasDecl(ad) then declareRangeAliasOrRefuse(ms, p: p, ref: ref, ad: ad, errs: errs)
@@ -1859,6 +1859,26 @@ function createShellType(mutates ms ast.ModuleState, p ast.Project, modID diag.M
 		constDecl(_) then break
 	end 'k'
 end 'createShellType'
+
+// allocUnionShell makes the type of the union ud. The message union of a generic type takes the type's own parameters, which
+// its payloads name, so it is named at an instance as the type is. Its declaration follows the type's (syntax's pushDecl).
+function allocUnionShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ud ast.UnionDecl, mutates errs diag.ErrorList)
+	allocDeclShell(ms, ref: ref, e: unionEntry(ud), tps: ud.typeParams, errs: errs)
+	if not ast.isMessageUnion(ud.name) then return
+	let ownerName = ast.nestedAliasOwner(ud.name).unwrap()
+	let ordinal = match consumes ms.parsed.names.copied(ownerName) 'named'
+		some(o) gives o
+		none gives panic("project: the message union '{ud.name}' is filed with no '{ownerName}' before it")
+	end 'named'
+	// A name that something other than a type declares too is refused as a duplicate, and names no type here.
+	let owner = match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(ref.module, ordinal: ordinal)) 'owner'
+		some(t) gives t
+		none gives ast.noType
+	end 'owner'
+	if owner == ast.noType then return
+	let made = ast.declType(p, ms: ms, ref: ref).unwrap()
+	ms.types.openEntry(made).typeParams = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams)
+end 'allocUnionShell'
 
 // declareRangeAliasOrRefuse gives a typealias of a range its type, or marks it refused where its range was refused: a use of it
 // is then a consequence of the error, which the check goes on past (diag.CompileError.recovered).

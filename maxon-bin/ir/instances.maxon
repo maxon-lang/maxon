@@ -158,14 +158,17 @@ end 'lendImplementer'
 // requireErasable refuses a call at site that leaves a type parameter of a generic type erased (check.inferRest) where the
 // static it calls reads that parameter (check/reads.maxon): such a static needs the layout that no instance gives it, as maxon
 // refuses one that needs a layout descriptor which the bare base cannot hand it (E3162). A call that erases only what the
-// static does not read passes.
+// static does not read passes, and so does one whose signature names the parameter: a type it takes or gives chose the
+// erased argument, that of a message union a case of which leaves it open (check.openParams).
 function requireErasable(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics)
 	for i in 0 upto info.typeArgs.count() 'args'
 		if info.typeArgs.get(i) != p.builtins.erasedTy or not ast.readsPosition(p, ms: ms, ownModule: module, own: p.typingAt(ast.modIndex(module)).facts, origin: info.fn, position: i) then continue 'args'
+		let open = try generics.get(i) otherwise panic("generics: index out of range")
+		if ast.signatureMentions(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: info.fn, target: open) then continue 'args'
 		let owner = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy)
 		let base = ast.typeName(ms.types, reads: p.types, t: owner)
-		let param = ast.typeName(ms.types, reads: p.types, t: try generics.get(i) otherwise panic("generics: index out of range"))
+		let param = ast.typeName(ms.types, reads: p.types, t: open)
 		let callee = "{base}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name}"
 		pushInstanceError(p, module: module, site: site, code: diag.errBareGenericSubjectUnbound, message: "'{base}' is named without type arguments and nothing binds its parameter '{param}', so '{callee}' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument", errs: errs)
 		return false
@@ -513,6 +516,7 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 		if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireNoPromiseOwned(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
 		if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then continue 'each'
 		let info = callInfoAt(p, module: module, node: site)
+		if not noteServiceRuns(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) then return false
 		if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
 			requireShareable(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
 			continue 'each'
@@ -521,9 +525,6 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 		if witnessInterface(p, ms: ms, module: module, receiver: ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: site, kind: info.kind), info: info, bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
 			continue 'each'
 		end 'dispatched'
-		if info.kind == ast.CallKind.callSend and not ast.isInterfaceHandle(ms.types, reads: p.types, t: info.receiverTy) and not notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, found: found, errs: errs) 'deepPolicy'
-			return false
-		end 'deepPolicy'
 		// A custom log sink's write calls its writer's write directly, whose instance it needs.
 		if info.intrinsic == ast.Intrinsic.intrLogSinkWrite 'logSink'
 			let writer = logSinkWriter(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
@@ -1007,6 +1008,14 @@ function noteInstance(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	return noteFound(p, ms: ms, module: module, site: site, target: target.unwrap(), source: source, found: found, errs: errs)
 end 'noteInstance'
 
+// noteUnboundCall notes the instance that the call info runs at site, whose types are bound already: a call that no code of
+// the source writes, as a send stub's send or a generic service's finish. The use at site has those types by source.
+function noteUnboundCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let unbound = ast.TypeIDList.create(0)
+	let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: info, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs)
+	return noteInstance(p, ms: ms, module: module, site: site, target: target, source: source, found: found, errs: errs)
+end 'noteUnboundCall'
+
 function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin != ast.noFunc then found.asked(target, module: module, site: site, source: source)
 	let expansion = ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target), tt: ms.types, reads: p.types)
@@ -1021,12 +1030,12 @@ function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	let sends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).sendsTo
 	if sends != ast.noFunc 'stub'
 		// A send stub runs its message, at the instance of a generic service its handle names, and the instances of the message's
-		// generic policies, as a send through the service's own handle does.
+		// generic policies, as a send through the service's own handle does; a stop's stub and a send's may end the state.
+		let stateTy = ast.serviceState(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy)
+		if not noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs) then return false
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sends).intrinsic != ast.Intrinsic.intrNone then return true
-		let unbound = ast.TypeIDList.create(0)
 		let send = stubSend(p, ms: ms, stub: target)
-		let handler = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: send, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs)
-		return noteInstance(p, ms: ms, module: module, site: site, target: handler, source: source, found: found, errs: errs) and notePolicies(p, ms: ms, module: module, site: site, handler: sends, found: found, errs: errs)
+		return noteUnboundCall(p, ms: ms, module: module, site: site, info: send, source: source, found: found, errs: errs) and notePolicies(p, ms: ms, module: module, site: site, handler: sends, stateTy: stateTy, found: found, errs: errs)
 	end 'stub'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).adapts != ast.noFunc 'adapter'
 		return noteAdapter(p, ms: ms, module: module, site: site, stub: target, source: source, found: found, errs: errs)
@@ -1241,10 +1250,14 @@ function callReachesRefused(p ast.Project, ms ast.ModuleState, module diag.Modul
 end 'callReachesRefused'
 
 // typeReachesRefused is whether the type t, in code of module, is, or has among its type arguments at any depth, a type whose
-// declaration an error stands in outside its methods (refusedFrom): a service's handle and owner reach the state they are of.
+// declaration an error stands in outside its methods (refusedFrom), or of the family of numbers whose extension one stands in
+// (ast.extensionKey): a service's handle and owner reach the state they are of.
 function typeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, t ast.TypeID) returns bool
 	if t == ast.noType then return false
-	if refusedFrom(p, ms: ms, module: module, origin: ast.originOf(ms.types, reads: p.types, t: t)) then return true
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	if refusedFrom(p, ms: ms, module: module, origin: origin) then return true
+	let key = ast.extensionKey(p, ms: ms, t: t)
+	if key.isSome() and not key.holds(origin) and refusedFrom(p, ms: ms, module: module, origin: key.unwrap()) then return true
 	if ast.forks(ms.types, reads: p.types, t: t) 'forked'
 		for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
 			if part != ast.noType and refusedFrom(p, ms: ms, module: module, origin: ast.originOf(ms.types, reads: p.types, t: part)) then return true

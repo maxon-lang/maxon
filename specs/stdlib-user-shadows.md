@@ -976,14 +976,25 @@ Stack trace:
   in mrt_start
 ```
 
-<!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified -->
-`stdlib/FilePath.maxon`'s `ParentComponentRule` carries no `public`, so no author file can name it — bare or
-qualified, one rule for both spellings.
+<!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-unknown-bare -->
+`stdlib/FilePath.maxon`'s `ParentComponentRule` carries no `public`, so for an author file it does not exist: its bare
+name is an unknown type.
 ```maxon
 function bare(r ParentComponentRule) returns ExitCode
 	return 1
 end 'bare'
 
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-type-the-library-keeps-private-is-unknown-bare.maxon:2:17: Unknown type 'ParentComponentRule'
+```
+
+<!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-unknown-qualified -->
+Written with `stdlib`, the same name is one the library does not declare.
+```maxon
 function qualified(r stdlib.ParentComponentRule) returns ExitCode
 	return 2
 end 'qualified'
@@ -993,8 +1004,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified.maxon:2:17: 'ParentComponentRule' is not exported from module stdlib.system.filepath: mark it 'export' to use it from the project root
-error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified.maxon:6:22: 'ParentComponentRule' is not exported from module stdlib.system.filepath: mark it 'export' to use it from the project root
+error E2073: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-type-the-library-keeps-private-is-unknown-qualified.maxon:2:22: module <stdlib> declares no 'ParentComponentRule'
 ```
 
 <!-- test: stdlib-user-shadows.a-method-outranks-a-library-function-the-program-cannot-see -->
@@ -1034,9 +1044,9 @@ end 'main'
 0
 ```
 
-<!-- test: stdlib-user-shadows.error.a-bare-call-only-a-hidden-library-function-has-is-hidden -->
-Where nothing the program sees has the name, the bare call is refused as naming the library's hidden function, whether or
-not the program reaches its module.
+<!-- test: stdlib-user-shadows.error.a-bare-call-only-a-hidden-library-function-has-is-unknown -->
+Where nothing the program sees has the name, the bare call is a call of an undefined function, whether or not the program
+reaches the module that declares the hidden one.
 ```maxon
 function main() returns ExitCode
 	let level = ProcessPriority.normal
@@ -1046,12 +1056,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-bare-call-only-a-hidden-library-function-has-is-hidden.maxon:4:13: 'maskOf' is not exported from module stdlib.system.process: mark it 'export' to use it from the project root
+error E3004: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-bare-call-only-a-hidden-library-function-has-is-unknown.maxon:4:13: call to undefined function 'maskOf'
 ```
 
-<!-- test: stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-hidden -->
+<!-- test: stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-unknown -->
 Inside a type's method the bare call is the type's method first; where the type has none of that name and nothing else the
-program sees has it, the call is refused as naming the library's hidden function, as it is outside a type.
+program sees has it, the call is a call of an undefined function, as it is outside a type.
 ```maxon
 type Gen
 	var n as Count
@@ -1072,7 +1082,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-hidden.maxon:6:10: 'maskOf' is not exported from module stdlib.system.process: mark it 'export' to use it from the project root
+error E3004: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-unknown.maxon:6:10: call to undefined function 'maskOf'
 ```
 
 <!-- test: stdlib-user-shadows.an-extension-method-beside-a-library-one-the-program-cannot-see-is-not-ambiguous -->

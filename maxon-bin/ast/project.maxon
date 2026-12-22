@@ -547,6 +547,31 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).associatedBounds.push(b)
 	end 'pushAssociatedBound'
 
+	export function pushMemberBound(mutates self, consumes b MemberRegionBound)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).pushMemberBound(b)
+	end 'pushMemberBound'
+
+	// appendMemberBounds appends to out the region bounds that a call of method holds.
+	export function appendMemberBounds(method FuncID, mutates out MemberRegionBoundList)
+		for k in 0 upto partCount() 'parts'
+			var slot as Count
+			if part(k).memberBounds.find(method as Count, slot: slot) then out.append(part(k).memberBounds.valueAt(slot).clone())
+		end 'parts'
+	end 'appendMemberBounds'
+
+	// holdsMemberBound is whether a call of method holds the bound that held writes at arg.
+	export function holdsMemberBound(method FuncID, arg TypeID, held MemberRegionBound) returns bool
+		for k in 0 upto partCount() 'parts'
+			var slot as Count
+			if not part(k).memberBounds.find(method as Count, slot: slot) then continue 'parts'
+			for known in part(k).memberBounds.valueAt(slot) 'known'
+				if known.arg == arg and known.writesAs(held) then return true
+			end 'known'
+		end 'parts'
+		return false
+	end 'holdsMemberBound'
+
 	// extMethodsAt and the rest are what the module's extensions add that the part k holds. A read of all of them walks the parts
 	// and each part's list, never an index running through every part, which would walk the parts for each entry: the lookups
 	// of every module that names this one read these lists.
@@ -657,6 +682,9 @@ type TablesPart
 	// associatedBounds are the instances over the associated types of interfaces that the module's extensions of them write
 	// and a region bound holds, which the verify of each module that names the module judges for the conformers it sees.
 	var associatedBounds as AssociatedRegionBoundList
+	// memberBounds are the region bounds that a call holds of each method that the module's extensions of interfaces add, by the
+	// method's handle, which the module's verify finds.
+	var memberBounds as MethodBoundsMap
 	// heads are the conformances that the module's declarations and extensions write, which a type written Owner.member reads
 	// before the declare stage.
 	var heads as ConformanceHeadList
@@ -688,8 +716,18 @@ type TablesPart
 	var refusedExtensions as RefusedExtensionList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0)}
 	end 'new'
+
+	function pushMemberBound(mutates self, consumes b MemberRegionBound)
+		let key = b.method as Count
+		var held = match consumes memberBounds.remove(key) 'held'
+			some(list) gives list
+			none gives MemberRegionBoundList.create(0)
+		end 'held'
+		held.push(b)
+		memberBounds.insert(key, value: held)
+	end 'pushMemberBound'
 
 	function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
 		if t == noType then panic("a declaration is given no type")
@@ -2139,6 +2177,40 @@ export function seesUnexported(owner Module, from Module) returns bool
 	return owner.tier.isLibrary and from.tier.stagedInLibrary and from.tier.stagedModule == owner.path
 end 'seesUnexported'
 
+// isConcealed is whether a declaration that the module owner makes with the visibility v does not exist for the module from:
+// one of a layer below the program's that a module of the program cannot name. The program's author cannot edit that file, so
+// no lookup of a name in the module finds the declaration, whose name is free for the program's own, and no diagnostic tells of
+// it but one, E3016 of a conformance that lacks a method whose name the type hides (hidesMethod): without that its author,
+// who must write the method, looks for a typing error. A module staged in the library tier is inside the library. A lookup asks
+// it as it goes, and every refusal of a name that is not visible asks it first.
+export function isConcealed(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
+	if from == diag.stdlibID or not p.moduleAt(modIndex(from)).tier.isAuthored() then return false
+	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.layer() == ModuleLayer.program then return false
+	return not isVisibleFrom(p, v: v, owner: owner, from: from)
+end 'isConcealed'
+
+// declConcealed is whether the declaration ref does not exist for the module from (isConcealed).
+export function declConcealed(p Project, ref DeclRef, from diag.ModuleID) returns bool
+	return isConcealed(p, v: declLevel(p, ref: ref), owner: ref.module, from: from)
+end 'declConcealed'
+
+// funcConcealed is whether the function f does not exist for the module from (isConcealed).
+function funcConcealed(p Project, ms ModuleState, f FuncID, from diag.ModuleID) returns bool
+	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return isConcealed(p, v: visibilityOf(entry.visibility), owner: entry.module, from: from)
+end 'funcConcealed'
+
+// fieldNamed is the place of the field that the name, written in the module from, names in a record of the type t, or none where
+// the record has no such field or the module is one that it does not exist for (isConcealed). A field the module cannot name and
+// is told of is found, for the caller to refuse (E3014).
+export function fieldNamed(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String) returns Option with Count
+	let found = fieldIndexOf(ms.types, reads: p.types, t: t, name: name)
+	if not found.isSome() then return found
+	let origin = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t))
+	if origin.hasDecl and isConcealed(p, v: origin.fieldAt(found.clone().unwrap()).level, owner: origin.decl.module, from: from) then return Option.none
+	return found
+end 'fieldNamed'
+
 // declVisibleFrom is whether the module from can name the declaration ref.
 export function declVisibleFrom(p Project, ref DeclRef, from diag.ModuleID) returns bool
 	return isVisibleFrom(p, v: declLevel(p, ref: ref), owner: ref.module, from: from)
@@ -2151,8 +2223,9 @@ export function funcVisibleFrom(p Project, ms ModuleState, f FuncID, from diag.M
 end 'funcVisibleFrom'
 
 // libraryHider is the declaration of name that the first module of the library the compile parsed makes where the module from
-// cannot see it. Such a declaration is never a candidate of a bare name: it only words the error of a name that nothing the
-// module sees has, as hidden (E3008), which the resolve reports, or in a type's body leaves to the check (Resolution.hiders).
+// cannot see it. Such a declaration is never a candidate of a bare name: where it exists for the module (isConcealed), it
+// words the error of a name that nothing the module sees has, as hidden (E3008), which the resolve reports, or in a type's
+// body leaves to the check (Resolution.hiders).
 export function libraryHider(p Project, name String, from diag.ModuleID) returns Option with DeclRef
 	for module in p.names().libraryDeclarers(name) 'each'
 		let declared = declarationNamed(p, module: module, name: name)
@@ -2247,19 +2320,22 @@ function firstName(names StringList) returns String
 end 'firstName'
 
 // notVisible is the message for naming, from the module from, something named name that owner declares with the
-// visibility v, which isVisibleFrom refused.
-export function notVisible(p Project, name String, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns String
+// visibility v, which isVisibleFrom refused, or none where it does not exist for from (isConcealed): the caller then gives
+// the error of an unknown name.
+export function notVisible(p Project, name String, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns Option with String
+	if isConcealed(p, v: v, owner: owner, from: from) then return Option.none
 	var tree = parentPath(modulePath(p, modID: owner)).clone()
 	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.isLibrary then tree = stdlibQualifier.clone()
 	let below = owner != diag.stdlibID and from != diag.stdlibID and not p.moduleAt(modIndex(owner)).tier.isLibrary and isWithin(modulePath(p, modID: from), under: modulePath(p, modID: owner))
-	return notVisibleText(name, v: v, ownerWord: describeModule(p, modID: owner), tree: tree, below: below, fromWord: describeModule(p, modID: from))
+	return Option.some(notVisibleText(name, v: v, ownerWord: describeModule(p, modID: owner), tree: tree, below: below, fromWord: describeModule(p, modID: from)))
 end 'notVisible'
 
-// notVisibleDecl is notVisible for the declaration ref. A member of a type that the module from names by its bare name in an
-// extension of the type (bare) outranks the module's own declaration of that name, so the message says so where there is one.
+// notVisibleDecl is notVisible for the declaration ref, which a lookup of the module from found, so it exists for from
+// (isConcealed). A member of a type that the module names by its bare name in an extension of the type (bare) outranks the
+// module's own declaration of that name, so the message says so where there is one.
 export function notVisibleDecl(p Project, ref DeclRef, from diag.ModuleID, bare bool) returns String
 	let name = declName(p, ref: ref)
-	let why = notVisible(p, name: name, v: declLevel(p, ref: ref), owner: ref.module, from: from)
+	let why = notVisible(p, name: name, v: declLevel(p, ref: ref), owner: ref.module, from: from).unwrap()
 	let member = nestedAliasMember(name)
 	if not bare or from == diag.stdlibID or not declaredBare(p, module: from, name: member).isSome() then return why
 	let qualifier = qualifierOf(p, m: p.moduleAt(modIndex(from)))

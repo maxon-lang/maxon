@@ -459,7 +459,7 @@ export function owningModule(p Project, m diag.ModuleID, name String) returns Na
 			rootDeclares = candidate.names.has(name)
 			continue 'modules'
 		end 'root'
-		if isExportedBy(candidate, name: name) 'other'
+		if isExportedBy(candidate, name: name) and not isConcealed(p, v: levelOf(candidate, name: name), owner: candidate.id, from: m) 'other'
 			found = table.successor(found)
 			qualifier = qualifierOf(p, m: candidate)
 		end 'other'
@@ -482,7 +482,8 @@ end 'qualifyFix'
 
 // qualifyHint is how to name the declarations of the bare name that an error did not find that other modules declare, or
 // "" if none does: another module's declarations are always qualified. It offers a spelling only for a declaration whose
-// visibility reaches the module of the error, and says what the visibility of each other one needs, as E3008 does.
+// visibility reaches the module of the error, and says what the visibility of each other one needs, as E3008 does, but for
+// one that does not exist for that module (isConcealed).
 function qualifyHint(p Project, e diag.CompileError) returns String
 	if e.unqualified == "" then return ""
 	var spellings = StringList.create(0)
@@ -493,7 +494,10 @@ function qualifyHint(p Project, e diag.CompileError) returns String
 			if isVisibleFrom(p, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module) 'reached'
 				spellings.push("'{qualifierOf(p, m: candidate)}.{e.unqualified}'")
 			end 'reached' else 'kept'
-				hidden.push(notVisible(p, name: e.unqualified, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module))
+				match consumes notVisible(p, name: e.unqualified, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module) 'told'
+					some(why) then hidden.push(why)
+					none then continue 'each'
+				end 'told'
 			end 'kept'
 		end 'declared'
 	end 'each'
@@ -525,11 +529,12 @@ export function hiddenElsewhere(p Project, e diag.CompileError) returns Option w
 		if i == from or p.moduleAt(i).tier.isLibrary then continue 'each'
 		if not p.moduleAt(i).names.has(e.unqualified) then continue 'each'
 		let level = levelOf(p.moduleAt(i), name: e.unqualified)
+		if isConcealed(p, v: level, owner: p.moduleAt(i).id, from: m) then continue 'each'
 		if declaresConstant(p.moduleAt(i), name: e.unqualified) or isVisible(level, owner: p.moduleAt(i).id, ownerPath: p.moduleAt(i).path, from: m, fromPath: p.moduleAt(from).path) 'reached'
 			return Option.none
 		end 'reached'
 		hiders = hiders + 1
-		if hiders == 1 then why = notVisible(p, name: e.unqualified, v: level, owner: p.moduleAt(i).id, from: m)
+		if hiders == 1 then why = notVisible(p, name: e.unqualified, v: level, owner: p.moduleAt(i).id, from: m).unwrap()
 	end 'each'
 	// A name that two modules each keep to themselves is no one declaration's, so it stays unknown, as maxon finds no callee.
 	if hiders != 1 then return Option.none

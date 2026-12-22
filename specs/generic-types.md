@@ -3080,7 +3080,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:12:17: Type 'Plain' has no associated types
+error E2055: specs/generic-types/error.a-directory-qualified-generic-base-that-is-not-generic.maxon:12:17: Type 'lib.Plain' has no associated types
 ```
 
 <!-- test: error.a-directory-qualified-generic-base-the-directory-does-not-export -->

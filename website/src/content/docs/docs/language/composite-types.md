@@ -383,6 +383,8 @@ end 'main'
 - A type lists every interface it conforms to: `type Foo implements A, B`. An `enum` or a `union` declares
   conformance the same way and on the same terms — see
   [Enum Interface Conformance](/docs/language/enums-unions/#enum-interface-conformance). A missing or mis-typed method is **E3016**.
+- A method with type parameters of its own meets no requirement (**E3016**), whether the type declares it or an
+  extension of an interface adds it: only a call written out gives those parameters, from its arguments and result.
 - A requirement's parameter and return types are matched as declared: a typealias is its own type, and a
   typealias of a generic instance is a [brand](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands), so
   `make() returns IntArray` is not met by `make() returns Other` over the same instance (**E3016**). A call
@@ -733,6 +735,16 @@ end 'Tagged'
   declares it. Each written `Base with Args` is judged against them at the sites above, a typealias that a body, an
   extension or a conformer gives (`Pool with Digits.Items`) included, and an argument that fails is **E3215** there. Only
   a generic type's own `where` writes one: a function's, a method's or an extension's is **E3215**.
+- A region bound on an argument over an interface's associated type (`Pool with Item`, in the interface or in an extension of
+  it) is judged for each conformer, where a module sees the conformer and the extension together. It is judged too at each
+  call of a method that an extension adds, at the type the call's receiver binds `Item` to, with **E3215** at the call: for
+  what the method writes, for the typealiases it names (a type written `Owner.member` names `Owner` too), and for the added
+  methods it calls. Where methods call one another and a call among them passes a type argument on in another place than its
+  own, or wrapped or replaced, what the called method holds over the changed types is judged at that call, where an
+  associated type carries no bound. A `for` (its
+  `createIterator`, `current` and `advance`), an interpolation (its `toString`) and a call written out are judged alike,
+  whether or not the module that makes the call names the conformer's module. A failure already reported at the conformer is
+  not reported again at a call on it. Bind `Item` to a value, a service handle or a `frozen with` type to meet `sendable`.
 - A constraint can bind an associated type: `where S is Cursor with E`.
 - In the body, `T.member` reaches a member through the parameter, whatever top-level type or alias shares
   its spelling. A `static` requirement dispatches on a concrete type, so calling one through `T`
@@ -743,7 +755,9 @@ end 'Tagged'
 ### Generic Functions
 
 A free function or a `static` method declares type parameters with `uses` after its parameter list, and
-constrains them with `where` at the end of the declaration line:
+constrains them with `where` at the end of the declaration line. So does an instance method of a type that has no type
+parameters, and one that an [extension of an interface](#interface-extensions) adds, which a call on a value infers
+beside what the receiver gives:
 
 ```maxon
 typealias Score = int(0 to 100)

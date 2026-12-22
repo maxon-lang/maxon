@@ -451,6 +451,10 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		lacks.addWrong("{sigName}() cannot meet {ifaceName}'s requirement, whose 'throws' names no declared enum or union: name the error enum or union in {ifaceName}", fix: diag.Fix.none())
 		return true
 	end 'undeclaredThrows'
+	if m != ast.noFunc and ast.hasOwnTypeParams(p, ms: ms, fid: m) 'ownParams'
+		lacks.addWrong("{sigName}() declares type parameters of its own, which only a call written in the source gives, so it cannot meet {ifaceName}'s requirement", fix: diag.Fix.none())
+		return true
+	end 'ownParams'
 	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
 	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
@@ -465,13 +469,11 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let wanted = requiredSignatureText(p, ms: ms, req: req, own: own)
 	if m == ast.noFunc 'absent'
 		let from = " (from {ifaceName})" if inherited else ""
-		let extended = declaredOnly and uniqueMethod(c, p: p, ms: ms, t: nt, name: sigName) != ast.noFunc
-		let note = ": an extension's '{sigName}' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of '{typeName}'" if extended else ""
 		if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(sigName.clone())) 'excused'
 			lacks.excused = table.successor(lacks.excused)
 			return true
 		end 'excused'
-		lacks.missing.push("{wanted}{from}{note}")
+		lacks.missing.push("{wanted}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
 		return true
 	end 'absent'
 	// A method that meets the requirement but for a receiver it does not declare mutable is mended by declaring it so, as
@@ -499,6 +501,17 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	lacks.addWrong("{methodSignatureText(p, ms: ms, m: m)} (expected {wanted})", fix: diag.Fix.none())
 	return true
 end 'requireImplements'
+
+// missingNote is what the line of a missing method adds for the type t, or nothing: where declaredOnly, that an extension's
+// method does not count, and otherwise that the type hides a method of the name, which an extension may declare its own of.
+function missingNote(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, typeName String, declaredOnly bool) returns String
+	if declaredOnly 'declared'
+		if uniqueMethod(c, p: p, ms: ms, t: t, name: name) == ast.noFunc then return ""
+		return ": an extension's '{name}' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of '{typeName}'"
+	end 'declared'
+	if not ast.hidesMethod(p, ms: ms, t: t, name: name) then return ""
+	return ": '{typeName}' has a method '{name}' which its module does not export, and the extension can declare its own"
+end 'missingNote'
 
 // unmetWhereText is the refusal of the method m, which meets a requirement of a conformance of the type typeName under
 // conditions, whose 'where' those conditions and the type's declaration do not give. A method of the library, or a built-in
@@ -536,7 +549,7 @@ end 'builtInsBarExtension'
 // refusesBuiltInWitness refuses the method m, which meets a requirement of a conformance of own under conditions, where a call
 // of it through the bound would skip what a direct call of it is judged by, and is whether it did: a call through a bound is
 // checked against the requirement alone. A door of the raw surface, outside the library tiers, is refused in its own words
-// (E3185, or E3008 for a hidden one); a built-in method checked where it is called is E3016, but for a comparison the library's
+// (E3185); a built-in method checked where it is called is E3016, but for a comparison the library's
 // elementwise method runs, which is judged by that method's 'where' against the conditions.
 function refusesBuiltInWitness(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, own ast.TypeID, m ast.FuncID, conditions ast.ParamBoundList, typeName String, ifaceName String, mutates errs diag.ErrorList) returns bool
 	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name.clone()
@@ -775,6 +788,7 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'bound'
 		failedSame = failedSince(errs, mark: mark)
 	end 'each'
+	publishMemberBounds(p, ms: ms, bounds: bounds)
 	for i in 0 upto bounds.count() 'members'
 		if bounds.get(i).memberArgs.count() == 0 then continue 'members'
 		match consumes givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) 'given'
@@ -887,58 +901,24 @@ end 'associatedOwner'
 // that the module sees the conformer given: an extension of an interface declares its members for each conformer, so each is a written instance of its own,
 // and a conformer that binds its own type parameter is judged from its own 'where'.
 function requireConformerRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformers ast.TypeIDList, mutates judged ast.StringList, mutates errs diag.ErrorList)
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: bound.iface).typeParams)
 	for conformer in conformers 'conformers'
 		let site = conformerSite(p, ms: ms, bound: bound, at: at, conformer: conformer)
-		for binding in ast.seenBindings(p, ms: ms, from: c.modID, t: conformer, origin: bound.iface) 'bindings'
-			let arg = ast.substituteType(ms.types, reads: p.types, t: bound.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: binding.reached))
+		for arg in conformerArgs(p, ms: ms, from: c.modID, conformer: conformer, bound: bound) 'args'
 			judgeRegionArgument(c, p: p, ms: ms, word: bound.word, param: bound.param, arg: arg, at: at, off: bound.off, site: site, judged: judged, errs: errs)
-		end 'bindings'
+		end 'args'
 	end 'conformers'
 end 'requireConformerRegionBounds'
 
-// requireMemberRegionBounds judges, at the call at bound.off of the method that an extension of an interface adds, each region bound
-// that the extension wrote inside the method over the interface's associated types, at the types the call's receiver binds them
-// to: through a bound, an interface value or a concrete conformer, the judge is the one of the conformers
-// (judgeRegionArgument). It runs after the module's own bounds are published (verifyBounds), and reads the extension's
-// module, which the module names.
-function requireMemberRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
-	let method = bound.methodFn
-	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams)
-	var bindings = ast.TypeIDList.create(0)
-	for i in 1 upto bound.memberArgs.count() 'bindings'
-		bindings.push(bound.memberArgs.get(i))
+// conformerArgs are what the argument of bound is for the type conformer: one at each binding of the interface that the module
+// from sees it given.
+function conformerArgs(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, conformer ast.TypeID, bound ast.AssociatedRegionBound) returns ast.TypeIDList
+	var out = ast.TypeIDList.create(0)
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: bound.iface).typeParams)
+	for binding in ast.seenBindings(p, ms: ms, from: from, t: conformer, origin: bound.iface) 'bindings'
+		out.push(ast.substituteType(ms.types, reads: p.types, t: bound.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: binding.reached)))
 	end 'bindings'
-	let site = "in the call of '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}', "
-	for written in memberRegionBounds(p, ms: ms, method: method) 'written'
-		let arg = ast.substituteType(ms.types, reads: p.types, t: written.arg, params: params, args: bindings)
-		judgeRegionArgument(c, p: p, ms: ms, word: written.word, param: written.param, arg: arg, at: c.modID, off: bound.off, site: site, judged: judged, errs: errs)
-	end 'written'
-end 'requireMemberRegionBounds'
-
-// memberRegionBounds are the region bounds, over the associated types of its interface, that the extension wrote inside the
-// method: those of the tables of the method's module whose place is between the method's first node and its `end`.
-function memberRegionBounds(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns ast.AssociatedRegionBoundList
-	var out = ast.AssociatedRegionBoundList.create(0)
-	let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).module
-	if home == diag.stdlibID then return out
-	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
-	let tree = ast.treeOf(p, ms: ms, module: home)
-	let first = tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID)
-	let last = tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).endNode)
-	if home == ms.module then collectMemberBounds(ms.tables, iface: iface, first: first, last: last, out: out)
-	if home != ms.module then collectMemberBounds(p.moduleAt(ast.modIndex(home)).tables, iface: iface, first: first, last: last, out: out)
 	return out
-end 'memberRegionBounds'
-
-function collectMemberBounds(tables ast.ModuleTables, iface ast.TypeID, first diag.U32, last diag.U32, mutates out ast.AssociatedRegionBoundList)
-	for k in 0 upto tables.partCount() 'parts'
-		for written in tables.associatedBoundsAt(k) 'bounds'
-			if written.iface == iface and written.off >= first and written.off <= last then out.push(written.clone())
-		end 'bounds'
-	end 'parts'
-end 'collectMemberBounds'
+end 'conformerArgs'
 
 // conformerSite is how a report of bound names the member that the extension declares for conformer: the alias
 // `Conformer.Name` where the report points at an alias's name, and the conformer anywhere else in the extension.
@@ -1033,10 +1013,8 @@ function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).name.clone()
 	// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
 	// maxon names it.
-	let method = match consumes ast.builtinOfElementwise(written) 'elementwise'
-		some(builtin) gives builtin
-		none gives written.clone()
-	end 'elementwise'
+	var method = written.clone()
+	if ast.isElementwise(p, ms: ms, f: bound.methodFn) then method = ast.builtinOfElementwise(written).unwrap()
 	let conditions = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).bounds.clone()
 	_ = refusesCondition(c, p: p, ms: ms, off: bound.off, written: method, conditions: conditions, count: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).conditionalBounds, receiver: bound.receiverTy, arg: bound.argTy, iface: bound.ifaceTy, param: bound.paramTy, inFn: bound.inFn, errs: errs)
 end 'requireCondition'

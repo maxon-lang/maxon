@@ -569,8 +569,8 @@ error E3167: api/<fragment>:7:11: exported function 'api.Keeper.keep' names unex
 `stdlib/Math.maxon:8` writes `typealias SeriesTermLimit = int(2 to 64)` with no modifier; its one
 reader is `Math.lnBySeries`, an unmarked static, and no other library file names it. It is an
 implementation detail of one function's term count, and nothing about `Math`'s public surface says it
-exists. It is unmarked, so the name resolves to nothing the author may name at the `as`, and the
-compiler gives the answer it gives for any other file's non-exported typealias.
+exists. It is unmarked, so for the author it does not exist: the compiler gives the answer it gives for a
+name that nothing declares, and says nothing of a file the author cannot edit.
 ```maxon
 // --- file: api/lib.maxon
 export function seriesLimit() returns ExitCode
@@ -585,7 +585,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: api/specs/signature-type-visibility/error.a-stdlib-internal-alias-is-not-nameable-from-user-code.maxon:4:15: 'SeriesTermLimit' is not exported from module stdlib.math: mark it 'export' to use it from module api
+error E3011: api/specs/signature-type-visibility/error.a-stdlib-internal-alias-is-not-nameable-from-user-code.maxon:4:12: Unknown type 'SeriesTermLimit'
 error E3004: app/specs/signature-type-visibility/error.a-stdlib-internal-alias-is-not-nameable-from-user-code.maxon:11:9: call to undefined function 'seriesLimit': a declaration of another module is named with its module, as 'api.seriesLimit'
 ```
 

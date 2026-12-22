@@ -1,0 +1,301 @@
+// The region bounds that a call of a method holds which an extension of an interface adds (ast.MemberRegionBound). The body of such
+// a method is checked once, over the interface's associated types, which only a receiver binds, so what the method writes over
+// them is judged at two places: at each conformer that a module sees with the extension (requireConformerRegionBounds), and at each
+// call, for the receivers whose conformers nothing judges.
+
+// AddedCallForm is how the source has a call of an added method, which the report of it says.
+export enum AddedCallForm
+	written
+	interpolated
+	looped
+
+	// site is the words that name, in a report, the call of the method that has this form.
+	export function site(method String) returns String
+		return match self 'form'
+			written gives "in the call of '{method}', "
+			interpolated gives "in the call of '{method}' that this interpolation makes, "
+			looped gives "in the call of '{method}' that this 'for' makes, "
+		end 'form'
+	end 'site'
+end 'AddedCallForm'
+
+// queueAddedCall queues, where the call info at the node at runs a method that an extension of an interface adds, the region
+// bounds that the call holds at the types its receiver binds the interface's associated types to. Every call that is recorded
+// comes here (recordCall), so that none runs such a method unjudged.
+function queueAddedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, info ast.CallInfo, form AddedCallForm)
+	if info.fn == ast.noFunc or not isAddedMethod(p, ms: ms, f: info.fn) then return
+	if info.typeArgs.isEmpty() then panic("check: a call of a method that an extension of an interface adds says no implementer")
+	pushPendingBound(c, bound: PendingBound.memberCalled(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), method: info.fn, args: ast.cloneTypeArgs(info.typeArgs), form: form, withinFn: c.boundedFn, inFn: c.rootFn))
+end 'queueAddedCall'
+
+// isAddedMethod is whether f is a method that an extension of an interface adds.
+function isAddedMethod(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).extendedIface != ast.noType
+end 'isAddedMethod'
+
+// publishMemberBounds finds the region bounds that a call holds of each method that the module's extensions of interfaces add,
+// and keeps them in the module's tables, for the calls of the module and of those that name it: those that the method writes,
+// those of the typealiases it names, and those of the added methods it calls over its own associated types, which bounds holds.
+// A call that passes on a type argument otherwise than in its own place, and leads back to its caller, could give the caller a
+// bound at every arrangement or wrapping of its types, without end: it carries to the caller only the bounds that it holds at
+// the very types of the method it calls, and the others are judged at the call.
+// It runs once the module's own bounds are published (publishAssociatedBound).
+function publishMemberBounds(p ast.Project, mutates ms ast.ModuleState, bounds PendingBoundList)
+	var added = ast.FuncIDList.create(0)
+	for k in 0 upto ms.tables.partCount() 'parts'
+		for entry in ms.tables.extMethodsAt(k) 'methods'
+			if isAddedMethod(p, ms: ms, f: entry.func) then added.push(entry.func)
+		end 'methods'
+	end 'parts'
+	for method in added 'written'
+		publishWrittenBounds(p, ms: ms, method: method)
+	end 'written'
+	var inner = PendingBoundList.create(0)
+	for bound in bounds 'calls'
+		if not bound.memberArgs.isEmpty() and bound.inFn != ast.noFunc and isAddedMethod(p, ms: ms, f: bound.inFn) then inner.push(bound.clone())
+	end 'calls'
+	var renaming = PendingBoundList.create(0)
+	var turning = PendingBoundList.create(0)
+	for call in inner 'inner'
+		if passesInPlace(p, ms: ms, call: call) or not leadsBack(call, calls: inner) 'open'
+			renaming.push(call.clone())
+		end 'open' else 'cycle'
+			turning.push(call.clone())
+		end 'cycle'
+	end 'inner'
+	var grew = true
+	while grew 'called'
+		grew = false
+		for call in renaming 'renaming'
+			if publishCalledBounds(p, ms: ms, call: call, unchanged: false) then grew = true
+		end 'renaming'
+		for call in turning 'turning'
+			if publishCalledBounds(p, ms: ms, call: call, unchanged: true) then grew = true
+		end 'turning'
+	end 'called'
+end 'publishMemberBounds'
+
+// publishWrittenBounds keeps the region bounds that method and the typealiases it names write over the associated types of its
+// interface. The typealiases are found by the declarations that the names are bound to (noteNamedAliases), and the names of
+// their own targets are followed too.
+function publishWrittenBounds(p ast.Project, mutates ms ast.ModuleState, method ast.FuncID)
+	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
+	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams.isEmpty() then return
+	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID
+	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).endNode
+	publishBoundsWithin(p, ms: ms, method: method, module: ms.module, first: ms.tree().startOf(first), last: ms.tree().startOf(last))
+	var aliases = DeclRefList.create(0)
+	for i in (first as Count) to (last as Count) 'nodes'
+		noteNamedAliases(p, ms: ms, module: ms.module, node: i, aliases: aliases)
+	end 'nodes'
+	var next = 0 as Count
+	while next < aliases.count() 'aliases'
+		let alias = aliases.get(next).clone()
+		next = next + 1
+		let start = ast.treeOf(p, ms: ms, module: alias.module).startOf(ast.declNodeID(p, ref: alias))
+		var stop = start
+		for node in targetNodes(p, ms: ms, alias: alias) 'nodes'
+			let at = ast.treeOf(p, ms: ms, module: alias.module).startOf(node)
+			if at > stop then stop = at
+			noteNamedAliases(p, ms: ms, module: alias.module, node: node as Count, aliases: aliases)
+		end 'nodes'
+		publishBoundsWithin(p, ms: ms, method: method, module: alias.module, first: start, last: stop)
+	end 'aliases'
+end 'publishWrittenBounds'
+
+// targetNodes are the nodes of the type that a typealias names: none for a range, which names no other.
+function targetNodes(p ast.Project, ms ast.ModuleState, alias ast.DeclRef) returns ast.NodeIDList
+	var nodes = ast.NodeIDList.create(0)
+	match ast.aliasTargetOf(p, ref: alias) 'target'
+		instance(node) then ast.subtreeNodes(ast.treeOf(p, ms: ms, module: alias.module), root: node, out: nodes)
+		functionType(node) then ast.subtreeNodes(ast.treeOf(p, ms: ms, module: alias.module), root: node, out: nodes)
+		range then break
+		notAlias panic("check: a name of no typealias was kept as one")
+	end 'target'
+	return nodes
+end 'targetNodes'
+
+// noteNamedAliases adds to aliases each typealias of the program that the name written at node of the module names: the one
+// that the resolve bound it to, and, of a name written Owner.member, the one that a check stage found the member to be and
+// the one that Owner is. A member that an extension of an interface declares, named through a type that implements the
+// interface, is that type's: it is judged where the type is seen, and says nothing of what a method's receiver binds.
+function noteNamedAliases(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node Count, mutates aliases DeclRefList)
+	match consumes ast.resolutionIn(p, ms: ms, module: module).decls.copied(node) 'bound'
+		some(ref) then noteAlias(p, ref: ref, aliases: aliases)
+		none then break
+	end 'bound'
+	match consumes ast.tablesOf(p, ms: ms, module: module).memberDecl(node) 'member'
+		some(ref) then noteMemberAlias(p, ms: ms, ref: ref, aliases: aliases)
+		none then break
+	end 'member'
+	let slot = ast.resolutionIn(p, ms: ms, module: module).memberSlotOf(try node as ast.NodeID otherwise panic("check: a node past the tree's"))
+	if slot.isSome() then noteAlias(p, ref: ast.resolutionIn(p, ms: ms, module: module).memberRefAt(slot.unwrap()).owner.clone(), aliases: aliases)
+end 'noteNamedAliases'
+
+// noteMemberAlias is noteAlias of a member found for Owner.member, which is none of an extension of an interface's.
+function noteMemberAlias(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef, mutates aliases DeclRefList)
+	for k in 0 upto ast.tablesOf(p, ms: ms, module: ref.module).partCount() 'parts'
+		for added in ast.tablesOf(p, ms: ms, module: ref.module).extAliasesAt(k) 'aliases'
+			if added.ordinal == ref.ordinal and added.extended != ast.noType and ast.typeKind(ms.types, reads: p.types, t: added.extended) == ast.TypeKind.interfaceTy then return
+		end 'aliases'
+	end 'parts'
+	noteAlias(p, ref: ref, aliases: aliases)
+end 'noteMemberAlias'
+
+function noteAlias(p ast.Project, consumes ref ast.DeclRef, mutates aliases DeclRefList)
+	if ref.module == diag.stdlibID or not ast.declIsAlias(p, ref: ref) then return
+	for known in aliases 'known'
+		if known.module == ref.module and known.ordinal == ref.ordinal then return
+	end 'known'
+	aliases.push(ref)
+end 'noteAlias'
+
+// publishBoundsWithin keeps for method the region bounds over the associated types of its interface that the module writes from
+// first to last.
+function publishBoundsWithin(p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, module diag.ModuleID, first diag.U32, last diag.U32)
+	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
+	var written = ast.AssociatedRegionBoundList.create(0)
+	collectBoundsWithin(ast.tablesOf(p, ms: ms, module: module), iface: iface, first: first, last: last, out: written)
+	for bound in written 'written'
+		ms.tables.pushMemberBound(ast.MemberRegionBound.make(method, arg: bound.arg, written: bound.clone(), module: module))
+	end 'written'
+end 'publishBoundsWithin'
+
+function collectBoundsWithin(tables ast.ModuleTables, iface ast.TypeID, first diag.U32, last diag.U32, mutates out ast.AssociatedRegionBoundList)
+	for k in 0 upto tables.partCount() 'parts'
+		for written in tables.associatedBoundsAt(k) 'bounds'
+			if written.iface == iface and written.off >= first and written.off <= last then out.push(written.clone())
+		end 'bounds'
+	end 'parts'
+end 'collectBoundsWithin'
+
+// publishCalledBounds keeps for the added method that makes call, call.inFn, the bounds of the added method it calls whose
+// arguments are over the caller's own associated types, which only a call of the caller binds, and is whether it kept any that
+// was not. unchanged keeps only those whose argument is the one the called method holds.
+function publishCalledBounds(p ast.Project, mutates ms ast.ModuleState, call PendingBound, unchanged bool) returns bool
+	var grew = false
+	for held in memberBoundsOf(p, ms: ms, method: call.methodFn) 'held'
+		let arg = memberArgAt(p, ms: ms, held: held, args: call.memberArgs)
+		if unchanged and arg != held.arg then continue 'held'
+		if not associatedOwner(p, ms: ms, t: arg).isSome() or holdsMemberBound(p, ms: ms, method: call.inFn, arg: arg, held: held) then continue 'held'
+		ms.tables.pushMemberBound(ast.MemberRegionBound.make(call.inFn, arg: arg, written: held.written.clone(), module: held.module))
+		grew = true
+	end 'held'
+	return grew
+end 'publishCalledBounds'
+
+// passesInPlace is whether each type argument of call, a call of an added method, past its implementer, is the type parameter
+// that the method making it has at the same place, so that a cycle of such calls only renames what a bound is over.
+function passesInPlace(p ast.Project, ms ast.ModuleState, call PendingBound) returns bool
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.inFn).generics)
+	for i in 1 upto call.memberArgs.count() 'args'
+		if i >= generics.count() or call.memberArgs.get(i) != generics.get(i) then return false
+	end 'args'
+	return true
+end 'passesInPlace'
+
+// leadsBack is whether calls, those that added methods make of added methods, lead from the method that call runs to the one
+// that makes it.
+function leadsBack(call PendingBound, calls PendingBoundList) returns bool
+	var reached = ast.FuncIDList.create(0)
+	reached.push(call.methodFn)
+	var next = 0 as Count
+	while next < reached.count() 'reached'
+		let from = reached.get(next)
+		if from == call.inFn then return true
+		next = next + 1
+		for made in calls 'calls'
+			if made.inFn == from and not reached.contains(made.methodFn) then reached.push(made.methodFn)
+		end 'calls'
+	end 'reached'
+	return false
+end 'leadsBack'
+
+// memberBoundsOf are the region bounds that a call of method holds, which the verify of the method's module published.
+function memberBoundsOf(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns ast.MemberRegionBoundList
+	var out = ast.MemberRegionBoundList.create(0)
+	let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).module
+	if home != diag.stdlibID then ast.tablesOf(p, ms: ms, module: home).appendMemberBounds(method, out: out)
+	return out
+end 'memberBoundsOf'
+
+// memberArgAt is the type that a bound held by a call bounds, at args, the type arguments of the instance of its method that the
+// call runs.
+function memberArgAt(p ast.Project, mutates ms ast.ModuleState, held ast.MemberRegionBound, args ast.TypeIDList) returns ast.TypeID
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.method).generics)
+	return ast.substituteType(ms.types, reads: p.types, t: held.arg, params: generics, args: args)
+end 'memberArgAt'
+
+// requireMemberRegionBounds judges, at the call at bound.off of an added method, each region bound that the method holds
+// (publishMemberBounds) at the types the call's receiver binds the associated types to: through a bound, an interface value or
+// a concrete conformer, the judge is the one of the conformers (judgeRegionArgument). It reports nothing that the calls of the
+// method around the call are judged for, nor what a conformer of the receiver's type is reported for already.
+function requireMemberRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	let site = bound.form.site(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).name)
+	let receiver = ast.contentType(ms.types, reads: p.types, t: try bound.memberArgs.get(0) otherwise panic("check: a call of an added method with no implementer"))
+	for held in memberBoundsOf(p, ms: ms, method: bound.methodFn) 'held'
+		let arg = memberArgAt(p, ms: ms, held: held, args: bound.memberArgs)
+		if bound.inFn != ast.noFunc and holdsMemberBound(p, ms: ms, method: bound.inFn, arg: arg, held: held) then continue 'held'
+		if conformerReports(c, p: p, ms: ms, held: held, receiver: receiver, arg: arg) then continue 'held'
+		judgeRegionArgument(c, p: p, ms: ms, word: held.written.word, param: held.written.param, arg: arg, at: c.modID, off: bound.off, site: site, judged: judged, errs: errs)
+	end 'held'
+end 'requireMemberRegionBounds'
+
+// holdsMemberBound is whether a call of method holds the bound that held writes at arg.
+function holdsMemberBound(p ast.Project, ms ast.ModuleState, method ast.FuncID, arg ast.TypeID, held ast.MemberRegionBound) returns bool
+	let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).module
+	return home != diag.stdlibID and ast.tablesOf(p, ms: ms, module: home).holdsMemberBound(method, arg: arg, held: held)
+end 'holdsMemberBound'
+
+// conformerReports is whether the bound that held writes is refused at the type of receiver as a conformer
+// (requireConformerRegionBounds), by the module or by one that its build has verified, at the type arg that a call on receiver
+// gives: that report stands where the bound is written and names the conformer.
+function conformerReports(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.MemberRegionBound, receiver ast.TypeID, arg ast.TypeID) returns bool
+	let kind = ast.typeKind(ms.types, reads: p.types, t: receiver)
+	if kind == ast.TypeKind.typeParam or kind == ast.TypeKind.interfaceTy then return false
+	if not regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: arg).isSome() then return false
+	let conformer = ast.originOf(ms.types, reads: p.types, t: receiver)
+	for judge in conformerJudges(c, p: p, ms: ms, writer: held.module, conformer: conformer) 'judges'
+		for open in conformerArgs(p, ms: ms, from: judge, conformer: conformer, bound: held.written) 'bindings'
+			let bound = ast.atInstance(ms.types, reads: p.types, instance: receiver, t: open)
+			if not ast.sameType(ms.types, reads: p.types, a: bound, b: arg) then continue 'bindings'
+			if regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: open).isSome() then return true
+		end 'bindings'
+	end 'judges'
+	return false
+end 'conformerReports'
+
+// conformerJudges are the modules known here that judge what the module writer writes over an interface's associated types for
+// the type conformer: those that see both (conformerCandidates).
+function conformerJudges(c Checker, p ast.Project, ms ast.ModuleState, writer diag.ModuleID, conformer ast.TypeID) returns ast.ModuleIDList
+	let home = ast.declaringModuleIn(ms.types, reads: p.types, t: conformer)
+	var known = heldNamedModules(c, p: p, ms: ms)
+	known.push(c.modID)
+	known.push(writer)
+	if home != diag.stdlibID then known.push(home)
+	var out = ast.ModuleIDList.create(0)
+	for judge in known 'known'
+		if judge == diag.stdlibID or out.contains(judge) then continue 'known'
+		if judge != writer and not namesModule(p, ms: ms, module: judge, named: writer) then continue 'known'
+		if meetsConformer(p, ms: ms, module: judge, home: home, conformer: conformer) then out.push(judge)
+	end 'known'
+	return out
+end 'conformerJudges'
+
+// meetsConformer is whether the module, or one that it names, declares conformer, whose module is home, or gives it a conformance.
+function meetsConformer(p ast.Project, ms ast.ModuleState, module diag.ModuleID, home diag.ModuleID, conformer ast.TypeID) returns bool
+	if module == home or namesModule(p, ms: ms, module: module, named: home) or givesConformance(p, ms: ms, module: module, conformer: conformer) then return true
+	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
+		if givesConformance(p, ms: ms, module: ast.namedModule(p, ms: ms, module: module, index: i), conformer: conformer) then return true
+	end 'named'
+	return false
+end 'meetsConformer'
+
+function givesConformance(p ast.Project, ms ast.ModuleState, module diag.ModuleID, conformer ast.TypeID) returns bool
+	for k in 0 upto ast.tablesOf(p, ms: ms, module: module).partCount() 'parts'
+		for conform in ast.tablesOf(p, ms: ms, module: module).extConformsAt(k) 'conforms'
+			if conform.owner == conformer then return true
+		end 'conforms'
+	end 'parts'
+	return false
+end 'givesConformance'

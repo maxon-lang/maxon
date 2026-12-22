@@ -1,0 +1,98 @@
+let BoundCaseDirName = "cli-build-after-an-added-method-gains-a-region-bound"
+
+let BoundMain = "main.maxon"
+
+let BoundSeqs = "seqs/seqs.maxon"
+
+let BoundTasks = "tasks/tasks.maxon"
+
+let BoundMid = "mid/mid.maxon"
+
+let BoundExt = "ext/ext.maxon"
+
+let BoundDeep = "deep/deep.maxon"
+
+let BoundMainSource = "function main() returns ExitCode\n\tprint(\"\{ext.tag()\}\\n\")\n\tprint(\"\{mid.jobs().go()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let BoundSeqsSource = "export typealias Tally = int(0 to 1024)\n\nexport type Pool uses T where T implements sendable\n\texport var n as Tally\nend 'Pool'\n\nexport type Holder uses T where T implements sendable\n\texport typealias P = Pool with T\n\texport var n as Tally\nend 'Holder'\n\nexport type Bare uses T\n\texport var n as Tally\nend 'Bare'\n\nexport type Loose uses T\n\texport typealias P = Bare with T\n\texport var n as Tally\nend 'Loose'\n\nexport interface Seq uses Item\n\tfunction first() returns Item\nend 'Seq'\n"
+
+let BoundMidSource = "export function jobs() returns tasks.Jobs\n\treturn tasks.Jobs.make()\nend 'jobs'\n"
+
+let BoundDeepTag = "export function two() returns seqs.Tally\n\treturn 2\nend 'two'\n"
+
+// What the built program prints: `tag()` and `go()`.
+let BoundOutput = "2\n1\n"
+
+// boundConformer is the tasks module whose Jobs binds Item to element, which first gives as value.
+function boundConformer(element String, value String) returns String
+	return "export type Job\n\texport var n as seqs.Tally\n\n\texport static function make() returns Self\n\t\treturn Self\{n: 3\}\n\tend 'make'\nend 'Job'\n\nexport type Jobs implements seqs.Seq with {element}\n\texport static function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\texport function first() returns {element}\n\t\treturn {value}\n\tend 'first'\nend 'Jobs'\n"
+end 'boundConformer'
+
+// boundUse is the body of a method that writes an Option of written and gives 1.
+function boundUse(written String) returns String
+	return "\t\tvar p as Option with ({written})\n\t\tp = Option.none\n\t\tif p.isSome() then return 5\n\t\treturn 1\n"
+end 'boundUse'
+
+// boundExtension is an extension of Seq that declares head and the method name of the body.
+function boundExtension(head String, name String, body String) returns String
+	return "extension seqs.Seq\n{head}\texport function {name}() returns seqs.Tally\n{body}\tend '{name}'\nend 'Seq'\n"
+end 'boundExtension'
+
+function boundModule(extension String) returns String
+	return "export function tag() returns seqs.Tally\n\treturn deep.two()\nend 'tag'\n\n{extension}"
+end 'boundModule'
+
+function writeBoundSource(program BuildCase, file String, content String)
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(file)), content: content)
+end 'writeBoundSource'
+
+function expectBoundRuns(program BuildCase, when String) throws TestFailure
+	let built = program.build(StringArray.create(0))
+	try Expect.equal(built.exitCode(), expected: 0, message: "{when}, the build over the cache failed. It wrote to stderr: {built.stderr}")
+	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: BoundOutput, message: "{when}, the program printed other than it should.")
+end 'expectBoundRuns'
+
+// expectBoundEdit builds the program with changed at file over the cache, which refuses the unchanged call of main, and builds it
+// again with original back.
+function expectBoundEdit(program BuildCase, file String, original String, changed String, what String) throws TestFailure
+	writeBoundSource(program, file: file, content: changed)
+	let refused = program.build(StringArray.create(0))
+	try Expect.equal(refused.exitCode(), expected: 1, message: "over the cache, the build of {what} did not fail. It wrote to stderr: {refused.stderr}")
+	try Expect.isTrue(refused.stderr.contains("error E3215: ") and refused.stderr.contains("{BoundMain}:3:"), message: "over the cache, the build of {what} did not refuse the call of main. It wrote to stderr: {refused.stderr}")
+	writeBoundSource(program, file: file, content: original)
+	try expectBoundRuns(program, when: "with {what} undone")
+end 'expectBoundEdit'
+
+test 'a build after an edit of another module that gives an added method a region bound, or its element one it fails, refuses the unchanged call of it'
+	let program = BuildCase.stagedIn(BoundCaseDirName)
+	for dir in ["seqs", "tasks", "mid", "ext", "deep"] 'dirs'
+		_ = harness.stagingDir("{program.programDir.join(dir).path}")
+	end 'dirs'
+	writeBoundSource(program, file: BoundMain, content: BoundMainSource)
+	writeBoundSource(program, file: BoundSeqs, content: BoundSeqsSource)
+	writeBoundSource(program, file: BoundMid, content: BoundMidSource)
+	let scalar = boundConformer("seqs.Tally", value: "7")
+	writeBoundSource(program, file: BoundTasks, content: boundConformer("Job", value: "Job.make()"))
+	writeBoundSource(program, file: BoundDeep, content: BoundDeepTag)
+	let plain = boundModule(boundExtension("", name: "go", body: "\t\treturn 1\n"))
+	writeBoundSource(program, file: BoundExt, content: plain)
+	try expectBoundRuns(program, when: "at first")
+	let pooled = boundUse("seqs.Pool with Item")
+	try expectBoundEdit(program, file: BoundExt, original: plain, changed: boundModule(boundExtension("", name: "go", body: pooled)), what: "a method that gains a bound in its body")
+	let loose = boundModule(boundExtension("\ttypealias HI = seqs.Loose with Item\n\n", name: "go", body: boundUse("HI.P")))
+	writeBoundSource(program, file: BoundExt, content: loose)
+	try expectBoundRuns(program, when: "with a member of a typealias that bounds nothing")
+	let held = boundModule(boundExtension("\ttypealias HI = seqs.Holder with Item\n\n", name: "go", body: boundUse("HI.P")))
+	try expectBoundEdit(program, file: BoundExt, original: loose, changed: held, what: "a typealias whose member's owner gains a bound")
+	writeBoundSource(program, file: BoundExt, content: boundModule(boundExtension("", name: "go", body: "\t\treturn self.low()\n")))
+	let low = "{BoundDeepTag}\n{boundExtension("", name: "low", body: "\t\treturn 1\n")}"
+	writeBoundSource(program, file: BoundDeep, content: low)
+	try expectBoundRuns(program, when: "with a method of another module called")
+	try expectBoundEdit(program, file: BoundDeep, original: low, changed: "{BoundDeepTag}\n{boundExtension("", name: "low", body: pooled)}", what: "a method that the called one's module changes to hold a bound")
+	writeBoundSource(program, file: BoundTasks, content: scalar)
+	writeBoundSource(program, file: BoundDeep, content: "{BoundDeepTag}\n{boundExtension("", name: "low", body: pooled)}")
+	try expectBoundRuns(program, when: "with an element that meets the bound")
+	try expectBoundEdit(program, file: BoundTasks, original: scalar, changed: boundConformer("Job", value: "Job.make()"), what: "an element that fails the bound")
+	program.discard()
+end 'a build after an edit of another module that gives an added method a region bound, or its element one it fails, refuses the unchanged call of it'

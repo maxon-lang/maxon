@@ -30,7 +30,9 @@ a function value is refused (`E3217`), and a record that holds a promise is not 
 
 A type that declares `where T implements sendable` is built only over a type its owner bounds. An alias `Pool with T` that a
 generic type writes, in its body, in an extension of it or below the code that uses it, is judged once, where the alias is
-declared (`E3215`), whichever file uses it; an alias an interface writes over its type parameter is judged for each conformer.
+declared (`E3215`), whichever file uses it; an alias an interface, or an extension of it, writes over its type parameter is judged for each
+conformer that a module sees with it, and at each call, written out or made by a `for` or an interpolation, of an added
+method that names the alias.
 
 ## Tests
 

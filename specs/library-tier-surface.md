@@ -217,18 +217,20 @@ see. It is refused, and it has no public replacement.
 ```maxon
 function main() returns ExitCode
 	let s = "hello {40 + 2}"
-	let back = String.fromCString(s.cstr())
-	print("{back}\n")
+	_ = s.cstr()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
 error E3185: specs/library-tier-surface/error.a-cstr-call-is-refused-outside-the-library-tiers.maxon:4:34: '.cstr()' read from outside the library tiers: a String's bytes are taken as a NUL-terminated 'cstring' only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — pass the String itself
 ```
+```Maxoncstderr:x64-linux
+error E3185: specs/library-tier-surface/error.a-cstr-call-is-refused-outside-the-library-tiers.maxon:4:8: '.cstr()' read from outside the library tiers: a String's bytes are taken as a NUL-terminated 'cstring' only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — pass the String itself
+```
 
 <!-- test: a-cstr-call-compiles-in-the-library-tier -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+In the library tier the pointer is taken, and `String.fromCString` reads it back.
 ```maxon
 function main() returns ExitCode
 	let s = "hello {40 + 2}"
@@ -358,7 +360,7 @@ end 'main'
 
 <!-- test: error.a-user-call-to-string-from-cstring-is-refused -->
 `String.fromCString` takes a `cstring`, which only the library tiers can produce, so it is declared
-unexported: a program calling it is refused at the call (E3008), whatever it passes.
+unexported: for a program `String` has no such static (E2073), whatever it passes.
 ```maxon
 function main() returns ExitCode
 	let back = String.fromCString(0)
@@ -367,7 +369,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:3:20: function 'String.fromCString' is not exported
+error E2073: specs/library-tier-surface/error.a-user-call-to-string-from-cstring-is-refused.maxon:3:20: 'String' has no static method named 'fromCString' — the compiler owns that type name, so a static of its own can only come from the module that declares it or from an `extension` of it, and no declaration of that name exists
 ```
 
 <!-- test: error.the-cursor-type-is-refused-outside-the-library-tiers -->

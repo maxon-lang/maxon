@@ -39,8 +39,8 @@ worker forever. `stdin-is-read-line-by-line-through-a-stream-reader` feeds one l
 
 ### Private methods of the reader are refused
 
-Only the reader's documented methods carry `public`; a user program naming one of the others, such as the
-refill `fill()`, is refused with E3008. The refusal is pinned (`error.a-non-exported-method-is-refused`)
+Only the reader's documented methods carry `public`, and to a user program the others, such as the refill `fill()`,
+do not exist: naming one is the error of a method the type lacks (E4006). The refusal is pinned (`error.a-non-exported-method-is-refused`)
 because it asks the visibility question of an INSTANCE METHOD. A method dispatch's callee head is the
 RECEIVER'S RESOLVED TYPE, so it carries `CalleeMint.resolvedTypeQualifier` and
 `SemanticCheck.mintSpellsTheWholeCallee` is what keeps it answerable — a minted callee is otherwise exempt
@@ -86,10 +86,9 @@ end 'main'
 
 <!-- test: console-stdin.error.a-non-exported-method-is-refused -->
 ⭐ **THE CASE THAT ASKS VISIBILITY OF AN INSTANCE METHOD.** The reader's refill `fill()` carries no
-`public`, and a user program holding a `StdinReader` is refused it — the fact the section above states. It
-is pinned here because the method-dispatch door is a different route into `SemanticCheck.calleeVisibleFrom`
-than the free function and static every other E3008 case takes, and nothing else would notice if that route
-stopped asking.
+`public`, so a user program holding a `StdinReader` has no such method — the fact the section above states. It
+is pinned here because method dispatch is a different route to a declaration than a bare or a qualified name,
+and nothing else would notice if that route stopped asking.
 ```maxon
 function main() returns ExitCode
 	let stdin = Console.stdin()
@@ -98,7 +97,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/console-stdin/console-stdin.error.a-non-exported-method-is-refused.maxon:4:12: '(StreamReader with Source).fill' is not exported from module stdlib.system.stream: mark it 'export' to use it from the project root
+error E4006: specs/console-stdin/console-stdin.error.a-non-exported-method-is-refused.maxon:4:12: Type 'StreamReader' has no method named 'fill'
 ```
 
 <!-- test: console-stdin.a-second-reader-also-sees-eof -->

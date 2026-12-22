@@ -58,7 +58,7 @@ Typealiases are also directory-scoped by default. Use `export` for visibility in
 export typealias Score = int(0 to 100)
 ```
 
-The standard library makes its commonly-used aliases `public`, such as `ExitCode`, `Byte`, `ElementIndex` and `ByteArray`. A library declaration without `public` is hidden from author code, bare and qualified.
+The standard library makes its commonly-used aliases `public`, such as `ExitCode`, `Byte`, `ElementIndex` and `ByteArray`. A library declaration without `public` is hidden from author code, bare and qualified. An author cannot edit the file that declares it, so for a program it does not exist: naming it is refused as naming what nothing declares (an undefined function or variable, an unknown type, a member the type lacks), and no refusal suggests it. Inside the library, and between a program's own modules, a hidden name is `E3008` (`E3014` for a field), which says what to mark.
 
 ### Exporting Methods
 

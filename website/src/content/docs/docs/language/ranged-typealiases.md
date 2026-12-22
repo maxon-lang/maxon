@@ -502,7 +502,7 @@ conformer (`Digits.Items`), at that conformer's binding.
 A nested typealias follows the rule a method does (see [Static Methods](/docs/language/composite-types/#static-methods)). An `extension` of a
 type that declares a nested typealias the type's own body declares is
 **E3061** at the extension's declaration, in any file and
-for a standard-library type too. An [interface extension](/docs/language/composite-types/#interface-extensions)'s nested typealias is a
+for a standard-library type too, where the program can name the library's ([Visibility](/docs/language/namespaces/#visibility)). An [interface extension](/docs/language/composite-types/#interface-extensions)'s nested typealias is a
 default: a conforming type whose body declares the same member keeps its own, and the extension's methods,
 compiled for that type, read it.
 

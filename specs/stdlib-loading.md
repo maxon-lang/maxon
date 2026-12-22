@@ -14,7 +14,8 @@ directory: it may be run from any directory, and a spec runner compiles in a thr
 `stdlib/` is a loud, hard error, never a silent skip. The library's modules take part in every compile as the
 modules of a program do, so a user program calls the `public` declarations of one — `Clock.nowMs()` and
 `WallClock.nowUnixSeconds()` — though the program itself contains no `Clock`. A library declaration that is not
-`public` is hidden from a program (`E3008`): a program names the library's API and not its internals.
+`public` does not exist for a program: a program names the library's API, and naming its internals is the error of an
+unknown name.
 
 A user's own declaration of a name the library declares is the program's own and never contests the library's: a
 user module is its own namespace, so a user `function sleep`, `function print` or `graphemeBreakProperty` is the one
@@ -928,6 +929,76 @@ end 'main'
 error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module.maxon:82:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module.maxon:82:33: 'widens' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module.maxon:82:58: 'deep' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.two-interfaces-that-require-one-name-are-each-followed-to-its-own-method -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`Kind` meets `Probed` by the library's `probe`, which reaches the entry and which the program cannot name, and `Asks` by the
+program's own `probe`, which reaches none. A call through each bound, and a box of each interface, runs its own, so of two on one
+type parameter neither stands for the other. The calls of `asks` and `boxesAsks` meet the program's method alone, and stand.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+// --- file: lib/lib.maxon
+export interface Asks
+	function probe() returns bool
+end 'Asks'
+
+extension Kind implements Asks
+	export function probe() returns bool
+		return true
+	end 'probe'
+end 'Kind'
+
+export function asks(x T) uses T returns bool where T implements Asks
+	return x.probe()
+end 'asks'
+
+export function probes(x T) uses T returns bool where T implements Probed
+	return x.probe()
+end 'probes'
+
+export function both(x T) uses T returns bool where T implements Asks, T implements Probed
+	return asks(x) and probes(x)
+end 'both'
+
+export function driveAsks(item Asks) returns bool
+	return item.probe()
+end 'driveAsks'
+
+export function driveProbed(item Probed) returns bool
+	return item.probe()
+end 'driveProbed'
+
+export function boxesAsks(consumes x T) uses T returns bool where T implements Droppable, T implements Asks
+	return driveAsks(x)
+end 'boxesAsks'
+
+export function boxesBoth(consumes x T, consumes y T) uses T returns bool where T implements Droppable, T implements Asks, T implements Probed
+	return driveAsks(x) and driveProbed(y)
+end 'boxesBoth'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.asks(Kind.only) and lib.boxesAsks(Kind.only) then return 1
+	if lib.both(Kind.only) or lib.boxesBoth(Kind.only, y: Kind.only) then return 2
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.two-interfaces-that-require-one-name-are-each-followed-to-its-own-method.maxon:57:9: 'both' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.two-interfaces-that-require-one-name-are-each-followed-to-its-own-method.maxon:57:32: 'boxesBoth' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.a-value-widened-two-calls-down-reaches-an-entry -->

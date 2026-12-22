@@ -45,6 +45,12 @@ export function isMessageUnion(name String) returns bool
 	return isNestedAlias(name)
 end 'isMessageUnion'
 
+// isMessageUnionDecl is whether decl declares the message union of a type. The request union of a service, which the compiler
+// names with a dot too, is declared by the service.
+export function isMessageUnionDecl(p Project, decl DeclRef) returns bool
+	return declKindOf(p, ref: decl) == DeclKind.unionDecl and isMessageUnion(declName(p, ref: decl))
+end 'isMessageUnionDecl'
+
 // policyMessage is the message union that the policy t reads: what it binds the Message of the library's OverloadPolicy to,
 // at its own type arguments, or noType where it implements no OverloadPolicy.
 export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
@@ -108,7 +114,7 @@ export function messageOfCase(p Project, ms ModuleState, u TypeID, caseIndex Cou
 	let declared = originDecl(p, ms: ms, t: u)
 	if not declared.isSome() then return noFunc
 	let decl = declared.unwrap()
-	if declKindOf(p, ref: decl) != DeclKind.unionDecl or not isMessageUnion(declName(p, ref: decl)) then return noFunc
+	if not isMessageUnionDecl(p, decl: decl) then return noFunc
 	let ownerName = nestedAliasOwner(declName(p, ref: decl)).unwrap()
 	let ord = match consumes declaredIn(p, module: decl.module, name: ownerName) 'declared'
 		some(o) gives o
@@ -143,9 +149,9 @@ export function nestedTypeOf(p Project, ms ModuleState, nt TypeID, member String
 	end 'union'
 end 'nestedTypeOf'
 
-// messageCase is the case of the message union u that the message kind named so is.
+// messageCase is the case of the message union u, or of an instance of it, that the message kind named so is.
 export function messageCase(tt TypeSlot, reads TypeTable, u TypeID, kind String) returns Count
-	let found = typeEntry(tt, reads: reads, t: u).findCase(kind)
+	let found = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: u)).findCase(kind)
 	if not found.isSome() then panic("ast: '{kind}' is no case of the message union {typeEntry(tt, reads: reads, t: u).name}")
 	return found.unwrap()
 end 'messageCase'

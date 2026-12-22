@@ -71,7 +71,7 @@ directory subtree), or, when no author one is, a `public` standard-library decla
   declaration matches it. Qualify it as one of: …`, listing `<dir>.Limit` for each author directory
   (`export.Limit` for the project root); the library is not listed. The qualified spelling names exactly
   one.
-- **None**, while a declaration the reader may not name exists, is reported as hidden (E3008).
+- **None**, while a declaration of the program that the reader may not name exists, is reported as hidden (E3008).
 
 **This is what keeps a user's unmarked alias from deciding what a STDLIB function accepts.** A user file may
 declare `typealias Codepoint = int(0 to 100)`; `stdlib/helpers/string/utf16.maxon`'s

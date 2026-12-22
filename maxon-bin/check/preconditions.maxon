@@ -129,8 +129,9 @@ function requirementMetBy(c Checker, p ast.Project, ms ast.ModuleState, fid ast.
 		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'interfaces'
 			let taken = firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i), name: name))
 			if not taken.isSome() then continue 'interfaces'
-			// An extension's method that the type's own method of the name outranks meets nothing.
-			if meetingMethod(c, p: p, ms: ms, owner: owner, name: name) != fid then break 'interfaces'
+			// An extension's method that the type's own method of the name outranks meets nothing, nor does one beside a method of
+			// the type that does not exist for the module: the type's declaration is met by its own (ast.witnessingMethod).
+			if ownMethod(p, ms: ms, t: owner, name: name) != ast.noFunc and ownMethod(p, ms: ms, t: owner, name: name) != fid or meetingMethod(c, p: p, ms: ms, owner: owner, name: name) != fid then break 'interfaces'
 			return taken
 		end 'interfaces'
 	end 'declared'
@@ -358,13 +359,8 @@ end 'statesOwn'
 function meetingMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID
 	let own = methodNamed(p, ms: ms, t: owner, name: name)
 	if own != ast.noFunc then return own
-	let key = ast.extensionKey(p, ms: ms, t: owner)
-	if not key.isSome() then return ast.noFunc
-	return match ast.extensionMethod(p, ms: ms, from: c.modID, owner: key.unwrap(), name: name) 'lookup'
-		found(f) gives f
-		absent gives ast.noFunc
-		ambiguous(_, _) gives ast.noFunc
-	end 'lookup'
+	let method = uniqueMethod(c, p: p, ms: ms, t: owner, name: name)
+	return ast.noFunc if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType else method
 end 'meetingMethod'
 
 // lowerPreconditions lowers the leading 'requires' statements of the list lines, the lines of fid's precondition. A line it
@@ -709,7 +705,7 @@ function fieldSide(p ast.Project, ms ast.ModuleState, consumes holder ast.Requir
 	if not heldOrigin.isSome() then return Option.none
 	let origin = heldOrigin.unwrap()
 	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record then return Option.none
-	return match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findField(name) 'field'
+	return match consumes ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name) 'field'
 		some(index) gives Option.some(fieldOf(holder, index: index, ty: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty))
 		none gives Option.none
 	end 'field'

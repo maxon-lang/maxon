@@ -974,7 +974,7 @@ function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	ast.setCallExprCallee(ms.ownTree, id: call, value: member)
 	ast.setForStmtFrom(ms.ownTree, id: s, value: call)
 	ast.setNodeType(c.typing, node: call, ty: factory.result)
-	if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(factory.info.clone()), errs: errs) then return false
+	if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.lender(factory.info.clone()), errs: errs) then return false
 	if factory.generic then recordUse(c, call: call)
 	return true
 end 'walkLentCursor'
@@ -1219,10 +1219,11 @@ function fitsProtocol(p ast.Project, ms ast.ModuleState, f ast.FuncID, takesText
 	return takesOneText(p, ms: ms, f: f) if takesText else takesArguments(p, ms: ms, f: f, count: 0)
 end 'fitsProtocol'
 
-// takesArguments is whether the method f is an instance method that takes count arguments.
+// takesArguments is whether the method f is an instance method that takes count arguments and no type parameter of its own,
+// which a protocol's call could not give.
 function takesArguments(p ast.Project, ms ast.ModuleState, f ast.FuncID, count Count) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
-	return not entry.isStatic and entry.params.count() == count
+	return not entry.isStatic and entry.params.count() == count and not ast.hasOwnTypeParams(p, ms: ms, fid: f)
 end 'takesArguments'
 
 // instanceMethodTaking is the instance method of that name of the nominal type t that takes count arguments, or none.
@@ -1246,9 +1247,12 @@ function takesOneText(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns b
 end 'takesOneText'
 
 // queueProtocolBounds queues what a for or an interpolation holds where it is written for its call of a protocol method: a
-// type's own method on an instance of its generic type holds what a written call of it does (queueInstanceBounds).
+// type's own method on an instance of its generic type holds what a written call of it does (queueInstanceBounds), and so does one
+// that an extension of an interface adds (queueExtensionBounds).
 function queueProtocolBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, call ProtocolCall)
-	if call.found and call.fn != ast.noFunc and isGeneric(p, ms: ms, f: call.fn) then queueInstanceBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs)
+	if not call.found or call.fn == ast.noFunc then return
+	if isGeneric(p, ms: ms, f: call.fn) then queueInstanceBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs)
+	if isAddedMethod(p, ms: ms, f: call.fn) then queueExtensionBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs)
 end 'queueProtocolBounds'
 
 function isGeneric(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool

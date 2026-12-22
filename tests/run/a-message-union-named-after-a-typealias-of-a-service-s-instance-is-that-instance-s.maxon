@@ -1,0 +1,174 @@
+// The message union of a generic service, named after a typealias of one of its instances, is that instance's: as the type of
+// a parameter and before a case, its lookup and its companion. A case whose payload says no instance goes with those of the bare
+// name and of another instance, in either order: in an array, a branch, a match, an assignment, a field, an inferred argument
+// and a post.
+//> took
+//> tick
+//> tick
+//> tick
+//> kept took
+//> free 2 2 2 2
+//> free told tick told
+//> free told tick told
+//> tagged 2 2 2 2
+//> tagged took tick took
+//> tagged took tick took
+//> tick
+//> done
+
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+service Box uses T
+	var last as Box.Message
+
+	static function create(like T) returns Self
+		return Self{last: Box.Message.tick}
+	end 'create'
+
+	export function tick(mutates self)
+		print("tick\n")
+	end 'tick'
+
+	export function took(mutates self, consumes x Tag with T)
+		print("took {x.n}\n")
+	end 'took'
+
+	export function keep(mutates self, consumes m Box.Message)
+		self.last = m
+		print("kept {self.last.name}\n")
+		self.stop()
+	end 'keep'
+end 'Box'
+
+typealias WordBox = Box with String
+
+function named(m WordBox.Message) returns String
+	return m.name
+end 'named'
+
+type Kept uses M
+	var one as M
+
+	static function make(consumes one M) returns Self
+		return Self{one: one}
+	end 'make'
+end 'Kept'
+
+service Free uses T where T implements Droppable
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function told(mutates self, text String)
+		print("told {text}\n")
+	end 'told'
+
+	export function tick(mutates self)
+		self.n = 2
+	end 'tick'
+end 'Free'
+
+typealias WordFree = Free with String
+
+typealias TallyFree = Free with Tally
+
+typealias TallyBox = Box with Tally
+
+function both(x M, y M) uses M returns Tally
+	return 2
+end 'both'
+
+function mixFree(flag bool)
+	let one = Free.Message.tick
+	let word = WordFree.Message.tick
+	let tally = TallyFree.Message.tick
+	let bareFirst = [Free.Message.tick, WordFree.Message.tick]
+	let bareLast = [WordFree.Message.tick, Free.Message.tick]
+	let aliases = [TallyFree.Message.tick, WordFree.Message.tick]
+	print("free {bareFirst.count()} {bareLast.count()} {aliases.count()} {both(word, y: one) + both(one, y: tally) - both(tally, y: word)}\n")
+	var first = WordFree.Message.tick
+	first = one
+	first = TallyFree.Message.told("a")
+	var second = Free.Message.tick
+	second = word
+	let third = WordFree.Message.told("b") if flag else Free.Message.tick
+	print("free {first.name} {second.name} {third.name}\n")
+	var kept = Kept.make(Free.Message.tick)
+	kept.one = TallyFree.Message.told("c")
+	let last = match flag 'flag'
+		true gives TallyFree.Message.tick
+		false gives WordFree.Message.tick
+	end 'flag'
+	let taken = mixFreeName(Free.Message.told("x"))
+	print("free {kept.one.name} {last.name} {taken}\n")
+end 'mixFree'
+
+function mixFreeName(m WordFree.Message) returns String
+	return m.name
+end 'mixFreeName'
+
+function mixTagged(flag bool)
+	let one = Box.Message.tick
+	let word = WordBox.Message.tick
+	let tally = TallyBox.Message.tick
+	let bareFirst = [Box.Message.tick, WordBox.Message.tick]
+	let bareLast = [WordBox.Message.tick, Box.Message.tick]
+	let aliases = [TallyBox.Message.tick, WordBox.Message.tick]
+	print("tagged {bareFirst.count()} {bareLast.count()} {aliases.count()} {both(word, y: one) + both(one, y: tally) - both(tally, y: word)}\n")
+	var first = WordBox.Message.tick
+	first = one
+	first = TallyBox.Message.took(Tag.make())
+	var second = Box.Message.tick
+	second = word
+	let third = WordBox.Message.took(Tag.make()) if flag else Box.Message.tick
+	print("tagged {first.name} {second.name} {third.name}\n")
+	var kept = Kept.make(Box.Message.tick)
+	kept.one = TallyBox.Message.took(Tag.make())
+	let last = match flag 'flag'
+		true gives TallyBox.Message.tick
+		false gives WordBox.Message.tick
+	end 'flag'
+	let taken = mixTaggedName(Box.Message.took(Tag.make()))
+	print("tagged {kept.one.name} {last.name} {taken}\n")
+end 'mixTagged'
+
+function mixTaggedName(m WordBox.Message) returns String
+	return m.name
+end 'mixTaggedName'
+
+function main() returns ExitCode
+	let h = spawn Box.create("s")
+	var m = WordBox.Message.took(Tag.make())
+	print("{named(m)}\n")
+	m = WordBox.Message.tick
+	print("{named(m)}\n")
+	let kind = WordBox.Message.unionCases.tick
+	print("{kind.name}\n")
+	let found = try WordBox.Message.fromName("tick") otherwise panic("a case without a payload")
+	print("{named(found)}\n")
+	try h.keep(WordBox.Message.took(Tag.make())) otherwise ignore
+	h.wait()
+	mixFree(true)
+	mixTagged(true)
+	let other = spawn Box.create(5 as Tally)
+	let sent = WordBox.Message.tick
+	let timer = Timer.notifyAfter(1, message: other.handle.post(sent))
+	sleep(30)
+	timer.cancel()
+	other.handle.shutdown()
+	other.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

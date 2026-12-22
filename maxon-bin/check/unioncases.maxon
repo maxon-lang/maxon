@@ -1,0 +1,126 @@
+// `U.unionCases`, the companion enum of the union U (docs/SUBSET.md, "Enums and unions"), for every union: the parser declares
+// it beside a written union a case of which carries a payload, and no source declares the one of a union the compiler makes, a
+// service's message union or request union, the error of a send, or a built-in union. That one is made where a module first
+// names it, as a structure keyed by the union (ast.nestedShape), so a program that names none pays nothing and every module
+// that names one has the one type.
+
+// unionCasesOf is the companion of the union u, or of the union u is an instance of, one for every instance, or noType where u
+// is no union or a written union that has none. A made one's cases are read from what declares the union, never from the
+// union's entry, which the declare stage may not have filled where a signature or a typealias names the companion.
+function unionCasesOf(mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
+	if u == ast.noType or ast.typeKind(ms.types, reads: p.types, t: u) != ast.TypeKind.unionTy then return ast.noType
+	let origin = ast.originOf(ms.types, reads: p.types, t: u)
+	let declared = ast.nestedTypeOf(p, ms: ms, nt: origin, member: ast.unionCasesMember)
+	if declared != ast.noType then return declared
+	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: origin), name: ast.unionCasesMember)
+	let made = ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: ast.unionCasesMember, name: name)
+	if made.isSome() then return made.unwrap()
+	let cases = madeUnionCaseNames(p, ms: ms, u: origin)
+	if not cases.isSome() then return ast.noType
+	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: name, owner: ast.typeEntry(ms.types, reads: p.types, t: origin))
+	for caseName in cases.unwrap() 'cases'
+		e.addPlacedCase(caseName.clone(), payload: ast.CaseFieldList.create(0))
+	end 'cases'
+	return ast.makeNestedShape(ms.types, owner: origin, member: ast.unionCasesMember, e: e)
+end 'unionCasesOf'
+
+// madeUnionCaseNames are the names of the cases of the union u, in its order, where the compiler makes u, or none for a written
+// union.
+function madeUnionCaseNames(p ast.Project, ms ast.ModuleState, u ast.TypeID) returns Option with ast.StringList
+	let declaring = ast.originDecl(p, ms: ms, t: u)
+	if not declaring.isSome() then return Option.none
+	let decl = declaring.unwrap()
+	return match ast.moduleDecl(p, ref: decl) 'by'
+		unionDecl(ud) gives declaredUnionCaseNames(p, ms: ms, u: u, decl: decl, ud: ud)
+		typeDecl(td) gives Option.some(serviceUnionCaseNames(p, ms: ms, u: u, td: td))
+		interfaceDecl(_) gives Option.some(ast.sendFailureCaseNames())
+		funcDecl(_) gives panic("check: a union is declared by a function")
+		enumDecl(_) gives panic("check: a union is declared by an enum")
+		aliasDecl(_) gives panic("check: a union is declared by a typealias")
+		constDecl(_) gives panic("check: a union is declared by a constant")
+		extensionDecl(_) gives panic("check: a union is declared by an extension")
+	end 'by'
+end 'madeUnionCaseNames'
+
+// declaredUnionCaseNames are the case names of the union u that decl declares where no source writes it: a built-in union's,
+// which its entry holds from the start, or a message union's, which the parser gave a case for each message.
+function declaredUnionCaseNames(p ast.Project, ms ast.ModuleState, u ast.TypeID, decl ast.DeclRef, ud ast.UnionDecl) returns Option with ast.StringList
+	var names = ast.StringList.create(0)
+	if ast.isBuiltinUnion(p, ref: decl) 'builtin'
+		for entry in ast.typeEntry(ms.types, reads: p.types, t: u).cases 'entry'
+			names.push(entry.name.clone())
+		end 'entry'
+		return Option.some(names)
+	end 'builtin'
+	if not ast.isMessageUnion(ud.name) then return Option.none
+	for kind in ud.cases 'messages'
+		names.push(kind.name.clone())
+	end 'messages'
+	return Option.some(names)
+end 'declaredUnionCaseNames'
+
+// serviceUnionCaseNames are the case names of the union u that the compiler makes for the service td: its message kinds for
+// its request union, and the failures of a send for a send's error.
+function serviceUnionCaseNames(p ast.Project, ms ast.ModuleState, u ast.TypeID, td ast.TypeDecl) returns ast.StringList
+	if requestServiceOf(p, ms: ms, t: u) == ast.noType then return ast.sendFailureCaseNames()
+	var names = ast.StringList.create(0)
+	for m in td.methods 'kinds'
+		if ast.isMessageKind(m) then names.push(m.name.clone())
+	end 'kinds'
+	return names
+end 'serviceUnionCaseNames'
+
+// namesUnboundCases is whether the member ref names a companion that the aliases stage binds to no declaration,
+// `Name.unionCases` where Name is a built-in union or a typealias of an instance of a union that is a member of a type,
+// `Box.Message with Small`.
+function namesUnboundCases(p ast.Project, ms ast.ModuleState, ref ast.MemberRef) returns bool
+	return match ref.named 'named'
+		alias(word) gives word == ast.unionCasesMember and (ast.isBuiltinUnion(p, ref: ref.owner) or isMemberInstance(p, ms: ms, ref: ref.owner))
+		service(_, _) gives false
+	end 'named'
+end 'namesUnboundCases'
+
+// isMemberInstance is whether ref is a typealias of an instance of a type written as a member of another.
+function isMemberInstance(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
+	if ref.module == diag.stdlibID then return false
+	match consumes ast.aliasInstanceNode(p, ref: ref) 'instance'
+		some(node) then return ast.resolutionIn(p, ms: ms, module: ref.module).memberSlotOf(node).isSome()
+		none then return false
+	end 'instance'
+end 'isMemberInstance'
+
+// writtenUnionCases is the type that tr names where it writes `unionCases` after a union that is itself a member of a type,
+// `Api.Message.unionCases` or `Api.take.sendError.unionCases`, or after a name of namesUnboundCases, or none where tr is no
+// such type. The member is named without type arguments, the companion being one for every instance. Every other
+// `Union.unionCases` is a member typealias of the union's declaration (bindMemberRefs).
+function writtenUnionCases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
+	if not slot.isSome() then return Option.none
+	let ref = ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap()).clone()
+	if not ref.ofCases and not namesUnboundCases(p, ms: ms, ref: ref) then return Option.none
+	let u = unionOfCases(c, p: p, ms: ms, tr: tr, ref: ref, errs: errs)
+	// What names no union was refused where it was looked for.
+	if u == ast.noType then return Option.some(ast.noType)
+	let argCount = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr))
+	if refusesArguments(c, off: off, name: ast.typeRefWritten(ms.tree(), tr: tr), supplied: argCount, errs: errs) then return Option.some(ast.noType)
+	let cases = unionCasesOf(ms, p: p, u: u)
+	if cases == ast.noType then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType(ast.typeRefWritten(ms.tree(), tr: tr)), errs: errs)
+	return Option.some(cases)
+end 'writtenUnionCases'
+
+// unionOfCases is the type whose companion tr writes, as ref names it (writtenUnionCases), or noType where it was refused.
+function unionOfCases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, ref ast.MemberRef, mutates errs diag.ErrorList) returns ast.TypeID
+	if namesUnboundCases(p, ms: ms, ref: ref) then return declTypeOrNone(p, ms: ms, ref: ref.owner)
+	match ref.named 'named'
+		alias(_) then return boundMemberType(p, ms: ms, tr: tr)
+		service(_, _) then return serviceMember(c, p: p, ms: ms, owner: declTypeOrNone(p, ms: ms, ref: ref.owner), site: memberSiteOf(ms, p: p, tr: tr, ref: ref), writtenAt: Option.none, selfTy: ast.noType, errs: errs)
+	end 'named'
+end 'unionOfCases'
+
+// boundMemberType is the type of the member typealias that the aliases stage bound tr to, or noType where it refused it.
+function boundMemberType(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
+	match ast.nodeDecl(p, ms: ms, node: tr as Count) 'decl'
+		some(found) then return declTypeOrNone(p, ms: ms, ref: found)
+		none then return ast.noType
+	end 'decl'
+end 'boundMemberType'

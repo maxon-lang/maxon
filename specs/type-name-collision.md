@@ -3627,7 +3627,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3113: calc/specs/type-name-collision/error.a-service-throws-the-alias-its-own-directory-declares.maxon:20:18: 'throws Fault' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
+error E3113: calc/specs/type-name-collision/error.a-service-throws-the-alias-its-own-directory-declares.maxon:20:18: 'throws calc.Fault' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
 ```
 
 <!-- test: error.a-service-throws-a-bare-name-means-the-readers-own-directorys-declaration -->
@@ -4068,7 +4068,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.a-throws-clause-naming-a-type-the-library-keeps-private-is-refused.maxon:2:52: 'ParentComponentRule' is not exported from module stdlib.system.filepath: mark it 'export' to use it from the project root
+error E3113: specs/type-name-collision/error.a-throws-clause-naming-a-type-the-library-keeps-private-is-refused.maxon:2:10: 'throws ParentComponentRule' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
 ```
 
 <!-- test: an-implemented-interface-beside-the-librarys-names-the-authors -->
@@ -4509,7 +4509,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.an-interface-the-library-keeps-private-cannot-be-implemented.maxon:7:21: 'OverlayPrivateProtocol' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E3015: specs/type-name-collision/error.an-interface-the-library-keeps-private-cannot-be-implemented.maxon:7:6: type 'Doc' implements unknown interface 'OverlayPrivateProtocol'
 ```
 
 <!-- test: error.an-unmarked-library-interface-cannot-constrain-an-author-function -->
@@ -4529,7 +4529,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.an-unmarked-library-interface-cannot-constrain-an-author-function.maxon:7:60: 'OverlayModuleProtocol' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E3011: specs/type-name-collision/error.an-unmarked-library-interface-cannot-constrain-an-author-function.maxon:7:60: Unknown type 'OverlayModuleProtocol'
 ```
 
 <!-- test: error.a-hidden-qualified-construction-head-is-refused-at-top-level -->
@@ -4602,7 +4602,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.a-hidden-literal-init-head-is-refused-at-top-level.maxon:11:9: 'OverlayPrivateTag' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E2004: specs/type-name-collision/error.a-hidden-literal-init-head-is-refused-at-top-level.maxon:11:9: Undefined variable 'OverlayPrivateTag'
 error E3900: core/specs/type-name-collision/error.a-hidden-literal-init-head-is-refused-at-top-level.maxon:7:21: 'value' is borrowed, not owned, so it cannot be moved into field 'text'; use 'value.clone()' to give it its own copy
 ```
 
@@ -4705,7 +4705,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.a-hidden-enum-case-is-refused-at-top-level.maxon:8:9: 'OverlayPrivateMode' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E2004: specs/type-name-collision/error.a-hidden-enum-case-is-refused-at-top-level.maxon:8:9: Undefined variable 'OverlayPrivateMode'
 ```
 
 <!-- test: a-union-case-construction-beside-the-librarys-type-names-the-authors-at-top-level -->
@@ -4748,7 +4748,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.a-hidden-union-case-construction-is-refused-at-top-level.maxon:8:9: 'OverlayPrivateOp' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E2004: specs/type-name-collision/error.a-hidden-union-case-construction-is-refused-at-top-level.maxon:8:9: Undefined variable 'OverlayPrivateOp'
 ```
 
 <!-- test: a-payload-free-union-case-beside-the-librarys-type-names-the-authors-at-top-level -->
@@ -4791,7 +4791,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.a-hidden-payload-free-union-case-is-refused-at-top-level.maxon:8:9: 'OverlayPrivateOp' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E2004: specs/type-name-collision/error.a-hidden-payload-free-union-case-is-refused-at-top-level.maxon:8:9: Undefined variable 'OverlayPrivateOp'
 ```
 
 <!-- test: a-factory-type-beside-the-librarys-names-the-authors -->
@@ -4819,7 +4819,7 @@ end 'main'
 
 <!-- test: error.a-hidden-factory-type-is-refused-at-top-level -->
 A library type without `public` whose factory is `public`, called by a top-level constant in an author's file:
-the type is named, and naming it is what its tier refuses.
+the type is named, and for the author it does not exist, whatever its factory's tier.
 ```maxon
 // --- stdlib-overlay: core/StringHash.maxon
 type OverlayPrivateThing
@@ -4837,7 +4837,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/type-name-collision/error.a-hidden-factory-type-is-refused-at-top-level.maxon:11:9: 'OverlayPrivateThing' is not exported from module stdlib.core: mark it 'export' to use it from the project root
+error E2004: specs/type-name-collision/error.a-hidden-factory-type-is-refused-at-top-level.maxon:11:9: Undefined variable 'OverlayPrivateThing'
 ```
 
 <!-- test: error.an-unmarked-type-named-through-its-directory-in-a-signature-is-refused -->

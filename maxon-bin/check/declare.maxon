@@ -585,7 +585,7 @@ function refusesUnknownInterface(c Checker, p ast.Project, ms ast.ModuleState, i
 		let named = ast.nodeDecl(p, ms: ms, node: tr as Count).isSome() or ast.resolutionOf(p, ms: ms).typeParamSlots.has(tr as Count)
 		if named or ast.typeRefIsTuple(ms.tree(), id: tr) then continue 'each'
 		let tName = ast.typeRefName(ms.tree(), id: tr).clone()
-		let message = diag.unknownInterface(ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone(), iface: tName.clone())
+		let message = diag.unknownInterface(ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone(), iface: ast.typeRefWritten(ms.tree(), tr: tr))
 		let at = ms.tree().declNameStart(decl)
 		if ast.nameRefused(p, ms: ms, node: tr) 'refused'
 			// The resolve refused the name, which is why it names nothing.
@@ -868,19 +868,19 @@ function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 		// A name that another module declares is written with its module, as any other type name is, which the error's fix does.
 		for missed in unresolved 'bare'
 			if missed.unqualified != "" 'another'
-				ast.pushNameMiss(p, errs: errs, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefName(ms.tree(), id: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt)
+				ast.pushNameMiss(p, errs: errs, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt)
 				return ast.noType
 			end 'another'
 		end 'bare'
-		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeRefName(ms.tree(), id: throwsRef)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), errs: errs)
 		return ast.noType
 	end 'unresolved'
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
-		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesAnInterface(nameOfType(p, ms: ms, t: t)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesAnInterface(ast.typeRefWritten(ms.tree(), tr: throwsRef)), errs: errs)
 		return ast.noType
 	end 'interface'
 	if not ast.isErrorType(ms.types, reads: p.types, t: t) 'notError'
-		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(nameOfType(p, ms: ms, t: t)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeRefWritten(ms.tree(), tr: throwsRef)), errs: errs)
 		return ast.noType
 	end 'notError'
 	for i in 0 upto specs.count() 'each'
@@ -948,9 +948,9 @@ function requiresBuiltinClone(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'requiresBuiltinClone'
 
 // typeNamed sets named to the type that a name written as an expression names, or none for one that names no type and any
-// other expression, and is false where it refused the name: a 'Self' outside a type, a qualifier a local shadows, or a raw
-// type. A generic type names its declaration, which only a call or a case that infers the arguments accepts;
-// requireInstance refuses it anywhere else. A typealias of an instance names the instance.
+// other expression, and is false where it refused the name: a 'Self' outside a type, a qualifier a local shadows, a
+// declaration the module may not name, or a raw type. A generic type names its declaration, which only a call or a case that
+// infers the arguments accepts; requireInstance refuses it anywhere else. A typealias of an instance names the instance.
 function typeNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, sets named ast.TypeID, mutates errs diag.ErrorList) returns bool
 	named = ast.noType
 	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr then return true
@@ -971,6 +971,7 @@ function typeNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, name as
 	let bound = ast.nodeDecl(p, ms: ms, node: name as Count)
 	if not bound.isSome() then return true
 	let ref = bound.unwrap()
+	if ast.declIsType(p, ref: ref) and refusesHiddenDecl(c, p: p, ref: ref, off: offsetOf(c, p: p, ms: ms, node: name), bare: not isQualifiedName(c, p: p, ms: ms, e: name), errs: errs) then return false
 	if abandonedType(c, p: p, ms: ms, ref: ref, off: ms.tree().startOf(name), name: spelling, errs: errs) then return false
 	let found = nominalTypeOf(p, ms: ms, ref: ref.clone())
 	if found != ast.noType and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: found, keeps: false, errs: errs) then return false
@@ -1340,6 +1341,25 @@ end 'declareBoundsAfterAliases'
 
 // declareModule declares the module's members and signatures, and gives the functions whose bodies are to be checked.
 // paramsOk is what declareTypeParamBounds gave.
+// noteOpenUnions marks the message unions that the module declares whose open message goes where any instance does
+// (TypeEntry.takesOpen).
+function noteOpenUnions(c Checker, p ast.Project, mutates ms ast.ModuleState)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		if not ast.isMessageUnionDecl(p, decl: ref) then continue 'decls'
+		let messages = declTypeOrNone(p, ms: ms, ref: ref)
+		if messages == ast.noType then continue 'decls'
+		var open = ast.TypeIDList.create(0)
+		for _ in ast.typeEntry(ms.types, reads: p.types, t: messages).typeParams 'params'
+			open.push(p.builtins.erasedTy)
+		end 'params'
+		if open.isEmpty() then continue 'decls'
+		let erased = ast.instantiateType(ms.types, reads: p.types, origin: messages, args: open)
+		let held = ast.holdsErased(ms.types, reads: p.types, t: erased)
+		ms.types.openEntry(messages).takesOpen = not held
+	end 'decls'
+end 'noteOpenUnions'
+
 function declareModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, paramsOk ByteArray, mutates errs diag.ErrorList) returns ast.FuncIDList
 	var declared = ast.FuncIDList.create(0)
 	c.typing.declared = true
@@ -1351,6 +1371,7 @@ function declareModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	declareDefaults(c, p: p, ms: ms, errs: errs)
 	// Every walk of a type's instances after this one relies on it: they run out only where no type grows.
 	refuseGrowingTypes(c, p: p, ms: ms, declared: declared, errs: errs)
+	noteOpenUnions(c, p: p, ms: ms)
 	requireResultsHoldNoReply(c, p: p, ms: ms, declared: declared, errs: errs)
 	declareBorrowingParams(c, p: p, ms: ms)
 	refuseLibraryRequirementsMet(c, p: p, ms: ms, errs: errs)

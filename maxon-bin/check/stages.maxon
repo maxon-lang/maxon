@@ -432,14 +432,21 @@ end 'noteUnsoundType'
 // body alone, which no lowering reads (ast.Typing.unsoundBodies).
 function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, at diag.U32)
 	_ = noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, closer: xd.closer, methods: xd.methods, at: at)
-	if xd.isInt or not holdsOffset(ms.tree(), from: xd.id, until: xd.closer, at: at) then return
+	if not holdsOffset(ms.tree(), from: xd.id, until: xd.closer, at: at) then return
 	for f in xd.methods 'methods'
 		if bodyHoldsOffset(ms.tree(), f: f, at: at) then return
 	end 'methods'
-	match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
-		some(ref) then noteRefusedType(c, p: p, ms: ms, ref: ref)
+	if not xd.isInt 'named'
+		let bound = ast.nodeDecl(p, ms: ms, node: xd.target as Count)
+		if bound.isSome() 'declared'
+			noteRefusedType(c, p: p, ms: ms, ref: bound.unwrap())
+			return
+		end 'declared'
+	end 'named'
+	match consumes extendedPrimitive(ms.tree(), xd: xd) 'primitive'
+		some(primitive) then c.typing.refusedTypes.insert(primitive.familyIn(p.builtins) as Count, value: true)
 		none then break
-	end 'bound'
+	end 'primitive'
 end 'noteUnsoundExtension'
 
 // bodyHoldsOffset is whether the body of the function f, from its first statement to its `end`, holds the offset at.

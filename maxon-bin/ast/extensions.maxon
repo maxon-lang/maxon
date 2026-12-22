@@ -92,9 +92,7 @@ function aliasOfBody(p Project, owner DeclRef, ref DeclRef) returns Option with 
 	if declKindOf(p, ref: ref) == DeclKind.aliasDecl and declaresAliasNode(moduleDecl(p, ref: owner), id: declNodeID(p, ref: ref)) 'alias'
 		return Option.some(ref.clone())
 	end 'alias'
-	if declKindOf(p, ref: ref) == DeclKind.unionDecl and isMessageUnion(declName(p, ref: ref)) 'messages'
-		return Option.some(ref.clone())
-	end 'messages'
+	if isMessageUnionDecl(p, decl: ref) then return Option.some(ref.clone())
 	if declKindOf(p, ref: ref) == DeclKind.enumDecl and isUnionCasesCompanion(declName(p, ref: ref)) 'companion'
 		return Option.some(ref.clone())
 	end 'companion'
@@ -267,7 +265,8 @@ end 'conformsAmong'
 // module from sees them, for a value whose type implements the interfaces have: one of an interface that one of them is or
 // extends. A method of an interface outranks one of an interface it extends, as a type's own method outranks one an
 // extension adds; two that neither outranks are ambiguous. The standard library sees none. Methods the module cannot name are
-// no candidates beside one it can: they are ranked only where no other is, for the call to be refused as hidden (E3008).
+// no candidates beside one it can: they are ranked only where no other is, for the call to be refused (E3008), and one that does
+// not exist for from (isConcealed) is none at all.
 export function interfaceExtensionMethod(p Project, ms ModuleState, from diag.ModuleID, have TypeIDList, name String) returns MethodLookup
 	if from == diag.stdlibID then return MethodLookup.absent
 	if from == ms.module then return interfaceMethodAmong(p, ms: ms, from: from, have: have, name: name, deps: ms.seen)
@@ -295,7 +294,11 @@ function interfaceMethodAmong(p Project, ms ModuleState, from diag.ModuleID, hav
 	for fid in collected 'visible'
 		if funcVisibleFrom(p, ms: ms, f: fid, from: from) then found.push(fid)
 	end 'visible'
-	if found.count() == 0 then found = collected
+	if found.count() == 0 'hidden'
+		for fid in collected 'told'
+			if not funcConcealed(p, ms: ms, f: fid, from: from) then found.push(fid)
+		end 'told'
+	end 'hidden'
 	var best = FuncIDList.create(0)
 	for i in 0 upto found.count() 'rank'
 		if not outranked(p, ms: ms, found: found, index: i) then best.push(found.get(i))
@@ -362,9 +365,28 @@ export union ExtensionArgs
 	twoBindings(first Conformance, second Conformance)
 end 'ExtensionArgs'
 
-// interfaceExtensionArgs are the type arguments of the method fid that an extension of an interface adds, called on a
-// value of the type recv, whose type implements the interface the extension extends at bindings: recv, then the associated
-// types that the one binding binds, at recv's type arguments.
+// receiverTypeParams is how many of the type parameters of the method fid, its first ones, the value or the type that it is
+// called on gives: the implementer and the associated types of the interface that an extension adds it for, the `Self` of a
+// member of a primitive family, and the parameters of the type that declares any other. The method's own follow them.
+function receiverTypeParams(p Project, ms ModuleState, fid FuncID) returns Count
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if entry.extendedIface != noType 'ofInterface'
+		return typeEntry(ms.types, reads: p.types, t: entry.extendedIface).typeParams.count() + 1
+	end 'ofInterface'
+	if entry.ownerTy == noType then return 0
+	if familyOfSelf(ms.types, reads: p.types, t: entry.ownerTy) != noType then return 1
+	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: entry.ownerTy)).typeParams.count()
+end 'receiverTypeParams'
+
+// hasOwnTypeParams is whether the method fid declares type parameters of its own, which only a call written in the source
+// gives, from its arguments and result: such a method meets no requirement and no protocol's call runs it.
+export function hasOwnTypeParams(p Project, ms ModuleState, fid FuncID) returns bool
+	return funcEntry(ms.funcs, funcReads: p.funcs, f: fid).generics.count() > receiverTypeParams(p, ms: ms, fid: fid)
+end 'hasOwnTypeParams'
+
+// interfaceExtensionArgs are the type arguments that a value of the type recv gives the method fid that an extension of an
+// interface adds, whose type implements the interface the extension extends at bindings: recv, then the associated types that
+// the one binding binds, at recv's type arguments. The method's own type parameters are left to the call.
 export function interfaceExtensionArgs(p Project, mutates ms ModuleState, recv TypeID, bindings ConformanceList, fid FuncID) returns ExtensionArgs
 	var args = TypeIDList.create(0)
 	args.push(recv)
@@ -373,14 +395,16 @@ export function interfaceExtensionArgs(p Project, mutates ms ModuleState, recv T
 		found(binding) then args.append(cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: binding.reached).typeArgs))
 		ambiguous(first, second) then return ExtensionArgs.twoBindings(first, second: second)
 	end 'settled'
-	if args.count() != funcEntry(ms.funcs, funcReads: p.funcs, f: fid).generics.count() then return ExtensionArgs.unbound
+	if args.count() != receiverTypeParams(p, ms: ms, fid: fid) then return ExtensionArgs.unbound
 	return ExtensionArgs.bound(args)
 end 'interfaceExtensionArgs'
 
 // seenExtensionArgs are the interfaceExtensionArgs of fid on recv, by the conformances that code in the module from sees recv
-// have. A module that declares a conformance itself sees no other that binds the interface otherwise (E3995), so two bindings
-// there are a refusal already made: they bind none.
+// have, for a use that no written call makes: none for a method with type parameters of its own. A module that declares a
+// conformance itself sees no other that binds the interface otherwise (E3995), so two bindings there are a refusal already
+// made: they bind none.
 export function seenExtensionArgs(p Project, mutates ms ModuleState, from diag.ModuleID, recv TypeID, fid FuncID) returns Option with TypeIDList
+	if hasOwnTypeParams(p, ms: ms, fid: fid) then return Option.none
 	let origin = funcEntry(ms.funcs, funcReads: p.funcs, f: fid).extendedIface
 	let bindings = seenBindings(p, ms: ms, from: from, t: recv, origin: origin)
 	return match consumes interfaceExtensionArgs(p, ms: ms, recv: recv, bindings: bindings, fid: fid) 'args'
@@ -418,20 +442,42 @@ export union MethodLookup
 	end 'isAbsent'
 end 'MethodLookup'
 
+// MethodAsker is who names the method that a lookup among the extensions of a type is asked for.
+export enum MethodAsker
+	// code is the text of a module or a requirement.
+	code
+	// compiler is a built-in method that runs a method of the library in its place (elementwiseMethod, coroutineMethod): no
+	// module of the program declares it, whatever the program adds under its name, and none needs to see it.
+	compiler
+end 'MethodAsker'
+
 // extensionMethod is what the name finds among the methods that extensions add to the type owner where code in the module
-// from sees them: its own module's, and the modules it names. The standard library sees none. A method the module cannot name
-// is no candidate beside one it can: it is found only where no other is, for the call to be refused as hidden (E3008).
-// staticsOnly looks among the static functions alone that the module can name.
-export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, staticsOnly bool = false) returns MethodLookup
+// from sees them: its own module's, and the modules it names. The standard library sees none. staticsOnly looks among the static
+// functions alone that the module can name.
+export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, asker MethodAsker, staticsOnly bool = false) returns MethodLookup
 	if from == diag.stdlibID then return MethodLookup.absent
-	if from == ms.module then return methodAmong(p, ms: ms, from: from, owner: owner, name: name, staticsOnly: staticsOnly, deps: ms.seen)
-	return methodAmong(p, ms: ms, from: from, owner: owner, name: name, staticsOnly: staticsOnly, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
+	if from == ms.module then return methodAmong(p, ms: ms, from: from, owner: owner, name: name, asker: asker, staticsOnly: staticsOnly, deps: ms.seen)
+	return methodAmong(p, ms: ms, from: from, owner: owner, name: name, asker: asker, staticsOnly: staticsOnly, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
 end 'extensionMethod'
 
+// coroutineOf is the library's function that an async call of the built-in named name, which code in the module from makes,
+// starts its coroutine at (coroutineMethod), or none.
+export function coroutineOf(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String) returns Option with FuncID
+	return match extensionMethod(p, ms: ms, from: from, owner: owner, name: name, asker: MethodAsker.compiler) 'lookup'
+		found(fid) gives Option.some(fid)
+		absent or
+		ambiguous gives Option.none
+	end 'lookup'
+end 'coroutineOf'
+
 // methodAmong is extensionMethod where deps is what the modules from names add. Each module gives the first method it adds to
-// owner under the name.
-function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, staticsOnly bool, deps ExtensionsSeen) returns MethodLookup
-	var seen = methodIn(tablesOf(p, ms: ms, module: from), owner: owner, name: name)
+// owner under the name. A method the module cannot name is no candidate beside one it can: it is found only where no other is,
+// for the call to be refused (E3008), and one that does not exist for from (isConcealed) is not found.
+function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, asker MethodAsker, staticsOnly bool, deps ExtensionsSeen) returns MethodLookup
+	let byCode = asker == MethodAsker.code
+	var seen as Option with FuncID
+	seen = Option.none
+	if byCode or isLibraryModule(p, modID: from) then seen = methodIn(tablesOf(p, ms: ms, module: from), owner: owner, name: name)
 	if staticsOnly and seen.isSome() 'own'
 		let mine = seen.unwrap()
 		seen = Option.some(mine) if funcEntry(ms.funcs, funcReads: p.funcs, f: mine).isStatic else Option.none
@@ -446,11 +492,11 @@ function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID
 			let site = deps.methods.siteAt(j)
 			if site.module == last then continue 'deps'
 			let m = methodAt(p, ms: ms, site: site)
-			if not addsMethod(m, owner: owner, name: name) then continue 'deps'
+			if not addsMethod(m, owner: owner, name: name) or not (byCode or isLibraryModule(p, modID: site.module)) then continue 'deps'
 			if staticsOnly and not (funcVisibleFrom(p, ms: ms, f: m.func, from: from) and funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).isStatic) then continue 'deps'
 			last = site.module
-			if not funcVisibleFrom(p, ms: ms, f: m.func, from: from) 'hidden'
-				if not hidden.isSome() then hidden = Option.some(m.func)
+			if byCode and not funcVisibleFrom(p, ms: ms, f: m.func, from: from) 'hidden'
+				if not hidden.isSome() and not funcConcealed(p, ms: ms, f: m.func, from: from) then hidden = Option.some(m.func)
 				continue 'deps'
 			end 'hidden'
 			if seen.isSome() then return MethodLookup.ambiguous(seen.unwrap(), second: m.func)
@@ -468,23 +514,17 @@ end 'methodAmong'
 // declaration of the type has (for String, Character or a word, its built-in one), else what the extensions of the type that
 // the module sees add, which are its own and those of the modules it names, else what the extensions it sees add to the
 // interfaces that the type implements there. Each outranks the next, so a type's own method is the one called wherever the
-// type is known, and an enum's granted hash and equals are among its own. The check of a call and the IR's witness of a
-// conformance both ask it, so the two reach one method.
+// type is known, and an enum's granted hash and equals are among its own. One that does not exist for from (isConcealed)
+// outranks nothing and is never found, so a program and the library each reach their own under one name. The check of a call
+// and the IR's witness of a conformance both ask it, so the two reach one method.
 export function methodLookup(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String) returns MethodLookup
 	var own = noFunc
-	if hasPrimitiveMethods(p.builtins, t: t) 'primitive'
-		match primitiveMethod(p.builtins, t: t, name: name) 'method'
-			some(fid) then own = fid
-			none then break
-		end 'method'
-	end 'primitive' else 'declared'
-		match typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'method'
-			some(fid) then own = fid
-			none then break
-		end 'method'
-	end 'declared'
+	match declaredMethod(p, ms: ms, from: from, t: t, name: name) 'method'
+		some(fid) then own = fid
+		none then break
+	end 'method'
 	if own != noFunc and not runsBuiltin(p, ms: ms, t: t, fid: own) 'library'
-		return extensionMethod(p, ms: ms, from: from, owner: extensionKey(p, ms: ms, t: t).unwrap(), name: elementwiseMethod(funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic).unwrap())
+		return extensionMethod(p, ms: ms, from: from, owner: extensionKey(p, ms: ms, t: t).unwrap(), name: elementwiseMethod(funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic).unwrap(), asker: MethodAsker.compiler)
 	end 'library'
 	if own != noFunc 'own'
 		requireMethodFoundByText(p, ms: ms, f: own)
@@ -494,6 +534,70 @@ export function methodLookup(p Project, ms ModuleState, from diag.ModuleID, t Ty
 	if from == ms.module then return extendedMethod(p, ms: ms, from: from, t: t, name: name, deps: ms.seen)
 	return extendedMethod(p, ms: ms, from: from, t: t, name: name, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
 end 'methodLookup'
+
+// declaredMethod is bodyMethod for a method that exists for the module from (methodConcealed).
+function declaredMethod(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String) returns Option with FuncID
+	return match bodyMethod(p, ms: ms, t: t, name: name) 'own'
+		some(fid) gives Option.none if methodConcealed(p, ms: ms, f: fid, from: from) else Option.some(fid)
+		none gives Option.none
+	end 'own'
+end 'declaredMethod'
+
+// bodyMethod is the method that the declaration of the type t has under the name (for String, Character or a word, its
+// built-in one), whether or not it exists for the module that asks.
+export function bodyMethod(p Project, ms ModuleState, t TypeID, name String) returns Option with FuncID
+	if hasPrimitiveMethods(p.builtins, t: t) then return primitiveMethod(p.builtins, t: t, name: name)
+	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).findMethod(name)
+end 'bodyMethod'
+
+// hidesMethod is whether the type t has a method of that name that does not exist for ms's module (isConcealed): one that
+// methodLookup would reach were nothing concealed, in the type's declaration, an extension of the type or an extension of an
+// interface that it implements. It words the refusal of a conformance that lacks the method (check.requireImplements), the
+// one place where a program is told of such a declaration.
+export function hidesMethod(p Project, ms ModuleState, t TypeID, name String) returns bool
+	let declared = bodyMethod(p, ms: ms, t: t, name: name)
+	if declared.isSome() and methodConcealed(p, ms: ms, f: declared.unwrap(), from: ms.module) then return true
+	let bucket = ms.seen.methodBucket(name)
+	if not bucket.isSome() then return false
+	let key = extensionKey(p, ms: ms, t: t)
+	let have = seenInterfaces(p, ms: ms, from: ms.module, t: t)
+	let b = bucket.unwrap()
+	for j in ms.seen.methods.startOf(b) upto ms.seen.methods.endOf(b) 'deps'
+		let m = methodAt(p, ms: ms, site: ms.seen.methods.siteAt(j))
+		let adds = key.isSome() and addsMethod(m, owner: key.clone().unwrap(), name: name) or addsInterfaceMethod(p, ms: ms, m: m, have: have, name: name)
+		if adds and funcConcealed(p, ms: ms, f: m.func, from: ms.module) and not isElementwise(p, ms: ms, f: m.func) then return true
+	end 'deps'
+	return false
+end 'hidesMethod'
+
+// methodConcealed is whether the method f of a type's declaration does not exist for the module from: one that a layer below the
+// program's declares where from cannot name it (isConcealed), or a built-in one that maxon's library declares without `public`
+// (the hidden column of the raw rows of the built-in tables), which exists inside the library tiers alone.
+export function methodConcealed(p Project, ms ModuleState, f FuncID, from diag.ModuleID) returns bool
+	if from == diag.stdlibID or not p.moduleAt(modIndex(from)).tier.isAuthored() then return false
+	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if entry.intrinsic == Intrinsic.intrNone then return funcConcealed(p, ms: ms, f: f, from: from)
+	if p.moduleAt(modIndex(from)).tier.inLibraryTier() or entry.ownerTy == noType then return false
+	return rawMemberHidden(p.builtins, owner: originOf(ms.types, reads: p.types, t: entry.ownerTy), name: entry.name)
+end 'methodConcealed'
+
+// witnessingMethod is the method that a call of the requirement name through a bound of iface runs on a value of the type t: the
+// one that the module finds which states t's conformance to iface, as code of the module from sees it (ir.witnessFor), so
+// under a name that the program and the library both give a type, the library's conformance runs the library's method and the
+// program's its own. Where from sees no conformance, it is the one from finds. It is none where no one method answers.
+export function witnessingMethod(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, name String) returns Option with FuncID
+	var view = from
+	match consumes conformanceSource(p, ms: ms, from: from, t: contentType(ms.types, reads: p.types, t: t), iface: iface) 'source'
+		found(conformance) then view = conformance.module
+		absent then break
+		ambiguous(_, _) then return Option.none
+	end 'source'
+	return match consumes methodLookup(p, ms: ms, from: view, t: t, name: name) 'lookup'
+		found(fid) gives Option.some(fid)
+		absent or
+		ambiguous gives Option.none
+	end 'lookup'
+end 'witnessingMethod'
 
 export typealias MethodNames = Array with String
 
@@ -561,15 +665,27 @@ end 'namesCandidate'
 // extendedMethod is what methodLookup finds among the methods that extensions add, where deps is what the modules from names add.
 function extendedMethod(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String, deps ExtensionsSeen) returns MethodLookup
 	let key = extensionKey(p, ms: ms, t: t)
-	// The library's elementwise methods of an array are reached through the array's built-in ones alone, never by their own
-	// names.
-	if key.isSome() and not builtinOfElementwise(name).isSome() 'extensions'
-		let ofType = methodAmong(p, ms: ms, from: from, owner: key.unwrap(), name: name, staticsOnly: false, deps: deps)
-		if not ofType.isAbsent() then return ofType
+	if key.isSome() 'extensions'
+		let ofType = methodAmong(p, ms: ms, from: from, owner: key.unwrap(), name: name, asker: MethodAsker.code, staticsOnly: false, deps: deps)
+		// The library's elementwise methods of an array are reached through the array's built-in ones alone, never by their own
+		// names.
+		let elementwise = match ofType 'found'
+			found(fid) gives isElementwise(p, ms: ms, f: fid)
+			absent or
+			ambiguous gives false
+		end 'found'
+		if not ofType.isAbsent() and not elementwise then return ofType
 	end 'extensions'
 	if not seesInterfaceMethod(p, ms: ms, from: from, name: name, deps: deps) then return MethodLookup.absent
 	return interfaceMethodAmong(p, ms: ms, from: from, have: seenInterfaces(p, ms: ms, from: from, t: t), name: name, deps: deps)
 end 'extendedMethod'
+
+// isElementwise is whether the function f is a method of the library that the compiler runs in place of a built-in one
+// (elementwiseMethod): a method that the program gives such a name is a method like any other.
+export function isElementwise(p Project, ms ModuleState, f FuncID) returns bool
+	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return builtinOfElementwise(entry.name).isSome() and entry.module != diag.stdlibID and isLibraryModule(p, modID: entry.module)
+end 'isElementwise'
 
 // An AliasLookup is what a typealias's name finds among the ones that extensions add to a type: nothing, one, or two of
 // different modules, which is ambiguous.
@@ -592,7 +708,8 @@ export function extensionStatic(p Project, ms ModuleState, from diag.ModuleID, o
 end 'extensionStatic'
 
 // extensionNested is extensionAlias or extensionStatic. A member the module cannot name is no candidate beside one it can: it is
-// found only where no other is, for the caller to refuse it as hidden (E3008).
+// found only where no other is, for the caller to refuse it (E3008), and one that does not exist for from (isConcealed) is not
+// found.
 function extensionNested(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, isStatic bool) returns AliasLookup
 	if from == diag.stdlibID then return AliasLookup.absent
 	if from == ms.module then return extensionNestedAmong(p, ms: ms, from: from, owner: owner, name: name, isStatic: isStatic, deps: ms.seen)
@@ -617,7 +734,7 @@ function extensionNestedAmong(p Project, ms ModuleState, from diag.ModuleID, own
 			last = site.module
 			let ref = DeclRef.make(site.module, ordinal: a.ordinal)
 			if not declVisibleFrom(p, ref: ref, from: from) 'hidden'
-				if not hidden.isSome() then hidden = Option.some(ref.clone())
+				if not hidden.isSome() and not declConcealed(p, ref: ref, from: from) then hidden = Option.some(ref.clone())
 				continue 'deps'
 			end 'hidden'
 			if seen.isSome() then return AliasLookup.ambiguous(seen.unwrap(), second: ref.clone())

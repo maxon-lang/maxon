@@ -54,6 +54,13 @@ bounds and nothing else.
 Each refusal is reported once, where `D` writes the argument, however many instantiations `D` has, none included, and
 names the parameter, `D` and the bound that would prove it.
 
+An argument written over an associated type of an interface, in the interface or in an extension of it, is judged for each
+conformer, where a module sees the conformer and the extension together. A method that the extension adds may also run on
+a conformer that no module sees with the extension, or through a type parameter or an interface value. Each call of such a
+method is therefore judged at the type its receiver binds: for what the method writes, for the typealiases it names, and
+for the added methods it calls. A `for`, an interpolation and a call written out are judged alike. What is already
+reported at the conformer is not reported again at a call on it.
+
 A generic service's factory parameter or reply whose declared type is the bare type parameter of a `sendable`
 bound is judged by the bound alone, so a refused argument is reported once, by the bound. A type built over the
 parameter (`Array with T`) crosses to the service as any other type does: it moves in (`consumes`) or is `frozen with`.
@@ -4954,3 +4961,181 @@ end 'main'
 error E3215: specs/sendable-bounds/an-isolated-bound-on-the-owner-refuses-a-plain-container-whose-cell-it-holds-in-a-container.maxon:24:11: 'Array with Tally' is not isolated, so it cannot be 'T' of 'Outer', which declares `where T implements isolated`: the bound takes a value, a service handle or a `noncopyable` type
 ```
 
+
+<!-- test: a-sendable-bound-in-an-extension-of-an-interface-is-judged-at-each-call-where-no-conformer-is-seen -->
+`Pool with Item` stands in an extension of `Seq`, and `app` names neither the conformer `Jobs` nor its element, so nothing
+judges the bound at the conformer. The `for`, the interpolation and the call that names the typealias are each refused for
+the method that they run.
+
+```maxon
+// --- file: seqs/seqs.maxon
+export typealias Tally = int(0 to 1024)
+
+export type Pool uses T where T implements sendable
+	var item as T
+
+	export static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Pool'
+
+export type Steps
+	export static function make() returns Self
+		return Self{}
+	end 'make'
+
+	export function current() returns Tally
+		return 0
+	end 'current'
+
+	export function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Steps'
+
+export interface Seq uses Item
+	function first() returns Item
+end 'Seq'
+
+// --- file: ext/ext.maxon
+extension seqs.Seq
+	export typealias ItemPool = seqs.Pool with Item
+
+	export function createIterator() returns seqs.Steps where Item implements Droppable
+		_ = seqs.Pool.create(self.first())
+		return seqs.Steps.make()
+	end 'createIterator'
+
+	export function toString() returns String where Item implements Droppable
+		_ = seqs.Pool.create(self.first())
+		return "text"
+	end 'toString'
+
+	export function pooled() returns seqs.Tally where Item implements Droppable
+		_ = ItemPool.create(self.first())
+		return 1
+	end 'pooled'
+end 'Seq'
+
+export function tag() returns seqs.Tally
+	return 2
+end 'tag'
+
+// --- file: tasks/tasks.maxon
+export type Job
+	export var n as seqs.Tally
+
+	export static function make() returns Self
+		return Self{n: 3}
+	end 'make'
+end 'Job'
+
+export type Jobs implements seqs.Seq with Job
+	export static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function first() returns Job
+		return Job.make()
+	end 'first'
+end 'Jobs'
+
+// --- file: mid/mid.maxon
+export function jobs() returns tasks.Jobs
+	return tasks.Jobs.create()
+end 'jobs'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	print("{ext.tag()}\n")
+	let jobs = mid.jobs()
+	for n in jobs 'each'
+		print("{n}\n")
+	end 'each'
+	print("{jobs} {jobs.pooled()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3215: app/specs/sendable-bounds/a-sendable-bound-in-an-extension-of-an-interface-is-judged-at-each-call-where-no-conformer-is-seen.maxon:83:2: in the call of 'createIterator' that this 'for' makes, 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Job`, or a value or a service handle
+error E3215: app/specs/sendable-bounds/a-sendable-bound-in-an-extension-of-an-interface-is-judged-at-each-call-where-no-conformer-is-seen.maxon:86:10: in the call of 'toString' that this interpolation makes, 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Job`, or a value or a service handle
+error E3215: app/specs/sendable-bounds/a-sendable-bound-in-an-extension-of-an-interface-is-judged-at-each-call-where-no-conformer-is-seen.maxon:86:22: in the call of 'pooled', 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Job`, or a value or a service handle
+```
+
+<!-- test: a-sendable-bound-in-an-extension-of-an-interface-is-reported-once-for-a-conformer-that-is-seen -->
+The conformer `Jobs` is refused where the extension writes the typealias, so the `for`, the interpolation and the call that run
+the methods naming it on `Jobs` add nothing.
+
+```maxon
+typealias Tally = int(0 to 1024)
+
+type Pool uses T where T implements sendable
+	var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Pool'
+
+type Steps
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function current() returns Tally
+		return 0
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Steps'
+
+interface Seq uses Item
+	function first() returns Item
+end 'Seq'
+
+extension Seq
+	typealias ItemPool = Pool with Item
+
+	function createIterator() returns Steps where Item implements Droppable
+		_ = ItemPool.create(self.first())
+		return Steps.make()
+	end 'createIterator'
+
+	function toString() returns String where Item implements Droppable
+		_ = ItemPool.create(self.first())
+		return "text"
+	end 'toString'
+end 'Seq'
+
+type Job
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 3}
+	end 'make'
+end 'Job'
+
+type Jobs implements Seq with Job
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function first() returns Job
+		return Job.make()
+	end 'first'
+end 'Jobs'
+
+function main() returns ExitCode
+	let jobs = Jobs.create()
+	for n in jobs 'each'
+		print("{n}\n")
+	end 'each'
+	print("{jobs} {jobs.toString()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3215: specs/sendable-bounds/a-sendable-bound-in-an-extension-of-an-interface-is-reported-once-for-a-conformer-that-is-seen.maxon:31:12: in 'Jobs.ItemPool', 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Job`, or a value or a service handle
+```

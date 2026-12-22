@@ -13617,7 +13617,7 @@ end 'main'
 typealias Whole = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2056: specs/services/error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused.maxon:16:19: 'Box' declares 1 type parameter(s) and is given 0: write 'Box with T'
+error E2056: specs/services/error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused.maxon:16:19: 'Box.handle' declares 1 type parameter(s) and is given 0: write 'Box.handle with T'
 ```
 
 <!-- test: a-generic-handle-is-an-opaque-element-of-another-generic -->

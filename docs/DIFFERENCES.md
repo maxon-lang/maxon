@@ -1742,7 +1742,9 @@
   meets either only where its own type's `where` declares the word. An argument that does not is `E3215` where the
   instance is written: at a typealias's name, at the base name of an instance written inside another's arguments, at a
   literal's head, or at a bare generic name the enclosing type binds, and also where the argument is a typealias that a
-  body, an extension or an interface extension's conformer gives (`Pool with Digits.Items`).
+  body, an extension or an interface extension's conformer gives (`Pool with Digits.Items`). One written over an
+  interface's associated type is judged for each conformer, and at each call of an added method that writes it, names a
+  typealias that does or calls a method that does.
 - An interface value that owns a frozen value has no capability of its own (see "Immutable values" in SUBSET.md): its type is the
   interface's, whatever it holds, so a frozen value goes in one only where every requirement of the interface reads its
   receiver, and one that writes it is `E3197` at the box, naming the requirement, where maxon's interface value keeps the

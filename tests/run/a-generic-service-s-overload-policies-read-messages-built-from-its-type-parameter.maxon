@@ -1,0 +1,211 @@
+// A message of a generic service may take a value built from the service's type parameter under any policy: each built-in one, a
+// program's own that admits, coalesces or sheds, and PerClientFair. The policy reads the service's message union at the instance
+// of the handle the send goes through, so what it is lent and what it throws away are held and dropped as that instance holds them:
+// an integer, a String, an array and a record as the type argument, sent from generic and from concrete code.
+// schedules: 6
+//> scalar: 1 back, handled some: true
+//> string: 2 back, handled some: true
+//> array: 1 back, handled some: true
+//> record: 1 back, handled some: true
+//> concrete: handled some: true
+
+typealias Tally = int(0 to 1000000)
+
+typealias Tallies = Array with Tally
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+type Crate uses U
+	var items as frozen with (Array with U)
+	var label as String
+
+	static function make(items frozen with (Array with U), consumes label String) returns Self
+		return Self{items: share(items), label: label}
+	end 'make'
+end 'Crate'
+
+type Own uses M implements OverloadPolicy with M
+	static function admit(arrival Arrival, message M) returns Admission
+		if arrival.count > arrival.turnSize then return Admission.refuse
+		return Admission.queue
+	end 'admit'
+end 'Own'
+
+type Newest uses M implements CoalescingPolicy with M
+	static function admit(arrival Arrival, message M) returns Admission
+		return Admission.replacePending
+	end 'admit'
+end 'Newest'
+
+type EveryThird uses M implements SheddingPolicy with M
+	var seen as Tally
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message M) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with M)
+		for i in 0 upto pending.count 'each'
+			self.seen = try self.seen + 1 otherwise 0
+			if self.seen mod 3 != 0 then try pending.shed(i) otherwise return
+		end 'each'
+	end 'shed'
+end 'EveryThird'
+
+type OneClient uses M implements ClientKey with M
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function clientOf(message M) returns Count
+		return 0
+	end 'clientOf'
+end 'OneClient'
+
+service Gauge uses T
+	typealias Single = OneClient with Gauge.Message
+	var handled as Tally
+	var stateful as EveryThird with Gauge.Message
+	var fair as PerClientFair with (Gauge.Message, Single)
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{handled: 0, stateful: EveryThird.create(), fair: PerClientFair.create(Single.make())}
+	end 'create'
+
+	function one(mutates self)
+		self.handled = try self.handled + 1 otherwise 0
+	end 'one'
+
+	@policy Keep
+	export function kept(mutates self, items frozen with (Array with T), consumes name String)
+		self.one()
+	end 'kept'
+
+	@policy Refuse
+	export function refused(mutates self, items frozen with (Array with T), consumes name String) returns frozen with (Array with T)
+		self.one()
+		return share(items)
+	end 'refused'
+
+	@policy DropNewest
+	export function newest(mutates self, consumes crate Crate with T, consumes name String)
+		self.one()
+	end 'newest'
+
+	@policy DropOldest
+	export function oldest(mutates self, consumes crate Crate with T, items frozen with (Array with T)) returns Tag with T
+		self.one()
+		return Tag.make()
+	end 'oldest'
+
+	@policy Latest
+	export function latest(mutates self, items frozen with (Array with T), consumes name String)
+		self.one()
+	end 'latest'
+
+	@policy Own
+	export function own(mutates self, consumes crate Crate with T)
+		self.one()
+	end 'own'
+
+	@policy Newest
+	export function coalesced(mutates self, consumes crate Crate with T, consumes name String)
+		self.one()
+	end 'coalesced'
+
+	@policy self.stateful
+	export function thinned(mutates self, consumes crate Crate with T, consumes name String)
+		self.one()
+	end 'thinned'
+
+	@policy self.fair
+	export function shared(mutates self, items frozen with (Array with T), consumes name String)
+		self.one()
+	end 'shared'
+
+	export function report() returns Tally
+		return self.handled
+	end 'report'
+end 'Gauge'
+
+function flood(h Gauge.handle with T, items frozen with (Array with T)) uses T
+	for i in 0 upto 300 'n'
+		try h.kept(share(items), name: "kept {i}") otherwise ignore
+		_ = try h.refused(share(items), name: "refused {i}") otherwise (e) 'busy'
+			continue 'n'
+		end 'busy'
+		try h.newest(Crate.make(share(items), label: "c{i}"), name: "newest {i}") otherwise ignore
+		_ = try h.oldest(Crate.make(share(items), label: "c{i}"), items: share(items)) otherwise (e) 'shed'
+			continue 'n'
+		end 'shed'
+		try h.latest(share(items), name: "latest {i}") otherwise ignore
+		try h.own(Crate.make(share(items), label: "c{i}")) otherwise ignore
+		try h.coalesced(Crate.make(share(items), label: "c{i}"), name: "coalesced {i}") otherwise ignore
+		try h.thinned(Crate.make(share(items), label: "c{i}"), name: "thinned {i}") otherwise ignore
+		try h.shared(share(items), name: "shared {i}") otherwise ignore
+	end 'n'
+end 'flood'
+
+function run(consumes like Tag with T, items frozen with (Array with T), what String) uses T
+	let g = spawn Gauge.create(like)
+	let first = try g.refused(share(items), name: "first") otherwise panic("an idle service refuses nothing")
+	let back = await first
+	flood(g.handle, items: share(items))
+	let n = try await g.report() otherwise 0
+	print("{what}: {back.count()} back, handled some: {n > 0}\n")
+	flood(g.handle, items: share(items))
+	g.handle.shutdown()
+	g.wait()
+end 'run'
+
+typealias TallyTag = Tag with Tally
+
+typealias StringTag = Tag with String
+
+typealias TalliesTag = Tag with Tallies
+
+typealias TagsTag = Tag with TallyTag
+
+// concrete sends each kind to a service whose type argument it names, with no type parameter of its own.
+function concrete()
+	let g = spawn Gauge.create(StringTag.make())
+	let words = freeze(["one", "two"])
+	let h = g.handle
+	for i in 0 upto 300 'n'
+		try h.latest(share(words), name: "latest {i}") otherwise ignore
+		try h.coalesced(Crate.make(share(words), label: "c{i}"), name: "coalesced {i}") otherwise ignore
+		try h.thinned(Crate.make(share(words), label: "c{i}"), name: "thinned {i}") otherwise ignore
+		try h.shared(share(words), name: "shared {i}") otherwise ignore
+		try h.own(Crate.make(share(words), label: "c{i}")) otherwise ignore
+		_ = try h.oldest(Crate.make(share(words), label: "c{i}"), items: share(words)) otherwise (e) 'shed'
+			continue 'n'
+		end 'shed'
+	end 'n'
+	let n = try await g.report() otherwise 0
+	print("concrete: handled some: {n > 0}\n")
+	g.handle.shutdown()
+	g.wait()
+end 'concrete'
+
+function main() returns ExitCode
+	run(TallyTag.make(), items: freeze([2 as Tally]), what: "scalar")
+	run(StringTag.make(), items: freeze(["a", "bb"]), what: "string")
+	var nested = Tallies.create(0)
+	nested.push(4)
+	run(TalliesTag.make(), items: freeze([nested]), what: "array")
+	run(TagsTag.make(), items: freeze([TallyTag.make()]), what: "record")
+	concrete()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

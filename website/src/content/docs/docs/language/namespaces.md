@@ -67,6 +67,17 @@ directory of its own, and so is `feature/internal/`. A file of another directory
 declaration is refused where it writes the name: **E3008** (`function 'helper' is not exported`). Program code
 and the standard library never see each other's unmarked declarations, whatever directories they sit in.
 
+A program cannot edit the standard library, so a declaration of it that the program cannot name does not exist for
+the program. Naming one is refused as naming what nothing declares: an undefined function or variable, an unknown
+type, a module that declares no such name, a member the type lacks. No refusal tells of the declaration or offers
+it, and its name is the program's to use. A bare name in an [extension](/docs/language/composite-types/#extension-targets) of a library type that only such a member
+of the type has means the program's own function, `let` or type of the name, and the extension may give the type a method, a
+static or a typealias of it. The library's own code goes on using its own member, and so does a conformance that the library
+declares; a conformance that the program declares is met by the methods the program sees (**E3016** where one is missing).
+Where the type has a method of the missing name that the library keeps from the program, the **E3016** says so: the
+extension declares the program's own.
+**E3008** and **E3014**, which say what to mark, are for a program's own modules and for the library itself.
+
 An `export` reaches the tree rooted at the declaring directory's parent, as Go's `internal/` does: `share()`
 above is visible to `main.maxon`, because `feature/`'s parent is the project root, while an `export` in
 `feature/internal/` reaches `feature/` and every directory below it and not `main.maxon`.
@@ -89,7 +100,8 @@ the author's behalf: `toString` in an interpolation, `==` and `<`, the iteration
 over an enum or union value. Inside a [generic function](/docs/language/composite-types/#generic-functions)'s copy, the interpolation, `==`,
 `<` and `for` over a value of a type parameter are judged for the caller that instantiated it instead. A value
 held at an interface type that is visible answers that interface's requirements. The standard library follows
-the same rule: a library type or interface without `public` is hidden from a program.
+the same rule: a library type or interface without `public` is hidden from a program, which can name neither it nor,
+on a value of a library type, a member that is not `public`.
 
 **A signature may not name a type less visible than the function itself.** Whoever may call a function has to
 be able to name what the call takes and gives back, so every type its parameters, its return type and its

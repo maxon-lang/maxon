@@ -1,0 +1,141 @@
+// In the code of a generic service a case of its own message union, written bare, is of the service's instance: it goes with one
+// whose payload names the type parameter, and it is posted from a variable. A constant that holds a message is read there as one of
+// that instance too. A static function that makes one and names the type parameter nowhere else is called with no instance named, by
+// the type's bare name.
+// schedules: 4
+//> scalar: 4 held, is tag 1
+//> scalar: true lent lent lent
+//> scalar: 4 from constants
+//> static: lent 3
+//> told let
+//> string: 4 held, is tag 1
+//> string: true lent lent lent
+//> string: 4 from constants
+//> static: lent 3
+//> told let
+//> static: lent 3
+//> static: lent 3
+//> done
+
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+let idle = Box.Message.tick
+
+let idles = [Box.Message.tick, Box.Message.tick]
+
+function lend(x M) uses M returns String
+	return "lent"
+end 'lend'
+
+service Other
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+end 'Other'
+
+service Box uses T
+	static let still = Box.Message.tick
+	var n as Tally
+	var last as Box.Message
+
+	static function create(like T) returns Self
+		return Self{n: 1, last: Box.Message.tick}
+	end 'create'
+
+	static function tag() returns Tag with T
+		return Tag.make()
+	end 'tag'
+
+	// show names T in no other way than by the message it makes.
+	static function show()
+		var a = [Box.Message.told("x"), idle]
+		a.push(Box.still)
+		print("static: {lend(Box.Message.told("x"))} {a.count()}\n")
+	end 'show'
+
+	export function told(mutates self, text String)
+		print("told {text}\n")
+		self.stop()
+	end 'told'
+
+	export function tick(mutates self)
+		self.n = 2
+	end 'tick'
+
+	export function kept(mutates self, consumes tag Tag with T, items frozen with (Array with T))
+		print("kept {tag.n} {items.count()}\n")
+	end 'kept'
+
+	export function tagged(mutates self, consumes tag Tag with T)
+		print("tagged {tag.n}\n")
+	end 'tagged'
+
+	export function go(mutates self, consumes what String, other Other.handle)
+		var a = [Box.Message.told("x"), Box.Message.tick]
+		a.push(Box.Message.tagged(Box.tag()))
+		a.push(idle)
+		let made = Box.Message.told("x") if self.n == 0 else Box.Message.tagged(Box.tag())
+		match made 'made'
+			tagged(tag) then print("{what}: {a.count()} held, is tag {tag.n}\n")
+			told or
+			tick or
+			kept or
+			go then print("{what}: another\n")
+		end 'made'
+		let refused = Refuse.admit(Arrival.make(100, turnSize: 64), message: Box.Message.told("x")) == Admission.refuse
+		var m = Box.Message.told("x")
+		let first = lend(m)
+		m = idle
+		let second = lend(m)
+		m = Box.still
+		self.last = m
+		print("{what}: {refused} {first} {second} {self.more()}\n")
+		var all = idles.clone()
+		all.push(Box.Message.told("x"))
+		all.push(Box.Message.tagged(Tag.make()))
+		print("{what}: {all.count()} from constants\n")
+		Box.show()
+		self.handle.post(idle).cancel()
+		let posted = Box.Message.told("let")
+		other.notifyStopped(self.handle.post(posted))
+		other.shutdown()
+	end 'go'
+end 'Box'
+
+extension Box
+	function more() returns String
+		let m = Box.Message.told("x")
+		return lend(m)
+	end 'more'
+end 'Box'
+
+typealias TallyBox = Box with Tally
+
+function run(consumes like T, consumes what String) uses T
+	let g = spawn Box.create(like)
+	let other = spawn Other.create()
+	try g.go(what, other: other.handle) otherwise ignore
+	other.wait()
+	g.wait()
+end 'run'
+
+function main() returns ExitCode
+	run(1 as Tally, what: "scalar")
+	run("s", what: "string")
+	Box.show()
+	TallyBox.show()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

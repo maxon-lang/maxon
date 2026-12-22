@@ -697,9 +697,12 @@ Every case uses the same record type and provides a value of compile-time consta
 
 ### Union Cases (Discriminant as an Enum)
 
-Every union `U` has a companion enum `U.unionCases` with one bare case per union case, in declaration
-order. It is an ordinary enum — `.allCases`, `.allCaseNames`, `.fromRawValue`, `.fromName`, `.name`,
-`.ordinal`, `.rawValue` — and a `match` over it is exhaustiveness-checked.
+A union `U` with a case that carries a payload has a companion enum `U.unionCases` with one bare case per union case, in
+declaration order. It is an ordinary enum — `.allCases`, `.allCaseNames`, `.fromRawValue`, `.fromName`, `.name`,
+`.ordinal`, `.rawValue` — and a `match` over it is exhaustiveness-checked. So does every union the compiler makes, whatever
+its cases carry: a [service](/docs/language/async/#services--spawn)'s message union and request union, the error of a send
+(`Store.put.sendError.unionCases`) and the built-in `WaitDeadline` and `FileCreatedTime`. The companion holds no type
+parameter, so a generic union's and a generic service's are named bare, `Box.Message.unionCases`, in a type as in a value.
 
 That makes serialization safe to extend: write a case's `rawValue` next to its payload, and on reading, lift
 the stored tag back with `fromRawValue` and `match` on it. Adding a case to `U` adds it to `U.unionCases`,

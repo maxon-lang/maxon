@@ -5743,7 +5743,8 @@ error E3017: specs/where-clauses/error.a-cancel-in-generic-code-needs-a-droppabl
 ```
 
 <!-- test: error.a-library-method-that-is-not-exported-meets-no-requirement-of-an-interface -->
-The requirement would be met by a method of `String` that the library does not export, so the program may not name it.
+The requirement would be met by a method of `String` that the library does not export. For a program `String` has no
+such method, so the requirement is unmet.
 ```maxon
 interface Graphemes
 	function hasSingleByteGraphemes() returns bool
@@ -5762,7 +5763,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/where-clauses/error.a-library-method-that-is-not-exported-meets-no-requirement-of-an-interface.maxon:6:11: function 'String.hasSingleByteGraphemes' is not exported
+error E3016: specs/where-clauses/error.a-library-method-that-is-not-exported-meets-no-requirement-of-an-interface.maxon:6:11: Partial interface implementation: type 'String' is missing 1 method(s):
+  - hasSingleByteGraphemes() returns bool: 'String' has a method 'hasSingleByteGraphemes' which its module does not export, and the extension can declare its own
 ```
 
 <!-- test: error.a-slot-keys-word-is-the-librarys-and-meets-no-requirement-of-an-interface -->

@@ -43,6 +43,11 @@ release's version as its heading when the release is cut.
   and the use built the literal again, without the change.
   Fix: give the constant its type where it is declared, `let a = [1, 2, 3] as Numbers`; give a use that takes the value
   `a.clone()`, and what the constant is joined or compared with there the type too.
+- A method with type parameters of its own (`function stop() uses X returns Code`) meets no requirement of an interface:
+  a conformance that names one is `E3016`, whether the type declares the method or an extension of an interface adds it.
+  0.6.0 compiled such a conformance where no call reached the method through the interface, and failed to build the
+  program where one did.
+  Fix: give the method that meets the requirement no type parameter of its own.
 - An argument of a call, or its receiver, that takes or changes what the argument of a `lazy` parameter of the same call reads
   is `E3983` however deep it does so: in a call nested in it (`log.debug("{names.count()}", attrs: attrsOf(names))` with a
   `consumes` or `mutates` parameter), a branch, a fallback, an interpolation or a closure that is called there. So is a change
@@ -61,6 +66,11 @@ release's version as its heading when the release is cut.
   source it is given (`Source with T`) and keeps, and the promise stayed in the service with its coroutine on the thread
   of one message.
   Fix: await the coroutine in the message that starts it, and keep its result.
+- A method of a library type that the library does not mark `public` meets no requirement of an interface in a conformance that
+  a program declares (`extension StreamReader implements Fills`, where `Fills` requires `fill`): the program cannot name the
+  method, which does not exist for it, so the conformance is `E3016`, whose message says that the type has a method of that
+  name which its module does not export. 0.6.0 compiled it and ran the library's method.
+  Fix: declare the method in the extension. An extension may now give a library type a method of that name.
 - An `async` call that passes a `let` parameter a view that a call lends (`async look(shelf.view())`) lends the coroutine
   what the view comes from, the receiver or the argument that holds it, as well as what it borrows: changing it before the
   await is `E3943`. Such a program compiled, and its coroutine read whatever view was there by the time it read.
@@ -742,6 +752,10 @@ release's version as its heading when the release is cut.
   with the id of the first descendant still running five seconds after its kill.
   Fix: call it with `try`, as `let left = try Process.endDescendants() otherwise panic("the descendants did not end")`, or
   handle the error.
+- `T.Message` of a type declared with `type` names nothing, as any other name `T` lacks does (`E3011` where a type is
+  written, `E2073` where a value is): only a service has messages. 0.6.0 compiled these programs, and gave the type a union
+  with a case for each of its exported methods.
+  Fix: declare it `service T` if a `spawn` is to start it, or declare a `union` with a case for each value the code makes.
 - A name written after an enum's or a union's name reads one member, so what the compiler reads there takes its name from
   cases and declarations alike. These are `E3006`: a case named `fromName`, `fromRawValue`, `allCases` or `allCaseNames`, and
   a union's case named `unionCases`; a method or a static let named `fromName`, `fromRawValue`, `allCases` or
@@ -1394,6 +1408,11 @@ release's version as its heading when the release is cut.
   or make the call where the iteration holds nothing, or hold the value in the test around the loop. Where the error itself
   cannot be dropped, end it in the loop's body, `try reserve(order) otherwise (e) 'refused'` with `match consumes e`, and
   throw an error of a type that can be dropped, such as an `enum Refused implements Error`.
+- The message union of a generic service a message of which names the type parameter, as `took(x Tag with T)` does, is a type
+  of its own at each instance where a type is written: a value declared `WordBox.Message`, by a parameter, a result or a
+  field, no longer goes where `TallyBox.Message` is declared, or into a variable that a case made and no type names. Nor does
+  a collection made of such cases go where one of an instance's messages is declared. Each is `E3005`; 0.6.0 compiled them.
+  Fix: declare both places by one name.
 
 ### Added
 
@@ -1533,6 +1552,18 @@ release's version as its heading when the release is cut.
   The drop now cancels every promise the value holds, at any depth, before it waits for any, so none of their coroutines that
   has not started starts.
   Fix: `await` a promise whose coroutine must run before what holds it is dropped.
+- A message of a generic service that holds a value built from its type parameter compiles under `Latest`, `DropOldest` or
+  a program's own `CoalescingPolicy`, and where `stopNow()` can end the service with it waiting: the compiler crashed.
+- A message posted to a generic service, by a timer, a ticker or a watch of another service's end, is handled: every such
+  program crashed the compiler, or was refused with `E3005` where the message held a value built from the type parameter.
+- A generic service that implements `Ends` runs its `finish`, where the compiler crashed.
+- `Box.Message` can be written inside a generic service `Box`, where it was `E2015`, so a field of the service can hold a
+  program's own shedding policy or `PerClientFair`.
+- A case of a generic service's message union that nothing types, `let m = Box.Message.told("x")`, compiles where the union
+  has a case that holds a value of the type parameter: the compiler crashed.
+- A service's message union, the error of a send and the built-in `WaitDeadline` and `FileCreatedTime` have `unionCases`,
+  as a written union with a payload does, and a union's `unionCases` can be written as a type after a service's `Message`
+  or `request` union, after a send's error and after a generic union: `Box.Message.unionCases`.
 
 ### Removed
 

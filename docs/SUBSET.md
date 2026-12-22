@@ -1507,7 +1507,9 @@ end 'wrap'
   parameter; (b) a value of its body, the bodies of its closures included, has a type that mentions it (a node that only names
   a type, the head of a static call, a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read); (c) it calls through a bound on a type that mentions it;
   (d) it calls a built-in, or a function with no body, at type arguments that mention it; or (e) it calls a generic function at
-  type arguments that mention it at a position that function reads. The reads are the least fixpoint of (e), so a cycle of
+  type arguments that mention it at a position that function reads. In (b), (d) and (e) the message union of a generic type at
+  that parameter mentions it to no effect (`readsParam`): a body that names the parameter nowhere else makes each message it
+  holds itself, of values that name it neither. The reads are the least fixpoint of (e), so a cycle of
   calls with no direct read reads nothing; a function with no body, and one of the standard library, reads every position. Each module that
   reaches such a function finds the runaway for itself, and the program gets one error: the one of the first module in module
   order that has it, at the first call in its walk that asks for the too deep instance. That is
@@ -2027,7 +2029,7 @@ module's extensions an instance method or another static let of it. A type has o
 a static let of one name, the second is `E3006` at its name, which is the extension's where the other is in the body and else
 the one written later. A static let and another static let or a typealias of one type,
 in its body or the module's extensions, may not share a name either, nor may one take a name the type is given (a union's
-`unionCases`, a type's `Message`): `E3006` at the later of the two, at the extension's where the other is in the body, and at
+`unionCases`, a service's `Message`): `E3006` at the later of the two, at the extension's where the other is in the body, and at
 the written one where the type is given the other. A type declared twice is one `E3006`, at its second declaration, and its
 members are not reported again.
 
@@ -2067,7 +2069,7 @@ conformance that has it; a module whose own extension meets the other, by naming
 interface instance that two bindings both widen to (`t as Base with Shape`), a bare `t as Base` and a method that an
 extension of `Base` adds, called on the concrete type (`t.again()`), are `E3941` at the site, which says to name one
 (`(t as Base with Integer).again()`); a call whose type argument two bindings leave open is `E3179`; a bound that names
-neither is `E3133` naming each binding; a typealias that extensions of two interfaces declare for the type, which two bindings give two types, is `E3941` at its use; and the region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods, through a bound or an interface value too, at the binding the receiver gives (`E3215` at the call). A call that a `for` makes, and one that an interpolation of a conformer makes with no specifier, is not judged where it is made. An extension's conformance that has a `where` gives a binding only where its type arguments meet it. An instance is its generic, its type arguments and the module of each conformance
+neither is `E3133` naming each binding; a typealias that extensions of two interfaces declare for the type, which two bindings give two types, is `E3941` at its use; and the region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods, through a bound or an interface value too, at the binding the receiver gives (`E3215` at the call). The call that a `for` or an interpolation makes is judged as one written out is, and a method is held to the bounds of the typealiases it names and of the added methods it calls as well as its own. A bound that a module has reported at the conformer is not reported again at a call on it. An extension's conformance that has a `where` gives a binding only where its type arguments meet it. An instance is its generic, its type arguments and the module of each conformance
 it was given: two modules that instantiate one generic at one type with conformances of their own get an instance
 each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance of a
 generic type carries the conformances of its type arguments that its methods need, as Swift's witness tables and Go's
@@ -2105,8 +2107,9 @@ analysis of a direct call proves, and which have no checked form) (the generated
 facts `checked`, `constant=`, `needsAvx2`, `on=`, `runtimeOnly` and `atCall`, and from a row that requires something,
 throws nothing and is no other row's twin), is `E3016` whatever the conditions, whose message says to wrap the type in one of the program's own whose
 method calls it (`refusesBuiltInWitness`). Outside the library tiers a raw member that meets one is
-`E3185` at the conformance, in the words of its call, and a hidden one `E3008` (`rawDoorOf` decides both, for the call
-too). The built-in elementwise methods (`equals`, `contains`, `containsSequence`) compare the elements by their own
+`E3185` at the conformance, in the words of its call (`rawDoorOf` decides it, for the call too). A hidden one does not
+exist outside the library tiers: a call of it is a call of a member the type lacks, and it meets no requirement
+(`ast.methodConcealed`). The built-in elementwise methods (`equals`, `contains`, `containsSequence`) compare the elements by their own
 `equals`, so one meets a requirement only where the conformance's conditions give the elements the bounds of the
 library's method of its name (`extension Array implements Equatable where Element implements Equatable`), else `E3016`.
 
@@ -2121,8 +2124,8 @@ the type parameter's declaration give that capability, `Copyable` giving `Droppa
 
 Inside a type's methods, and in an extension's, a bare call `helper(...)` names the method `helper` of the enclosing type, as
 a bare field name names a field: an instance method is called on `self`, a static one on the type, and either outranks a
-function of the same name. A static method has no `self`, so a bare call of an instance method in it, and a call of one
-by its type's name with no argument (`Counter.bump()`), is `E3193`; with arguments, the first is the value it is called on,
+function of the same name, but for a member of a library type that a program cannot name (below). A static method has no
+`self`, so a bare call of an instance method in it, and a call of one by its type's name with no argument (`Counter.bump()`), is `E3193`; with arguments, the first is the value it is called on,
 of that type, and the rest are the method's (`Counter.bump(c, by: 1)` is `c.bump(1)`), as in maxon. A static function of a record that returns the record
 may give a field that has no default with `self.field = value`, as in maxon, and leave it out of the `Self{}` it returns: the field is a variable of the
 function that no statement declares, which every such assignment writes and each `Self{}` of the function that omits the field reads, and the ownership
@@ -2138,9 +2141,23 @@ type names it whether or not the module may, and a hidden one is refused, never 
 module's own of that name: an unmarked field is `E3014` by its bare name, in a closure, as `self.field = value` of a static
 function, in a raw value, and as a field that a `Self{...}` literal gives (`checkedReadMember`, `nameField`); an unmarked
 static let or typealias of the type, declared in its body or in an extension in the type's directory, is `E3008`, as
-`Self.limit` is, and an exported one is read. Such a member outranks a declaration of the extension's own module of its name,
+`Self.limit` is, and an exported one is read. A typealias is refused so wherever its name is written, as the head of a
+static call, of a case or of a `from` literal (`Counts.create(0)`, `Maybe.some(3)`, `Counts from [1]`) as in a type (`typeNamed`,
+`applyTypeArgs`). Such a member outranks a declaration of the extension's own module of its name,
 exported or not, and the refusal says which declaration it outranks: rename that one, or write it with its module's name
 (`app.limit`). A literal in such an extension may give only the fields its module may name.
+
+A member of a library type that a program cannot name does not exist for the program (`ast.isConcealed`), so no lookup of the
+program's finds it (`ast.methodLookup`, `ast.fieldNamed`, `ast.seenDecl`) and it outranks nothing: a bare name in a program's
+extension of the type is then the program's own function, `let` or type, a method that an extension of an interface adds is
+found on a value of the type, and an extension may add a method, a static or a typealias of the name. A program's method and
+the library's of one name on one type are two functions with two link names, since an extension's method is named by the module
+that writes it (`ast.funcLinkNameIn`). A lookup is made as code of one module, the call's or, for what a conformance is met
+by, the conformance's (`ir.witnessFor`), so the library's calls, conformances, interpolations and comparisons run the library's
+method whatever a program declares, and a conformance that a program declares is met by what the program sees: a hidden method
+of the library meets none (`E3016`, whose message says of a missing method that the type has one of the name which its module
+does not export). A built-in method that runs a method of the library in its place (`==` of an array whose
+elements it does not compare itself, an `async` call of a built-in) runs the library's alone (`ast.MethodAsker`).
 
 An extension of a built-in generic type names its parameters as the built-in table does: `Element` for `Array` and
 `FixedArray`, as maxon's library does. An extension of a typealias is `E2015`, one of an unknown name is `E3011`. A bare
@@ -2373,8 +2390,8 @@ extension of it, which is called as the written call is, a `lazy` parameter and 
 `FilePath from "a/b"` is `FilePath.from` that stops the program with "FilePath: invalid path" where `FilePath.from` would
 throw. The `init` need not be visible where the literal is written, as in maxon, whose `from` names no function
 the author wrote (an array literal's `init` neither): so a type whose `init` is its own keeps every other caller out of it,
-and its literal is the only door to what `init` makes without a check (`HttpFieldName from "X-Made-By"`, while
-`HttpFieldName.init(text)` is `E3008`). As in maxon, a module-level `let` may be written from a literal whatever its `init`
+and its literal is the only door to what `init` makes without a check (`HttpFieldName from "X-Made-By"`, while a
+program's `HttpFieldName.init(text)` is a call of an undefined function, `E3004`). As in maxon, a module-level `let` may be written from a literal whatever its `init`
 runs (`let path = FilePath from "a/b"`). The literal has no interpolated part (`E3971`, see "Where it differs from Maxon" in DIFFERENCES.md).
 
 `create` and `filled` are static functions, called through a typealias of the instance (`Counts.create(0)`) or where
@@ -2685,8 +2702,13 @@ written. A static let or a static function that takes the name of a case is `E30
 **`unionCases`.** A union a case of which carries a payload has the companion enum `Shape.unionCases`, as maxon's does: a
 case for each of the union's, in its order and without a payload, so code names, matches and looks up the union's tag
 (`Shape.unionCases.circle`, `Shape.unionCases.fromRawValue(2)`, `function describe(k Shape.unionCases)`). Its raw values are
-the union's where they are numbers, and otherwise each case's place. The parser declares it beside the union, as it declares
-a type's message union.
+the union's where they are numbers, and otherwise each case's place. The parser declares it beside the union. A union the
+compiler makes has one too, whatever its cases carry: a type's message union, a service's request union, the error of a
+send and a built-in union (`Box.Message.unionCases`, `Api.request.unionCases`, `Store.put.sendError.unionCases`,
+`WaitDeadline.unionCases`), its raw values the cases' places. No source declares that one: it is a structure keyed by the
+union (`ast.nestedShape`), made where a module first names it (`check.unionCasesOf`), so a program that names none pays
+nothing for it. A companion holds no type parameter, so a generic union's is named bare in a type and in a value, and every
+instance has the one.
 
 **Records and functions.** A raw value of a type that is no literal one is a **constant of the program**, checked, ordered and lowered as a
 top-level `let` is (`static let` and module `let` alike): a record literal whose fields are constants (`OpMeta{latency: 1}`,
@@ -3409,7 +3431,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   and a message whose reply may fail at its await with more than its handler throws has the await's error any service's has.
   Every type the compiler makes for a generic service is named at an instance of the service, as the service's own name is:
   the type arguments written after the member are the service's (`Box.request with Small`, `Box.take.sendError with Small`,
-  `Box.work.awaitError with Small`), the member written bare outside the service is `E2056` and inside it names the member
+  `Box.work.awaitError with Small`, `Box.Message with Small`), the member written bare outside the service is `E2056` and inside it names the member
   at the service's own parameters, and a `with` after a member of a service that is not generic is `E2055`. A sender takes a
   send error with `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes, replies
   or throws at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`ast.instanceCrossings`,
@@ -3739,7 +3761,24 @@ maxon's surface, on the records of the service table, behaviours and green threa
   SheddingPolicy with Message`: `@policy T` that names a generic policy bare is the instance at the message union of the
   type it is written in, `@policy DropOldest` is `DropOldest with Api.Message`, and a field that holds one names it,
   `var fair as PerClientFair with (Api.Message, ByClient)`. `CoalescingPolicy uses Message extends OverloadPolicy with Message`
-  passes its parameter on, so a coalescing policy writes `implements CoalescingPolicy with Message` alone. A policy is lent messages and never owns one: admit's `message` is a `let`
+  passes its parameter on, so a coalescing policy writes `implements CoalescingPolicy with Message` alone. The message union of a
+  generic service takes the service's type parameters as its own, as its request union does: it is named at an instance,
+  `Box.Message with Small`, inside the service `Box.Message` written bare is the union at the service's own parameters, and named
+  through a typealias of an instance, `SmallBox.Message`, it is that instance's, in a type and before a case. A
+  case made of it, `Box.Message.told("x")`, is of the instance its place gives (`check.unionGiven`), and its payload is typed as
+  that instance declares it: the instance expected there, as a post expects its handle's, or inside the service the one at its own
+  parameters. Anywhere else the payload values that have a type of their own fix it, and a parameter that none names stays open:
+  it is erased (`Builtins.erasedTy`, "Limits"), after a typealias of an instance as after the bare name, so `Refuse.admit(arrival, message: Box.Message.told("x"))` asks a policy with no
+  service there, and every such message is one type, which a diagnostic writes `Box.Message with erased`. A
+  union no message of which names a type parameter is one type at every instance (`TypeEntry.sharedArg`), written `Box.Message`
+  in a diagnostic. Of any other, an open message goes where an instance's is wanted, a post of it among them, where no message
+  holds a value of a type parameter (`Tag with T` whose fields name none, a handle; `TypeEntry.takesOpen`): it holds nothing of
+  the argument, and its words and drop are those of every instance. A message of an instance goes to no other, since the tag or
+  the handle in it is of that instance's arguments, and a collection of open messages is no collection of an instance's. Where
+  a message does hold such a value, a post of an open one is `E3954`, and a case after a typealias of an instance is of that
+  instance; a constant holds an open message, and the service's own code reads it at the service's
+  parameters (`check.messagesHere`), since nothing in it names one. A send hands a policy, and a post delivers,
+  the union at the instance of the handle it goes through. A policy is lent messages and never owns one: admit's `message` is a `let`
   parameter of what its sender still holds, and `pending.message(i)` `returns borrowed`, a place in the queue, so keeping
   either, in the policy's state, in a collection or by passing it on to own, is `E3900`, and `.clone()` makes a copy that
   is the policy's own. The union is always a box (`ast.unionForm`), laid out as a message's behaviour holds its case and its
@@ -3750,8 +3789,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `T.request.unionCases` are declared by nothing: the compiler makes them. The union is a type of the service's own module, made with the
   service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestTy`) and given its cases once the module's
   messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; the defaults of the module's fields are typed after
-  that (`check.declareDefaults`), so one may name the union, its `unionCases` or an error of a message whichever is declared first; its `unionCases` is a
-  structure keyed by the union (`ast.nestedShape`), the text of a string makes none, and a service whose body
+  that (`check.declareDefaults`), so one may name the union, its `unionCases` or an error of a message whichever is declared first; its `unionCases` is
+  that of any union the compiler makes (above, **`unionCases`**), the text of a string makes none, and a service whose body
   declares a member `request` has neither. A message may take the request union of its own service, or of one whose messages take
   its own, in a container (`consumes earlier Array with Store.request`), behind the error of another kind's send, or directly
   where another message makes a request without one; where no request can be made without another first, it is `E4014` at

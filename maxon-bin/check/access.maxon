@@ -543,13 +543,13 @@ end 'failAmbiguousStatic'
 
 // bodyStaticOf is the static let that the body of the type nt, or of the generic type it is an instance of, declares under
 // the name member, or none: the resolve makes a name of one written after the type's own name, and this finds one written
-// after a typealias or an instance of the type.
+// after a typealias or an instance of the type. One that does not exist for the module (ast.isConcealed) is none.
 function bodyStaticOf(mutates members ast.DeclMembersByDecl, p ast.Project, ms ast.ModuleState, nt ast.TypeID, member String) returns Option with ast.DeclRef
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let k = ast.typeKind(ms.types, reads: p.types, t: origin)
 	if k != ast.TypeKind.record and k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy then return Option.none
 	if not ast.declaresItself(p, tt: ms.types, reads: p.types, t: origin) then return Option.none
-	return ast.declaredStatic(members, p: p, ref: ast.typeEntry(ms.types, reads: p.types, t: origin).decl, member: member)
+	return ast.declaredStatic(members, p: p, from: ms.module, ref: ast.typeEntry(ms.types, reads: p.types, t: origin).decl, member: member)
 end 'bodyStaticOf'
 
 // readTypeStatic types a read of the static let ref of the type nt, written Type.member at e, where the type is named by a
@@ -704,9 +704,10 @@ end 'NamedField'
 
 // nameField is the one resolution of a field's spelled name to its index, which every door that spells a field asks: a
 // member read, the bare name of a receiver's field and the same inside a closure, a field of a record literal, `self.f =` of a
-// static factory and a field of a raw value. A field the module cannot name is E3014 at e, never skipped or read as absent.
+// static factory and a field of a raw value. A field the module cannot name is refused at e (E3014), never skipped or read as
+// absent, but for one that does not exist for the module (ast.fieldNamed), which is absent.
 function nameField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, record ast.TypeID, name String, mutates errs diag.ErrorList) returns NamedField
-	let found = ast.fieldIndexOf(ms.types, reads: p.types, t: record, name: name)
+	let found = ast.fieldNamed(p, ms: ms, from: ms.module, t: record, name: name)
 	if not found.isSome() then return NamedField.absent
 	let index = found.unwrap()
 	if refusesHiddenField(c, p: p, ms: ms, e: e, record: record, index: index, errs: errs) then return NamedField.refused
@@ -755,7 +756,7 @@ end 'ReadMember'
 function readMemberOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns ReadMember
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) 'record'
-		match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: content, name: member) 'field'
+		match consumes ast.fieldNamed(p, ms: ms, from: ms.module, t: content, name: member) 'field'
 			some(index) then return ReadMember.field(index)
 			none then break
 		end 'field'
@@ -767,7 +768,7 @@ function readMemberOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, member St
 end 'readMemberOf'
 
 // checkedReadMember is readMemberOf where a field is one the module may name: the field is asked of nameField, so a hidden one
-// is refused (E3014 at e).
+// is refused at e (refusesHiddenField).
 function checkedReadMember(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns ReadMember
 	let read = readMemberOf(p, ms: ms, t: t, member: member)
 	if not read.isField() then return read
@@ -935,8 +936,10 @@ function refusesHiddenField(c Checker, p ast.Project, ms ast.ModuleState, e ast.
 	let level = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).level
 	let owner = ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module
 	if ast.isVisibleFrom(p, v: level, owner: owner, from: c.modID) then return false
-	let name = "{nameOfType(p, ms: ms, t: record)}.{ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).name}"
-	failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {ast.notVisible(p, name: name, v: level, owner: owner, from: c.modID)}", errs: errs)
+	let field = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).name.clone()
+	// The name found the field, so it exists for the module (ast.fieldNamed).
+	let why = ast.notVisible(p, name: "{nameOfType(p, ms: ms, t: record)}.{field}", v: level, owner: owner, from: c.modID).unwrap()
+	failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {why}", errs: errs)
 	return true
 end 'refusesHiddenField'
 
@@ -981,8 +984,10 @@ function fieldIndexNamed(p ast.Project, ms ast.ModuleState, rt ast.TypeID, name 
 end 'fieldIndexNamed'
 
 // instantiateInferred is the instance of a generic union that a case written without type arguments stands for, whose
-// arguments come from where the case goes.
+// arguments come from where the case goes (unionGiven).
 function instantiateInferred(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, ut ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+	let given = unionGiven(c, p: p, ms: ms, node: obj, ut: ut, errs: errs)
+	if given != ut then return given
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
 	let callee = "{nameOfType(p, ms: ms, t: ut)}.{member}"
@@ -996,7 +1001,7 @@ end 'instantiateInferred'
 function instantiateExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, orig ast.TypeID, callee String, params ast.TypeIDList, result ast.TypeID, mutates args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
 	let mark = errs.count()
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
-	args = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentHow, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, errs: errs)
+	args = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentHow, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: openParams(p, ms: ms, t: orig), code: diag.errCannotInfer, errs: errs)
 	if failedSince(errs, mark: mark) then return ast.noType
 	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: node), orig: orig, args: args, errs: errs)
 end 'instantiateExpected'

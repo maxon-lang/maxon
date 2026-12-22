@@ -85,7 +85,7 @@ end 'noteEntry'
 function noteIntrinsicEntry(mutates c Checker, p ast.Project, ms ast.ModuleState, op ast.Intrinsic, at ast.NodeID)
 	let named = ast.intrinsicEntryName(op)
 	if not named.isSome() then return
-	if c.rootFn != ast.noFunc and ast.reachedThroughBuiltin(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).name) then return
+	if c.rootFn != ast.noFunc and p.moduleAt(c.modIdx).tier.isLibrary and ast.reachedThroughBuiltin(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).name) then return
 	noteEntry(c, p: p, name: named.unwrap(), at: at, construct: Construct.call)
 end 'noteIntrinsicEntry'
 
@@ -150,18 +150,18 @@ function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.
 		sends or
 		firstSend or
 		functions then return ast.Waiting.waitsNever
-		verdict then keepBoxedBounds(p, ms: ms, held: held, requirements: requirements, walk: walk)
-		firstEntry then followBox(c, p: p, ms: ms, held: held, requirements: requirements, at: at, place: place, walk: walk)
+		verdict then keepBoxedBounds(p, ms: ms, held: held, iface: iface, requirements: requirements, walk: walk)
+		firstEntry then followBox(c, p: p, ms: ms, held: held, iface: iface, requirements: requirements, at: at, place: place, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
 end 'reachBox'
 
 // keepBoxedBounds leaves, in the walk for a publication, a box that leavesBox: each requirement of the interface is a boxed bound
 // call of the type held.
-function keepBoxedBounds(p ast.Project, ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, mutates walk WaitWalk)
+function keepBoxedBounds(p ast.Project, ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, requirements ast.RequirementList, mutates walk WaitWalk)
 	if not leavesBox(p, ms: ms, held: held, walk: walk) then return
 	for i in 0 upto requirements.count() 'requirements'
-		walk.leavesBound(held, member: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name, boxed: true)
+		walk.leavesBound(held, iface: iface, member: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name, boxed: true)
 	end 'requirements'
 end 'keepBoxedBounds'
 
@@ -180,12 +180,12 @@ function leavesBox(p ast.Project, ms ast.ModuleState, held ast.TypeID, mutates w
 end 'leavesBox'
 
 // followBox follows the method of held that meets each of the requirements, in their order, up to the first entry.
-function followBox(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, at ast.NodeID, place ast.FuncID, mutates walk WaitWalk)
+function followBox(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, requirements ast.RequirementList, at ast.NodeID, place ast.FuncID, mutates walk WaitWalk)
 	for i in 0 upto requirements.count() 'requirements'
 		let member = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name.clone()
-		match consumes boundTarget(c, p: p, ms: ms, t: held, member: member) 'target'
+		match consumes boundTarget(c, p: p, ms: ms, t: held, iface: iface, member: member) 'target'
 			method(fn, args) then _ = reachWitness(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk)
-			typeParam then _ = parameterBound(held, member: member, place: place, boxed: true, walk: walk)
+			typeParam then _ = parameterBound(held, iface: iface, member: member, place: place, boxed: true, walk: walk)
 			unseen then continue 'requirements'
 		end 'target'
 		if stops(walk, most: ast.Waiting.waitsNever) then return

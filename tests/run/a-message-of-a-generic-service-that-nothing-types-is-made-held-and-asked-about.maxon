@@ -1,0 +1,231 @@
+// A case of the message union of a generic service, made where nothing says which instance of the service it is for, is a value of
+// its own: a policy is asked about it, and it is held, matched, copied and dropped, whatever the other cases of the union take of
+// the type parameter. Its payload takes its type from the case, as any union's does, and a payload built over the type parameter
+// is of no instance there either.
+//> free: true true true
+//> free: is x
+//> free: is tick
+//> free: 3 of 3
+//> free: lent
+//> held: true true true
+//> held: is x
+//> held: is tick
+//> held: is tag 1
+//> held: 5 of 5
+//> held: lent
+//> generic: true lent 2
+//> payloads: none 0, two, tagged 1, called 5
+//> made: x tick tick tick
+//> done
+
+typealias Tally = int(0 to 1024)
+
+typealias Words = Array with String
+
+type Pair uses M
+	var one as M
+
+	static function make(consumes one M) returns Self
+		return Self{one: one}
+	end 'make'
+end 'Pair'
+
+type Own uses M implements OverloadPolicy with M
+	static function admit(arrival Arrival, message M) returns Admission
+		if arrival.count > arrival.turnSize then return Admission.refuse
+		return Admission.queue
+	end 'admit'
+end 'Own'
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+function lend(what String, x M) uses M
+	print("{what}: lent\n")
+end 'lend'
+
+function same(consumes x M) uses M returns M
+	return x
+end 'same'
+
+// Free names its type parameter in no message.
+service Free uses T
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function told(mutates self, text String)
+		print("told {text}\n")
+	end 'told'
+
+	export function tick(mutates self)
+		print("tick\n")
+	end 'tick'
+end 'Free'
+
+// Held names it in what the drop of a message needs, in what it does not, and as it is.
+service Held uses T where T implements Droppable
+	typealias Items = Array with T
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function told(mutates self, text String)
+		print("told {text}\n")
+	end 'told'
+
+	export function tick(mutates self)
+		print("tick\n")
+	end 'tick'
+
+	export function tagged(mutates self, consumes tag Tag with T)
+		print("tagged {tag.n}\n")
+	end 'tagged'
+
+	export function kept(mutates self, items frozen with Items, consumes more Items, consumes one T)
+		print("kept {items.count()} {more.count()}\n")
+	end 'kept'
+
+	export function linked(mutates self, to Held.handle with T)
+		print("linked\n")
+	end 'linked'
+end 'Held'
+
+// Payloads takes what gets its type from the parameter it is given to.
+service Payloads uses T
+	typealias Count1 = function(T) returns Tally
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function plain(mutates self, consumes word Option with String, consumes words Words)
+		print("plain {word.isSome()} {words.count()}\n")
+	end 'plain'
+
+	export function named(mutates self, consumes tag Tag with T, consumes words Words)
+		print("named {tag.n} {words.count()}\n")
+	end 'named'
+end 'Payloads'
+
+let idle = Held.Message.tick
+
+type Kept
+	static let still = Held.Message.tick
+end 'Kept'
+
+function defaulted(on bool = true) returns String
+	let m = Held.Message.tick
+	return m.name if on else ""
+end 'defaulted'
+
+let busy = Arrival.make(100, turnSize: 64)
+
+function free()
+	let kept = Free.Message.told("x")
+	let refused = Refuse.admit(busy, message: Free.Message.told("x")) == Admission.refuse
+	let replaced = Latest.admit(busy, message: Free.Message.tick) == Admission.replacePending
+	print("free: {refused} {replaced} {Own.admit(busy, message: kept) == Admission.refuse}\n")
+	var all = [Free.Message.told("x"), Free.Message.tick]
+	for m in all 'each'
+		match m 'kind'
+			told(text) then print("free: is {text}\n")
+			tick then print("free: is tick\n")
+		end 'kind'
+	end 'each'
+	all.push(kept.clone())
+	print("free: {all.count()} of {all.clone().count()}\n")
+	lend("free", x: Pair.make(same(kept)))
+end 'free'
+
+function held()
+	let kept = Held.Message.told("x")
+	let refused = Refuse.admit(busy, message: Held.Message.told("x")) == Admission.refuse
+	let replaced = Latest.admit(busy, message: Held.Message.tick) == Admission.replacePending
+	print("held: {refused} {replaced} {Own.admit(busy, message: kept) == Admission.refuse}\n")
+	var all = [Held.Message.told("x"), Held.Message.tick, Held.Message.tagged(Tag.make())]
+	for m in all 'each'
+		match m 'kind'
+			told(text) then print("held: is {text}\n")
+			tick then print("held: is tick\n")
+			tagged(tag) then print("held: is tag {tag.n}\n")
+			kept(items, more, one) then print("held: is kept {items.count()} {more.count()}\n")
+			linked then print("held: is linked\n")
+		end 'kind'
+	end 'each'
+	all.push(kept.clone())
+	all.push(idle)
+	print("held: {all.count()} of {all.clone().count()}\n")
+	lend("held", x: Option.some(Pair.make(same(kept))))
+end 'held'
+
+function generic(like W) uses W
+	let refused = Refuse.admit(busy, message: Held.Message.told("x")) == Admission.refuse
+	let a = [Held.Message.told("x"), Held.Message.tick]
+	print("generic: {refused} lent {a.count()}\n")
+end 'generic'
+
+function payloads()
+	let none = Payloads.Message.plain(Option.none, words: Words.create(0))
+	match none 'none'
+		plain(word, words) then print("payloads: {"some" if word.isSome() else "none"} {words.count()}, ")
+		named(_, _) then print("named, ")
+	end 'none'
+	let two = Payloads.Message.plain(Option.some("two"), words: ["a"])
+	match consumes two 'two'
+		plain(word, _) then print("{word.unwrap()}, ")
+		named(_, _) then print("named, ")
+	end 'two'
+	let tagged = Payloads.Message.named(Tag.make(), words: ["a"])
+	match tagged 'tagged'
+		plain(_, _) then print("plain, ")
+		named(tag, words) then print("tagged {tag.n}, ")
+	end 'tagged'
+	let make = function() gives Free.Message.told("x")
+	lendCount(make())
+end 'payloads'
+
+function lendCount(x M) uses M
+	print("called 5\n")
+end 'lendCount'
+
+function made()
+	let name = "tick"
+	let found = try Held.Message.fromName(name) otherwise panic("a case without a payload")
+	var m = Held.Message.fromName("told", "x")
+	let told = match m 'told'
+		told(text) gives text.clone()
+		tick or
+		tagged or
+		kept or
+		linked gives "other"
+	end 'told'
+	let old = exchange(m, value: Kept.still)
+	lendNothing(old)
+	print("made: {told} {found.name} {m.name} {defaulted()}\n")
+end 'made'
+
+function lendNothing(x M) uses M
+end 'lendNothing'
+
+function main() returns ExitCode
+	free()
+	held()
+	generic("s")
+	payloads()
+	made()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

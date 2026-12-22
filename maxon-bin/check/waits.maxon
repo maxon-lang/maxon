@@ -226,9 +226,9 @@ type WaitWalk
 		end 'goal'
 	end 'onlyGathers'
 
-	// leavesBound leaves for the publication a call through member of the type t, once however many reach it.
-	function leavesBound(mutates self, t ast.TypeID, member String, boxed bool)
-		let bound = ast.BoundCall.make(t, member: member.clone(), boxed: boxed)
+	// leavesBound leaves for the publication a call of member through iface on the type t, once however many reach it.
+	function leavesBound(mutates self, t ast.TypeID, iface ast.TypeID, member String, boxed bool)
+		let bound = ast.BoundCall.make(t, iface: iface, member: member.clone(), boxed: boxed)
 		if not holdsBoundCall(self.unresolved, bound: bound) then self.unresolved.push(bound)
 	end 'leavesBound'
 
@@ -867,7 +867,7 @@ function callsWritten(c Checker, p ast.Project, mutates ms ast.ModuleState, pass
 		let member = boundMember(p, ms: ms, at: call, requirement: info.method)
 		if not member.isSome() then return true
 		let receiver = ast.contentType(ms.types, reads: p.types, t: info.receiverTy)
-		return match consumes boundTarget(c, p: p, ms: ms, t: argOf(receiver, generics: generics, args: given), member: member.unwrap()) 'target'
+		return match consumes boundTarget(c, p: p, ms: ms, t: argOf(receiver, generics: generics, args: given), iface: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy, member: member.unwrap()) 'target'
 			method(fn, args) gives calledParams(c, p: p, ms: ms, f: fn, args: args, walk: walk, cyclic: cyclic).contains(place)
 			typeParam or
 			unseen gives true
@@ -937,7 +937,7 @@ function noteBoundCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at 
 		c.blindNow = true
 		return
 	end 'unknown'
-	c.waitBounds.push(WaitBound.make(ast.BoundCall.make(param, member: member.unwrap(), boxed: false), at: at))
+	c.waitBounds.push(WaitBound.make(ast.BoundCall.make(param, iface: via, member: member.unwrap(), boxed: false), at: at))
 end 'noteBoundCall'
 
 // noteBox notes, as an edge of the function or the stored code being checked, that the node at puts a value of the type src in a
@@ -1473,7 +1473,7 @@ function boundReach(c Checker, p ast.Project, mutates ms ast.ModuleState, generi
 	if bound.boxed and walk.goal != WalkGoal.firstEntry and walk.goal != WalkGoal.verdict then return ast.Waiting.waitsNever
 	let t = boundType(p, ms: ms, t: bound.param, generics: generics, given: given)
 	if bound.boxed and walk.goal == WalkGoal.verdict 'boxed'
-		if leavesBox(p, ms: ms, held: t, walk: walk) then walk.leavesBound(t, member: bound.member, boxed: true)
+		if leavesBox(p, ms: ms, held: t, walk: walk) then walk.leavesBound(t, iface: bound.iface, member: bound.member, boxed: true)
 		return ast.Waiting.waitsNever
 	end 'boxed'
 	return boundAt(c, p: p, ms: ms, t: t, bound: bound, place: place, at: at, walk: walk)
@@ -1481,9 +1481,9 @@ end 'boundReach'
 
 // boundAt is boundReach where the type parameter that bound names is given the type t.
 function boundAt(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, bound ast.BoundCall, place ast.FuncID, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
-	return match consumes boundTarget(c, p: p, ms: ms, t: t, member: bound.member) 'target'
+	return match consumes boundTarget(c, p: p, ms: ms, t: t, iface: bound.iface, member: bound.member) 'target'
 		method(fn, args) gives reachWitness(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk)
-		typeParam gives parameterBound(t, member: bound.member, place: place, boxed: bound.boxed, walk: walk)
+		typeParam gives parameterBound(t, iface: bound.iface, member: bound.member, place: place, boxed: bound.boxed, walk: walk)
 		unseen gives unseenCall(place, walk: walk)
 	end 'target'
 end 'boundAt'
@@ -1506,29 +1506,29 @@ function reachWitness(c Checker, p ast.Project, mutates ms ast.ModuleState, fn a
 end 'reachWitness'
 
 // BoundTarget is what a call through a bound of a type parameter runs at a type argument: the method of that type, at the type's
-// own type arguments; nothing yet, where the type argument stays a type parameter; or none the check can see, where the type
-// has no single method of the bound's name.
+// own type arguments; nothing yet, where the type argument stays a type parameter; or none the check can see, where the type's
+// conformance to the bound's interface runs no one method of the name (ast.witnessingMethod).
 union BoundTarget
 	method(fn ast.FuncID, args ast.TypeIDList)
 	typeParam
 	unseen
 end 'BoundTarget'
 
-// boundTarget is what a call through a bound named member runs at the type argument t. The walk follows it (boundReach) and judges
-// by it what a function value the call passes is given to (callsPassed).
-function boundTarget(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns BoundTarget
+// boundTarget is what a call of member through a bound of iface runs at the type argument t. The walk follows it (boundReach) and
+// judges by it what a function value the call passes is given to (callsPassed).
+function boundTarget(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, iface ast.TypeID, member String) returns BoundTarget
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then return BoundTarget.typeParam
-	let method = uniqueMethod(c, p: p, ms: ms, t: t, name: member)
-	if method == ast.noFunc then return BoundTarget.unseen
-	return BoundTarget.method(method, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)).typeArgs))
+	let method = ast.witnessingMethod(p, ms: ms, from: c.modID, t: t, iface: iface, name: member)
+	if not method.isSome() then return BoundTarget.unseen
+	return BoundTarget.method(method.unwrap(), args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)).typeArgs))
 end 'boundTarget'
 
 // parameterBound is what a call through a bound, member, of the type parameter t may wait for where the walk reaches it: one of
 // the walk's roots is left for the publication, and any other is a call the check cannot see, of place.
-function parameterBound(t ast.TypeID, member String, place ast.FuncID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
+function parameterBound(t ast.TypeID, iface ast.TypeID, member String, place ast.FuncID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
 	walk.metParamBound = true
 	if not walk.roots.contains(t) then return unseenCall(place, walk: walk)
-	walk.leavesBound(t, member: member, boxed: boxed)
+	walk.leavesBound(t, iface: iface, member: member, boxed: boxed)
 	return ast.Waiting.waitsNever
 end 'parameterBound'
 

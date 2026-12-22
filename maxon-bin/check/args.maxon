@@ -268,6 +268,33 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return not untyped and not failedSince(errs, mark: mark)
 end 'checkedArgs'
 
+// typesAlone types the expression e, which has the type then, and is whether it has one whatever the place it stands in expects.
+// Where it has none nothing of the attempt is kept, neither its errors nor what it left for later passes: the caller types e
+// again as its place expects it, where what is wrong with it is told.
+function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	let marks = c.bodyMarks.clone()
+	let halted = c.halted
+	let bodies = exchange(c.typing.unsoundBodies, value: ast.FuncFlagMap.new())
+	let values = exchange(c.typing.unsoundValues, value: ast.NodeBoolMap.new())
+	var caught = Caught.make()
+	if c.tries.count() > 0 then caught = c.tries.get(c.tries.count() - 1).errors.clone()
+	markPending(c)
+	var untold = diag.ErrorList.create(0)
+	let typed = checkExpr(c, p: p, ms: ms, e: e, errs: untold) != ast.noType and untold.count() == 0
+	let reachesRefused = c.typing.unsoundBodies.count() > 0 or c.typing.unsoundValues.count() > 0
+	c.typing.unsoundBodies = bodies
+	c.typing.unsoundValues = values
+	if typed 'kept'
+		if reachesRefused then noteReachesRefused(c)
+	end 'kept' else 'dropped'
+		dropPendingSince(c)
+		c.halted = halted
+		if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).errors = caught
+	end 'dropped'
+	c.bodyMarks = marks
+	return typed
+end 'typesAlone'
+
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.
 function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, argsChecked bool, arguments Arguments, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
@@ -304,6 +331,17 @@ function checkRefusedArg(mutates c Checker, p ast.Project, mutates ms ast.Module
 		errs.push(error)
 	end 'errors'
 end 'checkRefusedArg'
+
+// checkArgsExpecting types each of the arguments ordered of call that is given as a value of the type of its parameter, one of
+// specs, up to the first that is refused, and is whether none was.
+function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto specs.count() 'each'
+		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
+		if e == 0 then continue 'each'
+		if checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: specs.get(i).ty, errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))) == ast.noType then return false
+	end 'each'
+	return true
+end 'checkArgsExpecting'
 
 // bindOrdered checks each of a call's arguments, in the order of the parameters, against its parameter, typing it first
 // unless it was typed already, and tells whether every one passed.
@@ -810,7 +848,8 @@ end 'runtimeSizedJoin'
 // joinDirectArgs fixes each type parameter that is the declared type of parameters whose arguments have types of their own
 // to the nearest alias that every one of them implements, as maxon joins aliases of numbers at their nearest common
 // ancestor under `implements`, and refuses a call whose arguments give one type parameter two aliases that share none
-// (E3180), and a sized fixed array and a runtime-sized one of its element at the runtime-sized one (runtimeSizedJoin). A
+// (E3180), a sized fixed array and a runtime-sized one of its element at the runtime-sized one (runtimeSizedJoin), and an open
+// message and one of an instance at the instance (joinOpen). A
 // literal has no type of its own and takes the type the others give.
 function joinDirectArgs(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates args ast.TypeIDList, mutates errs diag.ErrorList)
 	for pi in 0 upto params.count() 'params'
@@ -824,12 +863,13 @@ function joinDirectArgs(c Checker, p ast.Project, ms ast.ModuleState, node ast.N
 				joined = given
 				continue 'given'
 			end 'first'
-			let runtimeSized = runtimeSizedJoin(p, ms: ms, a: joined, b: given)
-			if runtimeSized != ast.noType 'fixedArrays'
-				joined = runtimeSized
+			var wider = runtimeSizedJoin(p, ms: ms, a: joined, b: given)
+			if wider == ast.noType then wider = joinOpen(p, ms: ms, a: joined, b: given)
+			if wider != ast.noType 'wider'
+				joined = wider
 				aliases = aliases + 1
 				continue 'given'
-			end 'fixedArrays'
+			end 'wider'
 			// A value of any other type goes in where the first fixed the parameter, or is refused there.
 			if not isNamedNumber(p, ms: ms, t: joined) or not isNamedNumber(p, ms: ms, t: given) then continue 'given'
 			let common = ast.commonSupertype(ms.types, reads: p.types, a: joined, b: given)
@@ -929,7 +969,8 @@ end 'openArgumentAdvice'
 // that two conformances the module sees bind two ways, undecided: no literal chooses between conformances. One of erasable
 // that both leave open stays open, as the erased type (ast.Builtins.erasedTy): it is a type parameter of a generic type whose
 // static is called through the type's bare name and whose signature never names it, and the body is judged where the
-// instance is found (ir.requireErasable).
+// instance is found (ir.requireErasable), or one of a message union a case of which is made where nothing chooses it
+// (openParams).
 function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, args ast.TypeIDList, advice String, spans ast.TypeIDList, undecided Undecideds, erasable ast.TypeIDList, code String, mutates errs diag.ErrorList) returns ast.TypeIDList
 	var chosen = ast.TypeIDList.create(0)
 	for i in 0 upto args.count() 'each'
@@ -973,7 +1014,7 @@ end 'declares'
 // mayName is whether the module being checked may name the function f, which it reads through the listing alone. The library's
 // elementwise method of an array stands for the array's built-in one, which every module sees (ast.runsBuiltin).
 function mayName(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
-	if declares(c, p: p, ms: ms, f: f) or ast.builtinOfElementwise(ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f).name).isSome() then return true
+	if declares(c, p: p, ms: ms, f: f) or ast.isElementwise(p, ms: ms, f: f) then return true
 	return ast.funcVisibleFrom(p, ms: ms, f: f, from: c.modID)
 end 'mayName'
 
@@ -983,7 +1024,9 @@ end 'mayName'
 function requireVisible(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if mayName(c, p: p, ms: ms, f: target) then return true
 	let entry = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: target)
-	failAt(c, p: p, ms: ms, node: node, code: diag.errNotExported, msg: ast.notVisible(p, name: funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target), v: ast.visibilityOf(entry.visibility), owner: entry.module, from: c.modID), errs: errs)
+	// A lookup of the module found the function, so it exists for the module (ast.isConcealed).
+	let why = ast.notVisible(p, name: funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target), v: ast.visibilityOf(entry.visibility), owner: entry.module, from: c.modID).unwrap()
+	failAt(c, p: p, ms: ms, node: node, code: diag.errNotExported, msg: why, errs: errs)
 	return false
 end 'requireVisible'
 

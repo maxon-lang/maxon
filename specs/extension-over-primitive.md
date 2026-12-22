@@ -2496,3 +2496,27 @@ end 'main'
 2.0|7|0.25|hey|-1.5|9|3.75 1.5|7|0.25|hey|-1.5|9|3.75 str|7|0.25|hey|-1.5|9|3.75
 2.0|1|2.0|t|3.0|4|5.0 s|1|2.0|t|3.0|4|5.0 1.5|1|2.0|t|3.0|4|5.0 
 ```
+
+<!-- test: error.an-incomplete-conformance-of-a-primitive-is-the-one-error-of-a-program-that-uses-it -->
+A lint goes on past the refused conformance, and lowers no body that would call the method it lacks.
+```maxon
+interface Weighed
+	function weight() returns bool
+end 'Weighed'
+
+extension int implements Weighed
+end 'int'
+
+function weigh(value X) uses X returns bool where X implements Weighed
+	return value.weight()
+end 'weigh'
+
+function main() returns ExitCode
+	print("{weigh(3 as Count)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/extension-over-primitive/error.an-incomplete-conformance-of-a-primitive-is-the-one-error-of-a-program-that-uses-it.maxon:6:26: Partial interface implementation: type 'int' is missing 1 method(s):
+  - weight() returns bool
+```

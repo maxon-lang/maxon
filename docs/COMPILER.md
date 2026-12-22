@@ -1269,7 +1269,12 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   another module declares is unknown (`E3004` for a call, `E3011` for a type, `E2004` for a value), and the message names
   the qualified spellings; where the visibility of each such declaration keeps it from the module, it is `E3008` at the
   name instead, as maxon refuses a declaration it may not name, except for a module-level `let` or `var`, which stays
-  unknown (`E2004`) as in maxon.
+  unknown (`E2004`) as in maxon. A declaration of a layer below the program's (the library, a scriptlib package, the
+  runtime) that a module of the program cannot name does not exist for it (`ast.isConcealed`): its author cannot edit
+  the file, so the name is unknown, the error is the one of a name that nothing declares, and no suggestion, fix or
+  roster offers the declaration. One diagnostic tells of one: the `E3016` of a conformance that lacks a method whose
+  name the type hides (`ast.hidesMethod`), whose author would otherwise look for a typing error. Its name is free there: a hidden member of a library type outranks nothing of the
+  program's, which may give the type a member of the name (SUBSET.md, "Extensions").
 - **The standard library** is Maxon source in `stdlib/`, found as `runtime/` is (the `stdlib` directory of the nearest
   directory, from the compiler's executable's upward, that has one). Every program gets it but the runtime's source and the
   library's own, the compiler's `maxon-bin/` among them (see "Packages"). It is laid out by what a programmer uses, which maxon's
@@ -1511,15 +1516,16 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   each library module (`scan`), which waits for nothing and so runs beside the program's parses, and it gives the module the
   words that reach it: its top-level names that it marks `public` or `export`, which is how a program names a type, a
   function or a constant of it (a name with no mark is the module's own, so a program's local or a built-in that shares it,
-  `exchange`, `Waiting`, reaches nothing; a program that names one is told it is hidden, E3008, as maxon tells it, by a scan
-  of the library's unparsed modules for the names they hide, which only a compile with an error of an undeclared name makes,
-  on the way to its diagnostics, and which never decides the reach of a compile that succeeds; a name marked `export`
-  reaches the module only from a program compiled in the library tier, `tests/library` or a spec case staged there, since
-  only such a program can name it, and a program of its own tier that names one is told so the same way: a compile that
-  fails with an undeclared name that a module it did not reach hides, in an error of any stage, is done once more with
-  every such module added to its reach, `Options.reachesAlso`, from the project as it was before the first, and the
-  retry's errors, which are maxon's, are the compile's, `driver.hiddenModules`; the modules the retry reaches change no key
-  of the build cache, and the failed compile writes no entry), and the exported members of its extensions of a type that the module does not declare (a
+  `exchange`, `Waiting`, reaches nothing; a module staged in the library tier that names one is told it is hidden, E3008,
+  as maxon tells it, by a scan of the library's unparsed modules for the names they hide, which only a compile with an
+  error of an undeclared name makes, on the way to its diagnostics, and which never decides the reach of a compile that
+  succeeds; a name marked `export` reaches the module only from a program compiled in the library tier, `tests/library` or
+  a spec case staged there, since only such a program can name it, and to a program of its own tier it is unknown. A
+  compile that fails with an undeclared name, of a module staged in the library tier, that a module it did not reach
+  hides, in an error of any stage, is done once more with every such module added to its reach, `Options.reachesAlso`,
+  from the project as it was before the first, and the retry's errors, which are maxon's, are the compile's,
+  `driver.hiddenModules`; the modules the retry reaches change no key of the build cache, and the failed compile writes no
+  entry), and the exported members of its extensions of a type that the module does not declare (a
   built-in type, or a type of another module), which a program calls without naming the module: a method by its name, and a
   static function, a static let or a typealias by the name of the type it extends, which a program writes to name it
   (`FilePath.create`, where `create` would reach the module from every call of a create), but for a primitive's, which a
@@ -1580,7 +1586,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   says which modifier would reach: `export` for a module outside the declaring module's directory, `public` for one
   under it, where an `export` that only such modules name is `E3092`. A bare name that no declaration reachable from the
   module carries (`E2004`, `E3004`) says the same for each declaration of another module that is hidden from it, and
-  offers a qualified spelling only for those that are not.
+  offers a qualified spelling only for those that are not. A declaration of the library that a program cannot name is
+  neither: it does not exist for the program (`ast.isConcealed`).
 - **A signature may not name a less visible type, except in a result** (`E3167`), in a program: the standard library's
   own signatures are held to no such rule, as maxon's are not (`declaredByTheCorpus` in `maxon-bin/resolve`, maxon's predicate),
   so a library module's public type may implement an unmarked interface of its module. The exemption covers every
@@ -1596,8 +1603,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   Hidden`, `returns (Hidden, Count)`, `returns borrowed Hidden`, `Promise with Hidden`). A module that the type's
   visibility does not reach holds such a value like any other: it binds it by inference, passes it on to a generic
   function or to a function whose bound it meets, and uses the members of the type that are visible to it (a member that
-  is not is `E3008` or `E3014`). It cannot write the type's name (`E3008`), so no declaration of its own can name it in
-  a signature or a field.
+  is not is `E3008` or `E3014`, and of a library type, to a program, one the type lacks). It cannot write the type's name
+  (`E3008`, or unknown for a type of the library), so no declaration of its own can name it in a signature or a field.
 - **One namespace per module:** a name declared twice across the module's files is `E3006`, and `E3061` where both are
   typealiases. Two typealiases of one name in two files are each its file's own type to the file's code, as in maxon, so the
   check goes on past `E3061` and a value of one at a place of the other is `E3005`, whose message names each with the file
@@ -2246,7 +2253,7 @@ inline and the emit (`tables`). A stage reads its module's tree through `ms.tree
 bodies, which desugar, write a copy of the tree the stage before made (`ms.ownTree`, `ast.lendTree`), and every other stage
 shares that tree, frozen. A stage reads its own module's lent parts in its state and every other module's in the project,
 through the accessors of the module tables (`ast.declType`, `ast.declFunc`, `ast.paramType`, `ast.nodeFunc`, `ast.declConst`,
-`ast.rawTypeOf`, `ast.receiverLocal`, `ast.paramLocal`), of the extensions (`ast.extensionMethod` and the rest) and of the
+`ast.rawTypeOf`, `ast.receiverLocal`, `ast.paramLocal`), of the extensions (`ast.methodLookup` and the rest) and of the
 modules a module names (`ast.namedCount`, `ast.namedModule`), each taking the state; the tables a project holds while a task
 holds them refuse a read (`ModuleTables.requireHeld`), and a setter refuses a module other than the state's (`requireOwn`).
 Every function that writes takes the state `mutates` (`ms`) and the project read-only; one that only reads takes the state
@@ -2982,19 +2989,20 @@ or changes a record without naming the store's layout. None of the four makes a 
   the entry of a function of another module (`ast.funcEntry`) or the value of a constant of one (`ast.declConst`,
   `ast.constValueNode`) which that module's surface hides stops the compile with an internal error that names the declaration,
   unless the reader sees the declaration (`ast.seesUnexported`), whose key holds the owner's whole source; the cached lower's
-  guard (`holdToSurfaces`) excuses a reader that sees the declaration alike. A reader that is refused a name as unexported
-  (E3008) meets no guard: the check reads what decides whether the module may name a function, and what the refusal says of
+  guard (`holdToSurfaces`) excuses a reader that sees the declaration alike. A reader that is refused a name it cannot see
+  (E3008, or as unknown where the declaration does not exist for it) meets no guard: the check reads what decides whether the module may name a function, and what the refusal says of
   it, through the listing (`ast.listedFuncEntry`), and refuses the name before it reads the function's signature, and a module
   with an error keeps no entry for an edit to leave stale. Every lookup of a method by a name the module's text writes (a call,
   through a value, a type, a handle or a service) goes through `lookedUp`, which refuses a method the module may not name before it
   hands the method on, while the lookup of a requirement's name, of a conformance or of a protocol the language defines (a log
-  sink's `write`), is `requiredMethodOf` and refuses only ambiguity, since every surface shows such a member. What the reader's text writes excuses nothing. A hidden function that the check
+  sink's `write`), is `requiredMethodOf` and refuses only ambiguity, since every surface shows such a member. Neither finds a method that does
+  not exist for the module (`ast.methodConcealed`). What the reader's text writes excuses nothing. A hidden function that the check
   calls as a requirement or by a name of the language's stops the compile whatever the text writes (`ast.requireShownFunction`),
   and so does a lookup that finds any static member of another module's type by a name that the text does not write and the
   surface has no rule for (`ast.requireFoundByText`): a new name of the language is a case of `check.LanguageMember` before a
   program can use it. The resolve's binding of the static lets of an extended type finds none by a name: it takes the lists that
   the type's module and the extension's own keep of them (`ast.nestedStatics`) and binds every one, and the check refuses one
-  the module may not name (`E3008`).
+  the module may not name (`E3008`, or as unknown).
   A module kept from an earlier compile is held to nothing, since its surface was made among that compile's
   names.
 - **The facts** of a module, made at the end of its verify (`ast.exportedFacts`), are the digest of what the check of a module

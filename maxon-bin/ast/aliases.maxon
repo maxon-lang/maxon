@@ -284,17 +284,18 @@ function endsWithName(written String, name String) returns bool
 end 'endsWithName'
 
 // nestedMembers adds to out the typealiases that the body of the type owner, or an extension of it, declares in the module
-// declaring, by the name the owner's code writes. Every member is bound, whether or not the code's module may name it: a name
-// that is a member's names it, and the check refuses a hidden one (E3008).
-export function nestedMembers(p Project, declaring diag.ModuleID, owner String, mutates out DeclRefIndex)
-	addNestedMembers(declaring, nested: nestedOf(p, declaring: declaring, statics: false), owner: owner, out: out)
+// declaring, by the name the code of an extension of owner in the module from writes. A member that the module may not name is
+// bound too, since a name that is a member's names it, and the check refuses it (E3008), but for one that does not exist for the
+// module (declConcealed), whose name is free.
+export function nestedMembers(p Project, declaring diag.ModuleID, from diag.ModuleID, owner String, mutates out DeclRefIndex)
+	addNestedMembers(p, declaring: declaring, from: from, nested: nestedOf(p, declaring: declaring, statics: false), owner: owner, out: out)
 end 'nestedMembers'
 
 // nestedStatics adds to out the static lets that the body of the type owner, or an extension of it, declares in the module
 // declaring, as nestedMembers does the typealiases: every static let of the type is a member a bare name in an extension of it
 // names, in whichever file of the type's directory it is declared.
-export function nestedStatics(p Project, declaring diag.ModuleID, owner String, mutates out DeclRefIndex)
-	addNestedMembers(declaring, nested: nestedOf(p, declaring: declaring, statics: true), owner: owner, out: out)
+export function nestedStatics(p Project, declaring diag.ModuleID, from diag.ModuleID, owner String, mutates out DeclRefIndex)
+	addNestedMembers(p, declaring: declaring, from: from, nested: nestedOf(p, declaring: declaring, statics: true), owner: owner, out: out)
 end 'nestedStatics'
 
 function nestedOf(p Project, declaring diag.ModuleID, statics bool) returns borrowed NestedMemberList
@@ -306,10 +307,13 @@ function nestedOf(p Project, declaring diag.ModuleID, statics bool) returns borr
 	return p.moduleAt(modIndex(declaring)).nestedAliases
 end 'nestedOf'
 
-function addNestedMembers(declaring diag.ModuleID, nested NestedMemberList, owner String, mutates out DeclRefIndex)
+function addNestedMembers(p Project, declaring diag.ModuleID, from diag.ModuleID, nested NestedMemberList, owner String, mutates out DeclRefIndex)
 	for i in 0 upto nested.count() 'each'
 		if nested.get(i).owner != owner then continue 'each'
-		out.insert(nested.get(i).member.clone(), value: DeclRef.make(declaring, ordinal: nested.get(i).ordinal))
+		match consumes seenDecl(p, ref: DeclRef.make(declaring, ordinal: nested.get(i).ordinal), from: from) 'seen'
+			some(ref) then out.insert(nested.get(i).member.clone(), value: ref)
+			none then continue 'each'
+		end 'seen'
 	end 'each'
 end 'addNestedMembers'
 
@@ -420,15 +424,21 @@ function bodyHasAlias(aliases AliasDeclList, from NodeID, id NodeID) returns boo
 	return not aliases.isEmpty() and id > from and id <= aliases.get(aliases.count() - 1).id
 end 'bodyHasAlias'
 
-// unionCasesMember names the companion enum of a union with a payload, maxon's `Shape.unionCases`: a case for each of the
-// union's, in its order, without a payload, so that code can name and match the union's tag.
+// unionCasesMember names the companion enum of a union, maxon's `Shape.unionCases`: a case for each of the union's, in its
+// order, without a payload, so that code can name and match the union's tag.
 export let unionCasesMember = "unionCases"
 
-// isUnionCasesCompanion is whether the enum named so is the companion of a union, which only the parser declares: no name
+// isUnionCasesCompanion is whether the enum named so is the companion that the parser declares beside a written union: no name
 // written in a source file has a dot.
 export function isUnionCasesCompanion(name String) returns bool
 	return isNestedAlias(name)
 end 'isUnionCasesCompanion'
+
+// isBuiltinUnion is whether ref declares a built-in union, which no source writes: its declaration has no node and no cases,
+// which the type's entry holds.
+export function isBuiltinUnion(p Project, ref DeclRef) returns bool
+	return declKindOf(p, ref: ref) == DeclKind.unionDecl and declNodeID(p, ref: ref) == 0
+end 'isBuiltinUnion'
 
 // isNestedAlias is whether the name is that of a typealias declared in a type's body.
 export function isNestedAlias(name String) returns bool

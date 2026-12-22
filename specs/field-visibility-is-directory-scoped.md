@@ -12,8 +12,9 @@ An unexported field is reachable from every file in the directory that declares 
 a free function and an `extension` written there all read and write it. A reader in any other directory, a
 subdirectory of that directory included, is refused with `E3014`, `field 'T.f' is not exported`, at the field token,
 whether it reaches the field through a value, through `self` in an `extension`, or by its bare name. The standard
-library's types are declared under `stdlib/`, outside every program directory, so their
-unexported fields are refused to every program file.
+library's types are declared under `stdlib/`, outside every program directory, and a program is told of no declaration
+there that it cannot name: an unexported field of a library type does not exist for it. Naming one is `E3018`, `type 'T'
+has no field named 'f'`, and by its bare name `E2004`, `Undefined variable 'f'`.
 
 The gate is the declaring type's directory, never the reading body's type and never its file. A compiler that
 asked "am I inside the declaring type?" would refuse the same-directory readers below, and one that asked "am I
@@ -23,8 +24,8 @@ Every spelling of the field is refused alike, because each asks the one field re
 the bare name in an extension and in a closure inside it, `self.field = value` in a static function of an extension, a
 field that a `Self{...}` literal of an extension gives, and a field of an enum's raw value. The read and the write are
 pinned separately, and each spelling has a case of its own. A bare name that is an unmarked static let or typealias of
-the type, declared in its body or in an extension in the type's directory, is `E3008`, as `Self.limit` is, and never
-reads as undefined or as another declaration of the module: the member outranks the module's own declaration of its name,
+a type of the program, declared in its body or in an extension in the type's directory, is `E3008`, as `Self.limit` is,
+and never reads as undefined or as another declaration of the module: the member outranks the module's own declaration of its name,
 exported or not, and the refusal says so.
 
 ## Tests
@@ -202,8 +203,8 @@ error E3014: app/specs/field-visibility-is-directory-scoped/error.a-type-in-anot
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type -->
-`Map` is declared in the standard library, so an `extension Map` in a program file is outside its directory:
-`self.tableDirectory` is `Map`'s unmarked field.
+`Map` is declared in the standard library, so its unmarked field `tableDirectory` does not exist for a program: in an
+`extension Map`, `self.tableDirectory` is a field the type lacks.
 
 ```maxon
 typealias Index = Map with (String, Count)
@@ -221,11 +222,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: <fragment>:6:15: field 'Map with (Key, Value).tableDirectory' is not exported from module stdlib.collections.map: mark it 'export' to use it from the project root
+error E3018: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type.maxon:6:15: type 'Map with (Key, Value)' has no field named 'tableDirectory'
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-of-the-extended-type -->
-A write of an unmarked field breaks the type's invariants, so it is refused the same way.
+A write of an unmarked field would break the type's invariants, and it is refused the same way.
 
 ```maxon
 typealias Index = Map with (String, Count)
@@ -243,11 +244,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: <fragment>:6:8: field 'Map with (Key, Value).globalDepth' is not exported from module stdlib.collections.map: mark it 'export' to use it from the project root
+error E3018: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-of-the-extended-type.maxon:6:8: type 'Map with (Key, Value)' has no field named 'globalDepth'
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name -->
-The bare spelling of the same read.
+The bare spelling of the same read is an undefined name.
 
 ```maxon
 typealias Index = Map with (String, Count)
@@ -265,7 +266,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name.maxon:6:10: field 'Map with (Key, Value).tableDirectory' is not exported from module stdlib.collections.map: mark it 'export' to use it from the project root
+error E2004: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name.maxon:6:10: Undefined variable 'tableDirectory'
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-by-its-bare-name -->

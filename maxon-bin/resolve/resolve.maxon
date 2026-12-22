@@ -202,10 +202,20 @@ function isDeclVisible(r Resolver, p ast.Project, ref ast.DeclRef) returns bool
 	return ast.declVisibleFrom(p, ref: ref, from: r.modID)
 end 'isDeclVisible'
 
-// hiddenMessage is the message for naming, from the resolver's module, a declaration that isDeclVisible refused.
+// hiddenMessage is the message for naming, from the resolver's module, a declaration that isDeclVisible refused and that
+// exists for the module (ast.isConcealed), which the caller has asked.
 function hiddenMessage(r Resolver, p ast.Project, ref ast.DeclRef) returns String
-	return ast.notVisible(p, name: ast.declName(p, ref: ref), v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID)
+	return ast.notVisible(p, name: ast.declName(p, ref: ref), v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID).unwrap()
 end 'hiddenMessage'
+
+// hiddenLookup is the lookup of a name that found only ref, which the module cannot see: the refusal that calls it name, or a
+// miss where the declaration does not exist for the module, which leaves the name unknown.
+function hiddenLookup(r Resolver, p ast.Project, consumes ref ast.DeclRef, name String) returns LookupResult
+	return match consumes ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID) 'told'
+		some(why) gives LookupResult.hidden(ref, msg: why)
+		none gives LookupResult.miss()
+	end 'told'
+end 'hiddenLookup'
 
 function modDisplayFor(p ast.Project, modID diag.ModuleID) returns String
 	if modID == diag.stdlibID then return p.stdlib.display()
@@ -266,7 +276,7 @@ function bareLookup(mutates r Resolver, p ast.Project, name String) returns Look
 	if r.extended != "" 'extension'
 		let memberName = ast.nestedAliasName(r.extended, name: name)
 		match consumes hiddenInProgram(r, p: p, name: memberName) 'hidden'
-			some(ref) then return LookupResult.hidden(ref.clone(), msg: ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID))
+			some(ref) then return hiddenLookup(r, p: p, ref: ref.clone(), name: name)
 			none then break
 		end 'hidden'
 		let packagedMember = scriptlibLookup(r, p: p, name: memberName)
@@ -375,18 +385,18 @@ function libraryLookup(r Resolver, p ast.Project, name String) returns LookupRes
 	end 'hidden'
 end 'libraryLookup'
 
-// hiddenLibraryDecl refuses the name of ref, a declaration of the library the module cannot see, where the program declares
-// it nowhere the module sees: it exists, but not for the program, as maxon says (E3008), rather than that nothing declares it.
-// A module of the program that declares the name without reaching this module is the one the refusal names, since it is the
-// declaration the author wrote the name for.
+// hiddenLibraryDecl is the lookup of the name of ref, a declaration of the library the module cannot see, where the program
+// declares it nowhere the module sees. A module of the program that declares the name without reaching this module is the one
+// the refusal names (E3008), since it is the declaration the author wrote the name for. Otherwise a module inside the library
+// is told of ref, and for a module of the program the name is unknown.
 function hiddenLibraryDecl(r Resolver, p ast.Project, ref ast.DeclRef) returns LookupResult
 	let name = ast.declName(p, ref: ref)
 	if programDeclares(r, p: p, name: name) then return LookupResult.miss()
 	match consumes hiddenInProgram(r, p: p, name: name) 'program'
-		some(own) then return LookupResult.hidden(own.clone(), msg: hiddenMessage(r, p: p, ref: own))
+		some(own) then return hiddenLookup(r, p: p, ref: own.clone(), name: name)
 		none then break
 	end 'program'
-	return LookupResult.hidden(ref.clone(), msg: hiddenMessage(r, p: p, ref: ref))
+	return hiddenLookup(r, p: p, ref: ref.clone(), name: name)
 end 'hiddenLibraryDecl'
 
 // programDeclares is whether a module of the program other than the resolver's declares name where the resolver's module
@@ -403,13 +413,14 @@ end 'programDeclares'
 
 // hiddenInProgram is the declaration of name that a module of the program other than the resolver's makes where the resolver's
 // module does not see it, when none makes one that it sees: a typealias that an extension of another directory declares
-// without exporting it hides the library's of that name, as maxon refuses it (E3008) rather than reading the library's.
+// without exporting it hides the library's of that name, as maxon refuses it (E3008) rather than reading the library's. The
+// runtime's module, which the program's names are filed with, gives none: what it declares does not exist for a program.
 function hiddenInProgram(r Resolver, p ast.Project, name String) returns Option with ast.DeclRef
 	if not inProgramLayer(r, p: p) or programDeclares(r, p: p, name: name) then return Option.none
 	for module in p.names().programDeclarers(name) 'declarers'
 		if module == r.modID then continue 'declarers'
 		let declared = ast.declarationNamed(p, module: module, name: name)
-		if declared.isSome() then return declared
+		if declared.isSome() and not ast.declConcealed(p, ref: declared.clone().unwrap(), from: r.modID) then return declared
 	end 'declarers'
 	return Option.none
 end 'hiddenInProgram'
@@ -487,7 +498,7 @@ end 'refuseAmbiguousLeaf'
 function qualifiedLookupFrom(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, mutates errs diag.ErrorList) returns Count
 	match ast.walkQualified(p, start: first, rest: rest) 'end'
 		modules then return refuseModuleAsValue(r, p: p, node: node, first: first, head: head, headOff: headOff, rest: rest, errs: errs)
-		declares(ref, passed) then return finishQualified(r, p: p, node: node, ref: ref.clone(), off: declaredOffset(p, ref: ref, offs: offs, place: passed, headOff: headOff), used: try passed + 1 otherwise 0 as Count, errs: errs)
+		declares(ref, within, passed) then return finishQualified(r, p: p, node: node, first: first, rest: rest, ref: ref.clone(), within: within, passed: passed, offs: offs, headOff: headOff, errs: errs)
 		undeclared(module, name, passed) then return refuseUndeclared(r, p: p, node: node, first: first, rest: rest, passed: passed, module: module, name: name, off: nameOffset(offs, place: passed, headOff: headOff), errs: errs)
 	end 'end'
 end 'qualifiedLookupFrom'
@@ -539,9 +550,10 @@ function refuseUndeclared(mutates r Resolver, p ast.Project, node ast.NodeID, fi
 	if lost.isSome() 'consequence'
 		error.consequence = true
 		reaches = lost.clone()
-	end 'consequence' else if module == diag.stdlibID 'library'
+	end 'consequence' else if module == diag.stdlibID and p.moduleAt(ast.modIndex(r.modID)).tier.stagedInLibrary 'library'
 		// The library's modules that the program does not reach are not parsed: the diagnostics look the name up among what
-		// they hide (driver, hiddenInLibrary), which needs the name.
+		// they hide from a module staged in the library tier (driver, hiddenInLibrary), which needs the name. For any other
+		// module the name is written qualified, so no diagnostic may offer to write a module before it.
 		error.unqualified = name.clone()
 		error.unqualifiedAt = off
 	end 'library'
@@ -549,14 +561,19 @@ function refuseUndeclared(mutates r Resolver, p ast.Project, node ast.NodeID, fi
 	return 0 as Count
 end 'refuseUndeclared'
 
-function finishQualified(mutates r Resolver, p ast.Project, node ast.NodeID, consumes ref ast.DeclRef, off diag.U32, used Count, mutates errs diag.ErrorList) returns Count
+// finishQualified takes the declaration ref that the qualified name reaches in the module within, after the passed names of
+// rest that name modules: it gives how many names it took, or 0 after an error. One that does not exist for the module
+// (ast.isConcealed) is a name that within does not declare.
+function finishQualified(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, rest ast.StringList, consumes ref ast.DeclRef, within diag.ModuleID, passed Count, offs ast.U32List, headOff diag.U32, mutates errs diag.ErrorList) returns Count
+	if ast.declConcealed(p, ref: ref, from: r.modID) then return refuseUndeclared(r, p: p, node: node, first: first, rest: rest, passed: passed, module: within, name: ast.declName(p, ref: ref), off: nameOffset(offs, place: passed, headOff: headOff), errs: errs)
+	let off = declaredOffset(p, ref: ref, offs: offs, place: passed, headOff: headOff)
 	if not isDeclVisible(r, p: p, ref: ref) 'hid'
 		refuseName(r, node: node, error: refusal(r, off: off, code: diag.errNotExported, msg: hiddenMessage(r, p: p, ref: ref)), reaches: Option.some(ref.module), errs: errs)
 		return 0 as Count
 	end 'hid'
 	if ref.module == r.modID then meetTestName(r, name: ast.declName(p, ref: ref))
 	noteDependency(r, p: p, ref: ref, off: off)
-	return used
+	return try passed + 1 otherwise 0 as Count
 end 'finishQualified'
 
 function cloneTypeParamMap(m TypeParamMap) returns TypeParamMap
@@ -667,7 +684,7 @@ end 'resolveQualifiedTypeRef'
 // or of the standard library and not a module (classifyTypeMember).
 function resolveOwnTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, owner String, qualRef diag.U32, qualCount Count, tName String, off diag.U32, mutates errs diag.ErrorList)
 	let lr = bareLookup(r, p: p, name: owner)
-	if qualCount > maxMemberQualifiers or not lr.found or not isRefType(p, ref: lr.decl) 'noOwner'
+	if not isMemberPath(qualCount, last: tName) or not lr.found or not isRefType(p, ref: lr.decl) 'noOwner'
 		// An owner that another module declares is written with its module, which the error's fix writes.
 		var error = refusal(r, off: off, code: diag.errUnknownType, msg: "no module '{owner}'")
 		if ast.lostNames(p, module: r.modID) 'consequence'
@@ -680,9 +697,13 @@ function resolveOwnTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, 
 		return
 	end 'noOwner'
 	noteDependency(r, p: p, ref: lr.decl, off: off)
-	let ofMessage = qualCount == maxMemberQualifiers
+	// The names after the owner are the qualifiers that follow it and the type's own.
+	let ofCases = namesMemberCases(qualCount, last: tName)
+	let headCount = try qualCount - (1 as Count if ofCases else 0 as Count) otherwise panic("resolve: a member with no name")
+	let ofMessage = headCount == maxMemberNames
 	let message = r.tree.nameAt(r.tree.listAt(qualRef, index: 1)).clone() if ofMessage else ""
-	classifyTypeMember(r, p: p, tr: tr, owner: lr.decl.clone(), message: message, ofMessage: ofMessage, word: tName, off: off, errs: errs)
+	let word = r.tree.nameAt(r.tree.listAt(qualRef, index: headCount)).clone() if ofCases else tName.clone()
+	classifyTypeMember(r, p: p, tr: tr, owner: lr.decl.clone(), message: message, ofMessage: ofMessage, word: word, ofCases: ofCases, off: off, errs: errs)
 end 'resolveOwnTypeMember'
 
 // noteTypeSendError notes which built-in send errors the bare name would not mean at node, a `sendError` member of a type.
@@ -735,18 +756,30 @@ function noteAliasedSendError(mutates r Resolver, tr ast.NodeID)
 	if sendError then r.res.aliasSendError(tr)
 end 'noteAliasedSendError'
 
-// maxMemberQualifiers is how many names a type written as a member of a type names before the member: the type, and a message
-// of it.
-let maxMemberQualifiers = 2 as Count
+// maxMemberNames is how many names a member of a type is written in after the type: a message of it and the member.
+let maxMemberNames = 2 as Count
+
+// isMemberPath is whether count names written after a type, the last of them last, may name a member of it: a member, a member
+// of a message, or either of those followed by the `unionCases` of a member that is a union.
+function isMemberPath(count Count, last String) returns bool
+	if count <= maxMemberNames then return true
+	return count == maxMemberNames + 1 and last == ast.unionCasesMember
+end 'isMemberPath'
+
+// namesMemberCases is whether count names written after a type, the last of them last, end in the `unionCases` of a member.
+function namesMemberCases(count Count, last String) returns bool
+	return count > 1 and last == ast.unionCasesMember
+end 'namesMemberCases'
 
 // classifyTypeMember notes the type tr written as the member word of the type owner, or of its message where ofMessage says so:
 // a member the compiler makes for a service or an interface (ast.serviceMemberNamed), or a typealias of owner, which the
-// check finds once it knows which extensions the module sees. A message has no member but those the compiler makes.
-function classifyTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes owner ast.DeclRef, consumes message String, ofMessage bool, word String, off diag.U32, mutates errs diag.ErrorList)
+// check finds once it knows which extensions the module sees. A message has no member but those the compiler makes. ofCases is
+// a `unionCases` written after the member, noted with it.
+function classifyTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes owner ast.DeclRef, consumes message String, ofMessage bool, consumes word String, ofCases bool, off diag.U32, mutates errs diag.ErrorList)
 	let named = ast.serviceMemberNamed(p, owner: owner, word: word, ofMessage: ofMessage)
 	if named.isSome() 'service'
 		let member = named.unwrap()
-		r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.service(member, message: message)))
+		r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.service(member, message: message), ofCases: ofCases))
 		if member == ast.ServiceMember.sendError then noteTypeSendError(r, p: p, node: tr)
 		return
 	end 'service'
@@ -754,7 +787,7 @@ function classifyTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, co
 		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "Unknown type '{ast.typeRefWritten(r.tree, tr: tr)}': the types named after a message of '{ast.declName(p, ref: owner)}' are its {ast.messageMemberWords()} alone"), reaches: Option.none, errs: errs)
 		return
 	end 'message'
-	r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.alias(word.clone())))
+	r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.alias(word), ofCases: ofCases))
 end 'classifyTypeMember'
 
 function resolveUnqualDeclType(mutates r Resolver, p ast.Project, tr ast.NodeID, tName String, off diag.U32, mutates errs diag.ErrorList)
@@ -781,10 +814,13 @@ end 'isRefType'
 
 function checkAndBindTypeDecl(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes decl ast.DeclRef, used Count, path ast.StringList, tName String, off diag.U32, mutates errs diag.ErrorList)
 	let pathLen = path.count()
-	if used < pathLen and pathLen - used <= maxMemberQualifiers and isRefType(p, ref: decl) 'member'
-		let ofMessage = pathLen - used == maxMemberQualifiers
+	if used < pathLen and isMemberPath(pathLen - used, last: tName) and isRefType(p, ref: decl) 'member'
+		let ofCases = namesMemberCases(pathLen - used, last: tName)
+		let headCount = pathLen - used - (1 as Count if ofCases else 0 as Count)
+		let ofMessage = headCount == maxMemberNames
 		let message = path.get(used).clone() if ofMessage else ""
-		classifyTypeMember(r, p: p, tr: tr, owner: decl, message: message, ofMessage: ofMessage, word: tName, off: off, errs: errs)
+		let word = (try path.get(try used + headCount - 1 otherwise panic("resolve: past the path")) otherwise panic("resolve: past the path")).clone()
+		classifyTypeMember(r, p: p, tr: tr, owner: decl, message: message, ofMessage: ofMessage, word: word, ofCases: ofCases, off: off, errs: errs)
 		return
 	end 'member'
 	if used != pathLen or not isRefType(p, ref: decl) 'notTy'
@@ -840,10 +876,11 @@ end 'isNameBound'
 
 // resolvesDeclMember decides from what the module that declares the type writes, since its declare stage, which fills the
 // type's entry, may not have run yet: a static function or a case of that name. Only the standard library's entries are
-// complete before every resolve, and they hold built-in members that its declarations do not write.
+// complete before every resolve, and they hold built-in members that its declarations do not write. A static function that does
+// not exist for the module is none (concealsStatic).
 function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
 	let slot = ast.declMembersSlot(r.declMembers, p: p, ref: ref)
-	if r.declMembers.valueAt(slot).members.contains(memberName) then return true
+	if r.declMembers.valueAt(slot).members.contains(memberName) then return not concealsStatic(p, ref: ref, memberName: memberName, from: r.modID)
 	match ast.moduleDecl(p, ref: ref) 'k'
 		typeDecl(_) then return stdlibHasMethod(p, ms: ms, ref: ref, memberName: memberName)
 		enumDecl(_) then return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
@@ -855,6 +892,21 @@ function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleStat
 		extensionDecl(_) then return false
 	end 'k'
 end 'resolvesDeclMember'
+
+// concealsStatic is whether the static function or the case memberName of ref is a function that does not exist for the module
+// from (ast.isConcealed): a case is as visible as its type.
+function concealsStatic(p ast.Project, ref ast.DeclRef, memberName String, from diag.ModuleID) returns bool
+	return match ast.moduleDecl(p, ref: ref) 'k'
+		typeDecl(td) gives td.methods.containsWhere(function(m) gives m.isStatic and m.name == memberName and ast.isConcealed(p, v: ast.visibilityOf(m.visibility), owner: ref.module, from: from))
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		extensionDecl gives false
+	end 'k'
+end 'concealsStatic'
 
 function stdlibHasMethod(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
 	match stdlibEntry(p, ms: ms, ref: ref) 'dt'
@@ -1148,8 +1200,8 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	if shadowed then r.res.shadowingLocals.insert((try segs.get(0) otherwise panic("segs: index out of range")).node as Count, value: headName.clone())
 	let bare = bareLookup(r, p: p, name: headName)
 	if bare.hider.isSome() and not shadowed and r.extended == "" and not isModuleRoot(p, module: r.modID, name: headName) 'refused'
-		// The head names a declaration of the library the module cannot see, a type short of public: the refusal is the one a
-		// value of that name gets (bareLookup, E3008). In an extension the refusal of a typealias of the program another file
+		// The head names a hidden declaration that the module is told of, a type among them: the refusal is the one a value of
+		// that name gets (bareLookup, E3008). In an extension the refusal of a typealias of the program another file
 		// declares is the signature's alone, as maxon reports it once.
 		_ = takeLookup(r, p: p, node: cur, lr: bare, off: r.tree.startOf(cur), errs: errs)
 		return
@@ -1157,7 +1209,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	if bare.found and not shadowed 'hasBare'
 		if isRefType(p, ref: bare.decl) 'typeHead'
 			var rewritten = false
-			match consumes ast.declaredStatic(r.declMembers, p: p, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
+			match consumes ast.declaredStatic(r.declMembers, p: p, from: r.modID, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
 				some(target) then rewritten = rewriteStatic(r, targetNode: (try segs.get(0) otherwise panic("segs: index out of range")).node, headNode: cur, target: target)
 				none then break
 			end 'static'
@@ -1751,7 +1803,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	r.inTypeBody = true
 	// A bare name in the body may mean a typealias that an extension of the module declares for the type, as in maxon, but for
 	// one that takes the type's own name, which does not shadow it (resolveNestedAliases).
-	ast.nestedMembers(p, declaring: r.modID, owner: td.name, out: r.members)
+	ast.nestedMembers(p, declaring: r.modID, from: r.modID, owner: td.name, out: r.members)
 	_ = r.members.remove(td.name)
 	resolveNestedAliases(r, p: p, ms: ms, owner: td.name, aliases: td.aliases, statics: td.statics, s: s, errs: errs)
 	resolveConforms(r, p: p, s: s, conforms: td.conforms, errs: errs)
@@ -1889,11 +1941,12 @@ function extendedDecl(r Resolver, xd ast.ExtensionDecl) returns Option with ast.
 	return r.res.decls.copied(xd.target as Count)
 end 'extendedDecl'
 
-// extensionFieldNames are the fields of the type an extension extends, which a method of the extension names bare.
-function extensionFieldNames(p ast.Project, ref ast.DeclRef) returns BoolStrMap
+// extensionFieldNames are the fields of the type ref that an extension of the module from extends, which a method of the
+// extension names bare, but for one that does not exist for the module (ast.isConcealed), whose name is free.
+function extensionFieldNames(p ast.Project, ref ast.DeclRef, from diag.ModuleID) returns BoolStrMap
 	var names = BoolStrMap.new()
 	match ast.moduleDecl(p, ref: ref) 'k'
-		typeDecl(td) then names = declaredFieldNames(td)
+		typeDecl(td) then names = fieldNamesSeen(p, td: td, declaring: ref.module, from: from)
 		unionDecl(_) then break
 		enumDecl(_) then break
 		interfaceDecl(_) then break
@@ -1905,13 +1958,13 @@ function extensionFieldNames(p ast.Project, ref ast.DeclRef) returns BoolStrMap
 	return names
 end 'extensionFieldNames'
 
-function declaredFieldNames(td ast.TypeDecl) returns BoolStrMap
+function fieldNamesSeen(p ast.Project, td ast.TypeDecl, declaring diag.ModuleID, from diag.ModuleID) returns BoolStrMap
 	var names = BoolStrMap.new()
-	for i in 0 upto td.fields.count() 'each'
-		names.insert(td.fields.get(i).name.clone(), value: true)
+	for field in td.fields 'each'
+		if not ast.isConcealed(p, v: ast.visibilityOf(field.visibility), owner: declaring, from: from) then names.insert(field.name.clone(), value: true)
 	end 'each'
 	return names
-end 'declaredFieldNames'
+end 'fieldNamesSeen'
 
 // resolveExtensionDecl resolves the type an extension extends and the methods it adds, which see the type parameters and the
 // fields of that type. Each type parameter has a node of the extension's own, since the type's nodes are in its module.
@@ -1961,7 +2014,8 @@ end 'resolveExtensionDecl'
 
 // enterExtensionMembers brings into scope the typealiases and the static lets that a bare name in the extension may mean: the
 // ones that the body of the extended type and every extension of it in its own module declare, and then the ones that the
-// extensions of this module declare for it, which outrank them. Every one is bound, whether or not the module may name it.
+// extensions of this module declare for it, which outrank them. Every one that exists for the module (ast.isConcealed) is bound, whether or not
+// the module may name it.
 function enterExtensionMembers(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
 	match consumes extendedDecl(r, xd: xd) 'extended'
 		some(ref) then enterTypeMembers(r, p: p, declaring: ref.module, owner: ast.declName(p, ref: ref))
@@ -1971,8 +2025,8 @@ function enterExtensionMembers(mutates r Resolver, p ast.Project, xd ast.Extensi
 end 'enterExtensionMembers'
 
 function enterTypeMembers(mutates r Resolver, p ast.Project, declaring diag.ModuleID, owner String)
-	ast.nestedMembers(p, declaring: declaring, owner: owner, out: r.members)
-	ast.nestedStatics(p, declaring: declaring, owner: owner, out: r.members)
+	ast.nestedMembers(p, declaring: declaring, from: r.modID, owner: owner, out: r.members)
+	ast.nestedStatics(p, declaring: declaring, from: r.modID, owner: owner, out: r.members)
 end 'enterTypeMembers'
 
 function bindNestedMember(mutates r Resolver, p ast.Project, owner String, name String, noun String)
@@ -1990,7 +2044,7 @@ function enterExtendedMembers(mutates r Resolver, p ast.Project, xd ast.Extensio
 		if i == 0 then r.res.extParams.insert(xd.id as Count, value: slot)
 		r.typeParams.insert(params.get(i).name.clone(), value: slot)
 	end 'params'
-	return extensionFieldNames(p, ref: ref)
+	return extensionFieldNames(p, ref: ref, from: r.modID)
 end 'enterExtendedMembers'
 
 function resolveAliasDecl(mutates r Resolver, p ast.Project, ad ast.AliasDecl, s Surface, mutates errs diag.ErrorList)

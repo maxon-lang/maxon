@@ -13,10 +13,11 @@ export function qualifiedStart(p Project, module diag.ModuleID, head String, res
 end 'qualifiedStart'
 
 // A QualifiedEnd is where the names of a qualified name lead from the module its first name stands for: every name named a
-// module; or the name after the `passed` that did is a declaration of the module they led to; or it is none.
+// module; or the name after the `passed` that did is a declaration that the module `within` they led to finds, its own or, for
+// the library's root, one of a module of the library; or it is none.
 export union QualifiedEnd
 	modules
-	declares(ref DeclRef, passed Count)
+	declares(ref DeclRef, within diag.ModuleID, passed Count)
 	undeclared(module diag.ModuleID, name String, passed Count)
 end 'QualifiedEnd'
 
@@ -40,12 +41,12 @@ export function walkQualified(p Project, start diag.ModuleID, rest StringList) r
 	if i == rest.count() then return QualifiedEnd.modules
 	let targetName = (try rest.get(i) otherwise panic("rest: index out of range")).clone()
 	match declaredIn(p, module: curMod, name: targetName) 'found'
-		some(ord) then return QualifiedEnd.declares(DeclRef.make(curMod, ordinal: ord), passed: i)
+		some(ord) then return QualifiedEnd.declares(DeclRef.make(curMod, ordinal: ord), within: curMod, passed: i)
 		none then break
 	end 'found'
 	if curMod == diag.stdlibID 'library'
 		match consumes libraryDeclaring(p, name: targetName) 'module'
-			some(ref) then return QualifiedEnd.declares(ref, passed: i)
+			some(ref) then return QualifiedEnd.declares(ref, within: curMod, passed: i)
 			none then break
 		end 'module'
 	end 'library'
@@ -139,17 +140,17 @@ end 'qualifiedDeclRef'
 function qualifiedDeclRefFrom(p Project, first diag.ModuleID, rest StringList) returns Option with DeclRef
 	match walkQualified(p, start: first, rest: rest) 'end'
 		modules then return Option.none
-		declares(ref, _) then return Option.some(ref.clone())
+		declares(ref, _, _) then return Option.some(ref.clone())
 		undeclared(_, _, _) then return Option.none
 	end 'end'
 end 'qualifiedDeclRefFrom'
 
-// typeRefWritten is the type reference tr as its source spells it: its qualifiers, then its name, with no type argument, or the
-// elements of a tuple, each written so.
+// typeRefWritten is the type reference tr as a message quotes it: its qualifiers, then its name, with no type argument, and a
+// tuple's elements so, each in turn.
 export function typeRefWritten(t Tree, tr NodeID) returns String
 	if typeRefIsTuple(t, id: tr) 'tuple'
-		var items = StringList.create(0)
 		let elemsRef = typeRefElemsRef(t, id: tr)
+		var items = StringList.create(0)
 		for i in 0 upto t.listLen(elemsRef) 'elements'
 			items.push(typeRefWritten(t, tr: t.listAt(elemsRef, index: i) as NodeID))
 		end 'elements'
