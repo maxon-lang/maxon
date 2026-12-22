@@ -1,0 +1,128 @@
+// A cancel of a coroutine that waits in a run of the library ends the wait and fails the run with ioFailed, which says that the cancel
+// ended no process: MxSubprocess.run with the reason in words, and Subprocess.run with the case. The child is this program run again, which
+// sleeps far past the test, so a cancel that waited for it would be a timeout of the test. The end of the descendants ends it.
+// runChildFedAfterLine, cancelled as it reads the output of a silent child, and StreamingSubprocess.wait fail so too, each with its
+// child running on until the test lets it go; the streaming child may be waited for again.
+// with: rendezvous
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+//> MxSubprocess.run: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
+//> Subprocess.run: ioFailed: true
+//> both cancels returned
+//> runChildFedAfterLine: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
+//> its child runs on: true
+//> StreamingSubprocess.wait: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
+//> its child runs on: true
+//> a later wait: 0
+
+let runDeadlineMs = 600000 as WaitDeadlineMs
+
+let childSleepMs = 600000 as Milliseconds
+
+let childWord = "child"
+
+// stepMs bounds each step short of the runner's deadline, so that the test names a child that never comes.
+let stepMs = 8000
+
+function ownProgram() returns Executable
+	return Executable.path(try Process.executablePath() otherwise panic("this program's path is unknown"))
+end 'ownProgram'
+
+function childArguments() returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(childWord)
+	return arguments
+end 'childArguments'
+
+// runDescribed, runPlain and waitHeld are started by a yield of main, as a cancel of one that has not started never runs it, and wait
+// nowhere but in their run.
+function runDescribed() returns bool
+	let out = try MxSubprocess.run(ownProgram(), arguments: childArguments(), deadline: runDeadlineMs) otherwise (failure) 'failed'
+		print("MxSubprocess.run: {failure.displayReason()}\n")
+		return false
+	end 'failed'
+	print("MxSubprocess.run gave {out.exitCode()}\n")
+	return true
+end 'runDescribed'
+
+function runPlain() returns bool
+	let out = try Subprocess.run(ownProgram(), arguments: childArguments(), deadline: runDeadlineMs) otherwise (failure) 'failed'
+		print("Subprocess.run: ioFailed: {failure == SubprocessError.ioFailed}\n")
+		return false
+	end 'failed'
+	print("Subprocess.run gave {out.exitCode()}\n")
+	return true
+end 'runPlain'
+
+// memberArguments are those of a child that says a line and waits until the test lets it go (servedAsMember).
+function memberArguments(port String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(AwaitVerb)
+	arguments.push(port.clone())
+	arguments.push("runs")
+	return arguments
+end 'memberArguments'
+
+function runFed(port String) returns bool
+	_ = try runChildFedAfterLine(ownProgram(), argv: memberArguments(port), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: runDeadlineMs, anchor: "never said", feed: "") otherwise (failure) 'failed'
+		print("runChildFedAfterLine: {failure.displayReason()}\n")
+		return false
+	end 'failed'
+	print("runChildFedAfterLine gave an outcome\n")
+	return true
+end 'runFed'
+
+function waitHeld(child StreamingSubprocess) returns bool
+	let code = try child.wait() otherwise (failure) 'failed'
+		print("StreamingSubprocess.wait: {failure.displayReason()}\n")
+		return false
+	end 'failed'
+	print("StreamingSubprocess.wait gave {code}\n")
+	return true
+end 'waitHeld'
+
+// letRunOn says whether the child of a cancelled coroutine runs, and lets it end.
+function letRunOn(consumes child HeldMember)
+	let process = child.process()
+	let ended = try process.hasEnded() otherwise (e) 'unknown'
+		panic("the host does not say whether the child runs: {e}")
+	end 'unknown'
+	process.close()
+	print("its child runs on: {not ended}\n")
+	child.letEnd(stepMs as WaitDeadlineMs)
+end 'letRunOn'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if CommandLine.args().count() > 1 'child'
+		sleep(childSleepMs)
+		return 0
+	end 'child'
+	let described = async runDescribed()
+	Scheduler.yield()
+	described.cancel()
+	let plain = async runPlain()
+	Scheduler.yield()
+	plain.cancel()
+	print("both cancels returned\n")
+	var rendezvous = Rendezvous.open(stepMs)
+	let port = rendezvous.port()
+	let fed = async runFed(port)
+	let fedChild = rendezvous.met("the child of the fed run")
+	fed.cancel()
+	letRunOn(fedChild)
+	var streaming = try StreamingSubprocess.spawn(ownProgram(), arguments: memberArguments(port)) otherwise panic("the streaming child did not start")
+	let held = async waitHeld(streaming)
+	Scheduler.yield()
+	let streamingChild = rendezvous.met("the streaming child")
+	held.cancel()
+	letRunOn(streamingChild)
+	let code = try streaming.wait() otherwise panic("a wait after a cancelled one failed")
+	print("a later wait: {code}\n")
+	streaming.release()
+	rendezvous.close()
+	_ = try Process.endDescendants() otherwise (unended) 'unended'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended'
+	return 0
+end 'main'

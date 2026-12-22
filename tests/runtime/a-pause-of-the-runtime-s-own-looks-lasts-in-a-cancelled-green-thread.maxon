@@ -1,0 +1,31 @@
+// A sleep of a cancelled green thread ends at once, and a pause between two looks of the runtime's own (greenPause) lasts as long as it
+// does in any other: the looks at a child's tree that a cancelled coroutine makes would else be a loop that never waits. The sleep is
+// far longer than the runner's deadline.
+// unsupported-targets: wasm32-wasi
+//> the sleep of a cancelled green thread ended, and its pauses lasted
+
+let pausesMost = 5
+
+let pauseNanos = 10 * nanosPerMilli
+
+let farNanos = 600000 * nanosPerMilli
+
+function main() returns ExitCode
+	let sleeper = greenSpawn(__Raw.codeAddress("cancelledSleeper"))
+	asyncRequestCancel(sleeper)
+	greenReady(sleeper)
+	_ = greenAwait(sleeper)
+	write(standardOutputStream, text: "the sleep of a cancelled green thread ended, and its pauses lasted\n")
+	return 0
+end 'main'
+
+function cancelledSleeper(g Count) returns Count
+	if not isCancelled(g) then panic("the green thread is not cancelled")
+	greenSleep(farNanos)
+	for _ in 0 upto pausesMost 'pauses'
+		let start = osClockNanos()
+		greenPause(pauseNanos)
+		if __Raw.wrappingSub(osClockNanos(), right: start) < pauseNanos then panic("a pause of a cancelled green thread was cut short")
+	end 'pauses'
+	return 0
+end 'cancelledSleeper'

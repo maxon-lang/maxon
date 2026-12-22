@@ -145,9 +145,13 @@
 	// killedExitCode is the exit code of a child that a run ended at its deadline.
 	let killedExitCode = 1
 
-	// treePollMs is how often the end of a child's tree, given treeEndBoundMs to leave no process of it running, looks at it: a green
-	// sleep, so that the scheduler runs on.
+	// treePollMs is how often the end of a child's tree, given treeEndBoundMs to leave no process of it running, looks at it.
 	let treePollMs = 1
+
+	// treePause is the wait between two such looks, a green thread's, so that the scheduler runs on.
+	function treePause()
+		greenPause(treePollMs * nanosPerMilli)
+	end 'treePause'
 
 	function spawnFailures() returns Count
 		return failureCases(executableNotFound, accessDenied: spawnFailed, busy: spawnBusy, alreadyExists: spawnFailed, other: spawnFailed)
@@ -163,7 +167,7 @@
 
 	// A run's wait is a record of words that the green threads serving the run share: the key of the event entry of the child's exit (storeEntryKey), the
 	// child (its pid, or its process handle on Windows) for killChild, where the settle of the run at the child's exit stands
-	// (settleRun), where the run's deadline came (deadlineEnd), what the child ended with (its wait status, or on Windows its
+	// (settleRun), what ended the run before its child and its output did (waitCutOffset), what the child ended with (its wait status, or on Windows its
 	// exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
 	// tree stands (endClaim), whether part of it was still running after that, whether a look at the child has taken its status
 	// (isReaped), how many of
@@ -183,7 +187,7 @@
 
 	let waitSettleOffset = 16
 
-	let waitExpiredOffset = 24
+	let waitCutOffset = 24
 
 	let waitStatusOffset = 32
 
@@ -754,24 +758,27 @@
 		__Raw.freeStringRoom(wordAt(stream, offset: streamTextOffset))
 	end 'freeStream'
 
-	// Where a run's deadline came (waitExpiredOffset): not yet; while the child ran, which the run answers as a timeout (or the tree's
-	// survival); and after the child's exit, while an output stream had not ended, which the run answers as its output held (or the
-	// tree's survival).
-	let deadlineNotCome = 0 as Count
+	// What ended a run before its child and its output did (waitCutOffset), which only the green thread that waits for the run writes, so
+	// that a run has one end: nothing; its deadline while the child ran, which the run answers as a timeout (or the tree's survival); its
+	// deadline after the child's exit, while an output stream had not ended, which the run answers as its output held (or the tree's
+	// survival); or the cancel of the coroutine that waits for it (cancelEnd).
+	let cutByNothing = 0 as Count
 
-	let deadlineBeforeExit = 1 as Count
+	let cutBeforeExit = 1 as Count
 
-	let deadlineAfterExit = 2 as Count
+	let cutAfterExit = 2 as Count
+
+	let cutByCancel = 3 as Count
 
 	// expiredBeforeExit is whether a run's deadline came while its child ran.
 	function expiredBeforeExit(wait Count) returns bool
-		return wordAt(wait, offset: waitExpiredOffset) == deadlineBeforeExit
+		return wordAt(wait, offset: waitCutOffset) == cutBeforeExit
 	end 'expiredBeforeExit'
 
 	// What a run ended with (runVerdict): its child's exit; that exit with an output stream that a process held at a deadline after it;
 	// that exit with its status lost; a deadline before the exit, which ended the tree; an end at a deadline, before or after the exit,
-	// that left part of the tree running; and an end of the child's run (subprocessEndRunTree), which ended the tree or left part of it
-	// running.
+	// that left part of the tree running; an end of the child's run (subprocessEndRunTree), which ended the tree or left part of it
+	// running; and a cancel of the coroutine that waits for it, which ended the wait alone.
 	let verdictExited = 0 as Count
 
 	let verdictHeld = 1 as Count
@@ -786,16 +793,20 @@
 
 	let verdictRunEndSurvived = 6 as Count
 
+	let verdictCancelled = 7 as Count
+
 	// runVerdict is the one answer of a run that every wait for it gives (subprocessWaitCollect, runChild, osRunCommandLine,
 	// subprocessWaitExit), read once the wait has come back. A deadline after the exit whose end left part of the tree running answers
 	// the tree's survival over the output it found held: a process that outlived the end is the failure the caller must act on, and the
-	// held stream is one of its effects.
+	// held stream is one of its effects. An end of the child's run is the answer over a cancel beside it, whose answer says that no
+	// process was ended.
 	function runVerdict(wait Count) returns Count
 		let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
 		if expiredBeforeExit(wait) then return verdictTreeSurvived if survived else verdictTimedOut
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 		if runEnded == runEndedSurvived then return verdictRunEndSurvived
 		if runEnded == runEndedTree then return verdictRunEnded
+		if wordAt(wait, offset: waitCutOffset) == cutByCancel then return verdictCancelled
 		if survived then return verdictTreeSurvived
 		if runStatusLost(wait) then return verdictLost
 		if heldStreams(wait) != 0 then return verdictHeld
@@ -835,7 +846,7 @@
 			let state = __Raw.loadAcquire(wait, offset: waitKilledOffset)
 			if state == endClosed then return endClosed
 			if state != endHeld and __Raw.compareExchange(wait, offset: waitKilledOffset, expected: state, desired: endHeld) == state then return state
-			sleepMs(treePollMs)
+			treePause()
 		end 'claim'
 		panic("the claim of the end of a child's tree left the loop that only its answers leave")
 	end 'endClaim'
@@ -979,7 +990,7 @@
 		let bound = try osClockMillis() + grace otherwise panic("a dump grace past the end of the clock")
 		while not endedNow(wait) 'grace'
 			if osClockMillis() >= bound then return
-			sleepMs(treePollMs)
+			treePause()
 		end 'grace'
 	end 'askedForDump'
 
@@ -1012,7 +1023,8 @@
 	// process is only the transport to where its program runs, as Go's misc/go_android_exec runMain runs a second command over the
 	// transport, `adb exec-out killall -QUIT`, when it is sent SIGQUIT. The route names the launcher by a token where Go names the binary
 	// by its name, which is inexact. The run is made and waited for on the green thread of the end that asks, and its program is a
-	// transport too, whose tree its exit waits for (transportAwaited), so that no process of the route outlives its answer.
+	// transport too, whose tree its exit waits for (transportAwaited), so that no process of the route outlives its answer. No cancel ends
+	// its wait: a cancelled coroutine still ends the trees it asks to end.
 	function routeAnswered(wait Count, verb String) returns bool
 		let route = wordAt(wait, offset: waitRouteOffset)
 		let length = wordAt(route, offset: routeLengthOffset)
@@ -1028,7 +1040,7 @@
 		let child = childHold(handle)
 		transportAwaited(waitOf(wordAt(child, offset: childRunOffset)))
 		childDrop(child)
-		let result = subprocessWaitCollect(handle, ms: routeBoundMs)
+		let result = waitCollected(handle, ms: routeBoundMs, cancelledWith: noGreen)
 		var answered = false
 		if result != noHandle 'collected'
 			answered = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
@@ -1198,20 +1210,37 @@
 	// (eventNoDeadline for none), which ends the run (deadlineEnd) and is waited on, or until the entry it parks on is evicted or the green
 	// thread is cancelled, which it says too. The exit is waited for on its own entry, the rest on the run's progress entry, which the
 	// settle and the end of each output stream kick. An event that was taken by an earlier wait is not there again, and a wake says
-	// nothing of the run (runReached does), which is asked before every wait.
-	function waitForRun(wait Count, deadline Count, until Count) returns bool
+	// nothing of the run (runReached does), which is asked before every wait. A cancel of the green thread cancelledWith (noGreen for none)
+	// ends the wait until the deadline has ended the run, whose end is then the only one.
+	function waitForRun(wait Count, deadline Count, until Count, cancelledWith Count) returns bool
 		var bound = deadline
+		var parent = cancelledWith
 		while true 'run'
 			if runReached(wait, until: until) then return true
 			let key = exitKeyOf(wait) if until == untilExitWatched or until == untilExitSeen else __Raw.loadAcquire(wait, offset: waitProgressKeyOffset)
-			let status = eventWait(entryOfKey(key), mode: eventRead, deadline: bound)
+			let status = eventWaitAttached(entryOfKey(key), deadline: bound, parent: parent)
 			if status == eventReady then continue 'run'
 			if status != eventExpired then return false
 			deadlineEnd(wait, afterExit: until == untilOutputEnded)
 			bound = eventNoDeadline
+			parent = noGreen
 		end 'run'
 		panic("a wait for a run left the loop that only its answers leave")
 	end 'waitForRun'
+
+	// eventWaitAttached is a wait for a read of an entry (eventWait) for which the running green thread is a cancel child of parent
+	// (attachChild), noGreen for none. It is one for the wait alone: the ends that the waiter makes of a run (settleRun, deadlineEnd) wait
+	// on the event queue too, which a cancel would cut short, so a cancel that comes meanwhile waits for the next wait to find it. The detach
+	// decides what a cancel and an event or a deadline that come together are: a cancel that was made before it is the wait's answer.
+	function eventWaitAttached(entry Count, deadline Count, parent Count) returns Count
+		if parent == noGreen then return eventWait(entry, mode: eventRead, deadline: deadline)
+		let g = greenCurrent()
+		attachChild(parent, child: g)
+		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		endHold(true, hold: testHoldRunWait)
+		detachChild(g)
+		return eventCancelled if isCancelled(g) else status
+	end 'eventWaitAttached'
 
 	// runReached is whether what a wait for a run waits for (waitForRun) has come; the exit is asked of the system (childSettled), and a
 	// wait for the settle reaps the child the watcher left unreaped, whose status it answers.
@@ -1235,17 +1264,19 @@
 	// second: it waits for the child's exit, which settles the run, and then for both output streams to end, as Go's exec.Cmd.Wait waits
 	// for the process and then for its copying goroutines (awaitGoroutines) to reach the end of each pipe. One deadline bounds both waits,
 	// where Go bounds the second by WaitDelay: a deadline before the exit ends the run as a timeout, and one after it, with a stream that
-	// a process still holds, as the output held (deadlineEnd).
+	// a process still holds, as the output held (deadlineEnd). A cancel of its third argument, the green thread that waits for the run
+	// (noGreen for a run that no cancel ends), ends either wait and with it the run (cancelEnd).
 	function exitWaiterMain(g Count) returns Count
 		let wait = greenArgument(g, index: 0)
 		let deadline = greenArgument(g, index: 1)
-		if not waitForRun(wait, deadline: deadline, until: untilExitWatched) 'unexpected'
-			panic("the wait for a child's exit ended otherwise than by its exit or the run's deadline")
-		end 'unexpected'
-		if expiredBeforeExit(wait) then return 0
-		if not waitForRun(wait, deadline: deadline, until: untilOutputEnded) 'unended'
-			panic("the wait for a run's output ended otherwise than by its end or the run's deadline")
-		end 'unended'
+		let parent = greenArgument(g, index: 2)
+		var ended = waitForRun(wait, deadline: deadline, until: untilExitWatched, cancelledWith: parent)
+		if ended and not expiredBeforeExit(wait) 'exited'
+			ended = waitForRun(wait, deadline: deadline, until: untilOutputEnded, cancelledWith: parent)
+		end 'exited'
+		if ended then return 0
+		if not isCancelled(g) then panic("the wait for a run ended otherwise than by its end, its deadline or a cancel")
+		cancelEnd(wait)
 		return 0
 	end 'exitWaiterMain'
 
@@ -1255,7 +1286,7 @@
 	// child started holds parks until that process lets it go or the run ends (settleOutputs). The child's release ends it, by the
 	// eviction of the exit's entry, and awaits it (releaseStreaming). Go has no such watcher: its Cmd.Wait is the one that sees the exit.
 	function exitWatchMain(g Count) returns Count
-		_ = waitForRun(childWait(greenArgument(g, index: 0)), deadline: eventNoDeadline, until: untilExitSeen)
+		_ = waitForRun(childWait(greenArgument(g, index: 0)), deadline: eventNoDeadline, until: untilExitSeen, cancelledWith: noGreen)
 		return 0
 	end 'exitWatchMain'
 
@@ -1418,12 +1449,13 @@
 	// awaitChild serves a run whose child has started, until the child has exited, the run is settled (settleRun) and both its output
 	// streams have ended, or until the run's deadline, which ends it (deadlineEnd): the wait says then where the deadline came
 	// and whether part of the tree was still running after the end (waitSurvivedOffset), which runVerdict reads; a deadline after the exit
-	// leaves each stream that a process still held then held. The caller has put in the run's wait the child, the entry of its exit, the
-	// entries of the ends of its pipes that the run uses, and the bytes and the length of the input that is written. The run's own green
-	// thread parks until the green threads that read, write and wait have finished: one for each pipe the run has, so that a stream that
-	// is not collected has none; the ends and the exit's entry are closed and given back by then, and the streams' texts are the
-	// caller's to store or free; the exit's entry is the run's until it is let go (finishRun).
-	function awaitChild(wait Count, deadlineMs Count)
+	// leaves each stream that a process still held then held. A cancel of the green thread cancelledWith (noGreen for none) ends it too
+	// (cancelEnd), through the waiter alone: the readers and the writer end with the run, whoever ends it. The caller has put in the
+	// run's wait the child, the entry of its exit, the entries of the ends of its pipes that the run uses, and the bytes and the length
+	// of the input that is written. The run's own green thread parks until the green threads that read, write and wait have finished: one
+	// for each pipe the run has, so that a stream that is not collected has none; the ends and the exit's entry are closed and given back
+	// by then, and the streams' texts are the caller's to store or free; the exit's entry is the run's until it is let go (finishRun).
+	function awaitChild(wait Count, deadlineMs Count, cancelledWith Count)
 		let outputRecord = fieldAt(wait, offset: waitOutputOffset)
 		let errorRecord = fieldAt(wait, offset: waitErrorOffset)
 		let inputRecord = fieldAt(wait, offset: waitInputOffset)
@@ -1432,6 +1464,7 @@
 		let exitWaiter = greenSpawn(__Raw.codeAddress("exitWaiterMain"))
 		greenSetArgument(exitWaiter, index: 0, value: wait)
 		greenSetArgument(exitWaiter, index: 1, value: runDeadline(deadlineMs))
+		greenSetArgument(exitWaiter, index: 2, value: cancelledWith)
 		greenReady(exitWaiter)
 		var outputReader = noGreen
 		if wordAt(outputRecord, offset: endKeyOffset) != noEntry 'output'
@@ -1461,7 +1494,7 @@
 	// the streams are ended first, at the deadline itself: one whose pipe a process still held then is held, which ending the tree first
 	// would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's deadline in place of WaitDelay.
 	function deadlineEnd(wait Count, afterExit bool)
-		__Raw.storeWord(wait, offset: waitExpiredOffset, value: deadlineAfterExit if afterExit else deadlineBeforeExit)
+		__Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit if afterExit else cutBeforeExit)
 		if afterExit 'exited'
 			settleOutputs(wait, endedBy: streamEndedAtDeadline)
 			endRun(wait)
@@ -1471,6 +1504,17 @@
 		end 'running'
 		__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset if endComplete(wait) else set)
 	end 'deadlineEnd'
+
+	// cancelEnd is what a cancel of the coroutine that waits for a run does, once: it ends the wait and leaves the child's tree running, its
+	// end at the exit (exitEnd) not made. Both output streams end with what their pipes hold (settleOutputs) and the input is closed
+	// (inputClose), which end the green threads that serve them, and the child is reaped once it exits, by whoever reaps a child that is let
+	// go (finishRun). Go's exec.CommandContext kills the child at the cancel of its context, since the caller named that context for the
+	// command; a cancel here reaches a run that nothing named it for, and the end that a program asks for is the deadline's.
+	function cancelEnd(wait Count)
+		__Raw.storeWord(wait, offset: waitCutOffset, value: cutByCancel)
+		settleOutputs(wait, endedBy: streamEndedPlain)
+		inputClose(fieldAt(wait, offset: waitInputOffset))
+	end 'cancelEnd'
 
 	// argumentAt is the address of the argument at an index of an array of strings, which stays there: its bytes are
 	// __Raw.stringBytesAt and its length __Raw.stringLengthAt of it at 0.
@@ -1528,12 +1572,13 @@
 	end 'runChild'
 
 	// runFailureOf is the case of SubprocessError of a run that runChild waited for whose verdict is not its exit. Its run has no handle,
-	// so nothing ends it but its deadline.
+	// so nothing ends it but its deadline and a cancel, which is ioFailed as the library's run throws it.
 	function runFailureOf(verdict Count) returns Count
 		if verdict == verdictTimedOut then return timedOut
 		if verdict == verdictTreeSurvived then return treeNotEnded
 		if verdict == verdictLost then return statusLost
 		if verdict == verdictHeld then return outputHeld
+		if verdict == verdictCancelled then return ioFailed
 		panic("a run with no handle answered the end of its run, or its exit as a failure")
 	end 'runFailureOf'
 
@@ -1563,8 +1608,8 @@
 	end 'startRequest'
 
 	// runRequest starts the child that a request describes in a run (startRequest) and frees the blob of its tokens; where the child
-	// started, it waits for it until the deadline (awaitChild) and gives back what the child held (finishRun). It gives 0, or the failure
-	// of the start with the run freed.
+	// started, it waits for it until the deadline or a cancel of the running green thread (awaitChild) and gives back what the child held
+	// (finishRun). It gives 0, or the failure of the start with the run freed.
 	function runRequest(request Count, blob Count, run Count, deadlineMs Count) returns Count
 		let failure = startRequest(request, run: run)
 		freeUncounted(blob)
@@ -1572,7 +1617,7 @@
 			freeUncounted(run)
 			return failure
 		end 'failed'
-		awaitChild(waitOf(run), deadlineMs: deadlineMs)
+		awaitChild(waitOf(run), deadlineMs: deadlineMs, cancelledWith: greenCurrent())
 		finishRun(run)
 		return 0
 	end 'runRequest'
@@ -1666,8 +1711,9 @@
 		end 'commandLineBlob'
 	#endif
 
-	// The cases of RunProcessError (maxon's stdlib/Subprocess.maxon): the child could not be started, its status could not be read,
-	// or the start failed after the child ran and its end of the child's tree did not finish (failureClassTreeNotEnded).
+	// The cases of RunProcessError (maxon's stdlib/Subprocess.maxon): the child could not be started, its status could not be read (nor
+	// is there one where a cancel ended the wait for it), or the start failed after the child ran and its end of the child's tree did not
+	// finish (failureClassTreeNotEnded).
 	let runProcessSpawnFailed = 0 as Count
 
 	let runProcessStatusLost = 1 as Count
@@ -1677,8 +1723,8 @@
 	// osRunCommandLine is maxon's __Builtins.runProcess: it runs a whole command line, as CreateProcessW takes it on Windows and as
 	// /bin/sh -c takes it elsewhere (commandLineBlob), with this process's standard streams, and gives the child's exit code once it has exited. The wait parks the green thread
 	// on the child's exit, as every run's does. A line that holds a NUL, which the system would end it at, or a start the system
-	// refuses, fails with spawnFailed, and a start that failed after the child ran, whose end of the child's tree did not finish, with
-	// treeNotEnded.
+	// refuses, fails with spawnFailed, a start that failed after the child ran, whose end of the child's tree did not finish, with
+	// treeNotEnded, and a wait that a cancel ended, which has no status to give, with statusLost.
 	function osRunCommandLine(line String, errorAddress Count) returns Count
 		if bytesHoldNul(__Raw.stringBytes(line), length: __Raw.stringLength(line)) 'nul'
 			failWith(errorAddress, errorCase: runProcessSpawnFailed)
@@ -1696,7 +1742,7 @@
 		freeStreams(run)
 		let verdict = runVerdict(waitOf(run))
 		if verdict == verdictExited then return runExitCode(run, errorAddress: errorAddress)
-		if verdict != verdictLost then panic("a command line's run, which has no deadline, no handle and no pipe, answered other than its exit")
+		if verdict != verdictLost and verdict != verdictCancelled then panic("a command line's run, which has no deadline, no handle and no pipe, answered other than its exit")
 		freeUncounted(run)
 		failWith(errorAddress, errorCase: runProcessStatusLost)
 		return 0
@@ -2695,7 +2741,7 @@
 			let deadline = treeEndDeadline()
 			while treeRuns(wait) 'running'
 				if monotonicNanos() >= deadline then return false
-				sleepMs(treePollMs)
+				treePause()
 			end 'running'
 			return true
 		end 'treeAwaited'

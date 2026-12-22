@@ -1,0 +1,67 @@
+// A cancel of a coroutine in runChildFedAfterLine ends the run at once and no process, wherever the run stands. A child that writes
+// without pause (`yes`, which keeps the pipe full) gives every read bytes, so none of them waits where the cancel would cut it: the run
+// ends still, and lets go of the pipes, which ends the program that writes and not the shell that started it. A child whose output has ended runs on, and the run waits for
+// its exit. The child is the system's shell, which is this program run again once it has nothing else to do, held until the test lets
+// it go; one that the cancel ended would never come.
+// with: rendezvous
+// native-only: streams
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the run of a child that writes on: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
+//> its child runs on: true
+//> the run of a child that has closed its output: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
+//> its child runs on: true
+
+// StepMs bounds each step short of the runner's deadline, so that the test names a child that never comes.
+let StepMs = 8000
+
+let FarMs = 600000 as WaitDeadlineMs
+
+// SettleMs is time for the writer to fill its pipe, and for the run to read the end of both streams of the child that has closed them,
+// which came before the child said its line, and to wait for the exit. A run that is later is cancelled as it reads, and answers the
+// same.
+let SettleMs = 100
+
+let WritesOnScript = "yes & \"$0\" say \"$1\" writes; wait; exec \"$0\" await \"$1\" outlived"
+
+let ClosedScript = "exec \"$0\" await \"$1\" closed >/dev/null 2>&1"
+
+function runFed(what String, script String, port String) returns bool
+	let me = try Process.executablePath() otherwise panic("this program names no executable")
+	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell's path is none"))
+	let arguments = ["-c".clone(), script.clone(), me.path.clone(), port.clone()]
+	_ = try runChildFedAfterLine(shell, argv: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: FarMs, anchor: "never said", feed: "") otherwise (failure) 'failed'
+		print("the run of a child that {what}: {failure.displayReason()}\n")
+		return false
+	end 'failed'
+	print("the run of a child that {what} gave an outcome\n")
+	return true
+end 'runFed'
+
+// letRunOn says whether the child of a cancelled run runs, and lets it end.
+function letRunOn(consumes child HeldMember)
+	let process = child.process()
+	let ended = try process.hasEnded() otherwise (e) 'unknown'
+		panic("the host does not say whether the child runs: {e}")
+	end 'unknown'
+	process.close()
+	print("its child runs on: {not ended}\n")
+	child.letEnd(StepMs as WaitDeadlineMs)
+end 'letRunOn'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	var rendezvous = Rendezvous.open(StepMs)
+	let port = rendezvous.port()
+	let written = async runFed("writes on", script: WritesOnScript, port: port)
+	_ = rendezvous.told("the child whose job writes on")
+	sleep(SettleMs)
+	written.cancel()
+	letRunOn(rendezvous.met("the child that outlives its writer"))
+	let closed = async runFed("has closed its output", script: ClosedScript, port: port)
+	let child = rendezvous.met("the child that has closed its output")
+	sleep(SettleMs)
+	closed.cancel()
+	letRunOn(child)
+	rendezvous.close()
+	return 0
+end 'main'

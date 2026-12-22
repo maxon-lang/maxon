@@ -31,12 +31,15 @@
 
 	// What a wait for the child's exit answers besides its exit code: the deadline ended the child's tree (-2), or part of the tree still
 	// ran afterwards (-3, endTreeSurvived); the end of the child's run (subprocessEndRunTree) ended it (-6), or part of it still ran
-	// afterwards (-7). The library reports a deadline's at the deadline's bound and a run end's at the time the wait took.
+	// afterwards (-7); a cancel of the coroutine that waits ended the wait alone (-8). The library reports a deadline's at the
+	// deadline's bound and a run end's at the time the wait took.
 	let waitTimedOutAnswer = 0xFFFFFFFFFFFFFFFE as Count
 
 	let waitRunEndedAnswer = 0xFFFFFFFFFFFFFFFA as Count
 
 	let waitRunEndSurvivedAnswer = 0xFFFFFFFFFFFFFFF9 as Count
+
+	let waitCancelledAnswer = 0xFFFFFFFFFFFFFFF8 as Count
 
 	// What a poll of the child's exit answers while the child runs (-1, as noHandle), and for a word that names no live streaming
 	// child (-5).
@@ -378,7 +381,8 @@
 	// what their pipes hold): it gives -2 then, and -3 where part of the tree still ran after the bound, which an end at a deadline that
 	// the caller keeps (subprocessEndAtDeadline) and that comes during the wait gives too, after the exit as well. It waits for no
 	// output stream, which is the caller's to read. A child whose run's end ended its tree gives -6, or -7 where part of it still ran,
-	// to this wait and every later one. It gives -1 for a word that names no live streaming child, for a wait that
+	// to this wait and every later one. A cancel of the calling coroutine ends the wait and gives -8, unless the child had exited or an end
+	// had ended its tree by then (cancelJudged). It gives -1 for a word that names no live streaming child, for a wait that
 	// another is parked in and for a child that was released while it waited. The child may be waited for again, and gives its exit code
 	// again.
 	function subprocessWaitExit(handle Count, ms Count) returns Count
@@ -393,14 +397,14 @@
 			return noHandle
 		end 'parked'
 		let wait = childWait(child)
-		__Raw.storeWord(wait, offset: waitExpiredOffset, value: unset)
+		__Raw.storeWord(wait, offset: waitCutOffset, value: cutByNothing)
 		// An end made before this wait leaves its deadline free to end what of the tree survived; one under way stays its maker's.
 		_ = __Raw.compareExchange(wait, offset: waitKilledOffset, expected: endMade, desired: endNotMade)
 		__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset)
 		var answer = noHandle
-		if waitForRun(wait, deadline: runDeadline(ms), until: untilSettled) 'exited'
+		if waitForRun(wait, deadline: runDeadline(ms), until: untilSettled, cancelledWith: noGreen) or cancelJudged(wait) 'judged'
 			answer = streamingWaitAnswer(wait, verdict: runVerdict(wait))
-		end 'exited' else 'aborted'
+		end 'judged' else 'aborted'
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 		end 'aborted'
 		__Raw.storeRelease(child, offset: childWaitingOffset, value: unset)
@@ -408,11 +412,24 @@
 		return answer
 	end 'subprocessWaitExit'
 
+	// cancelJudged is whether a wait for a streaming child's exit was ended by a cancel of the running green thread, and says so in the wait
+	// (cutByCancel) for runVerdict, where neither the wait's deadline nor the child's exit came first. An end of the tree that is under
+	// way is waited out, as an attached run's is (closeEnd), since a refused one takes its mark of the run's end back.
+	function cancelJudged(wait Count) returns bool
+		if not isCancelled(greenCurrent()) then return false
+		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endClaim(wait))
+		if not childSettled(wait) and wordAt(wait, offset: waitCutOffset) == cutByNothing 'running'
+			__Raw.storeWord(wait, offset: waitCutOffset, value: cutByCancel)
+		end 'running'
+		return true
+	end 'cancelJudged'
+
 	// streamingWaitAnswer is what subprocessWaitExit answers for a run's verdict (runVerdict). A stream held at a deadline after the exit
 	// is its read's to answer, so the wait gives the exit code then.
 	function streamingWaitAnswer(wait Count, verdict Count) returns Count
 		if verdict == verdictTimedOut then return waitTimedOutAnswer
 		if verdict == verdictRunEnded then return waitRunEndedAnswer
+		if verdict == verdictCancelled then return waitCancelledAnswer
 		if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
 			treeSurvivedFailure()
 			return endTreeSurvived if verdict == verdictTreeSurvived else waitRunEndSurvivedAnswer

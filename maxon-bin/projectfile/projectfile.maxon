@@ -1022,7 +1022,11 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	let errors = try child.takeStderr() otherwise panic("manifest: the error output of a program just spawned is taken")
 	let own = spawn RunEnd.create()
 	stop.notifyStopped(RunEnd.cancelOf(own.handle))
-	child.setRunEnd(Option.some(own.handle))
+	#if bootstrap(true)
+		child.setRunEnd(Option.some(own.handle))
+	#else
+		try child.setRunEnd(Option.some(own.handle)) otherwise panic("manifest: a RunEnd just started is behind on its messages")
+	#endif
 	var arrivals = CapturedArrivals.create(0)
 	arrivals.push(async droppedOutput(output))
 	arrivals.push(async retainedErrors(errors))
@@ -1044,7 +1048,7 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	end 'unwaited'
 	let ended = takeEnd(child)
 	// The run's own RunEnd ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
-	// finishes where the program ended first. The wait lets go of the RunEnd first, whose end would otherwise be the run's.
+	// finishes where the program ended first. The child is released by then, so that end does not reach it.
 	own.handle.shutdown()
 	own.wait()
 	arrivals = CapturedArrivals.create(0)

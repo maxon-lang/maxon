@@ -108,6 +108,8 @@ let resultSignalled = 1 as Count
 
 let resultTimedOut = 2 as Count
 
+let resultCancelled = 5 as Count
+
 // killedExitCode is the code of a child that its collector's deadline ended, on every system.
 let killedExitCode = 1 as ir.Word
 
@@ -591,8 +593,14 @@ function waitCollect(mutates vm Vm, row Count)
 	waitHere(vm, reason: ParkKind.processExit, subject: ir.bitsOfWord(vm.children.childAt(row).pid))
 end 'waitCollect'
 
-// endCollect is the thread's entry leaving the wait for the child of a row, which is collected.
+// endCollect is the thread's entry leaving the wait for the child of a row, which is collected. A cancelled coroutine that leaves it
+// before the instant the child ended has the cancel as its result, as the runtime's cancelEnd gives it: the child runs on, whose run
+// the machine has made already.
 function endCollect(mutates vm Vm, row Count)
+	if isCancelled(vm) and vm.clockNanos < vm.children.childAt(row).endedAt 'cancelled'
+		vm.children.childAt(row).statusKind = resultCancelled
+		vm.children.childAt(row).statusCode = 0
+	end 'cancelled'
 	vm.threadAt(vm.cur).collecting = 0
 	vm.children.childAt(row).collectedAt = vm.clockNanos
 	_ = wakeTaken(vm)
@@ -600,10 +608,11 @@ function endCollect(mutates vm Vm, row Count)
 end 'endCollect'
 
 // armCollector sets the timer that wakes the thread waiting for the child of a row at the instant it ended, and at once where
-// that has passed, which the wait did not need to wait for.
+// that has passed, which the wait did not need to wait for, or where the thread's coroutine is cancelled, which ends the wait.
 function armCollector(mutates vm Vm, row Count)
 	let thread = vm.children.childAt(row).collector
+	let promise = vm.threadAt(thread).promise
 	var wake = vm.children.childAt(row).endedAt
-	if wake < vm.clockNanos then wake = vm.clockNanos
+	if wake < vm.clockNanos or (promise != 0 and promiseCancelled(vm, row: promise)) then wake = vm.clockNanos
 	armTimer(vm, t: thread, wake: wake)
 end 'armCollector'

@@ -196,9 +196,13 @@ export let errorSpawnFailed = 1 as Count
 
 export let errorSpawnBusy = 2 as Count
 
+export let errorSubprocessIoFailed = 3 as Count
+
 export let errorTimeout = 4 as Count
 
 export let errorRunProcessSpawnFailed = 0 as Count
+
+export let errorRunProcessStatusLost = 1 as Count
 
 export let errorCharacterNotAscii = 0 as Count
 
@@ -454,6 +458,7 @@ export enum Intrinsic
 	intrSchedulerPinToken
 	intrSchedulerUnpinToken
 	intrGtIsComplete
+	intrCoroutineCancelled
 	intrBuiltinsAwaitAny
 	intrSchedulerMaxActiveWorkers
 	intrSchedulerIdleProcessorCount
@@ -1334,6 +1339,7 @@ export function intrinsicEntryName(op Intrinsic) returns Option with String
 	if op == Intrinsic.intrSchedulerPinToken then return Option.some("SchedPinToken")
 	if op == Intrinsic.intrSchedulerUnpinToken then return Option.some("SchedUnpinToken")
 	if op == Intrinsic.intrGtIsComplete then return Option.some("AsyncComplete")
+	if op == Intrinsic.intrCoroutineCancelled then return Option.some("AsyncCancelled")
 	if op == Intrinsic.intrBuiltinsAwaitAny then return Option.some("AsyncAwaitAny")
 	if op == Intrinsic.intrSchedulerMaxActiveWorkers then return Option.some("SchedCounter")
 	if op == Intrinsic.intrSchedulerIdleProcessorCount then return Option.some("SchedCounter")
@@ -1583,6 +1589,7 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "AsyncCancel" then return system == TargetSystem.wasi
 	if name == "AsyncRequestCancel" then return system == TargetSystem.wasi
 	if name == "AsyncAwaitAny" then return system == TargetSystem.wasi
+	if name == "AsyncCancelled" then return system == TargetSystem.wasi
 	if name == "AsyncComplete" then return system == TargetSystem.wasi
 	if name == "AsyncHandle" then return system == TargetSystem.wasi
 	if name == "ForceSegfault" then return system == TargetSystem.wasi
@@ -1905,6 +1912,7 @@ export function entryNamedSymbol(name String) returns String
 	if name == "AsyncCancel" then return "rt.async.cancel"
 	if name == "AsyncRequestCancel" then return "rt.async.requestCancel"
 	if name == "AsyncAwaitAny" then return "rt.async.awaitAny"
+	if name == "AsyncCancelled" then return "rt.async.cancelled"
 	if name == "AsyncComplete" then return "rt.async.complete"
 	if name == "AsyncHandle" then return "rt.async.handle"
 	if name == "ForceSegfault" then return "rt.forceSegfault"
@@ -2409,6 +2417,7 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrSchedulerPinToken or
 		intrSchedulerUnpinToken or
 		intrGtIsComplete or
+		intrCoroutineCancelled or
 		intrBuiltinsAwaitAny or
 		intrSchedulerMaxActiveWorkers or
 		intrSchedulerIdleProcessorCount or
@@ -3113,6 +3122,7 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrSchedulerPinToken or
 		intrSchedulerUnpinToken or
 		intrGtIsComplete or
+		intrCoroutineCancelled or
 		intrBuiltinsAwaitAny or
 		intrSchedulerMaxActiveWorkers or
 		intrSchedulerIdleProcessorCount or
@@ -3840,6 +3850,7 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrSchedulerPinToken or
 		intrSchedulerUnpinToken or
 		intrGtIsComplete or
+		intrCoroutineCancelled or
 		intrBuiltinsAwaitAny or
 		intrSchedulerMaxActiveWorkers or
 		intrSchedulerIdleProcessorCount or
@@ -4516,6 +4527,7 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrSchedulerPinToken or
 		intrSchedulerUnpinToken or
 		intrGtIsComplete or
+		intrCoroutineCancelled or
 		intrBuiltinsAwaitAny or
 		intrSchedulerMaxActiveWorkers or
 		intrSchedulerIdleProcessorCount or
@@ -5191,6 +5203,9 @@ export function rawCallInstead(b Builtins, owner TypeID, name String) returns Op
 		if name == "unpinFromMachineOf" then return Option.some("MachinePin.release()")
 		if name == "gtQuiesce" then return Option.some("Scheduler.quiesce()")
 		if name == "gtIsComplete" then return Option.some("promise.isComplete()")
+		if name == "coroutineCancelled" 'coroutineCancelled'
+			return Option.some("no library call: runChildFedAfterLine's look at a cancel")
+		end 'coroutineCancelled'
 		if name == "awaitAny" then return Option.some("promises.awaitAny()")
 		if name == "schedMaxActiveWorkers" then return Option.some("Scheduler.counters()")
 		if name == "schedIdleProcessorCount" then return Option.some("Scheduler.counters()")
@@ -7319,6 +7334,7 @@ function declareBuiltinsMethodsPart0(mutates tt TypeSlot, reads TypeTable, mutat
 	var ps7 = ParamSpecList.create(0)
 	ps7.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrGtIsComplete, name: "gtIsComplete", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps7, listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrCoroutineCancelled, name: "coroutineCancelled", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ParamSpecList.create(0), listed: true)
 	let ty8 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
 	var ps9 = ParamSpecList.create(0)
 	ps9.push(ParamSpec.ofAnyArray("_", ty: ty8, conv: Convention.convLet))
@@ -7444,14 +7460,14 @@ function declareBuiltinsMethodsPart0(mutates tt TypeSlot, reads TypeTable, mutat
 	var ps48 = ParamSpecList.create(0)
 	ps48.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessNotifyEnded, name: "processNotifyEnded", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps48, listed: true)
-	var ps49 = ParamSpecList.create(0)
-	ps49.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps49.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessSignal, name: "processSignal", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps49, listed: true)
 end 'declareBuiltinsMethodsPart0'
 
 // declareBuiltinsMethodsPart1 is part 1 of the rows of declareBuiltinsMethods (partLines).
 function declareBuiltinsMethodsPart1(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
+	var ps49 = ParamSpecList.create(0)
+	ps49.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
+	ps49.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessSignal, name: "processSignal", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps49, listed: true)
 	var ps50 = ParamSpecList.create(0)
 	ps50.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessEndTree, name: "processEndTree", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps50, listed: true)
@@ -7604,15 +7620,15 @@ function declareBuiltinsMethodsPart1(mutates tt TypeSlot, reads TypeTable, mutat
 	ps85.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps85.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProfileMachReleasePort, name: "profileMachReleasePort", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps85, listed: true)
+end 'declareBuiltinsMethodsPart1'
+
+// declareBuiltinsMethodsPart2 is part 2 of the rows of declareBuiltinsMethods (partLines).
+function declareBuiltinsMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps86 = ParamSpecList.create(0)
 	ps86.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps86.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps86.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProfileMachReleaseMemory, name: "profileMachReleaseMemory", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps86, listed: true)
-end 'declareBuiltinsMethodsPart1'
-
-// declareBuiltinsMethodsPart2 is part 2 of the rows of declareBuiltinsMethods (partLines).
-function declareBuiltinsMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps87 = ParamSpecList.create(0)
 	ps87.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps87.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
@@ -7767,14 +7783,14 @@ function declareBuiltinsMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutat
 	ps122.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))
 	ps122.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSharedMemoryAdopt, name: "sharedMemoryAdopt", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps122, listed: true)
-	var ps123 = ParamSpecList.create(0)
-	ps123.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
-	ps123.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSharedMemoryMap, name: "sharedMemoryMap", isStatic: true, selfConv: Convention.convLet, ret: b.anonU64Ty, params: ps123, listed: true)
 end 'declareBuiltinsMethodsPart2'
 
 // declareBuiltinsMethodsPart3 is part 3 of the rows of declareBuiltinsMethods (partLines).
 function declareBuiltinsMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
+	var ps123 = ParamSpecList.create(0)
+	ps123.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
+	ps123.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSharedMemoryMap, name: "sharedMemoryMap", isStatic: true, selfConv: Convention.convLet, ret: b.anonU64Ty, params: ps123, listed: true)
 	var ps124 = ParamSpecList.create(0)
 	ps124.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
 	ps124.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
@@ -7928,15 +7944,15 @@ function declareBuiltinsMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutat
 	ps164.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))
 	ps164.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSubprocessWriteStdinBytes, name: "subprocessWriteStdinBytes", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps164, listed: true)
+end 'declareBuiltinsMethodsPart3'
+
+// declareBuiltinsMethodsPart4 is part 4 of the rows of declareBuiltinsMethods (partLines).
+function declareBuiltinsMethodsPart4(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps165 = ParamSpecList.create(0)
 	ps165.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	ps165.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))
 	ps165.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSubprocessQueueStdin, name: "subprocessQueueStdin", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps165, listed: true)
-end 'declareBuiltinsMethodsPart3'
-
-// declareBuiltinsMethodsPart4 is part 4 of the rows of declareBuiltinsMethods (partLines).
-function declareBuiltinsMethodsPart4(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps166 = ParamSpecList.create(0)
 	ps166.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSubprocessPushStdin, name: "subprocessPushStdin", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps166, listed: true)

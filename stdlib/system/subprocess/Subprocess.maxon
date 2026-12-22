@@ -132,6 +132,7 @@ enum ResultStatusKind
 	timedOut = 2
 	treeNotEnded = 3
 	reapedElsewhere = 4
+	cancelled = 5
 end 'ResultStatusKind'
 
 // =============================================================================
@@ -385,6 +386,17 @@ end 'TerminationStatus'
 /// wait for the process that holds the pipe before the child exits, or to redirect the output of a process that is
 /// meant to outlive it. A streaming child's read throws `stream.StreamError.outputHeld` for its own stream, with
 /// this wording, once `StreamingSubprocess.endAtDeadline` has ended its run after the exit.
+///
+/// `ioFailed` is a pipe or a wait that failed, and a run whose coroutine was cancelled while it waited (`p.cancel()`):
+/// the run ends its wait, closes its ends of the child's pipes and drops the output it had read. The wait ends at once,
+/// or, where an end of the child's tree is in progress (at its exit, at the deadline or by a `RunEnd`), once that end is
+/// made; a deadline or a `RunEnd` that has ended the tree is the run's end, which throws `timeout` or `treeNotEnded`.
+/// The cancel ends no process: a child that runs and what it started run on, `endsTreeAtExit` or not, as a child whose
+/// handle is released does. A run made by a coroutine that is cancelled already starts its child and ends its wait the
+/// same way, unless the child has exited by then and its output has ended. The child sees its input end and, at its
+/// next write, that nobody reads its output. A cancelled run leaves its child to neither its deadline nor its `RunEnd`:
+/// a child that must not outlive the run is ended by the `RunEnd` before the cancel or in place of it, and after the
+/// cancel by `Process.endDescendants()`.
 public union MxSubprocessError implements Error
 	executableNotFound(name String)
 	spawnFailed(reason String)
@@ -640,6 +652,18 @@ function indexIn(children RunEndChildren, handle FullRangeInt) returns ElementIn
 	panic("RunEnd: a child that the list does not hold")
 end 'indexIn'
 
+// dropReleased takes the children whose handles were given back out of a list of children.
+function dropReleased(mutates children RunEndChildren)
+	var at = 0 as ElementIndex
+	while at < children.count() 'each'
+		if __Builtins.subprocessGetPid(children.get(at)) == ReleasedChildAnswer 'released'
+			_ = children.remove(at)
+		end 'released' else 'live'
+			at = at + 1
+		end 'live'
+	end 'each'
+end 'dropReleased'
+
 /// The end of a run that its caller asks for, Go's `context` for a child: `spawn RunEnd.create()` gives its owner, the cancel, and
 /// its `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd` and
 /// `runChildFedAfterLine` takes as `runEnd`. `end()`, sent from any green thread, ends the tree of the child of every run that
@@ -652,8 +676,9 @@ end 'indexIn'
 /// arrival. An end asked for after a run has given its result does nothing to it. A run never waits on the service. The owner's
 /// `shutdown()` is the end too, and so is `cancel()`, the kind to post when another service's end is the run's
 /// (`stop.notifyStopped(RunEnd.cancelOf(runEnd))`); a run that takes the handle once the service has ended ends its child as it
-/// starts. A test holds a program at a point with it: the program says it has reached the point (a file it writes), and the test
-/// asks for the end then, where a deadline counted from the spawn would race the program.
+/// starts. The end does not reach the child that a cancel of the run's coroutine left running, so it is asked for before that
+/// cancel or in place of it. A test holds a program at a point with it: the program says it has reached the point (a file it
+/// writes), and the test asks for the end then, where a deadline counted from the spawn would race the program.
 /// @category System
 public service RunEnd implements services.Ends
 	var asked as bool
@@ -691,20 +716,24 @@ public service RunEnd implements services.Ends
 	end 'cancelOf'
 
 	// bind holds the run of the child that handle names to the end; one that arrives after the end was asked for has its child ended.
+	// The children released by then leave the list here, since a run says nothing at its end: a message of a cancelled coroutine may be
+	// refused.
 	export function bind(mutates self, handle FullRangeInt)
 		if self.asked 'late'
 			_ = __Builtins.subprocessEndRunTree(handle)
 			return
 		end 'late'
+		dropReleased(self.children)
 		self.children.push(handle)
 	end 'bind'
 
-	// unbind lets go of the run of the child that handle names once its wait has given its result, which keeps the list bounded.
+	// unbind lets go of the child that handle names, which takes another RunEnd or none.
 	export function unbind(mutates self, handle FullRangeInt)
 		if self.children.contains(handle) then _ = try self.children.remove(indexIn(self.children, handle: handle)) otherwise panic("RunEnd.unbind: a child past the list")
 	end 'unbind'
 
-	// endBound ends the tree of every bound child as its run's end; a child whose wait has given its result answers -1 and is skipped.
+	// endBound ends the tree of every bound child as its run's end; a child that is released, and one whose collect has given its
+	// result, is skipped.
 	function endBound(mutates self)
 		while self.children.count() > 0 'bound'
 			_ = __Builtins.subprocessEndRunTree(self.children.pop())
@@ -723,25 +752,45 @@ union RunEndBinding
 	bound(runEnd RunEnd.handle)
 
 	// of binds the run of the child that handle names to runEnd, where there is one, without waiting on it: a RunEnd that has ended
-	// counts as an end asked for, and the run ends its child at once.
-	static function of(runEnd core.Option with RunEnd.handle, handle FullRangeInt) returns RunEndBinding
+	// counts as an end asked for, and the run ends its child at once. It throws where a cancel refused the message.
+	static function of(runEnd core.Option with RunEnd.handle, handle FullRangeInt) returns RunEndBinding throws MxSubprocessError
 		if not runEnd.isSome() then return RunEndBinding.unbound
 		let ending = runEnd.clone().unwrap()
-		try ending.bind(handle) otherwise 'stopped'
+		try ending.bind(handle) otherwise (failure) 'unsent'
+			try requireStopped(failure)
 			_ = __Builtins.subprocessEndRunTree(handle)
 			return RunEndBinding.unbound
-		end 'stopped'
+		end 'unsent'
 		return RunEndBinding.bound(ending)
 	end 'of'
 
-	// letGo lets go of the RunEnd once the run's wait has given its result; one that has ended holds the run no longer.
-	function letGo(handle FullRangeInt)
+	// letGo lets go of the RunEnd of a child that is to take another or none; one that has ended holds the child no longer. It throws
+	// where a cancel refused the message, and the RunEnd holds the child on.
+	function letGo(handle FullRangeInt) throws MxSubprocessError
 		match self 'binding'
 			unbound then return
-			bound(ending) then try ending.unbind(handle) otherwise return
+			bound(ending) then try unbindFrom(ending, handle: handle)
 		end 'binding'
 	end 'letGo'
 end 'RunEndBinding'
+
+function unbindFrom(ending RunEnd.handle, handle FullRangeInt) throws MxSubprocessError
+	try ending.unbind(handle) otherwise (failure) 'unsent'
+		try requireStopped(failure)
+	end 'unsent'
+end 'unbindFrom'
+
+/// The reason of the `ioFailed` of a `setRunEnd` that a cancel of its coroutine refused.
+let runEndRefusedReason = "the coroutine was cancelled, so the change of the child's RunEnd was refused, and no process was ended"
+
+// requireStopped tells a RunEnd that has ended from one that is behind, whose messages a cancelled coroutine is refused: only the first
+// is an end asked for.
+function requireStopped(failure SendError) throws MxSubprocessError
+	match failure 'failure'
+		serviceStopped then return
+		cancelled then throw MxSubprocessError.ioFailed(runEndRefusedReason)
+	end 'failure'
+end 'requireStopped'
 
 /// How a run reaches the program of a child whose own process is only the transport to where the program runs (`wsl.exe` for a
 /// Linux program under WSL), which the child's own id and tree reach nothing of: a command, a program and its arguments, that
@@ -821,7 +870,8 @@ public type Configuration
 
 	/// Run the configured subprocess and collect its output. Blocks the
 	/// caller; from a green thread the spawn yields to the scheduler so
-	/// other green threads make progress while the child runs.
+	/// other green threads make progress while the child runs. A cancel of the
+	/// coroutine that runs it ends the wait with `ioFailed` and leaves the child running.
 	public function run() returns MxCollectedOutput throws MxSubprocessError
 		return try MxSubprocess.runConfiguration(self)
 	end 'run'
@@ -878,16 +928,15 @@ public type MxSubprocess
 			some(given) then given.giveTo(handle)
 			none then break
 		end 'route'
-		let binding = RunEndBinding.of(config.runEnd, handle: handle)
+		// A run that a cancel refused the RunEnd goes to its collect without it, which the same cancel ends.
+		_ = try RunEndBinding.of(config.runEnd, handle: handle) otherwise RunEndBinding.unbound
 		let result = __Builtins.subprocessWaitCollect(handle, config.deadline)
 		let osError = process.lastOsErrorCode()
 		if result == WaitFailedAnswer 'waitFailed'
 			let reason = lastErrorMessage()
-			binding.letGo(handle)
 			__Builtins.subprocessReleaseHandle(handle)
 			throw MxSubprocessError.ioFailed(reason)
 		end 'waitFailed'
-		binding.letGo(handle)
 		let statusKindRaw = __Builtins.subprocessResultStatusKind(result)
 		let statusCode = __Builtins.subprocessResultStatusCode(result)
 		let stdoutManaged = __Builtins.subprocessResultStdout(result)
@@ -935,7 +984,8 @@ end 'MxSubprocess'
 /// `SubprocessError` enum.
 extension Subprocess
 	/// Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when
-	/// `deadline` passes and then throwing `timeout`.
+	/// `deadline` passes and then throwing `timeout`. A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves
+	/// the child running.
 	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
 		return try __Builtins.subprocessRun(executable.displayName(), arguments, deadline)
 	end 'run'
@@ -1218,6 +1268,9 @@ function appendBytesOf(mutates out ByteArray, source String)
 	end 'byte'
 end 'appendBytesOf'
 
+/// The reason of the `ioFailed` of a run whose coroutine was cancelled while it waited.
+let runCancelledReason = "the coroutine that waited for the run was cancelled, which ended the wait and no process"
+
 /// Convert a runtime-reported `ResultStatusKind` + payload into the
 /// user-facing TerminationStatus, or throw `MxSubprocessError.timeout` or
 /// `treeNotEnded` for a deadline. The collected output is threaded in so those
@@ -1230,6 +1283,7 @@ function terminationStatusFromKind(statusKind ResultStatusKind, statusCode ExitI
 		timedOut then throw MxSubprocessError.timeout(durationMs, stdout: stdout.clone(), stderr: stderr.clone())
 		treeNotEnded then throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(durationMs), stdout: stdout.clone(), stderr: stderr.clone(), osError: osError)
 		reapedElsewhere then throw MxSubprocessError.statusLost(stdout.clone(), stderr: stderr.clone())
+		cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
 	end 's'
 end 'terminationStatusFromKind'
 
@@ -1604,7 +1658,8 @@ public type StreamingSubprocess is noncopyable
 	/// the child's whole process tree in that case), `MxSubprocessError.treeNotEnded` if the kill could not
 	/// fully end that tree, `MxSubprocessError.statusLost` for a child whose exit status went to another
 	/// process (with empty output fields), or `MxSubprocessError.ioFailed` on a wait error (e.g. the
-	/// runtime can no longer locate the handle). Both deadline errors carry empty output fields: a
+	/// runtime can no longer locate the handle), and where its coroutine is cancelled (`p.cancel()`) while it
+	/// waits: the child runs on and may be waited for again. Both deadline errors carry empty output fields: a
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
 	/// time the wait took where a deadline's carry its bound. A wait that has the child's exit, whatever it gives, lets go of the
@@ -1615,13 +1670,23 @@ public type StreamingSubprocess is noncopyable
 	/// may still open the ended child, and never another process: an id is not reused while a handle to it is open, and an
 	/// `openProcess()` taken before the wait keeps the id the child's.
 	public function wait(deadline WaitDeadline = WaitDeadline.none) returns ExitInt throws MxSubprocessError
+		match try self.waited(deadline) 'waited'
+			exited(code) then return code
+			cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
+		end 'waited'
+	end 'wait'
+
+	// The one place that tells a wait that a cancel ended from one that failed: a caller that ends the tree after a failed wait asks
+	// this, not `wait`, since a cancel ends no process.
+	function waited(deadline WaitDeadline) returns StreamingWait throws MxSubprocessError
 		try requireLive()
 		let word = try handle as FullRangeInt otherwise panic("out of range")
 		let started = Clock.nowMs()
 		let rc = __Builtins.subprocessWaitExit(word, process.waitMsOf(deadline))
+		if rc == WaitCancelledAnswer then return StreamingWait.cancelled
 		if rc == WaitFailedAnswer then throw MxSubprocessError.ioFailed("wait failed: {lastErrorMessage()}")
 		opened.close()
-		if rc >= 0 then return try rc as ExitInt otherwise panic("out of range")
+		if rc >= 0 then return StreamingWait.exited(try rc as ExitInt otherwise panic("out of range"))
 		if rc == WaitTimedOutAnswer 'timedOut'
 			throw MxSubprocessError.timeout(expiredAfterMs(deadline), stdout: "", stderr: "")
 		end 'timedOut'
@@ -1633,8 +1698,8 @@ public type StreamingSubprocess is noncopyable
 			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(Clock.elapsedMs(started)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
 		end 'runEndSurvived'
 		if rc == ReapedElsewhereAnswer then throw MxSubprocessError.statusLost("", stderr: "")
-		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer} and {ReapedElsewhereAnswer}")
-	end 'wait'
+		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer}, {WaitCancelledAnswer} and {ReapedElsewhereAnswer}")
+	end 'waited'
 
 	/// What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child
 	/// with a launcher route, `LauncherRoute`), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that
@@ -1694,12 +1759,15 @@ public type StreamingSubprocess is noncopyable
 
 	/// Make the child's run one that the `RunEnd` of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a
 	/// `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and the next `wait` that
-	/// gives the child's exit throws what that deadline throws. Nothing after `release()`.
-	public function setRunEnd(mutates self, runEnd core.Option with RunEnd.handle)
+	/// gives the child's exit throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where the coroutine is
+	/// cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the
+	/// child had may hold it still.
+	public function setRunEnd(mutates self, runEnd core.Option with RunEnd.handle) throws MxSubprocessError
 		if released then return
 		let word = try handle as FullRangeInt otherwise panic("out of range")
-		self.ending.letGo(word)
-		self.ending = RunEndBinding.of(runEnd, handle: word)
+		try self.ending.letGo(word)
+		self.ending = RunEndBinding.unbound
+		self.ending = try RunEndBinding.of(runEnd, handle: word)
 	end 'setRunEnd'
 
 	/// Ends the child alone, as `ProcessHandle.kill` ends any process, over the open process this child holds: the runtime's one
@@ -1831,7 +1899,6 @@ public type StreamingSubprocess is noncopyable
 	/// the run holds no process when this returns; a child released before then is let go when it ends.
 	public function release(mutates self)
 		if not released 'notYet'
-			self.ending.letGo(try handle as FullRangeInt otherwise panic("out of range"))
 			__Builtins.subprocessReleaseHandle(try handle as FullRangeInt otherwise panic("out of range"))
 			released = true
 			opened.close()
@@ -1889,11 +1956,11 @@ public type StreamingSubprocess is noncopyable
 	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns process.ProcessWait throws process.ProcessError
 		try requireOpenProcess()
 		let waited = try opened.waitExit(deadline) otherwise (e) 'closed'
-			if e == process.ProcessError.notFound then return process.ProcessWait.ended(self.exitCode())
+			if e == process.ProcessError.notFound then return process.ProcessWait.ended(try self.exitCode())
 			throw e
 		end 'closed'
 		return match waited 'waited'
-			ended gives process.ProcessWait.ended(self.exitCode())
+			ended gives process.ProcessWait.ended(try self.exitCode())
 			stillRunning gives process.ProcessWait.stillRunning
 		end 'waited'
 	end 'waitExit'
@@ -1911,12 +1978,22 @@ public type StreamingSubprocess is noncopyable
 		return try opened.notifyExit(message)
 	end 'notifyExit'
 
-	// exitCode is the code that `wait` gives for a child that has ended, or `unsupported` where its status went to another process.
-	function exitCode() returns core.Reading with process.ProcessExitCode
-		let code = try self.wait() otherwise return core.Reading.unsupported
-		return core.Reading.value(code as process.ProcessExitCode)
+	// exitCode is the code that `wait` gives for a child that has ended, or `unsupported` where its status went to another process. It
+	// throws what a cancelled `waitExit` throws where a cancel ends its wait: macOS tells of an end before the child can be reaped.
+	function exitCode() returns core.Reading with process.ProcessExitCode throws process.ProcessError
+		let waited = try self.waited(WaitDeadline.none) otherwise return core.Reading.unsupported
+		match waited 'waited'
+			exited(code) then return core.Reading.value(code as process.ProcessExitCode)
+			cancelled then throw process.ProcessError.failed
+		end 'waited'
 	end 'exitCode'
 end 'StreamingSubprocess'
+
+// What a wait for a streaming child ended with, where nothing failed and nothing ended the child's tree.
+union StreamingWait
+	exited(code ExitInt)
+	cancelled
+end 'StreamingWait'
 
 /// What `pollExit` found. A union rather than a code-plus-sentinel because "it has not finished" is not an
 /// exit code and there is no number that could stand for it: a Windows exit code is a full DWORD. A child a
@@ -1952,6 +2029,8 @@ let DetachRefusedAnswer = -2
 
 let StartTreeNotEndedAnswer = -3
 
+let ReleasedChildAnswer = -1
+
 let WaitFailedAnswer = -1
 
 let WaitTimedOutAnswer = -2
@@ -1961,6 +2040,8 @@ let WaitTreeSurvivedAnswer = -3
 let WaitRunEndedAnswer = -6
 
 let WaitRunEndSurvivedAnswer = -7
+
+let WaitCancelledAnswer = -8
 
 let ReapedElsewhereAnswer = -4
 

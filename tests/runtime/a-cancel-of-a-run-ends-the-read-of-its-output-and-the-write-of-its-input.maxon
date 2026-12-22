@@ -1,0 +1,79 @@
+// A cancel of a coroutine that waits for a run ends the green threads that serve the run's pipes, whose child runs on: the read of the
+// output, parked on a pipe that the child holds, ends with what the child had written, and the write of the input, parked on a pipe that
+// the child does not read, ends with the rest unwritten. The run gives its result while the child is held, so neither waits for it.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// with: runtime/cancelledruns
+// unsupported-targets: wasm32-wasi
+//> a cancel while the output is read: the cancel, with the output "partial"; the child was left running, and reaped once it exited
+//> a cancel while the input is written: the cancel, with the output ""; the child was left running, and reaped once it exited
+
+let writerVerb = "write"
+
+// More than any system's pipe holds, so the write of it parks.
+let inputBytes = 4194304 as Count
+
+let inputByte = 0x78 as Byte
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(1), right: writerVerb) 'child'
+		write(standardOutputStream, text: "partial")
+		heldByTest(ownArgument(2), line: "wrote")
+		return 0
+	end 'child'
+	let rendezvous = rendezvousOpen()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	cancelledRead(rendezvous)
+	cancelledWrite(rendezvous)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function cancelledRead(rendezvous Count)
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: writerVerb)
+	token(argv, text: portOfRendezvous(rendezvous))
+	let run = runStarted(argv, argc: 3, output: spawnOutputCollect, flags: 0)
+	let member = heldMember(rendezvous, line: "wrote", step: "the child that writes")
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	let collector = startCollector(run, ms: 0)
+	awaitStreamRead(fieldAt(wait, offset: waitOutputOffset))
+	asyncRequestCancel(collector)
+	print("a cancel while the output is read: {runResult(run, collector: collector)}; the child was left {leftRunning(member, reaper: reaper)}\n")
+end 'cancelledRead'
+
+function cancelledWrite(rendezvous Count)
+	let argv = memberTokens("unread", port: portOfRendezvous(rendezvous))
+	let input = bytesNew()
+	bytesReserve(input, count: inputBytes)
+	for at in 0 upto inputBytes 'fill'
+		bytesInsert(input, index: at, value: inputByte)
+	end 'fill'
+	let text = bytesToStringSpan(input, at: 0, count: inputBytes)
+	dropBytes(input)
+	let run = subprocessSpawn(argv, argc: memberTokenCount, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinBytes, stdinData: text, stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: inputBytes)
+	dropBytes(argv)
+	if run == noHandle then panic("the run with an input did not start")
+	let member = heldMember(rendezvous, line: "unread", step: "the child that reads no input")
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	let collector = startCollector(run, ms: 0)
+	watchUntil(__Raw.codeAddress("inputWaits"), argument: wait)
+	asyncRequestCancel(collector)
+	print("a cancel while the input is written: {runResult(run, collector: collector)}; the child was left {leftRunning(member, reaper: reaper)}\n")
+end 'cancelledWrite'
+
+// inputWaits is whether the writer of a run's input is parked on its full pipe.
+function inputWaits(wait Count) returns Count
+	let entry = entryOfWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset)
+	if entry == noEntry then return unset
+	let waiter = __Raw.loadAcquire(entry, offset: eventWrite)
+	return set if waiter > eventClaimedByCancel and waitsInPark(waiter) else unset
+end 'inputWaits'

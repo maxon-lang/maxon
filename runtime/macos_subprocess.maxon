@@ -254,21 +254,22 @@
 	end 'watchChild'
 
 	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed, and the
-	// child is left running, in the group of its anchor, which ends with the program, for the event queue to wait for once it ends
-	// (eventProcessOrphan), which a child that has been waited for already needs no more of than its entry given back.
+	// child is let go (finishRun).
 	function renounceRun(run Count)
+		closeOurEnds(waitOf(run))
+		finishRun(run)
+	end 'renounceRun'
+
+	// finishRun gives back the entry of the child's exit once no wait uses it. A child that was not waited for, which its run gave up
+	// (renounceRun) or whose wait a cancel ended (cancelEnd), is left running, in the group of its anchor, which ends with the program, for
+	// the event queue to wait for once it ends (eventProcessOrphan).
+	function finishRun(run Count)
 		let wait = waitOf(run)
-		closeOurEnds(wait)
 		if isReaped(wait) 'reaped'
 			eventProcessFree(entryOfWord(wait, offset: waitProcessKeyOffset))
 		end 'reaped' else 'running'
 			eventProcessOrphan(entryOfWord(wait, offset: waitProcessKeyOffset), pid: wordAt(wait, offset: waitChildOffset))
 		end 'running'
-	end 'renounceRun'
-
-	// finishRun gives back the entry of the child's exit once its wait has ended: the pid was waited for.
-	function finishRun(run Count)
-		eventProcessFree(entryOfWord(waitOf(run), offset: waitProcessKeyOffset))
 	end 'finishRun'
 
 	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
@@ -403,7 +404,7 @@
 				end 'gone'
 			end 'ended'
 			if osClockMillis() >= bound then return false
-			sleepMs(treePollMs)
+			treePause()
 		end 'poll'
 		panic("a wait for the end of a child's tree left the loop that only its answers leave")
 	end 'treeEnded'

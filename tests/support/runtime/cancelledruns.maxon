@@ -1,0 +1,114 @@
+// The runs of the tests of a cancel of the coroutine that waits for a run: a green thread that collects a run (startCollector), which the
+// test cancels as a cancel of its promise does (asyncRequestCancel), the states of the run's waiter that the test puts the cancel at,
+// and what became of a child that the cancel left running. A test that names this file names the four below too.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// An abandoned child is reaped within this, a bound inside the runner's deadline.
+	let reapedWithinNanos = 8000 * nanosPerMilli
+
+	// How long a look at a process that is to run on waits for its end.
+	let runsOnMs = 1 as Count
+
+	// newCollector is a green thread, not started, that collects a run and gives the collect's result.
+	export function newCollector(run Count, ms Count) returns Count
+		let collector = greenSpawn(__Raw.codeAddress("collectorMain"))
+		greenSetArgument(collector, index: 0, value: run)
+		greenSetArgument(collector, index: 1, value: ms)
+		return collector
+	end 'newCollector'
+
+	export function startCollector(run Count, ms Count) returns Count
+		let collector = newCollector(run, ms: ms)
+		greenReady(collector)
+		return collector
+	end 'startCollector'
+
+	function collectorMain(g Count) returns Count
+		return subprocessWaitCollect(greenArgument(g, index: 0), ms: greenArgument(g, index: 1))
+	end 'collectorMain'
+
+	// waitOfRun is the wait of a run, which is there until the run is released (runResult).
+	export function waitOfRun(run Count) returns Count
+		let child = childHold(run)
+		if child == 0 then panic("a run of the test has no record")
+		let wait = waitOf(wordAt(child, offset: childRunOffset))
+		childDrop(child)
+		return wait
+	end 'waitOfRun'
+
+	// awaitExitWaited sleeps until the waiter of a run, whose wait it is given, is parked for the child's exit. The test has set testWatch
+	// before it started the collector, as for awaitOutputWaited.
+	export function awaitExitWaited(wait Count)
+		watchUntil(__Raw.codeAddress("exitWaited"), argument: wait)
+	end 'awaitExitWaited'
+
+	function exitWaited(wait Count) returns Count
+		return set if keyWaits(exitKeyOf(wait)) else unset
+	end 'exitWaited'
+
+	// awaitOutputWaited sleeps until the waiter of a run whose child has exited is parked for the end of its output.
+	export function awaitOutputWaited(wait Count)
+		watchUntil(__Raw.codeAddress("outputWaited"), argument: wait)
+	end 'awaitOutputWaited'
+
+	function outputWaited(wait Count) returns Count
+		return set if settled(wait) and keyWaits(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset)) else unset
+	end 'outputWaited'
+
+	function keyWaits(key Count) returns bool
+		return key != noEntry and readWaits(entryOfKey(key))
+	end 'keyWaits'
+
+	// runResult awaits a collector, releases its run, and says what ended the run and what the run holds of the child's output.
+	export function runResult(run Count, collector Count) returns String
+		let result = greenAwait(collector)
+		if result == noHandle then panic("a run of the test gave no result")
+		let kind = subprocessResultStatusKind(result)
+		let output = takenText(subprocessResultStdout(result))
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(run)
+		return "{endNamed(kind)}, with the output \"{output}\""
+	end 'runResult'
+
+	function endNamed(kind Count) returns String
+		if kind == resultExited then return "the exit"
+		if kind == resultTimedOut then return "the deadline"
+		if kind == resultCancelled then return "the cancel"
+		panic("a run of the test ended with the status kind {kind}")
+	end 'endNamed'
+
+	// leftRunning says whether a member that a run's end has left runs on, then lets it end and says whether it was reaped, with the
+	// reaper of its run (reaperOf).
+	export function leftRunning(member Count, reaper Count) returns String
+		let pid = memberPid(member)
+		let open = osProcessOpen(pid, start: 0, check: 0)
+		if failed(open) then return "gone"
+		let runs = osProcessWait(open, ms: runsOnMs) == processWaitExpired
+		osProcessClose(open)
+		if not runs then return "ended"
+		memberLetEnd(member)
+		return "running, and {reapedText(pid, reaper: reaper)} once it exited"
+	end 'leftRunning'
+
+	// reaperOf is the reaper that holds a run's child on Linux, read before the run is released, and 0 for a run that has none.
+	export function reaperOf(wait Count) returns Count
+		return wordAt(wait, offset: waitReaperOffset)
+	end 'reaperOf'
+
+	// reapedText waits for the reap of a child that has exited, and of its run's reaper (reaperOf). Windows keeps nothing of a process
+	// whose handles are closed, so its exit, which the caller has seen, is all there is to wait for there.
+	export function reapedText(pid Count, reaper Count) returns String
+		#if os(Windows)
+			return "reaped"
+		#else
+			let childGone = lookUntil(UnsignalledState.reapedByAnother(pid), withinNanos: reapedWithinNanos)
+			let reaperGone = reaper == 0 or lookUntil(UnsignalledState.reapedByAnother(reaper), withinNanos: reapedWithinNanos)
+			return "reaped" if childGone and reaperGone else "never reaped"
+		#endif
+	end 'reapedText'
+#endif

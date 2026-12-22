@@ -83,6 +83,9 @@
 	// A child whose status went to another process (runStatusLost): a Linux run whose reaper ended before it relayed it.
 	let resultReapedElsewhere = 4 as Count
 
+	// A child that ran on, or whose output did, when a cancel of the coroutine that waited for it ended the wait (cancelEnd).
+	let resultCancelled = 5 as Count
+
 	// A word that names no live child or result, which every row that answers a word answers.
 	let noHandle = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -900,8 +903,14 @@
 	// recorded, when part of the tree was still running after the kill; the code is the child's own, which is the kill's for a child that
 	// it ended. A deadline that passed after the child's exit gives the child's own status and the streams that a process other than it
 	// still held then (resultHeldOffset), and treeNotEnded with those streams where its end left part of the tree running (runVerdict). A
+	// cancel of the coroutine that waits ends the wait and nothing of the child, which is cancelled, with the output read by then. A
 	// word that names no child that no wait has taken is -1, with ERROR_INVALID_HANDLE recorded.
 	function subprocessWaitCollect(handle Count, ms Count) returns Count
+		return waitCollected(handle, ms: ms, cancelledWith: greenCurrent())
+	end 'subprocessWaitCollect'
+
+	// waitCollected is subprocessWaitCollect that a cancel of the green thread cancelledWith ends, noGreen for one that no cancel does.
+	function waitCollected(handle Count, ms Count, cancelledWith Count) returns Count
 		let child = childHold(handle)
 		if child == 0 'none'
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
@@ -914,7 +923,7 @@
 		end 'refused'
 		let run = wordAt(child, offset: childRunOffset)
 		let wait = waitOf(run)
-		awaitChild(wait, deadlineMs: ms)
+		awaitChild(wait, deadlineMs: ms, cancelledWith: cancelledWith)
 		closeEnd(wait)
 		finishRun(run)
 		let status = wordAt(wait, offset: waitStatusOffset)
@@ -933,7 +942,10 @@
 		end 'survived' else if verdict == verdictLost 'lost'
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultReapedElsewhere)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: 0)
-		end 'lost' else if verdict == verdictExited or verdict == verdictHeld 'ended'
+		end 'lost' else if verdict == verdictCancelled 'cancelled'
+			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultCancelled)
+			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: 0)
+		end 'cancelled' else if verdict == verdictExited or verdict == verdictHeld 'ended'
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: statusKindOf(status))
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: statusCodeOf(status))
 			__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
@@ -949,7 +961,7 @@
 		__Raw.storeWord(child, offset: childStateOffset, value: childCollected)
 		childDrop(child)
 		return handleInsert(result)
-	end 'subprocessWaitCollect'
+	end 'waitCollected'
 
 	// heldStreams is which output streams of a run a process other than its exited child held at the run's deadline (resultHeldOffset).
 	function heldStreams(wait Count) returns Count
@@ -1127,6 +1139,8 @@
 			routeEnded(wait)
 			let refused = endTree(wait, names: false)
 			if refused != 0 'refused'
+				// Taken back before the end is given back: a run that no end was made of ends as it would have.
+				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: unset)
 				__Raw.storeRelease(wait, offset: waitKilledOffset, value: endNotMade)
 				setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
 				return noHandle

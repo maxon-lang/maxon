@@ -541,7 +541,8 @@
   reaches the coroutines the cancelled one waits on in an `await` or an `awaitAny`, parked there or entered after the
   cancel, and on down the chain, as a Go context cancels the contexts derived from it, where maxon's leaves them to run to
   their natural end; one of them that has not started still runs its function, as a goroutine started under a cancelled
-  context does. A value
+  context does. A cancel of a coroutine that waits in a run of a child process ends the wait and leaves the child running
+  (`ioFailed`; docs/SUBSET.md, "The OS"), where maxon's wait lasts to the child's exit. A value
   that holds a promise is not put in an interface value (`E3919`), where maxon walks its conformers at the doors that
   share it.
 - **A value bound to its green thread reaches no other, a coroutine's and a closure's included.** A type the library marks as
@@ -583,7 +584,8 @@
   cancel or drop of the waiting coroutine readies it with the count as it stands (`cancelQuiesce`), and one cancelled before it
   waits does not wait. The interpreter answers it when no thread can run and no timer is set, and ends a second waiter the
   same way. The library tiers have maxon's floors `__Builtins.gtQuiesce` (`quiesce()`), `gtIsComplete` (a promise's
-  `isComplete()` over its `inner` handle), `awaitAny` (an array of promises' `awaitAny()`, refused with `E3005` and maxon's words
+  `isComplete()` over its `inner` handle), minimaxon's own `coroutineCancelled` (whether the running coroutine was cancelled, which
+  `runChildFedAfterLine` asks between its reads), `awaitAny` (an array of promises' `awaitAny()`, refused with `E3005` and maxon's words
   for an operand that is no promise array), `schedMaxActiveWorkers` (`counters().maxActiveWorkers`), `schedIdleProcessorCount`
   (`counters().idleProcessors`), `schedGtRecordsCarved` (`counters().threadRecordsCarved`) and `schedProcessorCount`
   (`processorCount()`, a `WorkerCount` as that is, where maxon's is a `Count`), each refusing an argument (`E3036`).
@@ -1067,7 +1069,7 @@
   process that still runs on a Linux whose kernel has no `pidfd_open`, a Windows without wait completion packets, or, on any host,
   an event queue that refuses the wait its entry, as a process out of descriptors meets; the library never polls instead), 3
   (the coroutine was cancelled) `ProcessError.failed`, as the library's other parked waits report a
-  cancelled transfer (`StreamingSubprocess.wait` answers its wait failure, a socket's read its receive failure), and 2 (the word was
+  cancelled transfer (`StreamingSubprocess.wait` answers `ioFailed` with a reason that names the cancel, a socket's read its receive failure), and 2 (the word was
   closed during the wait) and a word that names no open process are a panic naming the broken invariant, since a handle's `close`
   consumes it and no wait can be parked on a handle that is being closed: the answer is unreachable through the library. No thread is
   blocked, so a program that waits only for a process is not quiet and meets no deadlock. The interpreter halts on the rows (`hostProcesses`), so a
@@ -2499,7 +2501,7 @@
   addition beyond maxon; it is Go's `ErrWaitDelay`). Its flags also carry the stream bits of `SpawnFlag` (`inputNone`, `inputInherit`, `outputInherit`,
   `errorsOntoOutput`, `errorsInherit`: minimaxon's, an addition beyond maxon), each choosing a stream that is no pipe, which
   then reads as at its end; a stream's two bits together are refused. `subprocessWaitExit` parks until the child has exited (-2 or -3 for a deadline that ended the tree, as the
-  collect's), `subprocessPollExit` and `subprocessExitSignal` ask without waiting, `subprocessCloseStdin` closes the input, and
+  collect's, and -8 where a cancel of the coroutine ended the wait alone), `subprocessPollExit` and `subprocessExitSignal` ask without waiting, `subprocessCloseStdin` closes the input, and
   `subprocessQueueStdin` copies one payload (a second answers 2), `subprocessPushStdin` writes what the pipe takes in one write that
   never waits (EAGAIN is blocked on Linux and macOS; Windows keeps one overlapped write in flight) and gives how many bytes are not
   written, closing the input once all are, and `subprocessAwaitStdinWritable` waits for the input entry's write readiness where a

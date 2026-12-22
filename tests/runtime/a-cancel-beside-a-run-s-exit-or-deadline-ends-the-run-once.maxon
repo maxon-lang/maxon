@@ -1,0 +1,168 @@
+// A run ends once, by its child's exit, its deadline or a cancel of the coroutine that waits for it, in whatever order they come. The
+// test holds the run's waiter between the end of its wait and its look at what ended it (testHoldRunWait), and puts the second end
+// there. A cancel made by then is the run's end, whichever woke the waiter: the child, exited or not, is reaped once. An exit that the
+// run has seen before its wait, and a deadline that has ended the run, are the run's end though the coroutine is cancelled. So is an
+// end of the run's tree (subprocessEndRunTree), which a collect answers as a deadline, before the cancel or after it: the cancel's
+// answer says that no process was ended.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// with: runtime/cancelledruns
+// unsupported-targets: wasm32-wasi
+//> the exit and then the cancel: the cancel, with the output ""; the child was reaped
+//> the cancel and then the exit: the cancel, with the output ""; the child was reaped
+//> an exit before the wait of a cancelled coroutine: the exit, with the output ""; the child was reaped
+//> the deadline and then the cancel: the cancel, with the output ""; the child was left running, and reaped once it exited
+//> the cancel after the deadline has ended the run: the deadline, with the output ""; the child was reaped
+//> the end of the run's tree and then the cancel: the deadline, with the output ""; the child was reaped
+//> the cancel and then the end of the run's tree: the deadline, with the output ""; the child was reaped
+
+// A deadline that passes while its run waits.
+let shortDeadlineMs = 50 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	exitThenCancel(rendezvous)
+	cancelThenExit(rendezvous)
+	exitBeforeWait(rendezvous)
+	deadlineThenCancel(rendezvous)
+	cancelAfterDeadlineEnd(rendezvous)
+	treeEndThenCancel(rendezvous)
+	cancelThenTreeEnd(rendezvous)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function onlyHold(hold Count)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
+end 'onlyHold'
+
+function waiterHeld(step String)
+	if not awaitHeld(testHoldRunWait) then panic("{step}: the run's waiter was never held")
+end 'waiterHeld'
+
+// exitThenCancel lets the child exit once the waiter is parked: a waiter that saw the exit before its wait would never come to the hold.
+function exitThenCancel(rendezvous Count)
+	let run = memberRun("exits", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "exits", step: "the child that exits before the cancel")
+	let pid = memberPid(member)
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	onlyHold(testWatch)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldRunWait)
+	let collector = startCollector(run, ms: 0)
+	awaitExitWaited(wait)
+	memberLetEnd(member)
+	waiterHeld("the exit and then the cancel")
+	asyncRequestCancel(collector)
+	onlyHold(0)
+	print("the exit and then the cancel: {runResult(run, collector: collector)}; the child was {reapedText(pid, reaper: reaper)}\n")
+end 'exitThenCancel'
+
+function cancelThenExit(rendezvous Count)
+	let run = memberRun("cancelled", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "cancelled", step: "the child that exits after the cancel")
+	let pid = memberPid(member)
+	let reaper = reaperOf(waitOfRun(run))
+	onlyHold(testHoldRunWait)
+	let collector = startCollector(run, ms: 0)
+	asyncRequestCancel(collector)
+	waiterHeld("the cancel and then the exit")
+	memberLetEnd(member)
+	onlyHold(0)
+	print("the cancel and then the exit: {runResult(run, collector: collector)}; the child was {reapedText(pid, reaper: reaper)}\n")
+end 'cancelThenExit'
+
+// exitBeforeWait has the run see its child's exit first, which on Linux the run's reaper tells some time after the child has ended.
+function exitBeforeWait(rendezvous Count)
+	let run = memberRun("early", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "early", step: "the child that exits before the wait")
+	let pid = memberPid(member)
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	memberLetEnd(member)
+	if not waitForRun(wait, deadline: eventNoDeadline, until: untilExitSeen, cancelledWith: noGreen) then panic("the run did not see its child's exit")
+	let collector = newCollector(run, ms: 0)
+	asyncRequestCancel(collector)
+	greenReady(collector)
+	print("an exit before the wait of a cancelled coroutine: {runResult(run, collector: collector)}; the child was {reapedText(pid, reaper: reaper)}\n")
+end 'exitBeforeWait'
+
+function deadlineThenCancel(rendezvous Count)
+	let run = memberRun("expires", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "expires", step: "the child whose run expires before the cancel")
+	let reaper = reaperOf(waitOfRun(run))
+	onlyHold(testHoldRunWait)
+	let collector = startCollector(run, ms: shortDeadlineMs)
+	waiterHeld("the deadline and then the cancel")
+	asyncRequestCancel(collector)
+	onlyHold(0)
+	print("the deadline and then the cancel: {runResult(run, collector: collector)}; the child was left {leftRunning(member, reaper: reaper)}\n")
+end 'deadlineThenCancel'
+
+// cancelAfterDeadlineEnd cancels a run that its deadline has begun to end. The readers of its output are held before their first read
+// meanwhile (testHoldRunRead), so the run gives no result before the cancel: the collector parks on a reader at the latest, which the
+// watch of the run's end looks at.
+function cancelAfterDeadlineEnd(rendezvous Count)
+	let run = collectedRun("ended", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "ended", step: "the child that the deadline ends")
+	let pid = memberPid(member)
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	onlyHold(testHoldRunRead or testWatch)
+	let collector = startCollector(run, ms: shortDeadlineMs)
+	watchUntil(__Raw.codeAddress("deadlineEnded"), argument: wait)
+	asyncRequestCancel(collector)
+	onlyHold(0)
+	print("the cancel after the deadline has ended the run: {runResult(run, collector: collector)}; the child was {reapedText(pid, reaper: reaper)}\n")
+	memberLetGo(member)
+end 'cancelAfterDeadlineEnd'
+
+function deadlineEnded(wait Count) returns Count
+	return set if expiredBeforeExit(wait) else unset
+end 'deadlineEnded'
+
+function treeEndThenCancel(rendezvous Count)
+	let run = memberRun("felled", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "felled", step: "the child whose tree is ended before the cancel")
+	let pid = memberPid(member)
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	onlyHold(testWatch)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldRunWait)
+	let collector = startCollector(run, ms: 0)
+	awaitExitWaited(wait)
+	treeEnded(run)
+	waiterHeld("the end of the run's tree and then the cancel")
+	asyncRequestCancel(collector)
+	onlyHold(0)
+	print("the end of the run's tree and then the cancel: {runResult(run, collector: collector)}; the child was {reapedText(pid, reaper: reaper)}\n")
+	memberLetGo(member)
+end 'treeEndThenCancel'
+
+function cancelThenTreeEnd(rendezvous Count)
+	let run = memberRun("abandoned", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "abandoned", step: "the child whose tree is ended after the cancel")
+	let pid = memberPid(member)
+	let reaper = reaperOf(waitOfRun(run))
+	onlyHold(testHoldRunWait)
+	let collector = startCollector(run, ms: 0)
+	asyncRequestCancel(collector)
+	waiterHeld("the cancel and then the end of the run's tree")
+	treeEnded(run)
+	onlyHold(0)
+	print("the cancel and then the end of the run's tree: {runResult(run, collector: collector)}; the child was {reapedText(pid, reaper: reaper)}\n")
+	memberLetGo(member)
+end 'cancelThenTreeEnd'
+
+function treeEnded(run Count)
+	if subprocessEndRunTree(run) != 0 then panic("the end of a run of the test left part of its tree running")
+end 'treeEnded'
+
+// collectedRun is memberRun with its output collected, which gives the run its readers.
+function collectedRun(line String, port String) returns Count
+	return runStarted(memberTokens(line, port: port), argc: memberTokenCount, output: spawnOutputCollect, flags: 0)
+end 'collectedRun'

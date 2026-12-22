@@ -239,8 +239,19 @@ end 'greenTimerClear'
 // greenSleep is Go's timeSleep: the running green thread parks until at least a number of nanoseconds have passed.
 function greenSleep(nanoseconds Count)
 	let context = __Raw.threadContext()
-	sleepTill(context, wake: try nanotime(context) + nanoseconds otherwise panic("a sleep past the end of the clock"))
+	sleepTill(context, wake: afterNanos(context, nanoseconds: nanoseconds), checkCancel: true)
 end 'greenSleep'
+
+// greenPause is greenSleep for a look of the runtime's own that comes again and again: a cancelled coroutine pauses as any green thread
+// does, where a sleep that ends at once would make its looks a spin. A cancel that comes in a pause ends that one.
+function greenPause(nanoseconds Count)
+	let context = __Raw.threadContext()
+	sleepTill(context, wake: afterNanos(context, nanoseconds: nanoseconds), checkCancel: false)
+end 'greenPause'
+
+function afterNanos(context Count, nanoseconds Count) returns Count
+	return try nanotime(context) + nanoseconds otherwise panic("a sleep past the end of the clock")
+end 'afterNanos'
 
 // greenSleepUntil parks the running green thread until nanotime, the clock of Clock.nowNanos (osClockNanos) on every
 // system, reads at least an instant. An instant already passed is a yield, so a caller that has fallen behind its deadlines
@@ -255,16 +266,16 @@ function greenSleepUntil(instant Count)
 			greenYield()
 			return
 		end 'passed'
-		sleepTill(context, wake: instant)
+		sleepTill(context, wake: instant, checkCancel: true)
 	#endif
 end 'greenSleepUntil'
 
 // sleepTill parks the running green thread until its timer, due at wake, fires; a pinned green thread wakes on its own
-// thread (startPinned). A cancelled coroutine's sleep ends at once, after a yield that lets its strand's other members run,
-// as maxon's does.
-function sleepTill(context Count, wake Count)
+// thread (startPinned). Where checkCancel says so a cancelled coroutine's sleep ends at once, after a yield that lets its strand's
+// other members run, as maxon's does.
+function sleepTill(context Count, wake Count, checkCancel bool)
 	let g = greenCurrent()
-	if not greenTimerArm(context, g: g, due: wake, checkCancel: true) 'cancelled'
+	if not greenTimerArm(context, g: g, due: wake, checkCancel: checkCancel) 'cancelled'
 		greenYield()
 		return
 	end 'cancelled'

@@ -13,7 +13,7 @@ that calls one, as `maxon waitscan` finds them (`maxon-bin/waitscan/`, whose lis
 |---|---|
 | `sleep`, `Scheduler.yield` | a program |
 | `sleep.sleep`, `__Builtins.sleep` | the library's own files of tests, which name the module or the built-in |
-| `greenSleep`, `greenYield`, `sleepMicros`, `sleepMs` | a test of the runtime |
+| `greenSleep`, `greenPause`, `greenYield`, `sleepMicros`, `sleepMs` | a test of the runtime |
 | `sysNanosleep`, `osyield`, `__Raw.callImport1("Sleep", ...)` | a test of the runtime that stops or yields its thread, not its green thread |
 
 A call that `async` starts runs beside the loop, which does not wait for it.

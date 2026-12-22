@@ -20,12 +20,16 @@ public union ChildEnd
 	waitFailed(refusal WaitRefusal)
 end 'ChildEnd'
 
-function awaitChildEnd(mutates pump ChildPump, child StreamingSubprocess, mutates into Sink, mutates feed StdinFeed, started InstantMs, deadlineMs clock.DurationMs) uses Sink returns ChildEnd where Sink implements ChildLineSink
+// It throws for a cancel of its coroutine alone, which ends no process. The cancel is asked for after each event, since a child that
+// writes without pause never lets a read wait, and before the event is handled: a read that the cancel cut short says that the
+// stream broke. The end of a stream is its end, cancelled or not.
+function awaitChildEnd(mutates pump ChildPump, child StreamingSubprocess, mutates into Sink, mutates feed StdinFeed, started InstantMs, deadlineMs clock.DurationMs) uses Sink returns ChildEnd throws MxSubprocessError where Sink implements ChildLineSink
 	while Clock.remainingMs(started, deadlineMs: deadlineMs) > 0 'pumping'
 		let event = pump.nextWithin(deadlineMs, started: started, deadlineMs: deadlineMs)
+		if not event.isEndOfOutput() and __Builtins.coroutineCancelled() then return try cancelledWhileReading(pump, child: child)
 		feed.offer(event, child: child, pump: pump)
 		event.deliverTo(into)
-		if event.isExhausted() then return exitAwaited(child, remainingMs: Clock.remainingMs(started, deadlineMs: deadlineMs))
+		if event.isExhausted() then return try exitAwaited(child, remainingMs: Clock.remainingMs(started, deadlineMs: deadlineMs))
 	end 'pumping'
 	return deadlineReached(child)
 end 'awaitChildEnd'
@@ -49,12 +53,25 @@ function deadlineReached(child StreamingSubprocess) returns ChildEnd
 	end 'exit'
 end 'deadlineReached'
 
-function exitAwaited(child StreamingSubprocess, remainingMs clock.DurationMs) returns ChildEnd
+// The wait of a cancelled coroutine returns at once, or once an end of the tree in progress is made. A `RunEnd` that ended the tree is
+// the run's end over the cancel; the child's exit is not, since its output was not read to its end, as `MxSubprocess.run` answers.
+function cancelledWhileReading(mutates pump ChildPump, child StreamingSubprocess) returns ChildEnd throws MxSubprocessError
+	pump.dropArrivals()
+	_ = try child.waited(WaitDeadline.none) otherwise (e) 'ended'
+		return endAfterFailedWait(e, child: child)
+	end 'ended'
+	throw MxSubprocessError.ioFailed(runCancelledReason)
+end 'cancelledWhileReading'
+
+function exitAwaited(child StreamingSubprocess, remainingMs clock.DurationMs) returns ChildEnd throws MxSubprocessError
 	if remainingMs == 0 then return deadlineReached(child)
-	let code = try child.wait(WaitDeadline.within(remainingMs as WaitDeadlineMs)) otherwise (e) 'notExited'
+	let waited = try child.waited(WaitDeadline.within(remainingMs as WaitDeadlineMs)) otherwise (e) 'notExited'
 		return endAfterFailedWait(e, child: child)
 	end 'notExited'
-	return ChildEnd.exited(code)
+	match waited 'waited'
+		exited(code) then return ChildEnd.exited(code)
+		cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
+	end 'waited'
 end 'exitAwaited'
 
 // A wait's timeout is a run that its deadline or its RunEnd ended before the child's exit, which is the deadline's ending whatever the
@@ -112,7 +129,11 @@ public function runChildFedAfterLine(exe Executable, argv StringArray, workingDi
 		child.release()
 		throw e
 	end 'unrouted'
-	child.setRunEnd(runEnd)
+	// A cancel ends no process, whether it refuses the RunEnd or ends the run's wait: the child is let go and runs on.
+	try child.setRunEnd(runEnd) otherwise (e) 'unbound'
+		child.release()
+		throw e
+	end 'unbound'
 	var pump = try ChildPump.of(child) otherwise (e) 'outputNotTaken'
 		child.release()
 		throw e
@@ -120,7 +141,10 @@ public function runChildFedAfterLine(exe Executable, argv StringArray, workingDi
 	var stdinFeed = StdinFeed.afterLine(anchor.clone(), line: feed.clone())
 	var capture = StreamCapture.create()
 	let started = Clock.nowMs()
-	let ending = awaitChildEnd(pump, child: child, into: capture, feed: stdinFeed, started: started, deadlineMs: deadlineMs as clock.DurationMs)
+	let ending = try awaitChildEnd(pump, child: child, into: capture, feed: stdinFeed, started: started, deadlineMs: deadlineMs as clock.DurationMs) otherwise (e) 'cancelled'
+		pump.release(child)
+		throw e
+	end 'cancelled'
 	let elapsedMs = Clock.elapsedMs(started)
 	// The conclusion releases the child, after which its handle answers nothing of the end at its exit.
 	let exitTreeEnd = try child.exitTreeEnd() otherwise panic("runChildFedAfterLine: the child is released only by its conclusion")

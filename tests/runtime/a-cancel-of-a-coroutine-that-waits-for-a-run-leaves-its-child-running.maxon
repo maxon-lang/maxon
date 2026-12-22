@@ -1,0 +1,82 @@
+// A cancel of a coroutine that waits for a run ends the wait and not the child: the child, which the test holds, runs on after the run
+// has given its result, and is reaped once it exits. So it is for a run with a handle, whose waiter is parked for the exit at the cancel,
+// for osRun, whose failure is its I/O case, and for a coroutine cancelled before its run started, whose child starts all the same.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// with: runtime/cancelledruns
+// unsupported-targets: wasm32-wasi
+//> a cancel while the run waits ends it by the cancel, with the output "", and leaves the child running, and reaped once it exited
+//> a cancel of osRun fails it as an I/O failure: true, and leaves the child running, and reaped once it exited
+//> a cancel before the run ends it by the cancel, with the output "", and leaves the child running, and reaped once it exited
+
+// The record that osRun's green thread shares with main: the port of the test as a string, and the error word of the run.
+let runnerPortOffset = 0 as Count
+
+let runnerErrorOffset = 8 as Count
+
+let runnerBytes = 16 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	cancelledWait(rendezvous)
+	cancelledRun(rendezvous)
+	cancelledBefore(rendezvous)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function cancelledWait(rendezvous Count)
+	let run = memberRun("waited", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "waited", step: "the child of the collected run")
+	let wait = waitOfRun(run)
+	let reaper = reaperOf(wait)
+	let collector = startCollector(run, ms: 0)
+	awaitExitWaited(wait)
+	asyncRequestCancel(collector)
+	let ended = runResult(run, collector: collector)
+	print("a cancel while the run waits ends it by {ended}, and leaves the child {leftRunning(member, reaper: reaper)}\n")
+end 'cancelledWait'
+
+// cancelledRun cancels a green thread in osRun, whose run has no handle: the child that came says that the run has started, and the
+// cancel finds the run's waiter wherever it is.
+function cancelledRun(rendezvous Count)
+	let record = alloc(runnerBytes)
+	__Raw.storeWord(record, offset: runnerPortOffset, value: socketBoundPort(rendezvous, errorAddress: fieldAt(record, offset: runnerErrorOffset)))
+	let runner = startHelper(__Raw.codeAddress("runnerMain"), argument: record)
+	let member = heldMember(rendezvous, line: "ran", step: "the child of osRun")
+	asyncRequestCancel(runner)
+	_ = greenAwait(runner)
+	// failWith stores the case plus one.
+	let isIoFailure = __Raw.loadWord(record, offset: runnerErrorOffset) == ioFailed + 1
+	free(record)
+	print("a cancel of osRun fails it as an I/O failure: {isIoFailure}, and leaves the child {leftRunning(member, reaper: 0)}\n")
+end 'cancelledRun'
+
+function runnerMain(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let arguments = arrayNew()
+	for text in [awaitVerb, "{__Raw.loadWord(record, offset: runnerPortOffset)}", "ran"] 'arguments'
+		pushBytes(arguments, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	end 'arguments'
+	// A run that fails stores nothing at the addresses of its output and its error.
+	_ = osRun(ownPath(), arguments: arguments, deadlineMs: 0, stdout: 0, stderr: 0, errorAddress: fieldAt(record, offset: runnerErrorOffset))
+	dropBytes(arguments)
+	return 0
+end 'runnerMain'
+
+function cancelledBefore(rendezvous Count)
+	let run = memberRun("before", port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: "before", step: "the child of the run cancelled before its wait")
+	let reaper = reaperOf(waitOfRun(run))
+	let collector = newCollector(run, ms: 0)
+	asyncRequestCancel(collector)
+	greenReady(collector)
+	let ended = runResult(run, collector: collector)
+	print("a cancel before the run ends it by {ended}, and leaves the child {leftRunning(member, reaper: reaper)}\n")
+end 'cancelledBefore'

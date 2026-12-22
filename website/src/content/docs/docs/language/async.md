@@ -228,7 +228,13 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
   backpressure slowed (see Backpressure) stops waiting for room and fails with `SendError.cancelled`, its arguments
   given back where its kind gives them back; a later send of the coroutine that would be slowed fails so too, so a
   cancelled coroutine never waits for room. A send that nothing slows is still queued, so the coroutine may end a
-  linear value it holds by sending it. A call that
+  linear value it holds by sending it. A run of a child process that collects its output (`MxSubprocess.run`,
+  `Subprocess.run`, `runChildFedAfterLine`), and a `StreamingSubprocess.wait`, ends its wait and fails with `ioFailed`: the cancel ends the wait, not the child, which runs on
+  with what it started, its output read by nobody, until it exits by itself or the program ends. The wait ends at once,
+  or, where an end of the child's process tree is in progress (at its exit, at the run's deadline or by a `RunEnd`),
+  once that end is made. A cancelled run leaves its child to neither its deadline nor its `RunEnd`, so where the child
+  must not outlive the run, end it with the `RunEnd` before the cancel or in place of it;
+  `Process.endDescendants()` ends it after the cancel. A call that
   blocks its OS thread instead (a regular file's read or write, standard input or output) is not interrupted; the
   cancel waits for it to return. The coroutine runs on to the end of its own code, so a linear value it holds is still
   ended by that code.

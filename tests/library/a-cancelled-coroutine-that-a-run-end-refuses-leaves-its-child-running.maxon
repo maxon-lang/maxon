@@ -1,0 +1,150 @@
+// A cancelled coroutine's message to a RunEnd that is behind is refused, which is no end of that RunEnd: a run that the coroutine then
+// makes with its handle ends by the cancel, no timeout, and leaves the child running; a setRunEnd of a streaming child fails and ends
+// nothing; and a fed run fails as that does. The RunEnd is held inside its own end(), in the dump grace of a child that takes the
+// request for its dump and exits only once the test lets it go, and each coroutine sends messages until one is refused, so the RunEnd is
+// behind as the coroutine hands it the child. The children are this program run again, which the test lets go. No program on Windows
+// takes the request for its dump.
+// with: rendezvous
+// native-only: streams
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the run: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
+//> its child runs on: true
+//> setRunEnd: I/O failed: the coroutine was cancelled, so the change of the child's RunEnd was refused, and no process was ended
+//> its child runs on: true
+//> the fed run: I/O failed: the coroutine was cancelled, so the change of the child's RunEnd was refused, and no process was ended
+//> its child runs on: true
+//> the end that was held: true
+
+// StepMs bounds each step short of the runner's deadline, so that the test names a child that never comes.
+let StepMs = 8000
+
+// The runs and the dump grace are far longer than the test: neither ends by its time.
+let FarMs = 600000 as WaitDeadlineMs
+
+// More messages than a service takes before it is behind.
+let FloodMost = 100000
+
+function ownProgram() returns Executable
+	return Executable.path(try Process.executablePath() otherwise panic("this program names no executable"))
+end 'ownProgram'
+
+// memberArguments are those of a child that says a line and waits until the test lets it go (servedAsMember).
+function memberArguments(port String, line String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(AwaitVerb)
+	arguments.push(port.clone())
+	arguments.push(line.clone())
+	return arguments
+end 'memberArguments'
+
+function streamed(arguments StringArray) returns StreamingSubprocess
+	return try StreamingSubprocess.spawn(ownProgram(), arguments: arguments) otherwise (e) 'unspawned'
+		panic("a child did not start: {e.displayReason()}")
+	end 'unspawned'
+end 'streamed'
+
+// holdQuit is the child that the RunEnd's end waits for: the request for its dump is a signal of its watch.
+function holdQuit(port String) returns ExitCode
+	let watch = try InterruptWatch.watch([Signal.quit]) otherwise panic("quit is watched on Linux and macOS")
+	heldByTest(port, line: "holds the RunEnd")
+	watch.cancel()
+	return 0
+end 'holdQuit'
+
+// sleepUntilRefused returns once the coroutine that calls it is cancelled and the RunEnd refuses its messages. Each is an end asked for
+// again, whose reply is dropped, since a cancel of it would wait for the RunEnd.
+function sleepUntilRefused(runEnd RunEnd.handle)
+	sleep(ForeverMs)
+	for _ in 0 upto FloodMost 'flood'
+		_ = try runEnd.end() otherwise (e) 'refused'
+			match e 'why'
+				cancelled then return
+				serviceStopped then panic("the RunEnd stopped")
+			end 'why'
+		end 'refused'
+	end 'flood'
+	panic("the RunEnd took {FloodMost} messages of a cancelled coroutine")
+end 'sleepUntilRefused'
+
+function runLate(runEnd RunEnd.handle, port String) returns bool
+	sleepUntilRefused(runEnd)
+	var configuration = Configuration.create(ownProgram(), deadline: FarMs)
+	configuration.arguments = memberArguments(port, line: "ran")
+	configuration.runEnd = Option.some(runEnd.clone())
+	let out = try configuration.run() otherwise (e) 'failed'
+		print("the run: {e.displayReason()}\n")
+		return false
+	end 'failed'
+	print("the run gave {out.exitCode()}\n")
+	return true
+end 'runLate'
+
+function setLate(runEnd RunEnd.handle, port String) returns bool
+	sleepUntilRefused(runEnd)
+	var child = streamed(memberArguments(port, line: "streamed"))
+	try child.setRunEnd(Option.some(runEnd.clone())) otherwise (e) 'refused'
+		print("setRunEnd: {e.displayReason()}\n")
+		child.release()
+		return false
+	end 'refused'
+	print("setRunEnd took the RunEnd\n")
+	child.release()
+	return true
+end 'setLate'
+
+function feedLate(runEnd RunEnd.handle, port String) returns bool
+	sleepUntilRefused(runEnd)
+	_ = try runChildFedAfterLine(ownProgram(), argv: memberArguments(port, line: "fed"), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: FarMs, anchor: "never said", feed: "", runEnd: Option.some(runEnd.clone())) otherwise (e) 'refused'
+		print("the fed run: {e.displayReason()}\n")
+		return false
+	end 'refused'
+	print("the fed run gave a report\n")
+	return true
+end 'feedLate'
+
+// childRunsOn says whether the child that a cancelled coroutine left runs, once the coroutine has ended, and lets it end.
+function childRunsOn(mutates rendezvous Rendezvous)
+	let child = rendezvous.met("the child of a cancelled coroutine")
+	let process = child.process()
+	let ended = try process.hasEnded() otherwise (e) 'unknown'
+		panic("the host does not say whether the child runs: {e}")
+	end 'unknown'
+	process.close()
+	print("its child runs on: {not ended}\n")
+	child.letEnd(StepMs as WaitDeadlineMs)
+end 'childRunsOn'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let args = CommandLine.args()
+	if args.count() > 1 then return holdQuit(args.get(1))
+	var rendezvous = Rendezvous.open(StepMs)
+	let port = rendezvous.port()
+	let runEnd = spawn RunEnd.create()
+	var holderArguments = StringArray.create(0)
+	holderArguments.push(port.clone())
+	var holder = streamed(holderArguments)
+	holder.setDumpGrace(WaitDeadline.within(FarMs))
+	try holder.setRunEnd(Option.some(runEnd.handle)) otherwise panic("no cancel refuses the RunEnd")
+	let held = rendezvous.met("the child that holds the RunEnd")
+	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let ran = async runLate(runEnd.handle, port: port)
+	Scheduler.yield()
+	ran.cancel()
+	childRunsOn(rendezvous)
+	let set = async setLate(runEnd.handle, port: port)
+	Scheduler.yield()
+	set.cancel()
+	childRunsOn(rendezvous)
+	let fed = async feedLate(runEnd.handle, port: port)
+	Scheduler.yield()
+	fed.cancel()
+	childRunsOn(rendezvous)
+	held.letGo()
+	print("the end that was held: {await ending}\n")
+	holder.release()
+	rendezvous.close()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	return 0
+end 'main'

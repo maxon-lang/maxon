@@ -17,7 +17,8 @@ A promise that a container or a record holds is dropped with its holder, and the
 `p.cancel()` does. The cancel of a coroutine that has not STARTED never starts it: its body never runs and what
 its call was given to own is dropped. A coroutine that has started is waited for, so no drop returns while its
 coroutine still runs. A coroutine parked on a wait the runtime can end (a `sleep`, a wait on the event queue) has
-that wait ended early: it resumes, unwinds its own frame and ends. A call that blocks its thread outside the event
+that wait ended early: it resumes, unwinds its own frame and ends. One parked in a run of a child process has its
+wait ended too, and the child is left running, reaped once it exits. A call that blocks its thread outside the event
 queue is not interrupted, and the cancel waits for it to return. A drop cancels every promise of an array or a
 record before it waits for any, so none of them that has not started starts.
 
@@ -281,7 +282,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.parked-subprocess-drop-cancel -->
-<!-- skip: defect maxon-lang/maxon#801: cancelling or dropping a promise whose coroutine is parked in MxSubprocess.run does not end the wait for the child: the cancel returns only once the child has exited (docs/SUBSET.md: a cancel ends a wait for a child's exit), so a child that exits only after the cancel returns never lets the program finish -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The CHILD twin of the parked-timer case, and the same program one op at a time. `slowProc` spawns a child
@@ -332,7 +332,7 @@ function parkAndDrop() returns Integer
 	let r = await q
 	let done = 1 if s.isComplete() else 0
 	s.cancel()
-	return r + done
+	return try (r + done) otherwise panic("a peek adds at most one")
 end 'parkAndDrop'
 
 function main() returns ExitCode
@@ -345,7 +345,7 @@ function main() returns ExitCode
 	_ = try Process.endDescendants() otherwise (unended) 'unended1'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended1'
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -355,7 +355,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-parked-subprocess-drop-cancel -->
-<!-- skip: defect maxon-lang/maxon#801: cancelling or dropping a promise whose coroutine is parked in MxSubprocess.run does not end the wait for the child: the cancel returns only once the child has exited (docs/SUBSET.md: a cancel ends a wait for a child's exit), so a child that exits only after the cancel returns never lets the program finish -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `parked-subprocess-drop-cancel` on the POSIX lanes, where the child is a `/bin/sh -c` loop that exits only once a
@@ -393,7 +392,7 @@ function parkAndDrop() returns Integer
 	let r = await q
 	let done = 1 if s.isComplete() else 0
 	s.cancel()
-	return r + done
+	return try (r + done) otherwise panic("a peek adds at most one")
 end 'parkAndDrop'
 
 function main() returns ExitCode
@@ -406,7 +405,7 @@ function main() returns ExitCode
 	_ = try Process.endDescendants() otherwise (unended) 'unended2'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended2'
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -416,7 +415,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.parked-subprocess-drop-reclaims-the-frames-heap -->
-<!-- skip: defect maxon-lang/maxon#801: cancelling or dropping a promise whose coroutine is parked in MxSubprocess.run does not end the wait for the child: the cancel returns only once the child has exited (docs/SUBSET.md: a cancel ends a wait for a child's exit), so a child that exits only after the cancel returns never lets the program finish -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **THE DROPPED COROUTINE UNWINDS ITS OWN FRAME, SO THE HEAP ITS LOCALS OWN GOES BACK.** `slowProc` holds
@@ -450,7 +448,7 @@ end 'clearFlag'
 function slowProc(tag Integer) returns Integer
 	let held = "held-{tag}"
 	let code = try __Builtins.runProcess("cmd /c for /l %i in (1,1,100000) do @if exist {flagName} (del {flagName} & exit 0) else (ping -n 2 127.0.0.1 >nul)") otherwise 99
-	return (code as Integer) + (held.byteLength() as Integer)
+	return try ((code as Integer) + (held.byteLength() as Integer)) otherwise panic("a code and a length are small")
 end 'slowProc'
 
 function fast() returns Integer
@@ -464,7 +462,7 @@ function parkAndDrop() returns Integer
 	let r = await q
 	let done = 1 if p.isComplete() else 0
 	p.cancel()
-	return r + done
+	return try (r + done) otherwise panic("a peek adds at most one")
 end 'parkAndDrop'
 
 function main() returns ExitCode
@@ -477,7 +475,7 @@ function main() returns ExitCode
 	_ = try Process.endDescendants() otherwise (unended) 'unended3'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended3'
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -487,7 +485,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-parked-subprocess-drop-reclaims-the-frames-heap -->
-<!-- skip: defect maxon-lang/maxon#801: cancelling or dropping a promise whose coroutine is parked in MxSubprocess.run does not end the wait for the child: the cancel returns only once the child has exited (docs/SUBSET.md: a cancel ends a wait for a child's exit), so a child that exits only after the cancel returns never lets the program finish -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 The same shape on the POSIX lane, where the child is a `/bin/sh -c` loop that exits only once a flag file
@@ -516,7 +513,7 @@ end 'clearFlag'
 function slowProc(tag Integer) returns Integer
 	let held = "held-{tag}"
 	let code = try __Builtins.runProcess("while [ ! -f {flagName} ]; do sleep 0.05; done; rm -f {flagName}") otherwise 99
-	return (code as Integer) + (held.byteLength() as Integer)
+	return try ((code as Integer) + (held.byteLength() as Integer)) otherwise panic("a code and a length are small")
 end 'slowProc'
 
 function fast() returns Integer
@@ -530,7 +527,7 @@ function parkAndDrop() returns Integer
 	let r = await q
 	let done = 1 if p.isComplete() else 0
 	p.cancel()
-	return r + done
+	return try (r + done) otherwise panic("a peek adds at most one")
 end 'parkAndDrop'
 
 function main() returns ExitCode
@@ -543,7 +540,7 @@ function main() returns ExitCode
 	_ = try Process.endDescendants() otherwise (unended) 'unended4'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended4'
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -553,7 +550,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-a-dropped-child-is-reaped-when-it-exits -->
-<!-- skip: defect maxon-lang/maxon#801: cancelling or dropping a promise whose coroutine is parked in MxSubprocess.run does not end the wait for the child: the cancel returns only once the child has exited (docs/SUBSET.md: a cancel ends a wait for a child's exit), so a child that exits only after the cancel returns never lets the program finish -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 A dropped promise abandons the child's wait, and the child must still be reaped when it exits. Three coroutines each
@@ -594,7 +590,7 @@ end 'fast'
 
 function psCount(condition String) returns String
 	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
 	let result = try MxSubprocess.run(shell, arguments: argv, deadline: childRunDeadlineMs) otherwise panic("ps could not run")
@@ -609,7 +605,7 @@ function main() returns ExitCode
 		let q = async fast()
 		_ = await q
 		if s.isComplete() 'finishedEarly'
-			early = early + 1
+			early = try (early + 1) otherwise panic("three children at most")
 		end 'finishedEarly'
 		s.cancel()
 	end 'drops'

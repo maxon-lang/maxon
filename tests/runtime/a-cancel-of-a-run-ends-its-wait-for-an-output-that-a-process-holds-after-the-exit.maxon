@@ -1,0 +1,64 @@
+// A run whose child has exited waits on for the end of its output, which a process that the child started may hold: a cancel of the
+// coroutine that waits for the run ends that wait too, with what the pipe holds, and leaves the holder running. So it is for a
+// coroutine cancelled before its wait, though the run has seen the exit by then. The child, a shell, is reaped by the run, which saw
+// its exit; the holder, this program run by the shell, is the test's to end. Windows has no shell of the test's that leaves such a
+// process.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// with: runtime/cancelledruns
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a cancel while a process holds the output: the cancel, with the output "partial"
+//> the holder was left running, and reaped once it exited
+//> a cancel before the wait for a held output: the cancel, with the output "partial"
+//> the holder was left running, and reaped once it exited
+
+#if not os(Windows)
+	let leaverScript = "printf partial; \"$0\" await \"$1\" holds & exit 0"
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	#if not os(Windows)
+		let rendezvous = rendezvousOpen()
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+		cancelledWait(rendezvous)
+		cancelledBefore(rendezvous)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		rendezvousClose(rendezvous)
+	#endif
+	return 0
+end 'main'
+
+#if not os(Windows)
+	function leaverRun(rendezvous Count) returns Count
+		return scriptRun(leaverScript, port: portOfRendezvous(rendezvous), output: spawnOutputCollect)
+	end 'leaverRun'
+
+	function cancelledWait(rendezvous Count)
+		let run = leaverRun(rendezvous)
+		let holder = heldMember(rendezvous, line: "holds", step: "the process that holds the output")
+		let wait = waitOfRun(run)
+		let reaper = reaperOf(wait)
+		let collector = startCollector(run, ms: 0)
+		awaitOutputWaited(wait)
+		asyncRequestCancel(collector)
+		print("a cancel while a process holds the output: {runResult(run, collector: collector)}\n")
+		print("the holder was left {leftRunning(holder, reaper: reaper)}\n")
+	end 'cancelledWait'
+
+	function cancelledBefore(rendezvous Count)
+		let run = leaverRun(rendezvous)
+		let holder = heldMember(rendezvous, line: "holds", step: "the process that holds the output of the second run")
+		let wait = waitOfRun(run)
+		let reaper = reaperOf(wait)
+		if not waitForRun(wait, deadline: eventNoDeadline, until: untilExitSeen, cancelledWith: noGreen) then panic("the run did not see its child's exit")
+		let collector = newCollector(run, ms: 0)
+		asyncRequestCancel(collector)
+		greenReady(collector)
+		print("a cancel before the wait for a held output: {runResult(run, collector: collector)}\n")
+		print("the holder was left {leftRunning(holder, reaper: reaper)}\n")
+	end 'cancelledBefore'
+#endif

@@ -1,0 +1,43 @@
+#if os(Windows)
+	let shellName = "cmd.exe"
+#else
+	let shellName = "sh"
+#endif
+
+function shellChild() returns StreamingSubprocess
+	return try StreamingSubprocess.spawn(Executable.name(shellName), arguments: StringArray.create(0)) otherwise (e) 'unspawned'
+		panic("the shell did not start: {e.displayReason()}")
+	end 'unspawned'
+end 'shellChild'
+
+// letGo ends the shell, by the end of its input, and releases it.
+function letGo(mutates child StreamingSubprocess)
+	child.closeStdin()
+	_ = try child.wait() otherwise (e) 'unwaited'
+		panic("the shell could not be waited for: {e.displayReason()}")
+	end 'unwaited'
+	child.release()
+end 'letGo'
+
+function hold(mutates children RunEndChildren, child StreamingSubprocess)
+	children.push(try child.handle as FullRangeInt otherwise panic("out of range"))
+end 'hold'
+
+test 'the children that were released leave the list of a RunEnd, and the live one stays'
+	var first = shellChild()
+	var second = shellChild()
+	var third = shellChild()
+	var children = RunEndChildren.create(0)
+	hold(children, child: first)
+	hold(children, child: second)
+	let live = try children.last() otherwise panic("the list holds the second child")
+	hold(children, child: third)
+	letGo(first)
+	letGo(third)
+	dropReleased(children)
+	if children.count() != 1 then panic("the list holds {children.count()} children, not the one that is live")
+	if not children.contains(live) then panic("the list has lost the live child")
+	letGo(second)
+	dropReleased(children)
+	if not children.isEmpty() then panic("the list holds {children.count()} released children")
+end 'the children that were released leave the list of a RunEnd, and the live one stays'

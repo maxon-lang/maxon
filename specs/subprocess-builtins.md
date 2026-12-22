@@ -2537,8 +2537,8 @@ error E3104: specs/subprocess-builtins/subprocess-builtins.rejected-on-wasm.maxo
 <!-- test: subprocess-builtins.streaming-rejected-off-its-substrate -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The streaming child is refused by the same entries, each at the call the program wrote: a spawn, the close of the child's
-standard input, a wait and the release of the handle each lower to an entry of the subprocess substrate or of the service
-that owns the child's pump. ⚠ Outside that refusal it dies on such a target as a BACKEND PANIC or an undefined symbol
+standard input, a wait and the release of the handle each lower to an entry that the target does not implement: the first
+that the call reaches, which is the subprocess substrate's own for all but the spawn. ⚠ Outside that refusal it dies on such a target as a BACKEND PANIC or an undefined symbol
 rather than as a diagnostic.
 
 ⚠ **THE LANE IS `wasm32-wasi`, AND IT IS THE ONLY ONE THAT CAN CARRY THIS RULE.** Every native lane has
@@ -2571,7 +2571,7 @@ end 'main'
 error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:4:38: 'StreamingSubprocess.spawn' lowers to the runtime entry 'rt.os.currentPath', which has no wasm32-wasi implementation
 error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:5:8: 'child.closeStdin' lowers to the runtime entry 'rt.subprocess.closeStdin', which has no wasm32-wasi implementation
 error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:6:16: 'child.wait' lowers to the runtime entry 'rt.subprocess.waitExit', which has no wasm32-wasi implementation
-error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:7:8: 'child.release' lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:7:8: 'child.release' lowers to the runtime entry 'rt.subprocess.releaseHandle', which has no wasm32-wasi implementation
 ```
 
 <!-- test: subprocess-builtins.the-stdlib-api-compiles-on-arm64 -->

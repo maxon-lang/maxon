@@ -147,6 +147,16 @@ release's version as its heading when the release is cut.
   throws what an iteration throws, as any loop does.
   Fix: run a loop whose iterations must wait whatever happens outside the coroutine that may be cancelled, where nothing cancels
   it: a coroutine that the cancelled one awaits, or one that an iteration awaits, is cancelled with it.
+- A cancel of a coroutine that waits in a run of a child process (`MxSubprocess.run`, `Configuration.run`, `Subprocess.run`,
+  `Subprocess.runInDirectory`), and the drop of its promise, ends the wait, where 0.6.0 waited until the child had exited
+  or the deadline had ended it. The run fails with `ioFailed`, the output it had read is dropped, and the cancel ends no process: the
+  child and what it started run on, also past the run's deadline, which nothing waits for any more, and with `endsTreeAtExit`.
+  `runChildFedAfterLine` does the same, where 0.6.0 ended the child's tree and reported a failed wait, or went on to the deadline
+  while the child wrote; and a cancelled `StreamingSubprocess.wait`, which left the child running in 0.6.0 too, fails with an
+  `ioFailed` whose reason names the cancel, where it named an invalid handle.
+  Fix: `await` the promise where the child must have ended before the program goes on; to stop a child early, end the run with a
+  `RunEnd` in place of the cancel and await it, or call `Process.endDescendants()` after the cancel, which leaves the child to
+  neither its deadline nor its `RunEnd`.
 - A value assigned to the element that a `for mutates` or a `parallel` loop lends is held to the element's type, as one assigned
   to a `var` is, where 0.6.0 stored the word of any value: `x = 98` over an `Array with int(0 to 3)` stored 98, and an index it
   proved read out of bounds; a record of another type was stored as the element, and a value of a type that implements the

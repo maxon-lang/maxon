@@ -420,6 +420,39 @@ test 'a child that ends before its collect s deadline has its own status'
 	tree.ends("early", code: 4, stdout: "0 4 |x|| ")
 end 'a child that ends before its collect s deadline has its own status'
 
+// collectingCoroutine is a coroutine that sleeps for some milliseconds, where they are not 0, and then starts the machine's program,
+// collects it with no deadline and reports how it ended.
+function collectingCoroutine(mutates p ast.Project, before ir.Word) returns ir.IrFunction
+	var b = Fn.new(p, name: "collecting", convs: ir.convs0())
+	if before != 0 then b.sleep(before)
+	reportsCollected(b, program: programOf(targetOf(p).system))
+	return b.idle()
+end 'collectingCoroutine'
+
+// cancelledAt1Ms is a run whose main starts a coroutine, cancels it at 1 ms and awaits it, and whose child sleeps past that.
+function cancelledAt1Ms(consumes p ast.Project, collecting ir.IrFunction) returns Outcome
+	var tree = Tree.begin(p)
+	let promise = startAsync(tree.parts.net.b, target: collecting.decl, args: ir.RegList.create(0))
+	tree.parts.net.b.sleep(1)
+	_ = tree.parts.net.b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	awaitPromise(tree.parts.net.b, promise: promise)
+	tree.child()
+	tree.says("x")
+	tree.sleeps(100)
+	let main = tree.parts.endChild(0)
+	return runWith(tree.project, main: main, others: others1(collecting), seed: 0, wantFrees: false)
+end 'cancelledAt1Ms'
+
+// The cancel comes in the wait of the first coroutine, and before the start of the second's child.
+test 'a cancel of the coroutine that collects a child ends the collect at once, cancelled, whether it waits by then or not'
+	for before in [0 as ir.Word, 50] 'before'
+		var p = ir.irProject()
+		let collecting = collectingCoroutine(p, before: before)
+		let out = cancelledAt1Ms(p, collecting: collecting)
+		expectBegins("cancelled, with a sleep of {before} ms before the start", out: out, text: "5 0 |")
+	end 'before'
+end 'a cancel of the coroutine that collects a child ends the collect at once, cancelled, whether it waits by then or not'
+
 let signalTerminate = 15 as ir.Word
 
 // callWithWord calls an entry of two words, a handle and a constant.
@@ -744,12 +777,17 @@ let serverPort = 6100 as ir.Word
 // collector is a message that starts the machine's program and reports how it ended, which a thread other than main's collects.
 function collector(mutates p ast.Project) returns ir.IrFunction
 	var body = message(p, name: "collector", convs: convs1(ast.Convention.convMutates))
-	let handle = startOf(body, program: programOf(targetOf(p).system), how: Spawning.collecting())
-	let result = collected(body, handle: handle, ms: 0)
-	reportResult(body, result: result)
-	releaseChild(body, handle: handle)
+	reportsCollected(body, program: programOf(targetOf(p).system))
 	return body.idle()
 end 'collector'
+
+// reportsCollected starts the program, collects it with no deadline and reports how it ended.
+function reportsCollected(mutates b Fn, program String)
+	let handle = startOf(b, program: program, how: Spawning.collecting())
+	let result = collected(b, handle: handle, ms: 0)
+	reportResult(b, result: result)
+	releaseChild(b, handle: handle)
+end 'reportsCollected'
 
 // serving is a tree whose root waits at an accept of a listener while a service collects a child that connects to the listener in
 // its part, which ends as the closing says: with a close of its connection, or with none, which its end makes. The root reports
@@ -1027,47 +1065,51 @@ end 'programDirectory'
 
 // runs is a call of rt.os.run of the machine's program with no argument, under ms milliseconds (0 for none), which writes the code
 // it answers and the error word, and where stores says the run ends, the output and the error it stored.
-function runsProgram(mutates tree Tree, ms ir.Word, stores bool)
-	let executable = tree.parts.net.b.text(programOf(targetOf(tree.project).system))
-	let arguments = tree.parts.net.b.newArray()
-	let deadline = tree.parts.net.b.konst(ms)
-	let output = tree.parts.net.b.slot(ir.IrKind.kindManaged)
-	let errors = tree.parts.net.b.slot(ir.IrKind.kindManaged)
-	let outputAddress = tree.parts.net.b.addr(output)
-	let errorsAddress = tree.parts.net.b.addr(errors)
+function runsProgram(mutates net Net, system ast.TargetSystem, ms ir.Word, stores bool)
+	let executable = net.b.text(programOf(system))
+	let arguments = net.b.newArray()
+	let deadline = net.b.konst(ms)
+	let output = net.b.slot(ir.IrKind.kindManaged)
+	let errors = net.b.slot(ir.IrKind.kindManaged)
+	let outputAddress = net.b.addr(output)
+	let errorsAddress = net.b.addr(errors)
 	var args = ir.regs2(executable, b: arguments)
 	args.push(deadline)
 	args.push(outputAddress)
 	args.push(errorsAddress)
-	let code = tree.parts.net.entry(ir.Rt.rtOsRun, args: args, kind: ir.IrKind.kindScalar)
-	tree.parts.net.b.writeAnswer(code)
-	tree.parts.net.reportError()
+	let code = net.entry(ir.Rt.rtOsRun, args: args, kind: ir.IrKind.kindScalar)
+	net.b.writeAnswer(code)
+	net.reportError()
 	if stores 'stored'
-		let produced = tree.parts.net.b.load(output)
-		tree.parts.net.b.writeTo(ir.standardOutputStream as ir.Word, text: produced)
-		tree.parts.net.b.write("|")
-		let failures = tree.parts.net.b.load(errors)
-		tree.parts.net.b.writeTo(ir.standardOutputStream as ir.Word, text: failures)
-		tree.parts.net.b.write("| ")
+		let produced = net.b.load(output)
+		net.b.writeTo(ir.standardOutputStream as ir.Word, text: produced)
+		net.b.write("|")
+		let failures = net.b.load(errors)
+		net.b.writeTo(ir.standardOutputStream as ir.Word, text: failures)
+		net.b.write("| ")
 	end 'stored'
-	tree.parts.net.b.drop(arguments)
-	if stores then tree.parts.net.b.dropSlot(output)
-	if stores then tree.parts.net.b.dropSlot(errors)
+	net.b.drop(arguments)
+	if stores then net.b.dropSlot(output)
+	if stores then net.b.dropSlot(errors)
 end 'runsProgram'
 
-test 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
+// runningProgram is a tree whose root runs the program by rt.os.run (runsProgram), its child begun.
+function runningProgram(ms ir.Word, stores bool) returns Tree
 	var tree = Tree.begin(ir.irProject())
-	runsProgram(tree, ms: 0, stores: true)
+	runsProgram(tree.parts.net, system: targetOf(tree.project).system, ms: ms, stores: stores)
 	tree.child()
+	return tree
+end 'runningProgram'
+
+test 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
+	var tree = runningProgram(0, stores: true)
 	tree.says("out")
 	tree.complains("err")
 	tree.ends("run", code: 5, stdout: "5 0 out|err| ")
 end 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
 
 test 'rt.os.run cuts a child at its deadline and fails with the timeout case'
-	var tree = Tree.begin(ir.irProject())
-	runsProgram(tree, ms: 10, stores: false)
-	tree.child()
+	var tree = runningProgram(10, stores: false)
 	tree.says("x")
 	tree.sleeps(100)
 	tree.says("y")
@@ -1075,6 +1117,15 @@ test 'rt.os.run cuts a child at its deadline and fails with the timeout case'
 	expectEnded("run cut", out: out)
 	if not out.stdout.contains("0 ") or out.stdout.contains("x") or out.stdout.contains("y") then panic("run cut: stdout {out.stdout}")
 end 'rt.os.run cuts a child at its deadline and fails with the timeout case'
+
+test 'rt.os.run fails with the I/O case where a cancel of its coroutine ends its wait'
+	var p = ir.irProject()
+	let system = targetOf(p).system
+	var net = Net.over(Fn.new(p, name: "running", convs: ir.convs0()))
+	runsProgram(net, system: system, ms: 0, stores: false)
+	let out = cancelledAt1Ms(p, collecting: net.b.idle())
+	expectBegins("run cancelled", out: out, text: "0 {ast.errorSubprocessIoFailed + 1} ")
+end 'rt.os.run fails with the I/O case where a cancel of its coroutine ends its wait'
 
 test 'a child with a dump grace that is cut ends the run, naming the collect'
 	var tree = Tree.begin(ir.irProject())

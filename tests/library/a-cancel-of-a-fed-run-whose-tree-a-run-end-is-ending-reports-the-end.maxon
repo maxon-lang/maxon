@@ -1,0 +1,71 @@
+// A cancel of a coroutine in runChildFedAfterLine that comes while a RunEnd is ending the run's tree waits for that end, and the run
+// reports it, since the reason of a cancel says that no process was ended. The end is held in its dump grace by a child that takes the
+// request for its dump and exits only once the test lets it go, a while after the cancel. No program on Windows takes the request for
+// its dump.
+// with: rendezvous
+// native-only: streams
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the fed run: deadline
+//> the RunEnd ended the tree: true
+
+// StepMs bounds each step short of the runner's deadline, so that the test names a child that never comes.
+let StepMs = 8000
+
+// The run and the dump grace are far longer than the test: neither ends by its time.
+let FarMs = 600000 as WaitDeadlineMs
+
+// HoldMs is how long the end is held once the cancel can be made. A cancel that is later finds the end made, which is reported the same.
+let HoldMs = 300
+
+typealias FedRun = Promise with bool
+
+// takeQuit is the child: it says that it runs, and that it was asked for its dump, and exits once it is let go.
+function takeQuit(port String) returns ExitCode
+	var watch = try InterruptWatch.watch([Signal.quit]) otherwise panic("quit is watched on Linux and macOS")
+	tellTest(port, line: "runs")
+	_ = watch.next(WaitDeadline.none)
+	heldByTest(port, line: "asked for its dump")
+	watch.cancel()
+	return 0
+end 'takeQuit'
+
+function runFed(consumes runEnd RunEnd.handle, consumes port String) returns bool
+	let me = Executable.path(try Process.executablePath() otherwise panic("this program names no executable"))
+	let outcome = try runChildFedAfterLine(me, argv: [port.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: FarMs, anchor: "never said", feed: "", dumpGrace: WaitDeadline.within(FarMs), runEnd: Option.some(runEnd)) otherwise (failure) 'failed'
+		print("the fed run: {failure.displayReason()}\n")
+		return false
+	end 'failed'
+	let ending = match outcome 'outcome'
+		ran(report) gives report.ending.name
+		outputBroken(_, reason, _) gives "output broken: {reason}"
+		outputHeld gives "output held"
+	end 'outcome'
+	print("the fed run: {ending}\n")
+	return true
+end 'runFed'
+
+// cancelRun returns once the cancelled coroutine has ended.
+function cancelRun(consumes run FedRun) returns bool
+	run.cancel()
+	return true
+end 'cancelRun'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return takeQuit(args.get(1))
+	var rendezvous = Rendezvous.open(StepMs)
+	let runEnd = spawn RunEnd.create()
+	let fed = async runFed(runEnd.handle.clone(), port: rendezvous.port())
+	_ = rendezvous.told("the child of the fed run")
+	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let child = rendezvous.met("the child that is asked for its dump")
+	let cancelled = async cancelRun(fed)
+	sleep(HoldMs)
+	child.letGo()
+	_ = await cancelled
+	print("the RunEnd ended the tree: {await ending}\n")
+	rendezvous.close()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	return 0
+end 'main'

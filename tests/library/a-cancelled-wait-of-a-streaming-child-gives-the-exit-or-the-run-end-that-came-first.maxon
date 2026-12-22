@@ -1,0 +1,68 @@
+// A cancel is the end of a wait only where nothing else ended it: a wait that a cancelled coroutine makes for a streaming child that has
+// exited gives the exit, and one for a child whose RunEnd has ended its tree throws the timeout that every wait for it throws, since the
+// reason of a cancel says that no process was ended. Each coroutine is cancelled before it makes its wait. The children are this
+// program run again.
+// native-only: streams
+// unsupported-targets: wasm32-wasi
+//> the wait for a child that has exited: 7
+//> the wait for a child whose tree the RunEnd ended: timeout
+
+let ExitRole = "exits"
+
+let SleepRole = "sleeps"
+
+let ChildCode = 7
+
+function ownProgram() returns Executable
+	return Executable.path(try Process.executablePath() otherwise panic("this program names no executable"))
+end 'ownProgram'
+
+function roleArguments(role String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(role.clone())
+	return arguments
+end 'roleArguments'
+
+function streamed(role String) returns StreamingSubprocess
+	return try StreamingSubprocess.spawn(ownProgram(), arguments: roleArguments(role)) otherwise (e) 'unspawned'
+		panic("a child did not start: {e.displayReason()}")
+	end 'unspawned'
+end 'streamed'
+
+// waitLate waits for the child once the coroutine that calls it is cancelled.
+function waitLate(child StreamingSubprocess, what String) returns bool
+	sleep(ForeverMs)
+	let code = try child.wait() otherwise (failure) 'failed'
+		print("the wait for a child {what}: {failure.name}\n")
+		return false
+	end 'failed'
+	print("the wait for a child {what}: {code}\n")
+	return true
+end 'waitLate'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		if args.get(1) == ExitRole then return ChildCode
+		sleep(ForeverMs)
+		return 0
+	end 'child'
+	var exited = streamed(ExitRole)
+	_ = try exited.waitExit() otherwise panic("the child that exits is waited for")
+	let late = async waitLate(exited, what: "that has exited")
+	Scheduler.yield()
+	late.cancel()
+	exited.release()
+	let runEnd = spawn RunEnd.create()
+	var ended = streamed(SleepRole)
+	try ended.setRunEnd(Option.some(runEnd.handle)) otherwise panic("no cancel refuses the RunEnd")
+	let treeEnded = await (try runEnd.handle.end() otherwise panic("the RunEnd stopped"))
+	if not treeEnded then panic("the RunEnd left a process of the tree running")
+	let afterEnd = async waitLate(ended, what: "whose tree the RunEnd ended")
+	Scheduler.yield()
+	afterEnd.cancel()
+	ended.release()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	return 0
+end 'main'

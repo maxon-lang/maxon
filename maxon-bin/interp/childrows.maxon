@@ -479,14 +479,19 @@ function failedRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, failure SpawnFail
 	giveNum(vm, x: x, n: 0)
 end 'failedRun'
 
-// finishedRun gives the answer of a run whose child has ended: its exit code and what it wrote, or the failure of one that its
-// deadline cut.
+// cutShort is whether a run's deadline or a cancel ended it before its child did, and gives the run's failure then: a timeout, or the
+// case that the run's row has for a cancel.
+function cutShort(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, cancelledCase Count) returns bool throws Halt
+	let kind = vm.children.childAt(row).statusKind
+	if kind != resultTimedOut and kind != resultCancelled then return false
+	try errorWord(vm, f: f, x: x, word: caseWord(ast.errorTimeout if kind == resultTimedOut else cancelledCase))
+	giveNum(vm, x: x, n: 0)
+	return true
+end 'cutShort'
+
+// finishedRun gives the answer of a run whose child has ended: its exit code and what it wrote, or its failure (cutShort).
 function finishedRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, shape RunShape) throws Halt
-	if vm.children.childAt(row).statusKind == resultTimedOut 'cut'
-		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorTimeout))
-		giveNum(vm, x: x, n: 0)
-		return
-	end 'cut'
+	if (try cutShort(vm, f: f, x: x, row: row, cancelledCase: ast.errorSubprocessIoFailed)) then return
 	try errorWord(vm, f: f, x: x, word: 0)
 	try output(vm, f: f, x: x, index: shape.outputArg(), text: String.from(vm.children.childAt(row).output.kept.clone()))
 	try output(vm, f: f, x: x, index: shape.errorArg(), text: String.from(vm.children.childAt(row).errors.kept.clone()))
@@ -524,6 +529,7 @@ function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 end 'entryOsRunCommandLine'
 
 function finishedCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count) throws Halt
+	if (try cutShort(vm, f: f, x: x, row: row, cancelledCase: ast.errorRunProcessStatusLost)) then return
 	try errorWord(vm, f: f, x: x, word: 0)
 	let code = childExit(vm, row: row)
 	giveNum(vm, x: x, n: code)
