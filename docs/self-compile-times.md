@@ -1180,6 +1180,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | a673c73c | Both spellings of a conformance lend alike, whatever the order, and the variable of a `for mutates` is an element of its array | 323892 | 5768 | 6217 | 6309 | 14290084 | 1302.3 | 1358.3 | eric-pc x64-windows | C2 +7.9% since bc9d26bd, Cached +18.9% since 42bc844c, Lint +9.0% since 13396480 | 4036 | 88919 | 4.4 | 0.8 | 1.4 | 14206 | — |
 | 2026-12-22 | 68710da8 | A handle says whether a stop was requested, without waiting, and a service names no message as a handle's built-in method | 324652 | 5496 | 6199 | 6277 | 14300772 | 1306.5 | 1368.6 | eric-pc x64-windows | C2 +7.1% since bc9d26bd, Cached +15.5% since 42bc844c | 3928 | 88928 | 3.3 | 2.7 | 0.9 | 14358 | — |
 | 2026-12-22 | c5c75512 | The interpreter accepts a lender's temporary argument, which its caller's statement holds | 324671 | 5798 | 6559 | 6103 | 14301092 | 1310.3 | 1366.8 | eric-pc x64-windows | C2 +4.2% since bc9d26bd, Cached +13.8% since 42bc844c | 3871 | 88928 | 0.7 | 1.5 | 1.3 | 14147 | — |
+| 2026-12-22 | b2a41ce3 | Main compiles again what lends through a call from self, and what changes an array through its managed buffer | 324723 | 5436 | 6418 | 6195 | 14303652 | 1301.4 | 1356.8 | eric-pc x64-windows | busy machine | 3875 | 88957 | 3.8 | 2.6 | 1.0 | 14458 | — |
 
 ## Accepted rises
 
@@ -1529,6 +1530,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | a673c73c | eric-pc x64-windows | 6 | 77449717 | 10741.1 | 13406 | 1142.4 | 2.023 | 2.39 | 1.90 | — | 58040877 | 2.028 |
 | 2026-12-22 | 68710da8 | eric-pc x64-windows | 6 | 77452423 | 10742.0 | 12593 | 1141.0 | 2.023 | 2.09 | 1.87 | — | 58040894 | 2.028 |
 | 2026-12-22 | c5c75512 | eric-pc x64-windows | 6 | 77452423 | 10742.0 | 12296 | 1143.6 | 2.023 | 2.17 | 1.86 | — | 58040894 | 2.028 |
+| 2026-12-22 | b2a41ce3 | eric-pc x64-windows | 6 | 77458544 | 10742.4 | 13203 | 1134.3 | 2.023 | 2.13 | 1.84 | — | 58041433 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
