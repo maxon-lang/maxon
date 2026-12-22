@@ -714,11 +714,12 @@
 		return eventDeadline(asked if asked < longestSleepNanos else longestSleepNanos)
 	end 'runDeadline'
 
-	// startStream makes a stream of its record, with an empty text. One with no pipe (not collected, inherited, or a duplicate of the
-	// output) is at its end from the start: a read of it would otherwise wait for bytes no pipe brings, and a wait for the run's output
-	// for an end no read makes.
+	// startStream makes a stream of its record, with no text. The text is the runtime's own, since how often it grows is how the pipe
+	// delivered it, so its rooms take the uncounted doors, and what the program is given of it is a copy (storeStream, resultText).
+	// One with no pipe (not collected, inherited, or a duplicate of the output) is at its end from the start: a read of it would
+	// otherwise wait for bytes no pipe brings, and a wait for the run's output for an end no read makes.
 	function startStream(stream Count, wait Count)
-		__Raw.storeWord(stream, offset: streamTextOffset, value: __Raw.stringRoom(0))
+		__Raw.storeWord(stream, offset: streamTextOffset, value: noBox)
 		__Raw.storeWord(stream, offset: streamLengthOffset, value: 0)
 		__Raw.storeWord(stream, offset: streamCapacityOffset, value: 0)
 		__Raw.storeWord(stream, offset: streamWaitOffset, value: wait)
@@ -739,23 +740,27 @@
 			let doubled = __Raw.wrappingAdd(capacity, right: capacity)
 			let needed = __Raw.wrappingAdd(length, right: readChunkBytes)
 			let grown = doubled if doubled > needed else needed
-			let room = __Raw.stringRoom(grown)
+			let room = allocUncounted(grown)
 			if length != 0 then copyBytes(text, target: room, count: length)
-			__Raw.freeStringRoom(text)
+			freeUncounted(text)
 			__Raw.storeWord(stream, offset: streamTextOffset, value: room)
 			__Raw.storeWord(stream, offset: streamCapacityOffset, value: grown)
 		end 'grow'
 		return __Raw.wrappingSub(wordAt(stream, offset: streamCapacityOffset), right: length)
 	end 'streamRoom'
 
-	// storeStream stores the text a stream read as a string at an address, which owns its room from then on.
+	// storeStream stores the text a stream read as a string at an address, a copy that the program owns, and frees the stream's.
 	function storeStream(at Count, stream Count)
-		storeOwnedString(at, offset: 0, bytes: wordAt(stream, offset: streamTextOffset), length: wordAt(stream, offset: streamLengthOffset), ascii: false)
+		let length = wordAt(stream, offset: streamLengthOffset)
+		let room = __Raw.stringRoom(length)
+		if length != 0 then copyBytes(wordAt(stream, offset: streamTextOffset), target: room, count: length)
+		freeStream(stream)
+		storeOwnedString(at, offset: 0, bytes: room, length: length, ascii: false)
 	end 'storeStream'
 
-	// freeStream frees the text of a stream that no string took.
+	// freeStream frees the text of a stream.
 	function freeStream(stream Count)
-		__Raw.freeStringRoom(wordAt(stream, offset: streamTextOffset))
+		freeUncounted(wordAt(stream, offset: streamTextOffset))
 	end 'freeStream'
 
 	// What ended a run before its child and its output did (waitCutOffset), which only the green thread that waits for the run writes, so
@@ -1622,7 +1627,7 @@
 		return 0
 	end 'runRequest'
 
-	// freeStreams frees the texts of a run's two outputs, which no string took.
+	// freeStreams frees the texts of a run's two outputs.
 	function freeStreams(run Count)
 		freeStream(fieldAt(waitOf(run), offset: waitOutputOffset))
 		freeStream(fieldAt(waitOf(run), offset: waitErrorOffset))
@@ -2686,34 +2691,34 @@
 				end 'separator'
 			end 'scan'
 			if not carriesPath and startsWithDrive(name, length: length, at: 0) then carriesPath = true
-			var extensionsUnset = 0 as Count
-			let readExtensions = osEnvironmentVariable(extensionsVariable, errorAddress: __Raw.addressOf(extensionsUnset))
-			var extensions = __Raw.stringBytes(readExtensions)
-			var extensionsLength = __Raw.stringLength(readExtensions)
-			if extensionsUnset != 0 'defaulted'
-				extensions = __Raw.stringBytes(defaultExtensions)
-				extensionsLength = __Raw.stringLength(defaultExtensions)
-			end 'defaulted'
+			let readExtensions = environmentText(extensionsVariable)
+			if readExtensions == noBox then return resolveAmong(name, length: length, asGiven: asGiven, carriesPath: carriesPath, extensions: __Raw.stringBytes(defaultExtensions), extensionsLength: __Raw.stringLength(defaultExtensions))
+			let resolved = resolveAmong(name, length: length, asGiven: asGiven, carriesPath: carriesPath, extensions: readExtensions, extensionsLength: terminatedLength(readExtensions))
+			freeUncounted(readExtensions)
+			return resolved
+		end 'resolveProgram'
+
+		// resolveAmong is resolveProgram with the extensions that a name without one is tried with, for a name that carries a path or none.
+		function resolveAmong(name Count, length Count, asGiven bool, carriesPath bool, extensions Count, extensionsLength Count) returns Count
 			if carriesPath 'carried'
 				let found = foundIn(0, directoryLength: 0, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 				if found != 0 then return found
 				return programIn(0, directoryLength: 0, name: name, nameLength: length, extension: 0, extensionLength: 0, wantDirectory: true)
 			end 'carried'
-			var executableUnset = 0 as Count
-			let executable = osExecutablePath(__Raw.addressOf(executableUnset))
-			if executableUnset == 0 'executable'
-				var directoryLength = __Raw.stringLength(executable)
-				while directoryLength != 0 and not isPathSeparator(__Raw.loadByte(__Raw.stringBytes(executable), offset: __Raw.wrappingSub(directoryLength, right: 1)) as Count) 'trim'
+			var directoryLength = 0 as Count
+			let executable = executableText(__Raw.addressOf(directoryLength))
+			if executable != noBox 'executable'
+				while directoryLength != 0 and not isPathSeparator(__Raw.loadByte(executable, offset: __Raw.wrappingSub(directoryLength, right: 1)) as Count) 'trim'
 					directoryLength = __Raw.wrappingSub(directoryLength, right: 1)
 				end 'trim'
+				var beside = 0 as Count
 				if directoryLength > 1 'directory'
-					let found = foundIn(__Raw.stringBytes(executable), directoryLength: __Raw.wrappingSub(directoryLength, right: 1), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-					if found != 0 then return found
+					beside = foundIn(executable, directoryLength: __Raw.wrappingSub(directoryLength, right: 1), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 				end 'directory'
+				freeUncounted(executable)
+				if beside != 0 then return beside
 			end 'executable'
-			var currentUnset = 0 as Count
-			_ = osEnvironmentVariable(currentDirectoryVariable, errorAddress: __Raw.addressOf(currentUnset))
-			if currentUnset != 0 'currentDirectory'
+			if not environmentIsSet(currentDirectoryVariable) 'currentDirectory'
 				let found = foundIn(0, directoryLength: 0, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 				if found != 0 then return found
 			end 'currentDirectory'
@@ -2727,11 +2732,12 @@
 			end 'legacy'
 			let inWindows = foundInSystem(windows, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 			if inWindows != 0 then return inWindows
-			var pathUnset = 0 as Count
-			let path = osEnvironmentVariable(pathVariable, errorAddress: __Raw.addressOf(pathUnset))
-			if pathUnset != 0 then return 0
-			return foundOnPath(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
-		end 'resolveProgram'
+			let path = environmentText(pathVariable)
+			if path == noBox then return 0
+			let onPath = foundOnPath(path, pathLength: terminatedLength(path), name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
+			freeUncounted(path)
+			return onPath
+		end 'resolveAmong'
 	#endif
 
 	#if os(Linux) or os(macOS)
@@ -2956,11 +2962,12 @@
 			for i in 0 upto length 'separator'
 				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) then return cStringOfBytes(name, length: length)
 			end 'separator'
-			var unset = 0 as Count
-			let search = osEnvironmentVariable(searchPathVariable, errorAddress: __Raw.addressOf(unset))
-			if unset != 0 then return 0
-			let searchBytes = __Raw.stringBytes(search)
-			let searchLength = __Raw.stringLength(search)
+			// The value is the environment's, which stands until the program sets the variable again: a copy of it is searched, since a look
+			// at a candidate may wait.
+			let value = environmentValueOf(searchPathVariable)
+			if value == noBox then return 0
+			let searchLength = cLength(value)
+			let searchBytes = cStringOfBytes(value, length: searchLength)
 			var start = 0 as Count
 			while start <= searchLength 'directories'
 				var stop = start
@@ -2968,10 +2975,14 @@
 					stop = stop + 1
 				end 'directory'
 				let candidate = joinedPath(__Raw.wrappingAdd(searchBytes, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: length)
-				if isProgramAt(candidate) then return candidate
+				if isProgramAt(candidate) 'found'
+					freeUncounted(searchBytes)
+					return candidate
+				end 'found'
 				freeUncounted(candidate)
 				start = __Raw.wrappingAdd(stop, right: 1)
 			end 'directories'
+			freeUncounted(searchBytes)
 			return 0
 		end 'resolveProgram'
 

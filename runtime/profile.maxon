@@ -981,25 +981,35 @@ end 'profileWriteWord'
 		function heldKill(base Count, thread Count)
 			if __Raw.loadWord(base, offset: heldKilledOffset) == 0 'first'
 				__Raw.storeWord(base, offset: heldKilledOffset, value: 1)
-				let bound = ", which only the OS thread that seized it can do" if heldTraceOf(thread) == HeldTrace.elsewhere else heldBudgetSpent()
+				let room = __Raw.frameBuffer(heldBudgetBytes)
+				let bound = ", which only the OS thread that seized it can do" if heldTraceOf(thread) == HeldTrace.elsewhere else heldBudgetSpent(room)
 				heldSays(base, thread: thread, bound: bound, outcome: "so the process was killed rather than left stopped")
 				_ = osProcessSignal(__Raw.loadWord(base, offset: heldProcessOffset), signal: heldKillSignal)
 			end 'first'
 			heldCollectAll(base)
 		end 'heldKill'
 
-		function heldBudgetSpent() returns String
-			return concat(" within ", right: concat(itoa(heldStopBudgetMillis, unsigned: true), right: " ms"))
+		// heldBudgetBytes is the room of what heldBudgetSpent writes, and heldLineBytes that of a line of heldSays.
+		let heldBudgetBytes = 32 as Count
+
+		let heldLineBytes = 384 as Count
+
+		// heldBudgetSpent writes at a room of heldBudgetBytes that the budget of a stop is spent, and gives it as a view of the room.
+		function heldBudgetSpent(room Count) returns String
+			let at = storeNextDecimal(room, offset: storeNextText(room, offset: 0, text: " within "), n: heldStopBudgetMillis)
+			return viewOf(room, length: storeNextText(room, offset: at, text: " ms"), ascii: true)
 		end 'heldBudgetSpent'
 
 		// heldSays writes on standard error that a thread the table holds could not be detached, what kept it from that, and what
 		// came of it.
 		function heldSays(base Count, thread Count, bound String, outcome String)
 			let pid = __Raw.loadWord(base, offset: heldProcessOffset)
-			let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
-			let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
-			let refused = concat(" could not be detached", right: bound)
-			writeText(standardError(), text: concat(process, right: concat(refused, right: concat(", ", right: concat(outcome, right: "\n")))))
+			let line = __Raw.frameBuffer(heldLineBytes)
+			var at = storeNextDecimal(line, offset: storeNextText(line, offset: 0, text: "sampler: thread "), n: thread)
+			at = storeNextDecimal(line, offset: storeNextText(line, offset: at, text: " of process "), n: pid)
+			at = storeNextText(line, offset: storeNextText(line, offset: at, text: " could not be detached"), text: bound)
+			at = storeNextText(line, offset: storeNextText(line, offset: at, text: ", "), text: outcome)
+			_ = writeSlot(standardError(), data: line, length: storeNextText(line, offset: at, text: "\n"))
 		end 'heldSays'
 
 		// HeldTrace is who traces a thread of the table: this OS thread, another of this process, whose trace no call of this one
@@ -1051,7 +1061,8 @@ end 'profileWriteWord'
 				if gone or standing == ThreadStanding.runs then continue 'untilStopped'
 				deadline = heldStopDeadline()
 				if not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
-					heldSays(base, thread: thread, bound: heldBudgetSpent(), outcome: heldWaitsFor(standing))
+					let room = __Raw.frameBuffer(heldBudgetBytes)
+					heldSays(base, thread: thread, bound: heldBudgetSpent(room), outcome: heldWaitsFor(standing))
 					said = true
 				end 'long'
 			end 'untilStopped'

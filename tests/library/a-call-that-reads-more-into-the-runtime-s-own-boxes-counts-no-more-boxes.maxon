@@ -1,0 +1,88 @@
+// What the runtime reads for a call before it gives the program its result is in boxes of the runtime's own, which the heap's
+// uncounted doors take and give back: the text of a log record, the content of a file on its way to a byte array and the output of
+// a child as its pipes deliver it. So a call counts as many boxes for a large result as for a small one, however often such a box
+// grew, and the counts do not follow how the system cut the output of a child into reads.
+// native-only: heapCounts
+//> binary: the same count
+//> log: the same count
+//> output: the same count
+let smallBytes = 32 as Count
+
+let largeBytes = 131072 as Count
+
+let runDeadlineMs = 60000 as WaitDeadlineMs
+
+// doubled is a string of a byte doubled until it holds count bytes, a power of two.
+function doubled(count Count) returns String
+	var text = "x"
+	while text.byteLength() < count 'double'
+		text = "{text}{text}"
+	end 'double'
+	return text
+end 'doubled'
+
+function said(small HeapCount, large HeapCount) returns String
+	if small == large then return "the same count"
+	return "{small} for the small and {large} for the large"
+end 'said'
+
+function binaryCount(path FilePath, bytes Count) returns HeapCount
+	try File.writeText(path, content: doubled(bytes)) otherwise panic("cannot write the file")
+	let before = HeapStats.processAllocations()
+	let content = try File.readBinary(path) otherwise panic("cannot read the file")
+	let after = HeapStats.processAllocations()
+	if content.count() != bytes then panic("the file does not hold what was written")
+	return try after - before otherwise 0
+end 'binaryCount'
+
+function outputCount(exe String, bytes Count) returns HeapCount
+	var argv = StringArray.create(0)
+	argv.push("{bytes}")
+	let before = HeapStats.processAllocations()
+	let out = try __Builtins.runWithInput(exe, arguments: argv, input: "", deadline: runDeadlineMs) otherwise panic("the child did not run")
+	let after = HeapStats.processAllocations()
+	if out.stdout.byteLength() != bytes then panic("the child wrote {out.stdout.byteLength()} bytes")
+	return try after - before otherwise 0
+end 'outputCount'
+
+function logCount(log Logger, message String) returns HeapCount
+	let before = HeapStats.processAllocations()
+	log.info(message)
+	return try HeapStats.processAllocations() - before otherwise 0
+end 'logCount'
+
+// logged is a child that logs to a file, which stays open until its process ends, and prints what it counted.
+function logged(name String) returns ExitCode
+	let path = try FilePath.from(name) otherwise return 2
+	let log = try Logger.file(path) otherwise return 3
+	// A first line, so that what the logger makes once is made before the counts are read.
+	log.info("first")
+	print("log: {said(logCount(log, message: doubled(smallBytes)), large: logCount(log, message: doubled(largeBytes)))}\n")
+	return 0
+end 'logged'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return logged(args.get(2))
+	if args.count() > 1 'child'
+		print(doubled(largeBytes if args.get(1) == "{largeBytes}" else smallBytes))
+		return 0
+	end 'child'
+	let written = "minimaxon_own_boxes_{Process.id()}"
+	let path = try FilePath.from(written) otherwise return 2
+	let logName = "{written}_log"
+	let logPath = try FilePath.from(logName) otherwise return 2
+	print("binary: {said(binaryCount(path, bytes: smallBytes), large: binaryCount(path, bytes: largeBytes))}\n")
+	let exe = (try Process.executablePath() otherwise return 4).path.clone()
+	var argv = StringArray.create(0)
+	argv.push("log")
+	argv.push(logName)
+	let lines = try __Builtins.runWithInput(exe, arguments: argv, input: "", deadline: runDeadlineMs) otherwise return 5
+	print(lines.stdout)
+	print("output: {said(outputCount(exe, bytes: smallBytes), large: outputCount(exe, bytes: largeBytes))}\n")
+	try File.delete(path) otherwise return 6
+	try File.delete(logPath) otherwise return 7
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

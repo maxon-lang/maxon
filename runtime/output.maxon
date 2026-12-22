@@ -442,7 +442,7 @@ function panicEmptySlot(location String, index Count)
 	writePanicSite(location)
 	let slot = standardError()
 	writeText(slot, text: emptySlotPrefix)
-	writeText(slot, text: itoa(index, unsigned: true))
+	writeNumber(slot, n: index, unsigned: true)
 	writeText(slot, text: emptySlotSuffix)
 	writeText(slot, text: panicEnd)
 	fatalEnd(noRegisters)
@@ -548,7 +548,7 @@ function runtimeAbort(code Count, name String)
 	fatalClaim()
 	let slot = standardError()
 	writeText(slot, text: abortPrefix)
-	writeText(slot, text: itoa(code, unsigned: true))
+	writeNumber(slot, n: code, unsigned: true)
 	writeText(slot, text: abortNameStart)
 	writeText(slot, text: name)
 	writeText(slot, text: abortNameEnd)
@@ -568,7 +568,7 @@ function refuseVariable(prefix String, value Count, length Count, tail String)
 	writeText(slot, text: prefix)
 	var shown = length
 	if shown > refusalShownBytes then shown = refusalShownBytes
-	writeText(slot, text: stringOfBytes(value, length: shown))
+	_ = writeSlot(slot, data: value, length: shown)
 	writeText(slot, text: tail)
 	exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
 end 'refuseVariable'
@@ -637,7 +637,7 @@ function checkLeaks(code Count) returns Count
 	if live == 0 then return code
 	let slot = standardError()
 	writeText(slot, text: leakMessage)
-	writeText(slot, text: itoa(live, unsigned: true))
+	writeNumber(slot, n: live, unsigned: true)
 	writeText(slot, text: lineEnd)
 	writeLeakDetail(slot, live: live, parked: parked)
 	exitProgram(leakExitCode, ending: ProgramEnd.returned)
@@ -654,7 +654,7 @@ function writeLeakDetail(slot Count, live Count, parked Count)
 		let heap = __Raw.loadWord(owner, offset: contextHeapOffset)
 		if heap != noHeap 'held'
 			writeText(slot, text: leakHeapLabel)
-			writeText(slot, text: itoa(index, unsigned: true))
+			writeNumber(slot, n: index, unsigned: true)
 			writeLeakFigure(slot, label: leakOutLabel, figure: __Raw.loadWord(heap, offset: heapOutOffset))
 			writeLeakFigure(slot, label: leakStackedLabel, figure: heapStackedSlots(heap))
 			writeLeakFigure(slot, label: leakRemoteLabel, figure: heapRemoteSlots(heap))
@@ -669,9 +669,9 @@ function writeLeakDetail(slot Count, live Count, parked Count)
 	var others = 0 as Count
 	if scheduler != noScheduler then others = otherThreadCount(scheduler, context: context)
 	writeText(slot, text: leakThreadsLabel)
-	writeText(slot, text: itoa(others, unsigned: true))
+	writeNumber(slot, n: others, unsigned: true)
 	writeText(slot, text: leakParkedLabel)
-	writeText(slot, text: itoa(parked, unsigned: true))
+	writeNumber(slot, n: parked, unsigned: true)
 	writeLeakFigure(slot, label: leakSumLabel, figure: live)
 	writeText(slot, text: lineEnd)
 end 'writeLeakDetail'
@@ -679,7 +679,7 @@ end 'writeLeakDetail'
 // writeLeakFigure writes a label and a figure read as signed.
 function writeLeakFigure(slot Count, label String, figure Count)
 	writeText(slot, text: label)
-	writeText(slot, text: itoa(figure, unsigned: false))
+	writeNumber(slot, n: figure, unsigned: false)
 end 'writeLeakFigure'
 
 // reportBoundsTests is the end of main's green thread in a build given --count-bounds-tests: it writes count, how many bounds
@@ -688,7 +688,7 @@ end 'writeLeakFigure'
 function reportBoundsTests(code Count, count Count) returns Count
 	let slot = standardError()
 	writeText(slot, text: boundsTestsMessage)
-	writeText(slot, text: itoa(count, unsigned: true))
+	writeNumber(slot, n: count, unsigned: true)
 	writeText(slot, text: lineEnd)
 	return code
 end 'reportBoundsTests'
@@ -743,6 +743,15 @@ end 'boundsTestsAtExit'
 function writeText(slot Count, text String)
 	_ = writeSlot(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
 end 'writeText'
+
+// writeNumber writes the decimal text of a word to a slot, read as signed unless unsigned says otherwise, from its frame, so a
+// report allocates nothing whatever the number.
+function writeNumber(slot Count, n Count, unsigned bool)
+	let digits = __Raw.frameBuffer(wordDigitsBytes)
+	let length = decimalLength(n, unsigned: unsigned)
+	writeDecimal(digits, n: n, unsigned: unsigned, length: length)
+	_ = writeSlot(slot, data: digits, length: length)
+end 'writeNumber'
 
 // standardError is the slot of standard error, which every fatal path writes through.
 function standardError() returns Count

@@ -5949,7 +5949,7 @@ no unit and no checked state.
   arrays', byte arrays' and strings' makers, and the start and the end of the program). Every box that a heap's alloc door gives has a
   **box record** outside the box, of words carved from blocks of the runtime's own memory: a state word (`live`, `quarantined` or `released`,
   the kind of the box (the `kind` rows of `abi.tsv`: the interpreter's kinds, then the array buffer, the interface value and the runtime
-  record) and why it was freed), the datum that names its type (`allocTyped`) or none, the bytes asked for, the allocation and the free
+  record) and the pair of doors that gave it), the datum that names its type (`allocTyped`) or none, the bytes asked for, the allocation and the free
   stack, the quarantine's link and the heap that holds it. A box's kind is the one its door gives until its maker names a truer one: a
   counted door's box is the program's to own, a `record`, and an uncounted door's is the runtime's own, a `runtime record`; the makers of
   arrays, byte arrays and frozen values name theirs, and every room of a String that the runtime fills is made by `__Raw.stringRoom`, whose
@@ -5966,7 +5966,7 @@ no unit and no checked state.
   copies into their callers as nothing and that `ir.sanitizeSwaps` (`maxon-bin/ir/linkswaps.maxon`) settles to their sanitizing forms under
   the switch, as `poisonFreedSwaps` settles the poison.
 - **The doors.** `free` and `freeUncounted` are a door and a release: the door checks the record (a box that no allocation gave is
-  `ownership`, one not `live` is `double free`, a counted box whose count of owners is not 0 is `reference count`), takes the box from `live`
+  `ownership`, as is one that the other pair of doors gave, which would leave the counts wrong; one not `live` is `double free`, a counted box whose count of owners is not 0 is `reference count`), takes the box from `live`
   to `quarantined`, counts the free as a plain free is counted (`HeapStats` reads a plain build's figures), poisons the box with the one
   poison (`poisonFreedFill`, 0x3F) and appends it to its heap's FIFO quarantine, which holds up to `sanitizerQuarantineBytes` (16 MiB;
   `MAXON_SANITIZE=quarantine=<bytes>`, 0 to 2^40, 0 releasing each box at once) before the oldest leaves; a box larger than the cap leaves
@@ -5983,7 +5983,9 @@ no unit and no checked state.
   with exit 1 through `refuseVariable`; its names and their values are rows of `abi.tsv`, which the driver reads too) has `frees`, which writes
   `sanitizer free: <label>` to standard error at each free through the counted door, as the door takes the box, from where the
   program's code starts to where all that `main` started has ended (`rt.sanitizeFreeLog`): what the runtime makes and frees at its
-  start and its end, a variable's text or a system's answer, differs by the system and the environment and is in no log; and
+  start and its end, a variable's text or a system's answer, differs by the system and the environment and is in no log, nor is what
+  it makes for itself while the program runs, which takes the uncounted doors (`runtime/heap.maxon`; held by
+  `maxon-bin/driver/runtimedoors.maxtest`); and
   `sanitizer free: String "<text>"` for the bytes of a String, written by `rt.sanitizeFreeString` (the runtime's quote writer is its own, held
   equal to `Strconv.quote` by a test); a String of up to 15 bytes holds them in its words and has no box, so is never logged. The **leak
   report** is the check at the end of the program (`checkLeaks`) in the sanitizing form: it gives every heap's quarantine back (so no box is
@@ -6994,11 +6996,13 @@ park that nothing can end is the run's deadlock. A `take` of a sink waits for th
 **Scratch bytes.** A log record is formatted into the running OS thread's scratch bytes (`runtime/scratch.maxon`, the library-tier
 rows `__Builtins.scratchBytes` and `returnScratchBytes`), so writing one allocates nothing: a byte array with room for
 `scratchRoomBytes` (1024) that a word of the thread's heap record keeps between records. A take moves it out, empty, and leaves the
-word empty, so it is the taker's owned value until the give: whatever code it is lent to may grow or replace it, a green thread that
+word empty, so it is the taker's owned value until the give: whatever code it is lent to may grow it, a green thread that
 parks between the two holds it on whichever thread it goes on, and a take while it is out, as by a writer that logs again from
 inside a write, makes a fresh one. A give keeps the array where the running thread keeps none and its room is still at most
 `scratchRoomBytes`, and frees it otherwise: a record longer than the room grows it onto the heap, and that array goes when it comes
-back. The runtime's code is never preempted, so the word needs no atomic, and a program that counts its allocations frees each kept
+back. The array is the runtime's, so its box and each buffer it grows to take the heap's uncounted doors, which a mark of its box's header
+(`heapScaffoldBit`) tells the arrays' growth: a long record is in no count and no free log. Go's `log/slog` takes a record's bytes from a pool
+and leaves one past `maxBufferSize` to the collector (`internal/buffer`). The runtime's code is never preempted, so the word needs no atomic, and a program that counts its allocations frees each kept
 array before it counts. The interpreter makes a new array at each take and frees it at the give.
 
 **Faults and the stack.** The executable's main thread has a 256 MB stack reserve (`peStackReserve` in

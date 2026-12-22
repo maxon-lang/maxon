@@ -10,6 +10,8 @@ let termVariable = "TERM"
 
 let dumbTerm = "dumb"
 
+let termRoomBytes = 5 as Count
+
 // asciiCaseBit is the bit by which an ASCII letter's two cases differ.
 let asciiCaseBit = 0x20 as Byte
 
@@ -31,21 +33,18 @@ let asciiCaseBit = 0x20 as Byte
 // file or a pipe), NO_COLOR is unset, and TERM is not dumb.
 function osStdoutWantsColor() returns bool
 	if not stdoutIsCharacterDevice() then return false
-	var unset = 0 as Count
-	_ = osEnvironmentVariable(noColorVariable, errorAddress: __Raw.addressOf(unset))
-	if unset == 0 then return false
-	unset = 0
-	let term = osEnvironmentVariable(termVariable, errorAddress: __Raw.addressOf(unset))
-	if unset != 0 then return true
-	return not isDumbTerm(term)
+	if environmentIsSet(noColorVariable) then return false
+	// A byte more than dumb tells a longer name from it; no TERM, as none read, is not dumb.
+	let term = __Raw.frameBuffer(termRoomBytes)
+	return not isDumbTerm(term, length: osEnvironmentBytes(termVariable, room: term, capacity: termRoomBytes))
 end 'osStdoutWantsColor'
 
-// isDumbTerm is whether a TERM is dumb, in any case: every byte of dumb is a lowercase letter, so setting the case bit of
+// isDumbTerm is whether the length bytes of a TERM are dumb, in any case: every byte of dumb is a lowercase letter, so setting the case bit of
 // a byte matches exactly its two cases.
-function isDumbTerm(term String) returns bool
-	if term.byteLength() != dumbTerm.byteLength() then return false
+function isDumbTerm(term Count, length Count) returns bool
+	if length != dumbTerm.byteLength() then return false
 	for i in 0 upto dumbTerm.byteLength() 'bytes'
-		if (term.byteAt(i) or asciiCaseBit) != dumbTerm.byteAt(i) then return false
+		if (__Raw.loadByte(term, offset: i) or asciiCaseBit) != dumbTerm.byteAt(i) then return false
 	end 'bytes'
 	return true
 end 'isDumbTerm'

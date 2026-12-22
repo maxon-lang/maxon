@@ -1,0 +1,127 @@
+// The two pairs of doors of the heap (runtime/heap.maxon): a box that the program owns comes and goes through the counted ones, and a
+// box that the runtime made for itself through allocUncounted and freeUncounted, so neither HeapStats nor the free log of --sanitize
+// holds one. What follows is every function of the runtime that frees through a counted door, on any target. A function that is on no
+// list fails the test: where the box is the runtime's own, it goes through the uncounted doors, or its text is written in a frame
+// buffer; where the program owns it, the function joins programBoxFreers.
+
+// programBoxFreers free a box that the program owns or is about to be given: an array's outgrown buffer, a listing that fails, the box
+// that a __ManagedFile is, and the room or the text of a String that is a call's result or was.
+let programBoxFreers = ["collectionMove", "dropListing", "fileClose", "formatInteger", "formatQuoted", "osPathFrom", "osTemporaryPath", "ownedString", "readRoomToEnd", "storeOwnedString", "stringAppend", "stringMapCase", "stringRelease"]
+
+// startFreers free the text of a variable that the start of the program reads, before the free log opens.
+let startFreers = ["affinityAtStart", "armedToken", "countsSlowedSends", "hostSeal", "newPreemptCounts", "preemptSwitchedOff", "requestedWorkers", "scheduleHoldRead"]
+
+// lentTextDroppers drop a String that owns no box: a literal, the words of a type's name, or a view of a text of the runtime's own.
+let lentTextDroppers = ["anchorStarted", "chainClause", "dsAttach", "extendWidePath", "freeThroughDoor", "groupBefore", "heldDetached", "heldKill", "osRun", "osRunIn", "sanitizeFreeString", "schedTraceWrite", "stringJoinDigits", "trustDate", "writeGroup", "writeLabel"]
+
+// textMakers are the functions of the runtime whose result is a String that may own a box, one that a frame buffer or a view replaces.
+let textMakers = ["concat", "itoa", "osEnvironmentVariable", "osExecutablePath", "ownedString", "stringOfBytes", "stringOfRoom", "stringOfUnits"]
+
+// ownedResult ends the line of an entry whose result its caller owns, as a text that interpolation joins.
+let ownedResult = "gives owned"
+
+let dropOp = "drop"
+
+let dropSlotOp = "dropslot"
+
+let dropAtOp = "dropat"
+
+let freeDoor = "free"
+
+let freeRoomDoor = "rt.free"
+
+// freesCounted is whether a line of a function's IR frees through a counted door: a call of free, one of a String's room, or a drop.
+function freesCounted(line String) returns bool
+	let op = opWord(line)
+	if isOp(op, op: dropOp) or isOp(op, op: dropSlotOp) or isOp(op, op: dropAtOp) then return true
+	return callOpWords.contains(op) and (calleeWord(line) == freeDoor or calleeWord(line) == freeRoomDoor)
+end 'freesCounted'
+
+// runsOfLibrary is whether a function of the IR text is a method or an entry of a type of the library's: the runtime has no type.
+function runsOfLibrary(name String) returns bool
+	return name.contains(".")
+end 'runsOfLibrary'
+
+test 'every function of the runtime that frees through a counted door, on any target, is listed with whose box it frees'
+	var made = TestDirectory.make("runtime-doors", of: "freers")
+	var listed = StringArray.create(0)
+	listed.append(programBoxFreers.clone())
+	listed.append(startFreers.clone())
+	listed.append(lentTextDroppers.clone())
+	var found = StringArray.create(0)
+	for at in ast.knownTargets() 'targets'
+		for f in runtimeIrForTarget(made, target: at) 'functions'
+			if f.name == "main" or runsOfLibrary(f.name) then continue 'functions'
+			var frees = false
+			for line in f.lines 'lines'
+				if freesCounted(line) then frees = true
+				if not lentTextDroppers.contains(f.name) then continue 'lines'
+				if line.contains(ownedResult) or (callOpWords.contains(opWord(line)) and textMakers.contains(calleeWord(line))) then panic("runtime doors: on {at.name()} {f.name} is listed as one that drops only texts it does not own, and makes one: {line}")
+			end 'lines'
+			if not frees or found.contains(f.name) then continue 'functions'
+			if not listed.contains(f.name) then panic("runtime doors: on {at.name()} {f.name} frees through a counted door and is on no list here: a box that the runtime makes for itself goes through allocUncounted and freeUncounted, or its text is written in a frame buffer (runtime/heap.maxon)")
+			found.push(f.name.clone())
+		end 'functions'
+	end 'targets'
+	made.ended()
+	for name in listed 'gone'
+		if not found.contains(name) then panic("runtime doors: {name} is listed and frees through no counted door on any target")
+	end 'gone'
+end 'every function of the runtime that frees through a counted door, on any target, is listed with whose box it frees'
+
+let mismatchFree = "function main() returns ExitCode\n\tfree(allocUncounted(40))\n\treturn 0\nend 'main'\n"
+
+let mismatchFreeUncounted = "function main() returns ExitCode\n\tfreeUncounted(alloc(40))\n\treturn 0\nend 'main'\n"
+
+test 'a box that the other pair of doors takes back is an ownership report with where it was allocated'
+	let counted = probeRun("free-of-uncounted", source: mismatchFree, sanitizes: true, options: "")
+	expectReport(counted, name: "a counted free of the runtime's own box", start: "sanitizer: ownership at rt.free: frees runtime record, which allocUncounted gave", sections: bothSections())
+	let uncounted = probeRun("uncounted-free", source: mismatchFreeUncounted, sanitizes: true, options: "")
+	expectReport(uncounted, name: "an uncounted free of a program's box", start: "sanitizer: ownership at rt.freeUncounted: frees record, which a counted door gave", sections: bothSections())
+end 'a box that the other pair of doors takes back is an ownership report with where it was allocated'
+
+// ownBoxesSource has the runtime make and free boxes for itself, by each of its functions that once made one counted that a program of
+// the runtime's tier can call alone, and prints how many frees and allocations HeapStats counted meanwhile.
+let ownBoxesSource = "function main() returns ExitCode\n\tlet buffer = bytesNewWith(16384)\n\tbytesFill(buffer, count: 16384, value: 0)\n\tlet frees = heapProcessFrees()\n\tlet allocs = heapProcessAllocs()\n\tlet long = scratchBytes()\n\tbytesFill(long, count: 5000, value: 0x61)\n\tbytesFill(long, count: 50000, value: 0x61)\n\treturnScratchBytes(long)\n\treturnScratchBytes(scratchBytes())\n\t_ = environmentIsSet(\"PATH\")\n\tvar length = 0 as Count\n\tfreeUncounted(executableText(__Raw.addressOf(length)))\n\tlet shell = pathShell()\n\tfreeUncounted(resolveProgram(__Raw.stringBytes(shell), length: __Raw.stringLength(shell)))\n\tlet handle = osProcessOpen(osProcessId(), start: 0, check: 0)\n\t_ = osProcessDetails(handle, buffer: buffer, capacity: 16384)\n\tosProcessClose(handle)\n\thostOwn()\n\tlet madeFrees = __Raw.wrappingSub(heapProcessFrees(), right: frees)\n\tlet madeAllocs = __Raw.wrappingSub(heapProcessAllocs(), right: allocs)\n\tlet out = __Raw.stdoutAddress()\n\twriteNumber(out, n: madeAllocs, unsigned: true)\n\twriteText(out, text: \" \")\n\twriteNumber(out, n: madeFrees, unsigned: true)\n\tfree(collectionData(buffer))\n\tfree(buffer)\n\treturn 0\nend 'main'\n\n#if os(Windows)\n\tfunction pathShell() returns String\n\t\treturn \"cmd\"\n\tend 'pathShell'\n\n\tfunction hostOwn()\n\t\tfreeUncounted(treeJobName(osProcessId()))\n\tend 'hostOwn'\n#else\n\tfunction pathShell() returns String\n\t\treturn \"sh\"\n\tend 'pathShell'\n\n\t#if os(Linux)\n\t\tfunction hostOwn()\n\t\t\tlet look = allocUncounted(stopLookBytes)\n\t\t\t_ = groupLook(osProcessId(), look: look)\n\t\t\t_ = childrenFilesThere()\n\t\t\t_ = runReaperOf(osProcessId())\n\t\t\tfreeUncounted(look)\n\t\tend 'hostOwn'\n\t#else\n\t\tfunction hostOwn()\n\t\tend 'hostOwn'\n\t#endif\n#endif\n"
+
+test 'what the runtime makes and frees for itself is in no count of HeapStats and in no free log'
+	for sanitizes in [false, true] 'builds'
+		let out = probeRun("own-boxes", source: ownBoxesSource, sanitizes: sanitizes, options: freeLogOption)
+		expectEnded(out, name: "the runtime's own boxes")
+		table.assertEqStr(out.stdout, expected: "0 0", label: "the allocations and frees counted while the runtime worked for itself")
+		table.assertEqStr(out.stderr, expected: "sanitizer free: array buffer\nsanitizer free: byte array\n" if sanitizes else "", label: "the free log of the runtime's own boxes")
+	end 'builds'
+end 'what the runtime makes and frees for itself is in no count of HeapStats and in no free log'
+
+// logLinesSource logs a short line and one past the room of the log's scratch bytes, between marks that the free log shows.
+let logLinesSource = "function mark(n Count)\n\tlet text = \"mark \{n\} is a text past fifteen bytes\"\n\tif text.byteLength() == 0 then print(text)\nend 'mark'\n\nfunction main() returns ExitCode\n\tlet log = Logger.console(options: LogOptions.create(addTime: false, addSource: false))\n\tlog.info(\"a line\")\n\tmark(1)\n\tlog.info(\"a line\")\n\tmark(2)\n\tlog.info(\"LONG\")\n\tmark(3)\n\treturn 0\nend 'main'\n"
+
+let longMark = "LONG"
+
+let longLineBytes = 5000 as Count
+
+function longLine() returns String
+	var text = ""
+	for _ in 0 upto longLineBytes 'bytes'
+		text = "{text}a"
+	end 'bytes'
+	return text
+end 'longLine'
+
+// freesBetween are the lines of a free log after the line of one mark of logLinesSource and before the line of the next.
+function freesBetween(log String, from Count) returns String
+	let next = table.successor(from)
+	let opens = "sanitizer free: String \"mark {from} is a text past fifteen bytes\"\n"
+	let closes = "sanitizer free: String \"mark {next} is a text past fifteen bytes\"\n"
+	let parts = log.split(opens)
+	if parts.count() != 2 then panic("runtime doors: the free log has no one line of mark {from}:\n{log}")
+	let rest = parts.get(1).split(closes)
+	if rest.count() != 2 then panic("runtime doors: the free log has no one line of mark {next} after mark {from}:\n{log}")
+	return rest.get(0).clone()
+end 'freesBetween'
+
+test 'a log line past the room of the scratch bytes leaves the free log that a short one leaves'
+	let out = loggedProgram("log", source: logLinesSource.replace(longMark, with: longLine()), arguments: StringArray.create(0))
+	if out.stdout.byteLength() < longLineBytes then panic("runtime doors: the log program writes {out.stdout.byteLength()} bytes, fewer than its long line has")
+	table.assertEqStr(freesBetween(out.stderr, from: 2), expected: freesBetween(out.stderr, from: 1), label: "the frees of a long log line")
+end 'a log line past the room of the scratch bytes leaves the free log that a short one leaves'

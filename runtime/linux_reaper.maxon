@@ -59,8 +59,8 @@
 	// storedDecimal writes the decimal digits of a number that is not negative and a terminator at an address and gives the address
 	// after them.
 	function storedDecimal(at Count, value Count) returns Count
-		let digits = itoa(value, unsigned: true)
-		return storedText(at, bytes: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))
+		let digitsEnd = storeNextDecimal(at, offset: 0, n: value)
+		return fieldAt(at, offset: storeNextByte(at, offset: digitsEnd, value: terminatorByte))
 	end 'storedDecimal'
 
 	// imageBlock is a new block of a count of words and the bytes of their texts, the image's path the first text, whose address is
@@ -187,9 +187,6 @@
 
 	let launchFailedReportBytes = 64 as Count
 
-	// wordDigitsBytes is the room of the decimal digits of a word.
-	let wordDigitsBytes = 20 as Count
-
 	// The signals the launcher keeps blocked and reads from a signalfd: every one, SIGCHLD its own and the others its program's.
 	let everySignal = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -255,7 +252,8 @@
 	// which no other process is started with (a binary given it without a run's fds exits at once: refuse).
 	function runReaperOf(pid Count) returns bool
 		let buffer = __Raw.frameBuffer(reaperArgumentsBytes)
-		let length = readSmallFile("/proc/{pid}/cmdline", buffer: buffer, room: reaperArgumentsBytes)
+		let path = __Raw.frameBuffer(procPathBytes)
+		let length = readSmallFileAt(procPath(path, pid: pid, tail: cmdlineSuffix), buffer: buffer, room: reaperArgumentsBytes)
 		if failed(length) then return false
 		let at = bytesStop(buffer, from: 0, limit: length, sought: terminatorByte)
 		let markerEnd = __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(__Raw.stringLength(reaperName), right: 2))
@@ -717,8 +715,7 @@
 	// failure of the open or the read where the process is gone.
 	function commandRead(pid Count, command Count) returns Count
 		let path = __Raw.frameBuffer(procPathBytes)
-		let pathLength = cmdlinePath(path, pid: pid)
-		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
+		let fd = openPathBytes(path, length: cLength(procPath(path, pid: pid, tail: cmdlineSuffix)), flags: linuxOpenReadOnly, mode: 0)
 		if failed(fd) then return fd
 		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: command, arg3: askCommandBytes)
 		closeFd(fd)
@@ -749,17 +746,6 @@
 		return length == __Raw.wrappingAdd(__Raw.stringLength(name), right: 1) and isMarker(argument, name: name)
 	end 'markerOfLength'
 
-	// The room of the path of a process's command line: /proc/, the id's decimal digits, /cmdline and a terminator.
-	let procPathBytes = 64 as Count
-
-	// cmdlinePath writes the path of the command line of the process of an id at an address, and gives its length.
-	function cmdlinePath(at Count, pid Count) returns Count
-		let digitsEnd = storeNextDecimal(at, offset: storeNextText(at, offset: 0, text: procPrefix), n: pid)
-		let length = storeNextText(at, offset: digitsEnd, text: cmdlineSuffix)
-		__Raw.storeByte(at, offset: length, value: terminatorByte)
-		return length
-	end 'cmdlinePath'
-
 	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and then frames
 	// the errno with the token (launchFailedReport), which is how the run's reader tells a program that did not start from one that
 	// exited 126 or 127 by itself; it exits as a shell's exec does.
@@ -769,7 +755,7 @@
 		writeText(slot, text: launchFailedPrefix)
 		_ = writeSlot(slot, data: path, length: cLength(path))
 		writeText(slot, text: launchFailedErrno)
-		writeSlotDecimal(slot, n: errno)
+		writeNumber(slot, n: errno, unsigned: true)
 		writeText(slot, text: launchFailedEnd)
 		let report = __Raw.frameBuffer(launchFailedReportBytes)
 		let reportEnd = storeNextDecimal(report, offset: storeNextText(report, offset: 0, text: launchFailedReport), n: errno)
@@ -900,20 +886,12 @@
 			writeText(slot, text: launchUnfinishedMessage)
 		end 'unfinished' else if verdict == leftSurvived 'survived'
 			writeText(slot, text: launchSurvivedPrefix)
-			writeSlotDecimal(slot, n: unended)
+			writeNumber(slot, n: unended, unsigned: true)
 			writeText(slot, text: launchSurvivedSuffix)
 		end 'survived' else 'complete'
 			panic("the launcher reports an end that was complete as one that was not")
 		end 'complete'
 	end 'launchEndIncomplete'
-
-	// writeSlotDecimal writes n in decimal to a slot, allocating nothing, as the launcher must.
-	function writeSlotDecimal(slot Count, n Count)
-		let digits = __Raw.frameBuffer(wordDigitsBytes)
-		let length = decimalLength(n, unsigned: true)
-		writeDecimal(digits, n: n, unsigned: true, length: length)
-		_ = writeSlot(slot, data: digits, length: length)
-	end 'writeSlotDecimal'
 
 	// endAsProgram ends the launcher as its program ended, which WSL reports for it: with its exit code, or by the signal that ended
 	// it, with no core file of the launcher's.

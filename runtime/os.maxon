@@ -700,15 +700,16 @@ end 'pushEntryPath'
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// dropListing drops what a listing that fails had read. Go's os.File.readdir returns it with the error and leaves it to
-	// the collector; an entry here that fails gives its caller nothing to drop. freeScratch frees the buffer and box of an
-	// array whatever its elements are.
+	// the collector; an entry here that fails gives its caller nothing to drop. The array was made empty, so its buffer is no room
+	// of its box.
 	function dropListing(entries Count)
 		for i in 0 upto collectionLength(entries) 'each'
 			let entry = stringsElem(entries, index: i)
 			let owns = (__Raw.loadWord(entry, offset: wordBytes) and stringOwnedBit) != 0
 			if owns then __Raw.freeStringRoom(__Raw.loadWord(entry, offset: 0))
 		end 'each'
-		freeScratch(entries)
+		free(collectionData(entries))
+		free(entries)
 	end 'dropListing'
 #endif
 
@@ -788,13 +789,44 @@ let nanosPerFileTimeStep = 100 as Count
 		return args
 	end 'osArgs'
 
-	// osEnvironmentVariable is the value of a variable of the environment, which a variable that is not set has none of. A name
-	// that holds a NUL names none, as Go's Getenv reads it: the system would read only the name before it.
+	// osEnvironmentVariable is the value of a variable of the environment, which a variable that is not set has none of.
 	function osEnvironmentVariable(name String, errorAddress Count) returns String
-		if bytesHoldNul(__Raw.stringBytes(name), length: __Raw.stringLength(name)) 'nul'
+		var units = 0 as Count
+		let value = environmentUnits(name, unitsAddress: __Raw.addressOf(units))
+		if value == noBox 'unset'
 			failWith(errorAddress, errorCase: variableUnset)
 			return noString()
-		end 'nul'
+		end 'unset'
+		let text = stringOfUnits(value, units: units)
+		freeUncounted(value)
+		succeed(errorAddress)
+		return text
+	end 'osEnvironmentVariable'
+
+	// environmentIsSet is whether the process's environment holds a variable, an empty one among them.
+	function environmentIsSet(name String) returns bool
+		var units = 0 as Count
+		let value = environmentUnits(name, unitsAddress: __Raw.addressOf(units))
+		freeUncounted(value)
+		return value != noBox
+	end 'environmentIsSet'
+
+	// environmentText is the value of a variable as a new zero-terminated UTF-8 text, which the caller frees with freeUncounted, or noBox
+	// for a variable that is not set: what the runtime reads for itself, where osEnvironmentVariable is the program's String.
+	function environmentText(name String) returns Count
+		var units = 0 as Count
+		let value = environmentUnits(name, unitsAddress: __Raw.addressOf(units))
+		if value == noBox then return noBox
+		let text = utf8TerminatedOf(value, units: units)
+		freeUncounted(value)
+		return text
+	end 'environmentText'
+
+	// environmentUnits is the value of a variable in a new box, which the caller frees with freeUncounted, its units stored at an
+	// address, or noBox for a variable that is not set. A name that holds a NUL names none, as Go's Getenv reads it: the system would
+	// read only the name before it.
+	function environmentUnits(name String, unitsAddress Count) returns Count
+		if bytesHoldNul(__Raw.stringBytes(name), length: __Raw.stringLength(name)) then return noBox
 		let wideName = wideOf(name)
 		var capacity = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
 		var reads = 0 as Count
@@ -803,20 +835,17 @@ let nanosPerFileTimeStep = 100 as Count
 			let value = allocUncounted(capacity * wideUnitBytes)
 			let units = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: value, arg3: capacity))
 			if units < capacity 'fits'
-				let text = stringOfUnits(value, units: units)
-				freeUncounted(value)
 				freeUncounted(wideName)
-				succeed(errorAddress)
-				return text
+				__Raw.storeWord(unitsAddress, offset: 0, value: units)
+				return value
 			end 'fits'
 			freeUncounted(value)
 			capacity = units
 			reads = reads + 1
 		end 'read'
 		freeUncounted(wideName)
-		failWith(errorAddress, errorCase: variableUnset)
-		return noString()
-	end 'osEnvironmentVariable'
+		return noBox
+	end 'environmentUnits'
 
 	// osEnvironmentBytes writes the first bytes of the value of a variable to room, as UTF-8, at most capacity of them, and
 	// gives how many: 0 for a variable that is not set and for an empty one. It takes no memory but its frame and the copy of
@@ -882,22 +911,21 @@ let nanosPerFileTimeStep = 100 as Count
 		return changed
 	end 'osRemoveEnvironmentVariable'
 
-	// osExecutablePath is the full path of the running executable, which Windows may not be able to give.
-	function osExecutablePath(errorAddress Count) returns String
+	// executableText is the full path of the running executable (below), which Windows may not be able to give.
+	function executableText(lengthAddress Count) returns Count
 		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
 		enterBlocking()
 		let units = dword(__Raw.callImport3("GetModuleFileNameW", arg1: noBytes, arg2: buffer, arg3: longPathUnits))
 		exitBlocking()
 		if units == 0 or units == longPathUnits 'failed'
 			freeUncounted(buffer)
-			failWith(errorAddress, errorCase: pathUnavailable)
-			return noString()
+			return noBox
 		end 'failed'
-		let text = stringOfUnits(buffer, units: units)
+		let text = utf8TerminatedOf(buffer, units: units)
 		freeUncounted(buffer)
-		succeed(errorAddress)
+		__Raw.storeWord(lengthAddress, offset: 0, value: terminatedLength(text))
 		return text
-	end 'osExecutablePath'
+	end 'executableText'
 
 	// osCurrentPath is the working directory, which stops the program when Windows cannot give it.
 	function osCurrentPath() returns String
@@ -1400,9 +1428,9 @@ let nanosPerFileTimeStep = 100 as Count
 		return dword(__Raw.callImport1("GetFileType", arg1: slotHandle(__Raw.stdoutAddress()))) == fileTypeChar
 	end 'stdoutIsCharacterDevice'
 
-	// readFileRoom is the whole content of a file in a string room that the caller owns: it stores the length at lengthAddress and
-	// gives the room, or sets the error word and gives nothing to use.
-	function readFileRoom(path String, lengthAddress Count, errorAddress Count) returns Count
+	// readFileRoom is the whole content of a file in a room that readRoomToEnd makes as owned says: it stores the length at lengthAddress
+	// and gives the room, or sets the error word and gives nothing to use.
+	function readFileRoom(path String, owned bool, lengthAddress Count, errorAddress Count) returns Count
 		var win32 = 0 as Count
 		let file = openFile(path, access: genericRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
 		if file == invalidHandle 'open'
@@ -1420,7 +1448,7 @@ let nanosPerFileTimeStep = 100 as Count
 			endWithError(errorAddress, osError: sizeError, table: fileAccessFailures())
 			return 0
 		end 'sized'
-		let room = readRoomToEnd(file, size: size, owned: true, lengthAddress: lengthAddress, errorAddress: errorAddress)
+		let room = readRoomToEnd(file, size: size, owned: owned, lengthAddress: lengthAddress, errorAddress: errorAddress)
 		closeHandle(file)
 		return room
 	end 'readFileRoom'
@@ -1462,6 +1490,21 @@ function pathBytesAllowed(source Count, length Count) returns bool
 	end 'check'
 	return true
 end 'pathBytesAllowed'
+
+// osExecutablePath is the full path of the running executable, a String of the text that executableText gives: a new box, which the caller
+// frees with freeUncounted, with its length stored at an address, or noBox where the host cannot give the path.
+function osExecutablePath(errorAddress Count) returns String
+	var length = 0 as Count
+	let path = executableText(__Raw.addressOf(length))
+	if path == noBox 'unavailable'
+		failWith(errorAddress, errorCase: pathUnavailable)
+		return noString()
+	end 'unavailable'
+	let text = stringOfBytes(path, length: length)
+	freeUncounted(path)
+	succeed(errorAddress)
+	return text
+end 'osExecutablePath'
 
 // osPathFrom is a path, of a file URL its path, with each separator written as a backslash on Windows; on Linux and macOS
 // its bytes are kept, a backslash among them. Every host refuses a character it does not allow in a path, in the text and in a
@@ -1579,24 +1622,24 @@ end 'osPathFrom'
 	// osReadText is the whole content of a file as a String: the bytes of readFileRoom, which each system has its own.
 	function osReadText(path String, errorAddress Count) returns String
 		var length = 0 as Count
-		let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
+		let room = readFileRoom(path, owned: true, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
 		if __Raw.loadWord(errorAddress, offset: 0) != 0 then return noString()
 		return stringOfRoom(room, length: length)
 	end 'osReadText'
 #endif
 
 #if os(Windows) or os(Linux) or os(macOS)
-	// osReadBinary is the whole content of a file as a new byte array, read as osReadText reads it: the bytes of the string room
-	// are copied to the array and the room is freed.
+	// osReadBinary is the whole content of a file as a new byte array, read as osReadText reads it but into a room of the runtime's own,
+	// whose bytes are copied to the array.
 	function osReadBinary(path String, errorAddress Count) returns Count
 		var length = 0 as Count
-		let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
+		let room = readFileRoom(path, owned: false, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
 		if __Raw.loadWord(errorAddress, offset: 0) != 0 then return 0
 		let bytes = bytesNew()
 		if length > 0 'some'
 			copyBytes(room, target: collectionExtend(bytes, count: length, elementBytes: byteBytes), count: length)
 		end 'some'
-		__Raw.freeStringRoom(room)
+		freeUncounted(room)
 		return bytes
 	end 'osReadBinary'
 #endif
@@ -2086,8 +2129,10 @@ end 'osPathFrom'
 	// osList is the path joined to the name of each entry of a directory whose name ends in suffix, `.` and `..` left out, in the
 	// order Windows gives. Each name is made UTF-8 in scratch of the listing's own, where listsEntry tests it.
 	function osList(path String, suffix String, errorAddress Count) returns Count
-		let pattern = concat(path, right: listPatternSuffix)
-		let widePattern = widePathOf(pattern)
+		let pattern = allocUncounted(__Raw.wrappingAdd(__Raw.stringLength(path), right: __Raw.stringLength(listPatternSuffix)))
+		let patternLength = storeNextText(pattern, offset: storeNextText(pattern, offset: 0, text: path), text: listPatternSuffix)
+		let widePattern = widePathOfBytes(pattern, length: patternLength)
+		freeUncounted(pattern)
 		let findData = allocUncounted(findDataBytes)
 		var win32 = 0 as Count
 		let search = findFirst(widePattern, findData: findData, win32Address: __Raw.addressOf(win32))

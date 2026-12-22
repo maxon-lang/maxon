@@ -532,9 +532,9 @@
 	// under the handle table's lock, which is what refuses a word that was released, where Go's acquire refuses a count of 0.
 	function resultDrop(result Count)
 		if __Raw.atomicAdd(result, offset: resultUsersOffset, value: stepDown) != 1 then return
-		__Raw.freeStringRoom(wordAt(result, offset: resultOutputOffset))
-		__Raw.freeStringRoom(wordAt(result, offset: resultErrorOffset))
-		free(result)
+		freeUncounted(wordAt(result, offset: resultOutputOffset))
+		freeUncounted(wordAt(result, offset: resultErrorOffset))
+		freeUncounted(result)
 	end 'resultDrop'
 
 	// awaitNoUsers waits until no call holds a child that a release has taken out of the table (childHold), so that none uses what the
@@ -795,11 +795,11 @@
 	// where there is none. A child of the mode streaming has its two output streams made, to be read on demand.
 	function spawnAnswer(request Count, held Count, mode Count) returns Count
 		let detached = isDetached(request)
-		let run = alloc(runRecordBytes)
+		let run = allocUncounted(runRecordBytes)
 		let failure = startRequest(request, run: run)
 		if failure != 0 'failed'
-			if held != 0 then free(held)
-			free(run)
+			freeUncounted(held)
+			freeUncounted(run)
 			setLastError(lastErrorOf(failure))
 			if failureClassOf(failure) == failureClassBreakaway then return detachRefused
 			if failureClassOf(failure) == failureClassTreeNotEnded then return startTreeNotEnded
@@ -814,8 +814,8 @@
 			let unopened = opened == processOpenNotPermitted or opened == processOpenFailed
 			if unopened then detachAbandon(wait)
 			detachLetGo(wait)
-			free(run)
-			if held != 0 then free(held)
+			freeUncounted(run)
+			freeUncounted(held)
 			if unopened 'unopened'
 				setLastError(lastErrorOf(setupFailure()))
 				return noHandle
@@ -824,7 +824,7 @@
 		end 'detached'
 		let wait = waitOf(run)
 		__Raw.storeWord(wait, offset: waitStartedOffset, value: osClockNanos())
-		let child = alloc(childBytes)
+		let child = allocUncounted(childBytes)
 		__Raw.storeWord(child, offset: childKindOffset, value: childKind)
 		__Raw.storeWord(child, offset: childStateOffset, value: childIdle)
 		__Raw.storeWord(child, offset: childRunOffset, value: run)
@@ -927,7 +927,7 @@
 		closeEnd(wait)
 		finishRun(run)
 		let status = wordAt(wait, offset: waitStatusOffset)
-		let result = alloc(resultBytes)
+		let result = allocUncounted(resultBytes)
 		__Raw.storeWord(result, offset: resultKindOffset, value: resultKind)
 		__Raw.storeWord(result, offset: resultUsersOffset, value: 1)
 		let verdict = runVerdict(wait)
@@ -971,7 +971,7 @@
 		return held
 	end 'heldStreams'
 
-	// takeStream moves the text a stream read into a result, which owns its room from then on: the room at offset, then its length.
+	// takeStream moves the text a stream read into a result, which frees it from then on (resultDrop): the room at offset, then its length.
 	function takeStream(result Count, offset Count, stream Count)
 		__Raw.storeWord(result, offset: offset, value: wordAt(stream, offset: streamTextOffset))
 		__Raw.storeWord(result, offset: __Raw.wrappingAdd(offset, right: wordBytes), value: wordAt(stream, offset: streamLengthOffset))
@@ -1224,9 +1224,9 @@
 		end 'uncollected'
 		freeLeft(waitOf(run))
 		freeRoute(waitOf(run))
-		free(run)
-		if wordAt(child, offset: childInputOffset) != 0 then free(wordAt(child, offset: childInputOffset))
-		free(child)
+		freeUncounted(run)
+		freeUncounted(wordAt(child, offset: childInputOffset))
+		freeUncounted(child)
 	end 'subprocessReleaseHandle'
 
 	// subprocessLastErrorCode is the failure the last call of the running green thread recorded (setLastError): its step above 32 bits
@@ -1252,9 +1252,9 @@
 			appendBytesOf(bytes, address: __Raw.stringBytes(selfImagePath), length: __Raw.stringLength(selfImagePath))
 			appendBytesOf(bytes, address: __Raw.stringBytes(reaperFailureSeparator), length: __Raw.stringLength(reaperFailureSeparator))
 		end 'reaper'
-		let digits = itoa(code, unsigned: true)
 		appendBytesOf(bytes, address: __Raw.stringBytes(errorMessagePrefix), length: __Raw.stringLength(errorMessagePrefix))
-		appendBytesOf(bytes, address: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))
+		let digits = decimalLength(code, unsigned: true)
+		writeDecimal(collectionExtend(bytes, count: digits, elementBytes: byteBytes), n: code, unsigned: true, length: digits)
 		if failureStepOf(word) == failureStepDirectory and code == codeInvalidDirectory 'limit'
 			appendBytesOf(bytes, address: __Raw.stringBytes(directoryLimitMessage), length: __Raw.stringLength(directoryLimitMessage))
 		end 'limit'

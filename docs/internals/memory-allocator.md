@@ -18,9 +18,10 @@ allocator code.
 2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 1024-byte-aligned heap record
    (`heapAlignBytes = 1024`, `heapRecordBytes = 2592`) reachable from `contextHeapOffset`. Every allocated
    box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `heapRecordAddress | sampledBit | classKey`:
-   the key in the low 9 bits (`heapKeyMask = 0x1FF`, `heapLargeKey = 504` for large runs), the heap profile's
-   mark above it (`heapSampledBit = 0x200`), and the record's address above both (`heapRecordMask`), which is
-   why the record is aligned to 1024 bytes.
+   the key in the low 9 bits (`heapKeyMask = 0x1F8`, `heapLargeKey = 504` for large runs), whose lowest bit, which
+   no key has, marks an array that is the runtime's own (`heapScaffoldBit = 1`, the log's scratch bytes), the heap
+   profile's mark above it (`heapSampledBit = 0x200`), and the record's address above both (`heapRecordMask`), which
+   is why the record is aligned to 1024 bytes.
 
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
 `allocUncounted`, `free`, and `freeUncounted`.

@@ -54,8 +54,11 @@ let boxHeaderBytes = wordBytes
 
 // heapKeyMask keeps the key of a box's header, every key being below heapSampledBit, and heapRecordMask the address of its
 // heap's record, the bits from heapAlignBytes up. heapSampledBit, between them, marks a box the heap profile sampled
-// (heapprofile.maxon), which only a build given --heap-profile sets.
-let heapKeyMask = 0x1FF as Count
+// (heapprofile.maxon), which only a build given --heap-profile sets. heapScaffoldBit, below every key, since a key is an offset of a
+// word, marks the box of an array that is the runtime's, whose growth takes the uncounted doors (scratch.maxon).
+let heapScaffoldBit = 1 as Count
+
+let heapKeyMask = 0x1F8 as Count
 
 let heapSampledBit = 0x200 as Count
 
@@ -230,7 +233,8 @@ end 'allocFirst'
 // which the counters that HeapStats reads leave out. The counted doors are for the program's boxes, those it allocates and those the
 // runtime gives it to own; every record of the runtime's that the program never owns goes through these: a behaviour's record
 // (the record of a message) and a posted one, a timer's, a socket's, a watch of a service's end, awaitAny's selector, a
-// service's pending words, and the scratch of a system call or a thread's start that runs on the scheduler's paths or across
+// service's pending words, a child's records and the text its pipes gave, an open process's record, the log's scratch bytes
+// (scratch.maxon), and the scratch of a system call or a thread's start that runs on the scheduler's paths or across
 // a switch of threads (a C string or an argument vector a call reads, a buffer it fills, freed after exitBlocking, which may
 // resume the green thread on another thread). Such a record is freed by whichever thread lets it go last, often after a reply or a wake has let
 // another thread go on (a message's record after its reply, a thread's start records after the new thread stole the green
@@ -238,6 +242,14 @@ end 'allocFirst'
 // they give or take is still carved and freed, so heapOutOffset and the leak check of --count-allocations (liveBoxes) hold it
 // as any box. The heap's own frees of the boxes other threads freed of it (takeRemote), which those threads counted, and the
 // alloc that follows them (allocFresh) take these doors too, so no box is counted twice.
+//
+// A String that the runtime builds is a box of the counted doors where it is past 15 bytes, so the runtime builds one only to give it
+// to the program. A text it needs for itself is written in a frame buffer or in a box of allocUncounted (storeNextText,
+// storeNextDecimal, writeNumber), and goes to a routine that takes a String as a view (viewOf), which owns nothing.
+//
+// Two checks hold this. A build given --sanitize reports a box that the other pair of doors takes back (freeThroughDoor). And
+// maxon-bin/driver/runtimedoors.maxtest lists each function of the runtime that frees through a counted door with whose box it frees: one
+// that the list does not have fails the test, on every target.
 
 // allocUncounted is alloc of a box that no counter counts.
 function allocUncounted(bytes Count) returns Count
@@ -763,7 +775,7 @@ function newClassRecord(pages Count) returns Count
 	if __Raw.loadWord(heap, offset: __Raw.wrappingAdd(lastKey, right: heapBoxBytesOffset)) != largestSmallBytes or doublingKey(largestSmallBytes) != lastKey 'ladder'
 		panic("heap: the class ladder does not end at lastKey")
 	end 'ladder'
-	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: 1) != heapSampledBit or __Raw.wrappingAdd(heapSampledBit, right: heapSampledBit) != heapAlignBytes or __Raw.wrappingAdd(heapRecordMask, right: heapAlignBytes) != 0 or heapLargeKey > heapKeyMask or heapLargeSlotsOffset >= heapRecordBytes or (heap and heapKeyMask) != 0 'layout'
+	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: wordBytes) != heapSampledBit or heapScaffoldBit >= wordBytes or __Raw.wrappingAdd(heapSampledBit, right: heapSampledBit) != heapAlignBytes or __Raw.wrappingAdd(heapRecordMask, right: heapAlignBytes) != 0 or heapLargeKey > heapKeyMask or heapLargeSlotsOffset >= heapRecordBytes or (heap and heapKeyMask) != 0 'layout'
 		panic("heap: the classes' keys do not fit the heap's record")
 	end 'layout'
 	return heap

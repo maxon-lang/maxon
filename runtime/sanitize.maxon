@@ -17,7 +17,7 @@ function sanitizeOutside(site String, what String, index Count, count Count)
 	let slot = sanitizerOpen(provenAccessViolationName, site: site, what: what)
 	sanitizerIndex(slot, index: index)
 	writeText(slot, text: reportCountText)
-	writeText(slot, text: itoa(count, unsigned: true))
+	writeNumber(slot, n: count, unsigned: true)
 	sanitizerClose(slot, tail: provenAccessViolationTail)
 end 'sanitizeOutside'
 
@@ -52,7 +52,7 @@ end 'sanitizerOpen'
 // sanitizerIndex writes the index of the access a report names.
 function sanitizerIndex(slot Count, index Count)
 	writeText(slot, text: reportIndexText)
-	writeText(slot, text: itoa(index, unsigned: true))
+	writeNumber(slot, n: index, unsigned: true)
 end 'sanitizerIndex'
 
 // sanitizerClose ends a report with its tail and the process with the fatal door's listing and sanitizerExitCode.
@@ -165,7 +165,7 @@ let kindShift = 8 as Count
 
 let kindMask = 0xFF as Count
 
-let reasonShift = 16 as Count
+let doorShift = 16 as Count
 
 let stateNever = 0 as Count
 
@@ -178,10 +178,10 @@ let stateReleased = 3 as Count
 // stateLeaving is a quarantined box on its way back through freeUncounted (leaveQuarantine), whose door lets it pass once.
 let stateLeaving = 4 as Count
 
-// The free reasons: which free door took the box.
-let reasonCounted = 1 as Count
+// The doors of a box (heap.maxon): the one that gave it, which the one that takes it back must match.
+let doorCounted = 1 as Count
 
-let reasonUncounted = 2 as Count
+let doorUncounted = 2 as Count
 
 // The stack depot, ASan's StackDepot: stacks interned in a chained hash table of kept memory, found without a lock and added
 // under the root's lock, so a record holds one word per stack. An entry is its link, its hash, its depth and its frames.
@@ -234,6 +234,12 @@ let constantCountOffset = frozenCountOffset
 let foreignFreeText = "frees "
 
 let foreignFreeTail = ", which no allocation gave"
+
+// otherDoorTail and otherUncountedDoorTail end the report of a box that the wrong door frees: one the program owns by
+// freeUncounted, and one of the runtime's own by free, each of which moves HeapStats' counts by one.
+let otherDoorTail = ", which a counted door gave: a box of the program's goes back by free"
+
+let otherUncountedDoorTail = ", which allocUncounted gave: a box of the runtime's own goes back by freeUncounted"
 
 let foreignHoldText = "holds "
 
@@ -413,7 +419,7 @@ end 'sanitizeAllocated'
 
 // sanitizeRecordAlloc makes the box's record live, of the kind its door gives until its maker tags it with a truer one. The door
 // decides the kind no maker names: a box of a counted door is the program's to own, a record of the program's (the uncounted doors,
-// allocUncounted), and one of an uncounted door is the runtime's own. A slot keeps its class for good, so the record of a slot
+// allocUncounted), and one of an uncounted door is the runtime's own; the record keeps the door for the free (freeThroughDoor). A slot keeps its class for good, so the record of a slot
 // start is reused each time the slot is given again. A counted door's box may already hold a live record of allocUncounted's,
 // which allocFresh's refill takes inside the door: the outer door writes the record again, so its kind and stack are the box's.
 function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count)
@@ -429,7 +435,8 @@ function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count)
 	__Raw.storeWord(record, offset: recordLinkOffset, value: noBoxRecord)
 	__Raw.storeWord(record, offset: recordHolderOffset, value: noHeap)
 	__Raw.storeWord(record, offset: recordBoxOffset, value: box)
-	__Raw.storeRelease(record, offset: recordStateOffset, value: stateLive or ((kind and kindMask) shl kindShift))
+	let door = doorUncounted if kind == runtimeRecordBoxKind else doorCounted
+	__Raw.storeRelease(record, offset: recordStateOffset, value: stateLive or ((kind and kindMask) shl kindShift) or (door shl doorShift))
 	if fresh then __Raw.storeRelease(place, offset: 0, value: record)
 end 'sanitizeRecordAlloc'
 
@@ -461,7 +468,7 @@ end 'sanitizeKindTag'
 function tagRecord(box Count, kind Count, typeDatum Count)
 	let record = sanitizerRecordOf(sanitizerRoot(heapPages(runningHeap())), address: box)
 	if record == noBoxRecord then runtimeFatal("the sanitizer tags a box that no alloc door gave")
-	let state = __Raw.loadWord(record, offset: recordStateOffset) and stateMask
+	let state = __Raw.loadWord(record, offset: recordStateOffset) and not (kindMask shl kindShift)
 	__Raw.storeWord(record, offset: recordTypeOffset, value: typeDatum)
 	__Raw.storeRelease(record, offset: recordStateOffset, value: state or ((kind and kindMask) shl kindShift))
 end 'tagRecord'
@@ -625,7 +632,8 @@ function leftQuarantine(box Count) returns bool
 	return __Raw.compareExchange(record, offset: recordStateOffset, expected: word, desired: (word and not stateMask) or stateReleased) == word
 end 'leftQuarantine'
 
-// freeThroughDoor is the door's work of sanitizeFreeTaken, which writes the free log's line where logged says.
+// freeThroughDoor is the door's work of sanitizeFreeTaken, which writes the free log's line where logged says. A box that the other
+// pair of doors gave is reported: the counts and the free log would be wrong by it.
 function freeThroughDoor(box Count, counted bool, logged bool)
 	let heap = runningHeap()
 	let root = sanitizerRoot(heapPages(heap))
@@ -637,12 +645,14 @@ function freeThroughDoor(box Count, counted bool, logged bool)
 		let owners = __Raw.loadAcquire(box, offset: boxKindCountOffset(kind))
 		if owners != 0 then reportHeld(site, record: record, owners: owners)
 	end 'counted'
-	let reason = reasonCounted if counted else reasonUncounted
-	let desired = (word and (kindMask shl kindShift)) or stateQuarantined or (reason shl reasonShift)
+	let desired = (word and not stateMask) or stateQuarantined
 	if (word and stateMask) != stateLive or __Raw.compareExchange(record, offset: recordStateOffset, expected: word, desired: desired) != word 'raced'
 		reportFreed(doubleFreeViolationName, site: site, record: record, text: "", tail: alreadyFreedTail)
 	end 'raced'
 	__Raw.storeWord(record, offset: recordFreeStackOffset, value: capturedStack(root))
+	if (word shr doorShift) != (doorCounted if counted else doorUncounted) 'otherDoor'
+		reportFreed(ownershipViolationName, site: site, record: record, text: foreignFreeText, tail: otherUncountedDoorTail if counted else otherDoorTail)
+	end 'otherDoor'
 	if counted then countFree(heap)
 	if logged and logsFrees(root) then writeFreeLog(record)
 	heapProfileFree(box)
@@ -792,7 +802,7 @@ function reportHeld(site String, record Count, owners Count)
 	let slot = sanitizerOpen(countWrongViolationName, site: site, what: "")
 	writeLabel(slot, record: record)
 	writeText(slot, text: freedWhileHeldText)
-	writeText(slot, text: itoa(owners, unsigned: true))
+	writeNumber(slot, n: owners, unsigned: true)
 	writeText(slot, text: freedWhileHeldTail)
 	writeText(slot, text: sanitizerLineEnd)
 	writeStacks(slot, record: record)
@@ -1132,7 +1142,7 @@ function sanitizeLeakReport()
 	end 'shown'
 	if groups > shown 'more'
 		writeText(slot, text: leakMoreText)
-		writeText(slot, text: itoa(__Raw.wrappingSub(groups, right: shown), unsigned: true))
+		writeNumber(slot, n: __Raw.wrappingSub(groups, right: shown), unsigned: true)
 		writeText(slot, text: leakMoreTail)
 	end 'more'
 	sanitizerClose(slot, tail: "")
@@ -1237,11 +1247,11 @@ end 'stackDepth'
 
 // writeGroup writes a group of the leak report: its count, label and bytes, and its allocation stack.
 function writeGroup(slot Count, entry Count)
-	writeText(slot, text: itoa(__Raw.loadWord(entry, offset: leakEntryCountOffset), unsigned: true))
+	writeNumber(slot, n: __Raw.loadWord(entry, offset: leakEntryCountOffset), unsigned: true)
 	writeText(slot, text: space)
 	writeText(slot, text: groupLabel(entry))
 	writeText(slot, text: leakGroupOf)
-	writeText(slot, text: itoa(__Raw.loadWord(entry, offset: leakEntryBytesOffset), unsigned: true))
+	writeNumber(slot, n: __Raw.loadWord(entry, offset: leakEntryBytesOffset), unsigned: true)
 	writeSection(slot, header: leakGroupBytes, stack: __Raw.loadWord(entry, offset: leakEntryStackOffset))
 end 'writeGroup'
 
@@ -1249,7 +1259,7 @@ end 'writeGroup'
 // text, the count of what is still live and its tail.
 function openLeak(text String, live Count, tail String) returns Count
 	let slot = sanitizerOpen(leakViolationName, site: leakSite, what: text)
-	writeText(slot, text: itoa(live, unsigned: true))
+	writeNumber(slot, n: live, unsigned: true)
 	writeText(slot, text: tail)
 	writeText(slot, text: sanitizerLineEnd)
 	return slot

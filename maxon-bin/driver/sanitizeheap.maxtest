@@ -10,7 +10,7 @@ let oneBoxQuarantine = "quarantine=64"
 
 // heldElementsSource makes an array as a copy does, for one String, whose elements its box holds, frees it as its drop does,
 // writes into its elements and frees another box, which a quarantine of one box's room pushes the array out for.
-let heldElementsSource = "function main() returns ExitCode\n\tlet copy = arrayRoom(1, elementBytes: 16)\n\tlet elements = collectionData(copy)\n\tlet other = alloc(40)\n\tfreeScratch(copy)\n\t__Raw.storeWord(elements, offset: 8, value: 1)\n\tfree(other)\n\treturn 0\nend 'main'\n"
+let heldElementsSource = "function main() returns ExitCode\n\tlet copy = arrayRoom(1, elementBytes: 16)\n\tlet elements = collectionData(copy)\n\tlet other = alloc(40)\n\tfree(copy)\n\t__Raw.storeWord(elements, offset: 8, value: 1)\n\tfree(other)\n\treturn 0\nend 'main'\n"
 
 let heldElementsLog = "sanitizer free: array\nsanitizer free: record\nsanitizer: use after free at rt.free: a write to a freed array"
 
@@ -73,6 +73,32 @@ function expectClean(out ProgramOutput, name String, printed String)
 	if target.exitCodeOf(out.status) != 0 or not out.stderr.isEmpty() then panic("sanitize heap: {name} ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
 end 'expectClean'
+
+// expectEnded holds the run of name to exit 0, whatever it wrote.
+function expectEnded(out ProgramOutput, name String)
+	if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: {name} ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+end 'expectEnded'
+
+// loggedRun is the run of the sanitized program name of made with its free log on and one more assignment of its environment, none
+// where it is empty, which ends with exit 0.
+function loggedRun(made TestDirectory, name String, assignment String, arguments StringArray) returns ProgramOutput
+	var environment = StringArray.create(0)
+	environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{freeLogOption}")
+	if not assignment.isEmpty() then environment.push(assignment.clone())
+	let out = ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: environment, arguments: arguments, what: "sanitize heap: {name}")
+	expectEnded(out, name: name)
+	return out
+end 'loggedRun'
+
+// loggedProgram is loggedRun of source built as a program of its own with the library, named name.
+function loggedProgram(name String, source String, arguments StringArray) returns ProgramOutput
+	var made = TestDirectory.make("sanitizeheap", of: name)
+	let shared = runtimeSanitizing(made, sanitizes: true)
+	_ = plantedBuild(shared, made: made, name: name, source: source, plant: Option.none, debugInfo: false)
+	let out = loggedRun(made, name: name, assignment: "", arguments: arguments)
+	made.ended()
+	return out
+end 'loggedProgram'
 
 function bothSections() returns StringArray
 	var sections = StringArray.create(0)
@@ -214,7 +240,7 @@ let freeLogOption = "frees=1"
 
 test 'every box the backend allocates in a sanitized build is recorded with its kind and type, in the runtime tier and in a copy routine'
 	let out = probeRun("runtime-boxes", source: runtimeBoxesSource, sanitizes: true, options: freeLogOption)
-	if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the runtime tier's boxes end with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	expectEnded(out, name: "the runtime tier's boxes")
 	table.assertEqStr(out.stdout, expected: "1", label: "what the runtime tier's boxes print")
 	var cells = 0 as Count
 	for line in out.stderr.lines() 'logged'
@@ -236,11 +262,7 @@ test 'the free log holds the frees of the program alone, whatever its start read
 	switches.sanitizes = true
 	_ = switchedProbe(made, name: "scheduled", source: scheduledFreeSource, switches: switches, what: "sanitize heap")
 	for read in startReads 'reads'
-		var environment = StringArray.create(0)
-		environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{freeLogOption}")
-		if not read.isEmpty() then environment.push(read.clone())
-		let out = ranProgram(stagedExecutable(made.path, name: "scheduled", target: hostTarget()), environment: environment, arguments: StringArray.create(0), what: "sanitize heap: scheduled")
-		if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the scheduled program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+		let out = loggedRun(made, name: "scheduled", assignment: read, arguments: StringArray.create(0))
 		table.assertEqStr(out.stderr, expected: "sanitizer free: record\n", label: "the free log with '{read}'")
 	end 'reads'
 	made.ended()
@@ -302,15 +324,8 @@ let argsSource = "function main() returns ExitCode\n\tlet args = CommandLine.arg
 let argsShortArgument = "x"
 
 test 'the boxes the runtime makes for CommandLine.args are logged by their kinds: the room of a short argument, the String of a long one, the array'
-	var made = TestDirectory.make("sanitizeheap", of: "args")
-	let shared = runtimeSanitizing(made, sanitizes: true)
-	_ = plantedBuild(shared, made: made, name: "args", source: argsSource, plant: Option.none, debugInfo: false)
-	var environment = StringArray.create(0)
-	environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{freeLogOption}")
 	var arguments = StringArray.create(0)
 	arguments.push(argsShortArgument)
-	let out = ranProgram(stagedExecutable(made.path, name: "args", target: hostTarget()), environment: environment, arguments: arguments, what: "sanitize heap: args")
-	made.ended()
-	if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the args program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let out = loggedProgram("args", source: argsSource, arguments: arguments)
 	table.assertEqStr(out.stderr, expected: "sanitizer free: string\nsanitizer free: String {Strconv.quote(out.stdout)}\nsanitizer free: array buffer\nsanitizer free: array\n", label: "the free log of the args program")
 end 'the boxes the runtime makes for CommandLine.args are logged by their kinds: the room of a short argument, the String of a long one, the array'

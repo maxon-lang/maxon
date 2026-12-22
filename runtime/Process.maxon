@@ -47,10 +47,11 @@ end 'endHold'
 
 	// osExecutablePathBytes is a new byte array of the running executable's full path, empty where the host cannot give it.
 	function osExecutablePathBytes() returns Count
-		var failure = 0 as Count
-		let path = osExecutablePath(__Raw.addressOf(failure))
+		var length = 0 as Count
+		let path = executableText(__Raw.addressOf(length))
 		let bytes = bytesNew()
-		if failure == 0 then bytesAppendStr(bytes, text: path)
+		if path != noBox then appendBytesOf(bytes, address: path, length: length)
+		freeUncounted(path)
 		return bytes
 	end 'osExecutablePathBytes'
 
@@ -735,14 +736,14 @@ end 'endHold'
 	// the listing is refused.
 	function osProcessOpen(pid Count, start Count, check Count) returns Count
 		if pid == 0 or pid > highestProbedProcessId then return processOpenNotFound
-		let record = alloc(openBytes)
+		let record = allocUncounted(openBytes)
 		__Raw.storeWord(record, offset: childKindOffset, value: processKind)
 		__Raw.storeWord(record, offset: openPidOffset, value: pid)
 		__Raw.storeWord(record, offset: openUsersOffset, value: 1)
 		__Raw.storeWord(record, offset: openStoppedOffset, value: unset)
 		let failure = hostOpen(record, start: start, check: check != 0)
 		if failure != 0 'refused'
-			free(record)
+			freeUncounted(record)
 			return failure
 		end 'refused'
 		// A process that another open record of it was told has ended is ended for this record too, whatever the system still shows of
@@ -771,7 +772,7 @@ end 'endHold'
 	function processDrop(record Count)
 		if __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown) != 1 then return
 		if __Raw.loadWord(record, offset: openHostStateOffset) != hostClosed then hostCloseOpen(record)
-		free(record)
+		freeUncounted(record)
 	end 'processDrop'
 
 	// osProcessClose takes an open process's record out of the table, so that no word of it names anything, ends the waits that are
@@ -2644,16 +2645,57 @@ end 'endHold'
 
 		let machineStatIowaitField = 4 as Count
 
+		// procPathBytes is the room of the longest path that procPath and procTaskPath write: two ids and the longest tail.
+		let procPathBytes = 72 as Count
+
+		// procPath writes the zero-terminated path of a file that /proc keeps of the process of an id, tail after the id, at a room of
+		// procPathBytes, which the caller has in its frame, and gives the room: an interpolated String of the path would own a box of the
+		// program's where the id has digits enough (heap.maxon).
+		function procPath(room Count, pid Count, tail String) returns Count
+			return pathEnded(room, offset: storeNextDecimal(room, offset: storeNextText(room, offset: 0, text: procPrefix), n: pid), tail: tail)
+		end 'procPath'
+
+		// procTaskPath is procPath of a file of one thread of the process.
+		function procTaskPath(room Count, pid Count, tid Count, tail String) returns Count
+			let process = storeNextDecimal(room, offset: storeNextText(room, offset: 0, text: procPrefix), n: pid)
+			return pathEnded(room, offset: storeNextDecimal(room, offset: storeNextText(room, offset: process, text: taskInfix), n: tid), tail: tail)
+		end 'procTaskPath'
+
+		// pathEnded writes the tail of a path and its terminator at an offset of a room, and gives the room.
+		function pathEnded(room Count, offset Count, tail String) returns Count
+			__Raw.storeByte(room, offset: storeNextText(room, offset: offset, text: tail), value: terminatorByte)
+			return room
+		end 'pathEnded'
+
+		// The files of a process and of a thread below their directories of /proc.
+		let taskSuffix = "/task"
+
+		let taskInfix = "/task/"
+
+		let statSuffix = "/stat"
+
+		let statusSuffix = "/status"
+
+		let executableSuffix = "/exe"
+
+		let childrenSuffix = "/children"
+
 		// readSmallFile reads the first room bytes of a file into a buffer and gives the bytes read, or -errno.
 		function readSmallFile(path String, buffer Count, room Count) returns Count
 			let cPath = cStringOf(path)
-			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenCloseOnExec, arg4: 0)
+			let length = readSmallFileAt(cPath, buffer: buffer, room: room)
 			freeUncounted(cPath)
+			return length
+		end 'readSmallFile'
+
+		// readSmallFileAt is readSmallFile of a zero-terminated path.
+		function readSmallFileAt(cPath Count, buffer Count, room Count) returns Count
+			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenCloseOnExec, arg4: 0)
 			if failed(fd) then return fd
 			let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: room)
 			closeFd(fd)
 			return length
-		end 'readSmallFile'
+		end 'readSmallFileAt'
 
 		// namesNoProcess is whether an errno of a read below /proc says that the process or the thread is not there: its files are gone, or
 		// it ended with one of them open.
@@ -2725,7 +2767,8 @@ end 'endHold'
 		// statRead reads the stat of a process into a scratch of statScratchBytes, its bytes and after them their numbers (statParse), and
 		// gives the bits of the fields it read, or -errno where the file could not be read.
 		function statRead(pid Count, scratch Count) returns Count
-			let length = readSmallFile("/proc/{pid}/stat", buffer: scratch, room: detailsStatBytes)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let length = readSmallFileAt(procPath(path, pid: pid, tail: statSuffix), buffer: scratch, room: detailsStatBytes)
 			if failed(length) then return length
 			return statParse(scratch, length: length, numbers: fieldAt(scratch, offset: detailsStatBytes))
 		end 'statRead'
@@ -2812,15 +2855,14 @@ end 'endHold'
 		// stopLookBytes: running where one runs, stopped where one is stopped and none runs, and else exiting, since every thread's exit
 		// is under way or it has gone, as is the whole list where the process has been waited for since.
 		function groupLook(pid Count, look Count) returns Count
-			var unlisted = 0 as Count
-			let fd = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: __Raw.addressOf(unlisted))
-			if failed(fd) then return lookUnread
-			let tids = taskIdsRead(fd, unlistedAddress: __Raw.addressOf(unlisted))
+			let tids = taskIdsOf(pid)
+			if tids == noBox then return lookUnread
+			let path = __Raw.frameBuffer(procPathBytes)
 			var group = lookExiting
 			for i in 0 upto idsCount(tids) 'threads'
 				let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
 				if tid == pid then continue 'threads'
-				let length = readSmallFile("/proc/{pid}/task/{tid}/stat", buffer: look, room: detailsStatBytes)
+				let length = readSmallFileAt(procTaskPath(path, pid: pid, tid: tid, tail: statSuffix), buffer: look, room: detailsStatBytes)
 				if failed(length) then continue 'threads'
 				let numbers = fieldAt(look, offset: detailsStatBytes)
 				let thread = statLook(numbers, read: statParse(look, length: length, numbers: numbers))
@@ -2993,9 +3035,8 @@ end 'endHold'
 		// children is there, and walkByListing where it is not.
 		function childrenFilesThere() returns Count
 			let own = osProcessId()
-			let path = cStringOf("/proc/{own}/task/{own}/children")
-			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-			freeUncounted(path)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: procTaskPath(path, pid: own, tid: own, tail: childrenSuffix), arg3: linuxOpenCloseOnExec, arg4: 0)
 			if failed(fd) then return walkByListing
 			closeFd(fd)
 			return walkByChildren
@@ -3013,12 +3054,10 @@ end 'endHold'
 			if not namesNoProcess(error) then __Raw.storeWord(unlistedAddress, offset: 0, value: set)
 		end 'unlistedUnlessGone'
 
-		// procOpen opens the path of a directory or a file of /proc with flags, close on exec, and gives its fd or the failed result, which
+		// procOpen opens the zero-terminated path of a directory or a file of /proc with flags, close on exec, and gives its fd or the failed result, which
 		// it has said is a listing's loss (unlistedUnlessGone).
-		function procOpen(path String, flags Count, unlistedAddress Count) returns Count
-			let cPath = cStringOf(path)
+		function procOpen(cPath Count, flags Count, unlistedAddress Count) returns Count
 			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags or linuxOpenCloseOnExec, arg4: 0)
-			freeUncounted(cPath)
 			if failed(fd) then unlistedUnlessGone(fd, unlistedAddress: unlistedAddress)
 			return fd
 		end 'procOpen'
@@ -3027,7 +3066,8 @@ end 'endHold'
 		// names, with what the child's stat says (candidateOfStat), and gives the list. A process or a thread that is gone has none; a
 		// directory or a file that could not be read otherwise is said at the address.
 		function hostChildrenAdd(pid Count, candidates Count, greenThread bool, unlistedAddress Count) returns Count
-			let fd = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: unlistedAddress)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let fd = procOpen(procPath(path, pid: pid, tail: taskSuffix), flags: linuxOpenDirectory, unlistedAddress: unlistedAddress)
 			if failed(fd) then return candidates
 			endHold(greenThread, hold: testHoldChildrenOpened)
 			let tids = taskIdsRead(fd, unlistedAddress: unlistedAddress)
@@ -3072,10 +3112,21 @@ end 'endHold'
 			return tids
 		end 'taskIdsRead'
 
+		// taskIdsOf is the ids of the threads of the process of an id as taskIdsRead gives them, or noBox where its list could not be opened,
+		// for a caller that a list cut short tells nothing.
+		function taskIdsOf(pid Count) returns Count
+			var unlisted = 0 as Count
+			let path = __Raw.frameBuffer(procPathBytes)
+			let fd = procOpen(procPath(path, pid: pid, tail: taskSuffix), flags: linuxOpenDirectory, unlistedAddress: __Raw.addressOf(unlisted))
+			if failed(fd) then return noBox
+			return taskIdsRead(fd, unlistedAddress: __Raw.addressOf(unlisted))
+		end 'taskIdsOf'
+
 		// threadChildrenAdd adds the children that the children file of a thread names, ids that spaces end, read a page at a time into a
 		// scratch of childrenFileBytes, each with its stat read into a scratch of statScratchBytes.
 		function threadChildrenAdd(pid Count, tid Count, candidates Count, text Count, stat Count, greenThread bool, unlistedAddress Count) returns Count
-			let fd = procOpen("/proc/{pid}/task/{tid}/children", flags: linuxOpenReadOnly, unlistedAddress: unlistedAddress)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let fd = procOpen(procTaskPath(path, pid: pid, tid: tid, tail: childrenSuffix), flags: linuxOpenReadOnly, unlistedAddress: unlistedAddress)
 			if failed(fd) then return candidates
 			var list = candidates
 			var child = 0 as Count
@@ -3202,8 +3253,6 @@ end 'endHold'
 		// The scratch of a listing: the directory's entries, the path of a stat relative to /proc, the bytes of a stat and the numbers
 		// read from it, so that the listing allocates nothing for a process.
 		let hostListScratchBytes = directoryBufferBytes + listPathBytes + statListBytes + statNumbersBytes
-
-		let statSuffix = "/stat"
 
 		let statFieldParent = 4 as Count
 
@@ -3752,7 +3801,8 @@ end 'endHold'
 		// space (a kernel thread and a process that has ended have no Vm lines, and those figures, the resident memory too, are then
 		// absent).
 		function detailsFromStatus(work Count, pid Count, status Count)
-			let length = readSmallFile("/proc/{pid}/status", buffer: status, room: detailsStatusBytes)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let length = readSmallFileAt(procPath(path, pid: pid, tail: statusSuffix), buffer: status, room: detailsStatusBytes)
 			if failed(length) 'unread'
 				if errnoOf(length) == linuxEacces or errnoOf(length) == linuxEperm then detailsDeny(work, figure: detailsReadFigures)
 				return
@@ -3771,9 +3821,8 @@ end 'endHold'
 		// detailsPathOf notes the target of /proc/<pid>/exe, which the kernel gives with " (deleted)" after it where the file was
 		// removed, as the path, or that it refused it (the link needs the right to trace the process).
 		function detailsPathOf(work Count, pid Count)
-			let link = cStringOf("/proc/{pid}/exe")
-			let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: detailsPathAt(work), arg4: exePathMost)
-			freeUncounted(link)
+			let path = __Raw.frameBuffer(procPathBytes)
+			let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: procPath(path, pid: pid, tail: executableSuffix), arg3: detailsPathAt(work), arg4: exePathMost)
 			if not failed(length) 'read'
 				__Raw.storeWord(work, offset: processDetailsPathLengthOffset, value: length)
 				detailsKnow(work, figure: processDetailPath)
@@ -6195,11 +6244,15 @@ end 'endHold'
 		// JOB_OBJECT_QUERY opens to ask whether a process is in it.
 		let treeJobPrefix = "Local\\maxon-tree-"
 
+		// treeJobNameBytes is the room of the prefix and an id's digits.
+		let treeJobNameBytes = 40 as Count
+
 		let jobObjectQuery = 0x4 as Count
 
 		// treeJobName is a new zero-terminated UTF-16 name of the job of the tree that a process of an id leads, which the caller frees.
 		function treeJobName(pid Count) returns Count
-			return wideOf("{treeJobPrefix}{pid}")
+			let name = __Raw.frameBuffer(treeJobNameBytes)
+			return wideOfBytes(name, length: storeNextDecimal(name, offset: storeNextText(name, offset: 0, text: treeJobPrefix), n: pid))
 		end 'treeJobName'
 
 		// leadsOwnTree is whether the process of an id leads a tree of its own: it is in the job named for its id. A process that has
