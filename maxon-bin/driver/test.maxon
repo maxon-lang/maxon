@@ -187,6 +187,8 @@ type Expectation
 	// and is run natively only, since the interpreter does not run the runtime's source. One may carry expect-ir directives too,
 	// which hold of the host's IR of its functions and the runtime's, before it runs.
 	var runtimeTier as bool
+	// libraryTier is whether the program is a test of the library, which its discovery stages in one of the library's modules.
+	var libraryTier as bool
 	// irClaims are the texts of the program's expect-ir directives, and irTier is whether the program is one that those hold.
 	var irClaims as ast.StringList
 	var irTier as bool
@@ -221,7 +223,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -758,6 +760,8 @@ type CorpusOptions
 	var runtimeSwitches as ast.RuntimeSwitches
 	// compilesOnly makes every program one that is only compiled.
 	var compilesOnly as bool
+	// comparesDebugInfo fails a program whose executable debug info changes, of those that compile on the run's library.
+	var comparesDebugInfo as bool
 	// sanitizes has each program that passes compiled again on the runtime prepared with ast.RuntimeSwitches.sanitizes and run
 	// again, which fails it only for a report of the sanitizer (sanitizerReportOf) or a timeout.
 	var sanitizes as bool
@@ -788,7 +792,7 @@ type CorpusOptions
 	var worker as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none}
 	end 'new'
 end 'CorpusOptions'
 
@@ -868,7 +872,10 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'malformed'
 		end 'slowest' else if rest.get(i) == commandline.compileOnlyFlag 'compileOnly'
 			corpus.compilesOnly = true
-		end 'compileOnly' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
+		end 'compileOnly' else if rest.get(i) == commandline.compareDebugInfoFlag 'compareDebugInfo'
+			corpus.comparesDebugInfo = true
+			corpusFlags = true
+		end 'compareDebugInfo' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
 			let deadlineMs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag)) 'deadlineMs'
 				some(n) gives n
 				none gives 0
@@ -993,6 +1000,10 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		printError("test: {commandline.sanitizeFlag} runs what {commandline.compileOnlyFlag} does not run: give one\n")
 		return refused
 	end 'compileOnlySanitize'
+	if corpus.comparesDebugInfo and (given.target.isWasm() or not corpus.compilesOnly or given.debugInfo) 'uncompared'
+		printError("{command}: {commandline.compareDebugInfoFlag} compares builds that are not run, of a target that has debug info, one of them without it: give {commandline.compileOnlyFlag}, a target other than wasm32-wasi and no {commandline.debugInfoFlag}\n")
+		return refused
+	end 'uncompared'
 	corpus.target = given.target.clone()
 	corpus.verifiesIr = given.verifyIr
 	corpus.base.debugInfo = given.debugInfo
@@ -1235,7 +1246,9 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		var expect = readExpectation(file, errs: walkErrs)
 		if walkErrs.count() > 0 then return refusedWalk(walkErrs)
 		expect.checkOnly = options.compilesOnly or file.startsWith(tierPrefix(entry.root, tier: checkOnlyDir))
-		if project.tierOf(options.base.home, path: file, places: places).isRuntimeTest() 'runtimeTier'
+		let tier = project.tierOf(options.base.home, path: file, places: places)
+		expect.libraryTier = tier.isStagedInLibrary()
+		if tier.isRuntimeTest() 'runtimeTier'
 			expect.runtimeTier = true
 			refuseRuntimeMarkers(expect, file: file)
 		end 'runtimeTier' else 'ordinary'
@@ -1294,7 +1307,9 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	let wholeRun = told.takesEvery()
 	if wholeRun then reportCorpusCases(jobs)
 	let selected = selectedJobs(jobs, serials: told.serials)
-	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
+	// A run that compares builds compiles both on the shared library, which lays an executable out otherwise than a compile of
+	// the library does.
+	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: options.comparesDebugInfo, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
 	var corpus = options.clone()
 	corpus.honours = try probedHonours(options, jobs: selected, shared: shared)
 	reportPresent(corpus.honours)
@@ -1305,7 +1320,8 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	if holdsBuildCase(selected) then corpus.compiler = Option.some(checkout.runningImage().path.clone())
 	var sanitized = SharedRuntime.none(options.base.scratches)
 	if options.sanitizes or holdsFreeLog(selected) then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
-	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
+	var runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
+	if options.comparesDebugInfo then runtimes.described = describedRuntime(corpus)
 	let reports = corpusReports(selected)
 	return runJobs(runtimes, jobs: selected, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSelected'
@@ -1356,7 +1372,6 @@ end 'prepareSharedRuntime'
 // compiled for the programs checked to tier, whose lint reads its effect facts, and again for each module of staging that has
 // files of tests, for the programs staged there (SharedRuntime.staged).
 function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, staging ast.StringList, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
-	var errs = diag.ErrorList.create(0)
 	var options = testOptions(given)
 	options.target = target.clone()
 	options.runtimeSwitches = switches.clone()
@@ -1364,10 +1379,28 @@ function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary 
 	options.verifyIr = verifies
 	options.checkedTier = tier
 	if cacheDir != "" then takeCache(options, dir: cacheDir, compiler: compilerIdentity())
+	return preparedRuntime(options, staging: staging)
+end 'prepareCachedRuntime'
+
+// preparedRuntime is the runtime that options ask for, which panics when it does not compile.
+function preparedRuntime(options Options, staging ast.StringList) returns SharedRuntime
+	var errs = diag.ErrorList.create(0)
 	let shared = SharedRuntime.prepare(options, staging: staging, errs: errs)
 	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
 	return shared
-end 'prepareCachedRuntime'
+end 'preparedRuntime'
+
+// describedRuntime is the runtime and the library compiled with debug info, for the second builds of
+// commandline.compareDebugInfoFlag: compiled once, so that each of those builds compiles the program's own modules alone.
+function describedRuntime(corpus CorpusOptions) returns SharedRuntime
+	var options = testOptions(corpus.base)
+	options.target = corpus.target.clone()
+	options.runtimeSwitches = corpus.runtimeSwitches.clone()
+	options.verifyIr = corpus.verifiesIr
+	options.sharesLibrary = true
+	options.debugInfo = true
+	return preparedRuntime(options, staging: ast.StringList.create(0))
+end 'describedRuntime'
 
 // runtimeSwitched is a runtime of the run's target prepared as prepareCachedRuntime prepares one, on the run's switches with
 // the trace of --async-trace where traces says and the sanitizer's checks where sanitizes does: the run's shared runtime and
@@ -1400,8 +1433,9 @@ end 'interpretedTestOptions'
 // compileForTest makes the executable of file at output, as the driver does for every test, so that a test that expects
 // an error the generate stage raises gets it. What it lowered is kept for the interpreter, which runs it as the executable
 // is made from it.
-function compileForTest(shared SharedRuntime, file String, output String, verifies bool, keepsIr bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileForTest(shared SharedRuntime, file String, output String, verifies bool, keepsIr bool, onLibrary bool, mutates errs diag.ErrorList) returns CompiledProgram
 	var options = interpretedTestOptions(shared.blankOptions())
+	options.sharesLibrary = onLibrary
 	options.verifyIr = verifies
 	options.keepsIrText = keepsIr
 	let compiled = compileProjectWith(shared, path: file, output: output, options: options, errs: errs)
@@ -1458,13 +1492,13 @@ end 'stagingOf'
 
 // stageProgram compiles the test program of job, which is test index of the run, to the executable at exe, and checks what
 // it can against what its directives say before the executable runs. The executable lives only as long as the test.
-function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe String, options CorpusOptions, runScratch Scratch) returns Staged
 	match consumes stagingOf(job, options: options) 'staging'
 		refused(detail) then return Staged.done(TestResult.failed(detail))
-		modelled then return stageModelRun(shared, job: job, options: options)
+		modelled then return stageModelRun(runtimes.shared, job: job, options: options)
 		skipped(reason) then return Staged.done(TestResult.unsupported(reason))
-		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: shared.blankOptions()))
-		command then return stageCommandCase(shared, job: job, index: index, options: options)
+		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: runtimes.shared.blankOptions()))
+		command then return stageCommandCase(runtimes.shared, job: job, index: index, options: options)
 		compiles then break
 	end 'staging'
 	match options.scheduled 'scheduled'
@@ -1474,18 +1508,51 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 	end 'scheduled'
 	var errs = diag.ErrorList.create(0)
 	var compiled as CompiledProgram
+	let onLibrary = options.comparesDebugInfo and compilesOnSharedLibrary(job.expect)
 	if job.expect.runtimeTier 'runtimeTier'
-		var runtimeOptions = interpretedTestOptions(shared.blankOptions())
+		var runtimeOptions = interpretedTestOptions(runtimes.shared.blankOptions())
 		runtimeOptions.target = options.target.clone()
 		runtimeOptions.verifyIr = options.verifiesIr
 		runtimeOptions.keepsIrText = holdsIrClaims(job.expect, target: options.target)
 		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
 		diag.sortErrors(errs)
 	end 'runtimeTier' else 'program'
-		compiled = compileForTest(shared, file: job.file, output: exe, verifies: options.verifiesIr, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), errs: errs)
+		compiled = compileForTest(runtimes.shared, file: job.file, output: exe, verifies: options.verifiesIr, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), onLibrary: onLibrary, errs: errs)
 	end 'program'
+	if onLibrary and errs.count() == 0 'compares'
+		let change = debugInfoChange(runtimes.described, file: job.file, index: index, exe: exe, verifies: options.verifiesIr, runScratch: runScratch)
+		if change.isSome() then return doneBuilt(TestResult.failed(change.unwrap()), exe: exe, built: true)
+	end 'compares'
 	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, serial: job.serial, exe: exe, options: options)
 end 'stageProgram'
+
+// compilesOnSharedLibrary is whether a program of the corpus can be compiled on the run's library, and so be compared: not a
+// test of the runtime, nor one of the library, which is staged in a module of it, nor a program whose claims read the IR of the
+// library's functions.
+function compilesOnSharedLibrary(expect Expectation) returns bool
+	return not (expect.runtimeTier or expect.libraryTier or expect.irTier or expect.irClaims.count() > 0)
+end 'compilesOnSharedLibrary'
+
+// debugInfoChange is how building the program at file with debug info changes its executable, which exe holds built without.
+// The second build has exe's name, in a directory of its own, since an executable may hold its name.
+function debugInfoChange(described SharedRuntime, file String, index Count, exe String, verifies bool, runScratch Scratch) returns Option with String
+	let directory = RunDirectory.make(runScratch, name: "{index}-debug-info")
+	let debugExe = FilePath.joinedSpelling(directory.path, name: ast.lastComponent(exe))
+	var errs = diag.ErrorList.create(0)
+	_ = compileForTest(described, file: file, output: debugExe, verifies: verifies, keepsIr: false, onLibrary: true, errs: errs)
+	var change = Option.none as Option with String
+	if errs.count() > 0 'refused'
+		change = Option.some("built with debug info, the program is refused:\n{joinErrors(errs)}")
+	end 'refused' else if not executableBytes(exe).equals(executableBytes(debugExe)) 'differs'
+		change = Option.some("debug info changes the executable: the builds with it and without it differ")
+	end 'differs'
+	_ = directory.ended()
+	return change
+end 'debugInfoChange'
+
+function executableBytes(path String) returns ByteArray
+	return try File.readBinary(FilePath.init(path)) otherwise panic("test: the executable {path} that was just built cannot be read")
+end 'executableBytes'
 
 function stageCommandCase(shared SharedRuntime, job CorpusJob, index Count, options CorpusOptions) returns Staged
 	if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
@@ -1772,7 +1839,7 @@ function compiledSource(shared SharedRuntime, dir String, name String, source St
 	let path = FilePath.joinedSpelling(dir, name: "{name}{sourceExtension}")
 	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
 	let exe = stagedExecutable(dir, name: name, target: target)
-	_ = compileForTest(shared, file: path, output: exe, verifies: false, keepsIr: false, errs: errs)
+	_ = compileForTest(shared, file: path, output: exe, verifies: false, keepsIr: false, onLibrary: false, errs: errs)
 	return exe
 end 'compiledSource'
 

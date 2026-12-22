@@ -31,6 +31,18 @@ function paramFunction(mutates p ast.Project, name String, sets span ir.Word, se
 	return b
 end 'paramFunction'
 
+// blocksBuilder is a builder of the function name of p, of params parameters, that keeps spans and whose blocks its caller
+// makes: decl is the function's, and span the place each instruction is given until the caller says another.
+function blocksBuilder(mutates p ast.Project, name String, params Count, sets decl ast.FuncID, sets span ir.Word) returns ir.Builder
+	decl = addFunction(p, name: name, errTy: ast.noType)
+	var b = ir.Builder.new()
+	b.keepsSpans = true
+	b.start(decl, name: name.clone(), paramCount: params)
+	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	b.pos = span
+	return b
+end 'blocksBuilder'
+
 // diamondBranch ends the block being built, the first of a diamond at index, with a branch on v <= bound to the block after
 // it when true and to the block after that one when false.
 function diamondBranch(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span ir.Word)
@@ -196,6 +208,11 @@ type HeldCase
 		b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: 0, offset: offset))
 		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
 	end 'endScopesThenHold'
+
+	// endScopesAt ends the scopes from 0 at offset of block.
+	export function endScopesAt(mutates self, block Count, offset Count)
+		b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: block, offset: offset))
+	end 'endScopesAt'
 
 	// givenConstant gives first the constant value, made after the parameter's load.
 	export function givenConstant(mutates self, value ir.Word)
@@ -381,13 +398,10 @@ let addedSpanOffset = 7 as diag.U32
 // writes is the one the value then stays in.
 test 'a value given in a loop is shown from its definition, not from the instruction that computes it'
 	var p = ir.irProject()
-	let decl = addFunction(p, name: "grown", errTy: ast.noType)
-	var b = ir.Builder.new()
-	b.keepsSpans = true
-	b.start(decl, name: "grown", paramCount: 2)
-	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	var decl as ast.FuncID
+	var span as ir.Word
+	var b = blocksBuilder(p, name: "grown", params: 2, decl: decl, span: span)
 	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: addedSpanOffset)
-	b.pos = span
 	let entry = b.newBlock()
 	let head = b.newBlock()
 	let body = b.newBlock()
@@ -734,13 +748,18 @@ test 'the debug data of a unit and the locals that name it survive being stored 
 	end 'locals'
 end 'the debug data of a unit and the locals that name it survive being stored and read'
 
-// shownAt is whether a record of the name shows a value at the code offset at.
-function shownAt(sel Selector, name String, at Count) returns bool
+// recordShowing is the number of the unit's first record that shows a value of the name at the code offset at.
+function recordShowing(sel Selector, name String, at Count) returns Option with Count
 	for r in 0 upto sel.u.debugLocals.count() 'records'
 		let record = sel.u.debugLocals.get(r)
-		if record.name == name and record.kind != mxdbg.MxdbgLocKind.optimizedOut and record.start <= at and at < record.stop then return true
+		if record.name == name and record.kind != mxdbg.MxdbgLocKind.optimizedOut and record.start <= at and at < record.stop then return Option.some(r)
 	end 'records'
-	return false
+	return Option.none
+end 'recordShowing'
+
+// shownAt is whether a record of the name shows a value at the code offset at.
+function shownAt(sel Selector, name String, at Count) returns bool
+	return recordShowing(sel, name: name, at: at).isSome()
 end 'shownAt'
 
 // The end of what is known of a binding's value, which a pass leaves where no register holds it, lasts past a join with a
@@ -771,3 +790,80 @@ test 'a constant ended in a loop is not shown at the loop s header'
 	if not shownAt(sel, name: "whole", at: headerAt) then panic("whole, which names the parameter all through the loop, is not shown at its header, {headerAt}")
 	if shownAt(sel, name: "x", at: headerAt) then panic("x is shown at the loop's header, {headerAt}, which the body enters again with x's value ended")
 end 'a constant ended in a loop is not shown at the loop s header'
+
+// registerShowing is the register the unit's records say holds name at at; the case fails where none does.
+function registerShowing(sel Selector, name String, at Count) returns FullRangeInt
+	let shown = recordShowing(sel, name: name, at: at)
+	if not shown.isSome() then panic("{name} is not shown at {at}")
+	let record = try sel.u.debugLocals.get(shown.unwrap()) otherwise panic("{name}: a record past the unit's records")
+	if record.kind != mxdbg.MxdbgLocKind.register then panic("{name} is in no register at {at}")
+	return record.value
+end 'registerShowing'
+
+// namedFromStart declares a local of f named name that holds r from the start of block.
+function namedFromStart(mutates f ir.IrFunction, name String, r ir.Reg, block ir.BlockID)
+	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	ir.holdIn(f, binding: binding, r: r, block: ir.blockIndex(block), offset: 0)
+end 'namedFromStart'
+
+// jumpSpanOffset marks the span of the jump of a case.
+let jumpSpanOffset = 19 as diag.U32
+
+// The copies ahead of a jump write registers that records name up to the block's end: a loop passes its two values back to
+// its header the other way round, and each name follows its value to where the copies put it.
+test 'a record follows the value that a jump s copies move out of its register'
+	var p = ir.irProject()
+	var decl as ast.FuncID
+	var span as ir.Word
+	var b = blocksBuilder(p, name: "swapped", params: 2, decl: decl, span: span)
+	let headSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: addedSpanOffset)
+	let jumpSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: jumpSpanOffset)
+	var bp = ir.BpFn.of(b, decl: decl)
+	let entry = bp.block()
+	let head = bp.block()
+	let body = bp.block()
+	let done = bp.block()
+	let start = bp.loadedParam(entry, param: 0)
+	let other = bp.loadedParam(entry, param: 1)
+	bp.jumpTo(entry, target: head, args: ir.regs2(start, b: other))
+	let left = bp.param(head)
+	let right = bp.param(head)
+	namedFromStart(bp.b.f, name: "x", r: left, block: head)
+	namedFromStart(bp.b.f, name: "y", r: right, block: head)
+	bp.b.pos = headSpan
+	bp.branchOn(head, op: ir.CmpOp.cmpLt, left: left, right: right, ifTrue: body, ifFalse: done)
+	bp.b.pos = jumpSpan
+	bp.jumpTo(body, target: head, args: ir.regs2(right, b: left))
+	bp.b.pos = span
+	bp.b.terminate(done, t: ir.newRet(left))
+	let sel = harvested(p, f: bp.b.finish(), symbol: "swapped")
+	let before = codeOf(sel, offset: addedSpanOffset).start
+	let jump = codeOf(sel, offset: jumpSpanOffset).start
+	let xBefore = registerShowing(sel, name: "x", at: before)
+	if xBefore == registerShowing(sel, name: "y", at: before) then panic("x and y are shown in one register, {xBefore}")
+	let xAtJump = registerShowing(sel, name: "x", at: jump)
+	let yAtJump = registerShowing(sel, name: "y", at: jump)
+	// The copies exchange the two registers, through a third where one is free.
+	if yAtJump != xBefore then panic("at the jump y is shown in register {yAtJump}, not in {xBefore}, where the copies ahead of it put it")
+	if xAtJump == xBefore then panic("at the jump x is shown in register {xAtJump}, which the copies ahead of it gave y")
+end 'a record follows the value that a jump s copies move out of its register'
+
+// A jump that leaves a scope ends it once its own code has run, so that a stop on a `break` still has the locals it leaves.
+test 'a scope end that a jump makes is taken after the jump s code'
+	var late as Count
+	var c = HeldCase.startScoped("jumped", local: "late", scoped: late)
+	let jumpSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, offset: jumpSpanOffset)
+	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
+	// Each side writes, so that no branch goes past either and the jump past the other is written.
+	c.b.storeWord(c.v, offset: 8, src: c.v)
+	ir.holdIn(c.b.f, binding: late, r: c.v, block: 1, offset: 1)
+	c.endScopesAt(1, offset: 1)
+	c.b.finish(ir.withSpan(ir.newJump(ir.block(3)), span: jumpSpan))
+	c.b.storeWord(c.v, offset: 0, src: c.v)
+	c.b.finish(ir.withSpan(ir.newJump(ir.block(3)), span: c.span))
+	var returnAt as Count
+	let sel = c.returned("jumped", wholeStop: returnAt)
+	let jump = codeOf(sel, offset: jumpSpanOffset)
+	let lateStop = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late, whose scope the jump ends, is not shown at the jump").stop
+	if lateStop != jump.stop then panic("late is shown up to {lateStop}, not to the end of the jump's code at {jump.stop}")
+end 'a scope end that a jump makes is taken after the jump s code'

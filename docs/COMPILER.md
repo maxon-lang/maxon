@@ -388,7 +388,8 @@ runtime`), `stdlib` (`check stdlib --tests --codegen --verify-ir`, its files of 
 corpus), which is found and never named, so a new one needs no row. A tool or a project of tests is compiled as `test <dir>
 --compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. The full gate's
 `compiles for <target>` compiles the corpus and every unit but the library for each target whose executables the host does not run,
-and `stdlib compiles for <target>` the library for every target, so none meets another target first on a host of it. Gate tests hold the table: every tracked `.maxtest` file belongs to a unit or to a case of
+and `stdlib compiles for <target>` the library for every target, so none meets another target first on a host of it. The corpus is
+compiled there with `--compare-debug-info`, which fails a program whose executable debug info changes. Gate tests hold the table: every tracked `.maxtest` file belongs to a unit or to a case of
 `tests/modules/`, a project of tests of its own is found and one of the corpus is not, each unit is compiled as its tests or as
 its program, and every unit that holds a file of tests compiles its files of tests for the target.
 
@@ -3352,7 +3353,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 
 - **Unless `--no-debug-info`.** `build`, `run` and `test` write `<out>.mxdbg` (`foo.exe.mxdbg`, maxon's name) and an executable byte for
   byte the one a `--no-debug-info` build makes: every input of the sidecar is an observation of code already laid out, and
-  nothing of it reaches the code, the data or the headers. A `--no-debug-info` build keeps no position anywhere: the columns
+  nothing of it reaches the code, the data or the headers, so no pass makes a block, a register or a slot, or decides
+  anything, by what the debug list holds. `corpus --compare-debug-info` holds that over the corpus: it compiles the standard
+  library once with debug info and once without, builds each program against both and compares the two executables byte for
+  byte, all but the tests of the runtime and of the library and the programs with `expect-ir` claims, which do not compile on
+  a shared library. A `--no-debug-info` build keeps no position anywhere: the columns
   below stay empty, a pass that makes or lays out instructions tests a flag of the function that is always false, and a
   cold build of `maxon-bin` takes about 4.2 s, against about 4.9 s and a sidecar of 31 MB where the sidecar is written (best of nine in three interleaved rounds). A build that writes it uses the build cache, whose units then carry their rows, frames, locals and types ("Build cache"), under keys of its own: a warm build of `maxon-bin` takes about 1.1 s, against about 0.75 s with `--no-debug-info`, and its sidecar is the cold build's byte for byte.
 - **Spans in the IR.** The lowering gives every instruction the span of the statement it lowers (`positionAt` in
@@ -3418,7 +3423,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   such local holds in one sweep of the dominator tree for all of them (`opt/splitsweep`), replaces the whole-local
   `debugValue` with `debugEnd` and piece `debugValue` entries carrying a transient `slot`, emits piece updates on field
   stores, moves and drops, and leaves SSA construction what holds each class where a block starts (`SplitJoins`). In the SSA
-  construction that follows (`maxon-bin/opt/ssa.maxon`), `Ssa.slotValues` resolves each transient `slot`,
+  construction that follows (`maxon-bin/opt/ssa.maxon`), which keeps every per-field slot in registers
+  in a build with debug info and in one without (`Ssa.keepPart`), `Ssa.slotValues` resolves each transient `slot`,
   and each definition that names no register of its own (a call that takes the variable by `sets`), directly from `cur` without calling `valueOf` (so debug info mints
   no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines on each block
   parameter it places the pieces that hold its part there. `ir.carryLocals` copies
@@ -3460,7 +3466,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the optimizer and on what it leaves (`ir.strays`). A definition holds up to the next one or a `debugEnd`, which is an end
   of the value
   (`ir.endValue`: no register holds what a definition gave, and past a join with a path that still holds it the local is
-  optimized out) or the end of its scope (where its block closes and where a `break`, `continue` or `return` leaves it; it
+  optimized out) or the end of its scope (where its block closes and where a `break`, `continue` or `return` leaves it, a `break` or a
+  `continue` in the block that jumps, ahead of the drops it shares with other jumps, and an end of scopes at the end of a
+  block that jumps takes effect once the jump's code has run, so a stop on a `break` still has the locals it leaves; it
   ends the locals of its own body alone, the function or the inlined callee, so the code of a caller that runs inside a copy,
   the argument of a lazy parameter, ends none of the copy's; and in a parallel loop's chunk no scope of the chunk ends a
   local of the function around it). Entries that share a place in the machine code take effect in the order of the IR they
@@ -3470,7 +3478,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its scope ends, names no local there. Within that reach a
   value is in the register colouring gave it (or a window's) wherever it is live, from its definition to its last use or
   over a block it is live through, and in its spill slot where no register holds it and a reload or a restore of it is
-  still ahead; a reload is the value it reloads, and a bracket has the value out of its register. A copy of a value into
+  still ahead; a reload is the value it reloads, and a bracket has the value out of its register. The moves that
+  colouring writes (the copies ahead of an instruction, a parallel copy's, an edge's arguments) write registers one at a
+  time between the places the harvest looks at, so a record stays in its register only where that register holds its
+  value: past a move that writes over it, it is in a register the value was copied to, or nowhere
+  (`backend/recordmoves.maxon`). A copy of a value into
   another virtual register of its class is the value too, wherever the copy is live, and so is the parameter of a block
   that one edge alone enters, which that edge passes the value to: each is defined once. A value whose last use
   is a copy into a fixed register is in that register after it, up to the last instruction that reads the register before

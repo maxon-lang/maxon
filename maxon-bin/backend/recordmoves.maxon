@@ -1,0 +1,120 @@
+// Colouring writes moves that the harvest does not see: before an instruction, the copies that bring a value home or out
+// of its way, then a parallel copy's moves or an edge's arguments. A record says which register holds a value as that code
+// begins, or as the instruction finds it, and in between a register that a move has written holds something else. So a
+// record is in its register only where the register holds its value there, elsewhere in a register that does, and
+// otherwise nowhere.
+
+// RecordMoves finds those runs for the records of one function.
+type RecordMoves
+	// written is, for each register, where a move of the coloured function writes it, ascending.
+	var written as table.Csr
+	var writeRegs as project.CountList
+	var writeAt as project.CountList
+	// ownerAt is, where a move is, the instruction of the function before colouring whose code it is part of.
+	var ownerAt as project.CountList
+	// held is what each register holds, a token being the register that held it as the code of an instruction began.
+	var held as project.CountList
+	// runLo, runHi and runReg are what follow found: the record is in runReg from runLo up to runHi.
+	var runLo as project.CountList
+	var runHi as project.CountList
+	var runReg as project.CountList
+
+	static function new() returns RecordMoves
+		var held = project.CountList.create(0)
+		held.resize(firstVirtual as Count)
+		return RecordMoves{written: table.Csr.new(), writeRegs: project.CountList.create(0), writeAt: project.CountList.create(0), ownerAt: project.CountList.create(0), held: held, runLo: project.CountList.create(0), runHi: project.CountList.create(0), runReg: project.CountList.create(0)}
+	end 'new'
+
+	// find lists the registers that the moves of fn write, which c coloured.
+	function find(mutates self, fn MirFunction, c Colourer)
+		writeRegs.clear()
+		writeAt.clear()
+		ownerAt.clear()
+		ownerAt.resize(fn.instrs.count())
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			for k in c.origBlockAt(b).first upto c.origBlockAt(b).endAt 'instrs'
+				for p in c.outStartAt(k) upto movesEnd(c, k: k) 'moves'
+					writeRegs.push(countOfMReg(fn.instrAt(p).a))
+					writeAt.push(p)
+					table.setItemAt(ownerAt, at: p, value: k)
+				end 'moves'
+			end 'instrs'
+		end 'blocks'
+		written.build(writeRegs, targets: writeAt, nodes: firstVirtual as Count)
+	end 'find'
+
+	// follow splits the record that register r holds a value from the instruction lo of the coloured function up to hi.
+	function follow(mutates self, fn MirFunction, c Colourer, lo Count, hi Count, r Count)
+		runLo.clear()
+		runHi.clear()
+		runReg.clear()
+		var at = lo
+		while at < hi 'writes'
+			let w = written.firstAtLeast(r, value: at)
+			if w == written.rowEnd(r) or written.entryAt(w) >= hi then break 'writes'
+			let k = table.itemAt(ownerAt, at: written.entryAt(w))
+			let start = c.outStartAt(k)
+			let stop = c.outEndAt(k)
+			self.addRun(at, hi: start, r: r)
+			// A record that goes on from before holds what its register held as this code began, and one that starts with the
+			// instruction what it holds past the copies colouring put before it, which is where the harvest looked.
+			let taken = start if lo < start else addCounts(start, b: c.insertedAt(k))
+			self.runUpTo(fn, start: start, upTo: taken)
+			let token = table.itemAt(held, at: r)
+			self.runUpTo(fn, start: start, upTo: start)
+			let moves = movesEnd(c, k: k)
+			for p in start upto stop 'code'
+				if p >= at and p < hi 'covered'
+					var q = r
+					if table.itemAt(held, at: r) != token 'gone'
+						q = 0
+						while q < held.count() and table.itemAt(held, at: q) != token 'search'
+							q = table.successor(q)
+						end 'search'
+					end 'gone'
+					if q < held.count() then self.addRun(p, hi: table.successor(p), r: q)
+				end 'covered'
+				if p < moves then self.move(fn, at: p)
+			end 'code'
+			at = stop
+		end 'writes'
+		self.addRun(at, hi: hi, r: r)
+	end 'follow'
+
+	// runUpTo makes held what the registers hold at the instruction upTo of the code that starts at start.
+	function runUpTo(mutates self, fn MirFunction, start Count, upTo Count)
+		for q in 0 upto held.count() 'registers'
+			table.setItemAt(held, at: q, value: regBit(regNumOfCount(q)) as Count)
+		end 'registers'
+		for p in start upto upTo 'moves'
+			self.move(fn, at: p)
+		end 'moves'
+	end 'runUpTo'
+
+	function move(mutates self, fn MirFunction, at Count)
+		if not runMove(held, y: fn.instrAt(at)) then panic("backend: {fn.symbol} has an instruction in the moves of another that is neither a copy nor part of an exchange")
+	end 'move'
+
+	function addRun(mutates self, lo Count, hi Count, r Count)
+		if hi <= lo then return
+		let n = runLo.count()
+		if n > 0 'extend'
+			let last = table.predecessor(n)
+			if table.itemAt(runHi, at: last) == lo and table.itemAt(runReg, at: last) == r 'same'
+				table.setItemAt(runHi, at: last, value: hi)
+				return
+			end 'same'
+		end 'extend'
+		runLo.push(lo)
+		runHi.push(hi)
+		runReg.push(r)
+	end 'addRun'
+end 'RecordMoves'
+
+// movesEnd is where the moves of the code of the instruction k of the function before colouring end: at the instruction
+// itself, which ends that code where the rewrite wrote one, and at the code's end where it is moves alone.
+function movesEnd(c Colourer, k Count) returns Count
+	let own = c.outSelfAt(k)
+	return c.outEndAt(k) if own == noDef else countOfIndex(own)
+end 'movesEnd'

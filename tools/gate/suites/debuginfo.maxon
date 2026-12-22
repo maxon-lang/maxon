@@ -544,16 +544,17 @@ let localsFile = "locals.maxon"
 
 // LocalsLines are the lines of the locals program its sessions stop on, found by their statements in its source so that an
 // edit of the program moves them: across's bare line, where a is printed, and the line after it, named's first two
-// statements, and main's line that calls them.
+// statements, main's line that calls them, and left's `break`.
 type LocalsLines
 	var across as Count
 	var acrossNext as Count
 	var named as Count
 	var namedNext as Count
 	var caller as Count
+	var leaving as Count
 
 	static function of(source String) returns LocalsLines
-		return LocalsLines{across: lineOf(source, marker: "let h ="), acrossNext: lineOf(source, marker: "let i ="), named: lineOf(source, marker: "let pair ="), namedNext: lineOf(source, marker: "let greeting ="), caller: lineOf(source, marker: "print(\"\{across(5)\}")}
+		return LocalsLines{across: lineOf(source, marker: "let h ="), acrossNext: lineOf(source, marker: "let i ="), named: lineOf(source, marker: "let pair ="), namedNext: lineOf(source, marker: "let greeting ="), caller: lineOf(source, marker: "print(\"\{across(5)\}"), leaving: lineOf(source, marker: "break 'passes'")}
 	end 'of'
 end 'LocalsLines'
 
@@ -651,7 +652,8 @@ end 'localsStops'
 
 // sessionSteps drive the batch session of the locals program: a breakpoint on a bare line and one on a function, the
 // backtrace, a scalar local in a register and one in a frame slot, a step over a line, a String local, a record's fields, a
-// step out of a frame and the run to the program's exit.
+// step out of a frame, a stop on a `break` and the run to the program's exit. At that stop the copies ahead of the jump have
+// written over the registers of a, which the loop's pass holds, and of the variables the break leaves them to.
 function sessionSteps(lines LocalsLines) returns SessionSteps
 	var all = SessionSteps.create(0)
 	all.push(breakAt(lines.across, owner: "across", file: localsFile))
@@ -667,6 +669,10 @@ function sessionSteps(lines LocalsLines) returns SessionSteps
 	all.push(SessionStep.make("print pair.left", event: value("pair.left", typeName: "Count", kind: "IntRanged", display: "4")))
 	all.push(SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::named\"", "\{\"frame\":1,\"function\":\"export::main\""])))
 	all.push(SessionStep.make("finish", event: Expect.lineStarts("{stopped("step", owner: "main")}\"file\":\"{localsFile}\",\"line\":{lines.caller},")))
+	all.push(breakAt(lines.leaving, owner: "left", file: localsFile))
+	all.push(SessionStep.make("continue", event: Expect.lineStarts("{stopped("breakpoint", owner: "left")}\"file\":\"{localsFile}\",\"line\":{lines.leaving},")))
+	all.push(SessionStep.make("print a", event: value("a", typeName: "int(100 to 247)", kind: "IntRanged", display: "109")))
+	all.push(SessionStep.make("print fourth", event: value("fourth", typeName: "Count", kind: "IntRanged", display: "109")))
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'sessionSteps'

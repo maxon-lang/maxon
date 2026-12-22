@@ -103,6 +103,9 @@ function leaveThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		some(floor) then entry = leaveFromScope(l, p: p, ms: ms, dest: dest, floor: floor)
 	end 'lowest'
 	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
+	// The ladder and the jump's target are shared with paths that leave other scopes, so the scopes a jump leaves end in the
+	// jumping block; a block made to end them in would be code that only a build with debug info has.
+	if not dest.leavesFunction() then endBindings(l, depth: dest.stopDepth())
 	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newJump(entry))
 end 'leaveThrough'
 
@@ -209,8 +212,8 @@ function exitTerminal(mutates l Lowerer, dest ExitDest) returns BlockID
 	let blk = match dest 'dest'
 		ret gives returnTerminal(l)
 		throwErr gives throwTerminal(l)
-		jump(target, depth) gives jumpTerminal(l, target: target, depth: depth)
-		tryJump(target, depth, _) gives jumpTerminal(l, target: target, depth: depth)
+		jump(target, _) gives target
+		tryJump(target, _, _) gives target
 	end 'dest'
 	l.cur = resume
 	l.b.pos = savedPos
@@ -266,20 +269,6 @@ function extendWipeChain(mutates l Lowerer, isThrow bool) returns BlockID
 	end 'wipes'
 	return try (l.throwTerms.get(l.wipes.count()) if isThrow else l.retTerms.get(l.wipes.count())) otherwise panic("Lowerer.wipes: chain past end")
 end 'extendWipeChain'
-
-function jumpTerminal(mutates l Lowerer, target BlockID, depth Count) returns BlockID
-	if not l.b.keepsSpans then return target
-	let from = declaredBelow(l, scope: depth)
-	for i in 0 upto l.jumpTerms.count() 'find'
-		let term = l.jumpTerms.get(i)
-		if term.target == target and term.from == from then return term.block
-	end 'find'
-	let blk = l.b.newBlock()
-	l.b.f.debug.push(DebugEntry.scopesEnd(from, block: blockIndex(blk), offset: 0 as Count))
-	l.b.terminate(blk, t: newJump(target))
-	l.jumpTerms.push(JumpTerminal.make(target, from: from, block: blk))
-	return blk
-end 'jumpTerminal'
 
 function truncateScopeLadders(mutates scope Scope, depth Count, keepCount Count)
 	for i in 0 upto scope.ladders.count() 'ladders'
