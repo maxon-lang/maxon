@@ -25,11 +25,14 @@ export type ProjectNames
 	// metMembers are the names by which one module finds a member of another's type that the other need not write: the
 	// requirements of every interface, and every member that an extension adds.
 	var metMembers as NameSet
+	// requirements are the requirements of every interface, by name, instance ones and static ones apart.
+	var requirements as NameSet
+	var staticRequirements as NameSet
 	export var members as LibraryMembers
 	var noModules as ModuleIDList
 
 	export static function unbuilt() returns ProjectNames
-		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), libraryModules: table.StringMap.new(), metMembers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0)}
+		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), libraryModules: table.StringMap.new(), metMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0)}
 	end 'unbuilt'
 
 	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
@@ -67,6 +70,11 @@ export type ProjectNames
 	function addRequirementNames(mutates self, ifd InterfaceDecl)
 		for method in ifd.methods 'methods'
 			metMembers.insert(method.name.clone(), value: true)
+			if method.isStatic 'static'
+				staticRequirements.insert(method.name.clone(), value: true)
+			end 'static' else 'instance'
+				requirements.insert(method.name.clone(), value: true)
+			end 'instance'
 		end 'methods'
 	end 'addRequirementNames'
 
@@ -126,6 +134,11 @@ export type ProjectNames
 		return program.getOr(name, fallback: noModules)
 	end 'programDeclarers'
 
+	// declarerCount is how many modules, of every layer, declare name.
+	export function declarerCount(name String) returns Count
+		return libraryDeclarers(name).count() + scriptlibDeclarers(name).count() + programDeclarers(name).count()
+	end 'declarerCount'
+
 	// declaresLibraryAlias is whether a module of the library declares a typealias of the name.
 	export function declaresLibraryAlias(name String) returns bool
 		return libraryAliases.has(name)
@@ -141,6 +154,11 @@ export type ProjectNames
 	export function metsMember(name String) returns bool
 		return metMembers.has(name)
 	end 'metsMember'
+
+	// isRequirement is whether an interface requires a method of the name, a static one where isStatic.
+	function isRequirement(name String, isStatic bool) returns bool
+		return staticRequirements.has(name) if isStatic else requirements.has(name)
+	end 'isRequirement'
 
 	// libraryModuleAt is the module of the library at the path.
 	export function libraryModuleAt(path String) returns Option with diag.ModuleID
@@ -341,3 +359,8 @@ function extendsWithConformance(m Module) returns bool
 	end 'decls'
 	return false
 end 'extendsWithConformance'
+
+// isRequirementName is whether an interface that the compile parsed requires a method of the name, a static one where isStatic.
+export function isRequirementName(p Project, name String, isStatic bool) returns bool
+	return p.heldNames().isRequirement(name, isStatic: isStatic)
+end 'isRequirementName'

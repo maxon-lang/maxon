@@ -23,15 +23,17 @@ type PathBuild
 	var errors as diag.ErrorList
 	// testsBesideSources is whether the compile read files of tests beside other files (project.addEveryTestFile).
 	var testsBesideSources as bool
+	// met is what the compile met of files of tests, where it read them for a check (Options.checksTests).
+	var met as MetTests
 
 	static function ended(code ExitCode) returns PathBuild
-		return PathBuild{code: code, errors: diag.ErrorList.create(0), testsBesideSources: false}
+		return PathBuild{code: code, errors: diag.ErrorList.create(0), testsBesideSources: false, met: MetTests.none()}
 	end 'ended'
 
 	// settled is how a build whose errors are errs ends for options: given back where the options answer them, printed otherwise.
 	static function settled(consumes errs diag.ErrorList, options Options) returns PathBuild
 		var found = errs
-		if options.answersErrors then return PathBuild{code: exitCodeOf(found), errors: found, testsBesideSources: false}
+		if options.answersErrors then return PathBuild{code: exitCodeOf(found), errors: found, testsBesideSources: false, met: MetTests.none()}
 		return PathBuild.ended(report(found))
 	end 'settled'
 
@@ -694,9 +696,11 @@ type Generated
 	var irText as String
 	// targetReads are what the modules the compile reached read whose answer another target may give otherwise (targetReadsOf).
 	var targetReads as ast.TargetReads
+	// met is what the compile met of files of tests.
+	var met as MetTests
 
 	static function make(entry ast.FuncID, consumes modules backend.FunctionLists, scheduled bool, startsHostProcess bool, consumes irText String) returns Generated
-		return Generated{entry: entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, irText: irText, targetReads: ast.TargetReads.none()}
+		return Generated{entry: entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, irText: irText, targetReads: ast.TargetReads.none(), met: MetTests.none()}
 	end 'make'
 
 	static function nothing() returns Generated
@@ -1065,6 +1069,7 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 	end 'again'
 	var generated = run.generated()
 	generated.targetReads = targetReadsOf(p, reached: run.reached)
+	generated.met = MetTests.of(p)
 	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 	locateAuthoredErrors(p, errs: errs)
 	return generated
@@ -1077,7 +1082,7 @@ function laneVerdict(mutates p ast.Project, memory project.SourceFiles, first Co
 	var found = errs
 	var timed = TimingReports.create(0)
 	let generated = compileTimed(p, memory: memory, first: first, ready: Ready.none(), output: "", options: options, timed: timed, errs: found)
-	return CompileVerdict.of(found, reads: generated.targetReads.clone(), timed: timed)
+	return CompileVerdict.of(found, reads: generated.targetReads.clone(), met: generated.met.clone(), timed: timed)
 end 'laneVerdict'
 
 // coresVerdict is laneVerdict on every core, of the modules compiled, with keeping of the others: the compile runs as messages of

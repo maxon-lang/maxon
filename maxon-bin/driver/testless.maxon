@@ -1,0 +1,69 @@
+// What a check of a program with its files of tests (check --tests, lint --tests and fix) leaves for the check without them, as a
+// build reads the program, to find. Each stage of the first notes in its module what it met of files of tests where it judged what
+// a build reads (ast.TestsMet), so that the second runs only where it may differ, and only for the modules it may differ in.
+
+// MetTests is what a compile met of files of tests: a declaration of one that may change what any module means (anywhere), and
+// the modules, by path, that met something.
+type MetTests
+	var anywhere as bool
+	var modules as ast.StringList
+
+	static function none() returns MetTests
+		return MetTests{anywhere: false, modules: ast.StringList.create(0)}
+	end 'none'
+
+	// of is what the modules of p met whose stages the compile ran.
+	static function of(p ast.Project) returns MetTests
+		var met = MetTests.none()
+		for m in 0 upto p.moduleCount() 'modules'
+			match p.moduleAt(m).testsMet 'met'
+				nothing then continue 'modules'
+				here then addOnce(met.modules, word: p.moduleAt(m).path)
+				anywhere then met.anywhere = true
+			end 'met'
+		end 'modules'
+		return met
+	end 'of'
+
+	function merge(mutates self, other MetTests)
+		anywhere = anywhere or other.anywhere
+		for path in other.modules 'modules'
+			addOnce(modules, word: path)
+		end 'modules'
+	end 'merge'
+end 'MetTests'
+
+// TestlessScope is what the check without files of tests is made for, after the check with them.
+union TestlessScope
+	nothing
+	// modules is the modules of these paths and those that name them, directly or through others.
+	modules(paths ast.StringList)
+	whole
+
+	// after is the scope after a check that found errs and met met. An error that a build refuses may have kept the check from what
+	// it would have met, so the check without the files of tests is then of the whole program.
+	static function after(errs diag.ErrorList, consumes met MetTests) returns TestlessScope
+		if refusesBuild(errs) or met.anywhere then return TestlessScope.whole
+		if met.modules.isEmpty() then return TestlessScope.nothing
+		return TestlessScope.modules(met.modules)
+	end 'after'
+
+	// checksFrom is Options.checksFrom for a check of the scope, or none where it needs no check.
+	function checksFrom() returns Option with ast.StringList
+		return match self 'scope'
+			nothing gives Option.none
+			modules(paths) gives Option.some(paths.clone())
+			whole gives Option.some(ast.StringList.create(0))
+		end 'scope'
+	end 'checksFrom'
+end 'TestlessScope'
+
+// dependentsOf is, by module of p, whether it is at one of paths or names one that is, directly or through others.
+function dependentsOf(p ast.Project, paths ast.StringList) returns Placed
+	var marked = Placed.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		marked.push(paths.contains(p.moduleAt(m).path))
+	end 'modules'
+	markNamers(p, marked: marked)
+	return marked
+end 'dependentsOf'

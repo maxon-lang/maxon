@@ -688,10 +688,18 @@ export function conformanceSourceAsking(p Project, mutates ms ModuleState, from 
 	let written = conformsSeen(p, ms: ms, from: from, t: t, orphans: false)
 	for entry in written 'extensions'
 		if lastGivenBy(seen, module: entry.module) then continue 'extensions'
-		if conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface)))
+		if not conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then continue 'extensions'
+		meetGiver(p, ms: ms, from: from, giver: entry.module)
+		seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface)))
 	end 'extensions'
 	return settledBinding(seen)
 end 'conformanceSourceAsking'
+
+// meetGiver notes in ms (TestsMet) that a conformance that an extension of giver gives was asked for where files of tests alone
+// have the module from name giver: a build does not see it there. It asks nothing of who asked, a test or not.
+function meetGiver(p Project, mutates ms ModuleState, from diag.ModuleID, giver diag.ModuleID)
+	if giver != from and resolutionIn(p, ms: ms, module: from).isNamedByTestsAlone(giver) then ms.testsMet = ms.testsMet.with(TestsMet.here)
+end 'meetGiver'
 
 // lastGivenBy is whether the last of the conformances seen is one that an extension of the module gives: the extensions of one
 // module give a type one conformance to an interface, however many of them say so.
@@ -743,7 +751,9 @@ function seenBindingsAsking(p Project, mutates ms ModuleState, from diag.ModuleI
 	appendBindings(p, ms: ms, recv: t, written: declaredInterfaces(p, ms: ms, t: t), origin: origin, source: Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: noType), out: out)
 	for seen in conformsSeen(p, ms: ms, from: from, t: t, orphans: false) 'extensions'
 		if not conditionsMet(p, ms: ms, from: from, conditions: seen.conform.conditions, t: t, asked: asked) then continue 'extensions'
+		let before = out.count()
 		appendBindings(p, ms: ms, recv: t, written: oneType(seen.conform.iface), origin: origin, source: Conformance.make(seen.module, inBody: false, conditions: seen.conform.conditions.clone(), reached: noType), out: out)
+		if out.count() > before then meetGiver(p, ms: ms, from: from, giver: seen.module)
 	end 'extensions'
 	return out
 end 'seenBindingsAsking'

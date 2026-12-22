@@ -535,6 +535,7 @@ export type Resolution
 	// extends: one for each parameter of that type, in order, each with a node of its own that the extension's code names it by.
 	export var extParams as NodeSlotMap
 	export var deps as ModuleDepList
+	// depSeen is, by the module of each of deps, whether a file that a build reads names it, and not files of tests alone.
 	export var depSeen as NodeBoolMap
 	// aliasDeps are, by a module of deps that the module names by typealiases of instances at its top alone, those typealiases.
 	export var aliasDeps as ModuleAliasesMap
@@ -601,21 +602,29 @@ export type Resolution
 	end 'bindDecl'
 
 	// addDep records that the module names a declaration of dep, at offset, other than a typealias of an instance at the top of
-	// dep (addAliasDep).
-	export function addDep(mutates self, dep diag.ModuleID, offset diag.U32)
+	// dep (addAliasDep). built is whether a file that a build reads names it.
+	export function addDep(mutates self, dep diag.ModuleID, offset diag.U32, built bool)
 		if dep == module or dep == diag.stdlibID then return
 		let key = dep as Count
+		noteBuilt(key, built: built)
 		if depSeen.has(key) 'seen'
 			if not aliasDeps.isEmpty() then _ = aliasDeps.remove(key)
 			return
 		end 'seen'
-		insertDep(dep, key: key, offset: offset)
+		insertDep(dep, key: key, offset: offset, built: built)
 	end 'addDep'
 
-	// addAliasDep records that the module names the typealias of an instance at ordinal at the top of dep, at offset.
-	export function addAliasDep(mutates self, dep diag.ModuleID, offset diag.U32, ordinal DeclOrdinal)
+	// noteBuilt notes that a file that a build reads names the module of the key, where built says so and deps hold it.
+	function noteBuilt(mutates self, key Count, built bool)
+		if built and depSeen.has(key) then depSeen.insert(key, value: true)
+	end 'noteBuilt'
+
+	// addAliasDep records that the module names the typealias of an instance at ordinal at the top of dep, at offset. built is
+	// addDep's.
+	export function addAliasDep(mutates self, dep diag.ModuleID, offset diag.U32, ordinal DeclOrdinal, built bool)
 		if dep == module or dep == diag.stdlibID then return
 		let key = dep as Count
+		noteBuilt(key, built: built)
 		var slot as Count
 		if aliasDeps.find(key, slot: slot) 'aliases'
 			if aliasDeps.valueAt(slot).contains(ordinal) then return
@@ -628,26 +637,35 @@ export type Resolution
 			return
 		end 'aliases'
 		if depSeen.has(key) then return
-		insertDep(dep, key: key, offset: offset)
+		insertDep(dep, key: key, offset: offset, built: built)
 		var named = OrdinalList.create(0)
 		named.push(ordinal)
 		aliasDeps.insert(key, value: named)
 	end 'addAliasDep'
 
-	// namesWhole is whether the module names a declaration of dep other than a typealias of an instance at its top, so that what
-	// else of dep it names adds nothing to what it reads of dep.
-	export function namesWhole(dep diag.ModuleID) returns bool
+	// namesWhole is whether the module names a declaration of dep other than a typealias of an instance at its top, and where
+	// built says so in a file that a build reads, so that what else of dep it names adds nothing to what it reads of dep.
+	export function namesWhole(dep diag.ModuleID, built bool) returns bool
 		let key = try dep as Count otherwise return false
-		return depSeen.has(key) and (aliasDeps.isEmpty() or not aliasDeps.has(key))
+		var slot as Count
+		if not depSeen.find(key, slot: slot) or (built and not depSeen.valueAt(slot)) then return false
+		return aliasDeps.isEmpty() or not aliasDeps.has(key)
 	end 'namesWhole'
+
+	// isNamedByTestsAlone is whether files of tests are all that names the module dep, one of deps: a build sees none of its
+	// extensions.
+	export function isNamedByTestsAlone(dep diag.ModuleID) returns bool
+		let key = try dep as Count otherwise return false
+		return not depSeen.getOr(key, fallback: true)
+	end 'isNamedByTestsAlone'
 
 	// noteAliasReach records what the typealias of an instance at ordinal at the top of the module names (AliasReach).
 	export function noteAliasReach(mutates self, ordinal DeclOrdinal, consumes reach AliasReach)
 		aliasReaches.insert(ordinal as Count, value: reach)
 	end 'noteAliasReach'
 
-	function insertDep(mutates self, dep diag.ModuleID, key Count, offset diag.U32)
-		depSeen.insert(key, value: true)
+	function insertDep(mutates self, dep diag.ModuleID, key Count, offset diag.U32, built bool)
+		depSeen.insert(key, value: built)
 		let entry = ModuleDep.make(dep, offset: offset)
 		deps.push(entry)
 		// Keep deps ascending by module ID for deterministic Graph order

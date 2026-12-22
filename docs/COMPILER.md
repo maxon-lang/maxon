@@ -2451,12 +2451,32 @@ breaks a module (`refusedModules`), whose lower runs nothing and so tells no mod
 is not made of the same modules for it; and where a module of the library that the run prepared for each target (`driver.FixLibraries`)
 differs between the two. A check on its caller's own lane (`driver.CheckLanes.ownLane`) compiles the program whole for each target it checks.
 
-A program that holds files of tests is checked so twice (`driver.checkFixing`): with them, and without them as a build reads it
-(`driver.testlessProgram`), where a declaration that only a file of tests holds, a module's anchor among them, is missing, and no
-`main` is owed (`driver.Options.leavesOutTests`). The errors are those of the first, and those of the second at a code and place where
-the first has none (`driver.addErrorsAtNewPlaces`). A fix of one file of tests has no second check. `check --tests` compiles a program
-twice and merges the errors the same way (`driver.checkedWithTests`), the second time only where the first read files of tests beside
-other files.
+A program that holds files of tests is checked with them and, where that check left something for it to find, again without them, as a build
+reads it (`driver.checkFixing`, `driver.testlessProgram`): a declaration that only a file of tests holds, a module's anchor among them, is
+then missing, and no `main` is owed (`driver.Options.leavesOutTests`). The errors are those of the first, and those of the second at a code
+and place where the first has none (`driver.addErrorsAtNewPlaces`). A fix of one file of tests has no second check. `check --tests` compiles
+a program again and merges the errors the same way (`driver.checkedWithTests`), where the first compile read files of tests beside other files.
+
+What the second check is made for (`driver.TestlessScope`) follows from the first. An error that a build refuses may have kept the first check
+from what comes after it, so the second is then of the whole program, as it is where a target was refused (`E3104`) at calls of files of tests
+alone, whose other findings the first check drops. Otherwise each stage notes in its module what it met of files of tests where it judged what a build
+reads (`ast.TestsMet`, `ast.Module.testsMet`), and no note means no second check:
+
+- **A name.** Where a declaration that a build reads looks up, among its own module's, a name that a file of tests of the module declares, the
+  module is noted, whatever the lookup finds (`resolve.meetTestName`, which the lookups of bare and of qualified names go through). A local of the
+  name looks nothing up, and a call of a method of the enclosing type is of the method whatever else has the name.
+- **A declaration that others see.** One that a file of tests exports, and an extension in one, whose members and conformances code finds
+  without a name of it, may change what any module means: the second check is of the whole program.
+- **A module that files of tests alone name.** A module sees the extensions of the modules it names, and the resolve keeps apart those that no file
+  a build reads names (`ast.Resolution.isNamedByTestsAlone`). The module is noted where what a build reads of it is bound to a member that such an
+  extension adds, or where one may meet a requirement of an interface, which is looked up by the requirement's name (`check.noteUnbuiltMembers`); and
+  where anything of it is found to implement an interface by such an extension (`ast.meetGiver`).
+
+Nothing else of a file of tests reaches what a build reads: what a check infers of a function (its waits, its borrows, its preconditions)
+follows from its body and from what that calls, never from its callers, and no rule asks which types implement an interface or which instances
+exist. What a file of tests adds to the module graph, to the instances and to the duplicates can only add errors. So the second check runs the
+noted modules and those that name them, directly or through others, with what they name (`driver.Options.checksFrom`), and takes every other
+module no further than its resolve.
 
 `driver.FixCheck` holds, for each target checked, the modules compiled for it and the facts it judged. `latertarget.maxtest`, `laternames.maxtest` and `laterhandles.maxtest` hold, for each way that what a module shows reaches another, a small
 program to the findings and the facts of a whole compile of each target and to the modules it compiles again; `fixtargets.manual.maxtest` holds to them the fix corpus,

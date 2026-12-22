@@ -1756,32 +1756,36 @@ end 'orderView'
 // tablesReached is, by module of p, whether the module may hold a table: whether it or a module it names, directly or through
 // others, writes a type of tables (ast.Resolution.namesTables). A type that holds a table is written by a module that writes
 // Table or one that names such a module, so a module of no table meets no type that holds one, and its check skips the
-// inferences and the judgements of the rules of tables (check.Checker.tables), which find nothing there. Each round marks the
-// modules that name a marked one, until a round marks none.
-function tablesReached(p ast.Project) returns Array with bool
-	var tables as Array with bool
-	tables = Array.create(0)
-	var any = false
+// inferences and the judgements of the rules of tables (check.Checker.tables), which find nothing there.
+function tablesReached(p ast.Project) returns Placed
+	var tables = Placed.create(0)
 	for m in 0 upto p.moduleCount() 'modules'
 		tables.push(p.resolutionAt(m).namesTables)
-		if p.resolutionAt(m).namesTables then any = true
 	end 'modules'
-	var marked = any
-	while marked 'rounds'
-		marked = false
-		for m in 0 upto p.moduleCount() 'each'
-			if (try tables.get(m) otherwise panic("tables: index out of range")) then continue 'each'
-			for dep in p.resolutionAt(m).deps 'deps'
-				if (try tables.get(ast.modIndex(dep.module)) otherwise panic("tables: index out of range")) 'reached'
-					try tables.set(m, value: true) otherwise panic("tables: index out of range")
-					marked = true
-					break 'deps'
-				end 'reached'
-			end 'deps'
-		end 'each'
-	end 'rounds'
+	markNamers(p, marked: tables)
 	return tables
 end 'tablesReached'
+
+// markNamers marks each module of p that names a marked one, directly or through others: each round marks those that name one the
+// rounds before marked, until a round marks none.
+function markNamers(p ast.Project, mutates marked Placed)
+	var grew = marked.contains(true)
+	while grew 'rounds'
+		grew = false
+		for m in 0 upto p.moduleCount() 'each'
+			if (try marked.get(m) otherwise panic("marked: index out of range")) or not namesMarked(p, m: m, marked: marked) then continue 'each'
+			try marked.set(m, value: true) otherwise panic("marked: index out of range")
+			grew = true
+		end 'each'
+	end 'rounds'
+end 'markNamers'
+
+function namesMarked(p ast.Project, m Count, marked Placed) returns bool
+	for dep in p.resolutionAt(m).deps 'deps'
+		if (try marked.get(ast.modIndex(dep.module)) otherwise panic("marked: index out of range")) then return true
+	end 'deps'
+	return false
+end 'namesMarked'
 
 // GivenIds are the ids the order gave the names of calls of __DebugStream.nameId, by name.
 typealias GivenIds = table.StringMap with Count
@@ -1807,12 +1811,15 @@ end 'nameIdsOf'
 // reachedModules is, by module of p, whether the compile compiles it past its resolve: every module of the program, or, in a
 // compile of tests, the modules that hold tests (a file of tests), and the modules those name, directly or through others,
 // which is how a module of the standard library is reached: a program pays for none that it does not name. A compile that takes
-// the library whole (takesLibraryWhole) is a compile of every module of it.
+// the library whole (takesLibraryWhole) is a compile of every module of it, and one that checks from some modules
+// (Options.checksFrom) of those and the ones that name them.
 function reachedModules(c Compile, p ast.Project) returns Placed
 	var reached = Placed.create(0)
 	let whole = takesLibraryWhole(p, goal: c.goal, options: c.options)
+	let from = dependentsOf(p, paths: c.options.checksFrom)
 	for m in 0 upto p.moduleCount() 'modules'
-		reached.push((whole or not p.moduleAt(m).tier.isLibrary) and (not c.options.runsTests or holdsTests(p.moduleAt(m), minted: c.options.minted)))
+		let asked = c.options.checksFrom.isEmpty() or (try from.get(m) otherwise panic("from: index out of range"))
+		reached.push(asked and (whole or not p.moduleAt(m).tier.isLibrary) and (not c.options.runsTests or holdsTests(p.moduleAt(m), minted: c.options.minted)))
 	end 'modules'
 	var pending = ast.SlotList.create(0)
 	for m in 0 upto p.moduleCount() 'tested'

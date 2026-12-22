@@ -1,0 +1,186 @@
+// What a module sees of the modules that its files of tests alone name (ast.Resolution.isNamedByTestsAlone). A module sees the
+// members and the conformances that an extension adds only of the modules it names, and code uses them without naming the module,
+// so a build, which reads no file of tests, may lack one that the check found for what the build reads: the resolve cannot tell,
+// since no name leads there. noteUnbuiltMembers notes where one may have been (ast.TestsMet), so that the module is checked
+// without its files of tests too.
+
+typealias FuncMarks = table.IntMap with bool
+
+typealias DeclMarks = table.IntMap with bool
+
+// UnbuiltMembers are the members and the conformances that the extensions of the modules that files of tests alone name add.
+type UnbuiltMembers
+	var methods as ast.ExtMethodList
+	var conforms as ast.ExtConformList
+	// functions are the methods, and decls the typealiases and the static lets (ast.declKey).
+	var functions as FuncMarks
+	var decls as DeclMarks
+
+	static function of(p ast.Project, ms ast.ModuleState) returns UnbuiltMembers
+		var found = UnbuiltMembers{methods: ast.ExtMethodList.create(0), conforms: ast.ExtConformList.create(0), functions: FuncMarks.new(), decls: DeclMarks.new()}
+		let own = ast.resolutionOf(p, ms: ms)
+		for dep in own.deps 'deps'
+			if own.isNamedByTestsAlone(dep.module) then found.add(p.moduleAt(ast.modIndex(dep.module)).tables, module: dep.module)
+		end 'deps'
+		return found
+	end 'of'
+
+	function add(mutates self, tables ast.ModuleTables, module diag.ModuleID)
+		for k in 0 upto tables.partCount() 'parts'
+			for m in tables.extMethodsAt(k) 'methods'
+				methods.push(m.clone())
+				functions.insert(m.func as Count, value: true)
+			end 'methods'
+			for a in tables.extAliasesAt(k) 'aliases'
+				decls.insert(ast.declKey(ast.DeclRef.make(module, ordinal: a.ordinal)), value: true)
+			end 'aliases'
+			for c in tables.extConformsAt(k) 'conforms'
+				conforms.push(c.clone())
+			end 'conforms'
+		end 'parts'
+	end 'add'
+
+	function isEmpty() returns bool
+		return methods.isEmpty() and conforms.isEmpty() and decls.isEmpty()
+	end 'isEmpty'
+
+	// adds is whether f is one of the methods, or an instance of one.
+	function adds(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+		if f == ast.noFunc then return false
+		if functions.has(f as Count) then return true
+		let origin = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
+		return origin != ast.noFunc and functions.has(origin as Count)
+	end 'adds'
+
+	function runsIn(p ast.Project, ms ast.ModuleState, call ast.CallInfo) returns bool
+		return self.adds(p, ms: ms, f: call.fn) or self.adds(p, ms: ms, f: call.method)
+	end 'runsIn'
+end 'UnbuiltMembers'
+
+// noteUnbuiltMembers notes in ms that the module met something of files of tests, where what a build reads of it used, or may have
+// used, what an extension of a module that they alone name adds. Its last stage asks it, once every use is bound.
+function noteUnbuiltMembers(c Checker, p ast.Project, mutates ms ast.ModuleState)
+	if not ast.holdsTests(p.moduleAt(c.modIdx)) then return
+	let added = UnbuiltMembers.of(p, ms: ms)
+	if added.isEmpty() then return
+	if usesMember(c, p: p, ms: ms, added: added) or meetsRequirementByName(p, ms: ms, added: added) or readsConformance(p, ms: ms, added: added) then ms.testsMet = ms.testsMet.with(ast.TestsMet.here)
+end 'noteUnbuiltMembers'
+
+// usesMember is whether a name, a call written or not, a loop or a type that a build reads of the module is bound to one of the
+// members added: every map of what the check bound, as the references of the audits read them (moduleReferences).
+function usesMember(c Checker, p ast.Project, ms ast.ModuleState, added UnbuiltMembers) returns bool
+	for at in c.typing.names.inTableOrder() 'names'
+		let info = c.typing.names.valueAt(at)
+		let named = (info.hasDecl and added.decls.has(ast.declKey(info.decl))) or (info.kind == ast.NameKind.nameFunc and added.adds(p, ms: ms, f: info.func))
+		if named and isBuiltAt(c, p: p, ms: ms, key: c.typing.names.keyAt(at)) then return true
+	end 'names'
+	for at in c.typing.members.inTableOrder() 'members'
+		let info = c.typing.members.valueAt(at)
+		if info.hasMethod and added.adds(p, ms: ms, f: info.method) and isBuiltAt(c, p: p, ms: ms, key: c.typing.members.keyAt(at)) then return true
+	end 'members'
+	if callsMember(c, p: p, ms: ms, calls: c.typing.calls, added: added) or callsMember(c, p: p, ms: ms, calls: c.typing.hooks, added: added) then return true
+	for at in c.typing.iterations.inTableOrder() 'iterations'
+		let walk = c.typing.iterations.valueAt(at)
+		let runs = (walk.hasFactory and added.runsIn(p, ms: ms, call: walk.factory)) or added.runsIn(p, ms: ms, call: walk.current) or added.runsIn(p, ms: ms, call: walk.advance)
+		if runs and isBuiltAt(c, p: p, ms: ms, key: c.typing.iterations.keyAt(at)) then return true
+	end 'iterations'
+	for k in 0 upto ms.tables.partCount() 'parts'
+		let bound = ms.tables.memberDeclsAt(k)
+		for at in bound.inTableOrder() 'bound'
+			if added.decls.has(ast.declKey(bound.valueAt(at))) and isBuiltAt(c, p: p, ms: ms, key: bound.keyAt(at)) then return true
+		end 'bound'
+	end 'parts'
+	return false
+end 'usesMember'
+
+function callsMember(c Checker, p ast.Project, ms ast.ModuleState, calls ast.NodeCallMap, added UnbuiltMembers) returns bool
+	for at in calls.inTableOrder() 'calls'
+		if added.runsIn(p, ms: ms, call: calls.valueAt(at)) and isBuiltAt(c, p: p, ms: ms, key: calls.keyAt(at)) then return true
+	end 'calls'
+	return false
+end 'callsMember'
+
+// isBuiltAt is whether the node of the key stands in a file that a build reads.
+function isBuiltAt(c Checker, p ast.Project, ms ast.ModuleState, key Count) returns bool
+	return not ast.isInTests(p.moduleAt(c.modIdx), offset: keyStart(ms.tree(), key: key))
+end 'isBuiltAt'
+
+// meetsRequirementByName is whether one of the methods added may be what a type meets a requirement of an interface with, which
+// the check looks up by the requirement's name with no use of it bound anywhere (uniqueMethod, requiredMethodOf).
+function meetsRequirementByName(p ast.Project, ms ast.ModuleState, added UnbuiltMembers) returns bool
+	for m in added.methods 'methods'
+		if not ast.isRequirementName(p, name: m.name, isStatic: ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: m.func).isStatic) then continue 'methods'
+		if ast.typeKind(ms.types, reads: p.types, t: m.owner) == ast.TypeKind.interfaceTy or isRequired(p, ms: ms, owner: m.owner, name: m.name) then return true
+	end 'methods'
+	return false
+end 'meetsRequirementByName'
+
+// isRequired is whether a conformance of the type owner requires a method of the name: one that its declaration states, or that an
+// extension of a module does that the module reaches, whether or not it sees it there. One of a module that files of tests alone
+// name is left out: the lookup of that conformance is noted (ast.conformanceSource).
+function isRequired(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
+	for iface in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).conforms 'declared'
+		if ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: name).count() > 0 then return true
+	end 'declared'
+	if statesRequired(p, ms: ms, tables: ms.tables, owner: owner, name: name) then return true
+	let own = ast.resolutionOf(p, ms: ms)
+	for m in ast.reachOf(p, m: ast.modIndex(ms.module), fence: ast.EveryModule.new()) 'reached'
+		let module = p.moduleAt(m).id
+		if module == ms.module or own.isNamedByTestsAlone(module) then continue 'reached'
+		if statesRequired(p, ms: ms, tables: p.moduleAt(m).tables, owner: owner, name: name) then return true
+	end 'reached'
+	return false
+end 'isRequired'
+
+// statesRequired is whether an extension whose conformances tables hold gives the type owner one that requires the name.
+function statesRequired(p ast.Project, ms ast.ModuleState, tables ast.ModuleTables, owner ast.TypeID, name String) returns bool
+	for k in 0 upto tables.partCount() 'parts'
+		for conform in tables.extConformsAt(k) 'conforms'
+			if conform.owner == owner and ast.requirementsNamed(ms.types, reads: p.types, iface: conform.iface, name: name).count() > 0 then return true
+		end 'conforms'
+	end 'parts'
+	return false
+end 'statesRequired'
+
+// readsConformance is whether one of the conformances added may have been read where the check asks for no conformance to an
+// interface it names (ast.conformanceSource and ast.seenBindings note those themselves): by the name of a literal's interface
+// (conformedNamed), as what holds a method that an extension of the module adds to the type to a requirement (requirementNamed),
+// and as what gives the type the members that an extension adds to an interface.
+function readsConformance(p ast.Project, ms ast.ModuleState, added UnbuiltMembers) returns bool
+	for conform in added.conforms 'conforms'
+		let name = ast.typeEntry(ms.types, reads: p.types, t: conform.iface).name.clone()
+		if name == stringLiteralInterface or name == arrayLiteralInterface then return true
+		if extendsType(ms.tables, owner: conform.owner) or reachesExtended(p, ms: ms, tables: ms.tables, iface: conform.iface) then return true
+		for dep in ast.resolutionOf(p, ms: ms).deps 'deps'
+			if reachesExtended(p, ms: ms, tables: p.moduleAt(ast.modIndex(dep.module)).tables, iface: conform.iface) then return true
+		end 'deps'
+	end 'conforms'
+	return false
+end 'readsConformance'
+
+// extendsType is whether an extension whose members tables hold adds a method to the type owner.
+function extendsType(tables ast.ModuleTables, owner ast.TypeID) returns bool
+	for k in 0 upto tables.partCount() 'parts'
+		for m in tables.extMethodsAt(k) 'methods'
+			if m.owner == owner then return true
+		end 'methods'
+	end 'parts'
+	return false
+end 'extendsType'
+
+// reachesExtended is whether an extension whose members tables hold extends iface or an interface that iface extends.
+function reachesExtended(p ast.Project, ms ast.ModuleState, tables ast.ModuleTables, iface ast.TypeID) returns bool
+	for k in 0 upto tables.partCount() 'parts'
+		for m in tables.extMethodsAt(k) 'methods'
+			if isInterfaceReached(p, ms: ms, owner: m.owner, iface: iface) then return true
+		end 'methods'
+		for a in tables.extAliasesAt(k) 'aliases'
+			if isInterfaceReached(p, ms: ms, owner: a.owner, iface: iface) then return true
+		end 'aliases'
+	end 'parts'
+	return false
+end 'reachesExtended'
+
+function isInterfaceReached(p ast.Project, ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID) returns bool
+	return owner != ast.noType and ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy and ast.reachesInterface(ms.types, reads: p.types, have: iface, want: owner)
+end 'isInterfaceReached'

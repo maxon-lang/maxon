@@ -43,13 +43,16 @@ export type ModuleState
 	// targetReads are what the task's stage read whose answer another target may give otherwise, which returnHome adds to the
 	// module's record (Module.targetReads).
 	export var targetReads as TargetReads
+	// testsMet is what the task's stage met of what files of tests declare, which returnHome adds to the module's record
+	// (Module.testsMet).
+	export var testsMet as TestsMet
 	// dropsSettling is, for each type the module's lowering drops, what dropSettles answered. The lowering alone keeps it,
 	// once every type is complete, so an answer holds whatever was asked before it.
 	export var dropsSettling as table.IntMap with bool
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt(), targetReads: TargetReads.none(), dropsSettling: table.IntMap.new()}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt(), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, dropsSettling: table.IntMap.new()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's
@@ -119,6 +122,11 @@ export type ModuleHome
 	export function noteTargetReads(mutates self, reads TargetReads)
 		record.targetReads.merge(reads)
 	end 'noteTargetReads'
+
+	// noteTestsMet adds what the module met of what files of tests declare to its record (Module.testsMet).
+	export function noteTestsMet(mutates self, met TestsMet)
+		record.testsMet = record.testsMet.with(met)
+	end 'noteTestsMet'
 
 	// endDeclarations records what the module's stages read of the target up to here, where its constants ended, as what its
 	// declarations were made from (Module.declaredReads).
@@ -440,6 +448,7 @@ export function returnHome(mutates home ModuleHome, consumes ms ModuleState)
 	end 'source'
 	// After the source is back in place: a stage lent the source holds the module's record, and a read merged before is lost.
 	home.record.targetReads.merge(held.targetReads)
+	home.record.testsMet = home.record.testsMet.with(held.testsMet)
 	if held.lent == Lent.none then return
 	if (held.lent == Lent.tree or held.lent == Lent.resolution) and not held.sharesTree 'tree'
 		home.record.tree = freeze(exchange(held.ownTree, value: Tree.new(held.module, text: "", lineTable: LineTable.empty())))

@@ -71,7 +71,8 @@ test 'check --tests refuses what check refuses'
 	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "tested"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check --tests tested`")
 	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "neither"], exitCode: 1, stdout: "", stderr: CheckWithTestsNoMain, left: files, what: "`maxon check --tests neither`, which holds neither a file of tests nor a main")
 	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "helper/main.maxtest"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check --tests helper/main.maxtest`, which reads the file of tests with its project as `test` does")
-	try expectCompiles(treeCase, path: "tested", exitCode: 0, compiles: 2)
+	try expectCompiles(treeCase, path: "tested", exitCode: 0, compiles: 1)
+	try expectCompiles(treeCase, path: "helper", exitCode: 1, compiles: 2)
 	try expectCompiles(treeCase, path: "helper/main.maxtest", exitCode: 0, compiles: 1)
 	try expectCompiles(treeCase, path: "alone", exitCode: 0, compiles: 1)
 	try expectCompiles(treeCase, path: "neither", exitCode: 1, compiles: 1)
@@ -84,3 +85,87 @@ test 'check --tests refuses what check refuses'
 	try read.expectWaits("declare a", on: "declare b", what: traced)
 	treeCase.discard()
 end 'check --tests refuses what check refuses'
+
+let MetTestsCaseDirName = "cli-check-with-tests-checks-again-only-where-a-source-meets-them"
+
+let MetTestsMain = "function main() returns ExitCode\n\tprint(\"\{m.shown()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let MetTestsNamed = "export typealias Num = int(0 to 9)\n\nexport type Box\n\texport var n as Num\n\n\texport static function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\nend 'Box'\n\nexport function make() returns Box\n\treturn Box.create()\nend 'make'\n\nexport interface Loud\n\tfunction shout() returns Num\nend 'Loud'\n\nexport interface Quiet\n\tfunction hush() returns Num\nend 'Quiet'\n"
+
+let MetTestsTouch = "\nexport function touch() returns Count\n\treturn 1\nend 'touch'\n"
+
+let MetTestsTouching = "test 'one'\n\tif n.touch() != 1 then panic(\"one\")\nend 'one'\n"
+
+let MetTestsNamingBox = "export interface Named\n\tfunction name() returns String\nend 'Named'\n\nexport extension k.Box implements Named\n\texport function name() returns String\n\t\treturn \"box\"\n\tend 'name'\nend 'Box'\n"
+
+// MetTestsCase is a program that `check --tests` compiles compiles times, once more than once where what a build reads of it meets
+// something of its files of tests, and that `check`, which does not read them, refuses with errors, in the directory name.
+type MetTestsCase
+	var name as String
+	var says as String
+	var files as harness.TreeFileArray
+	var errors as String
+
+	static function make(consumes name String, consumes says String, consumes files harness.TreeFileArray, consumes errors String) returns MetTestsCase
+		return MetTestsCase{name: name, says: says, files: files, errors: errors}
+	end 'make'
+
+	// depending is a case whose module m, of the text source, sees by its file of tests alone what module n, of the text added,
+	// adds to a type of module k.
+	static function depending(consumes name String, consumes says String, source String, added String, consumes errors String) returns MetTestsCase
+		let files = [harness.TreeFile.make("{name}/k/k.maxon", content: MetTestsNamed), harness.TreeFile.make("{name}/n/n.maxon", content: "{added}{MetTestsTouch}"), harness.TreeFile.make("{name}/m/m.maxon", content: source), harness.TreeFile.make("{name}/m/m.maxtest", content: MetTestsTouching), harness.TreeFile.make("{name}/main.maxon", content: MetTestsMain)]
+		return MetTestsCase.make(name, says: says, files: files, errors: errors)
+	end 'depending'
+
+	function compiles() returns Count
+		return 1 if errors == "" else 2
+	end 'compiles'
+end 'MetTestsCase'
+
+typealias MetTestsCases = Array with MetTestsCase
+
+function metTestsCases() returns MetTestsCases
+	var cases = MetTestsCases.create(0)
+	cases.push(MetTestsCase.make("nothing", says: "a local takes the name of a helper of the tests", files: [harness.TreeFile.make("nothing/main.maxon", content: "function main() returns ExitCode\n\tlet helped = 1 as Count\n\tprint(\"\{helped\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("nothing/main.maxtest", content: "function helped() returns Count\n\treturn 1\nend 'helped'\n\ntest 'one'\n\tif helped() != 1 then panic(\"one\")\nend 'one'\n")], errors: ""))
+	cases.push(MetTestsCase.make("sibling", says: "a method calls another of its type by the name of a helper of the tests", files: [harness.TreeFile.make("sibling/main.maxon", content: "type Held\n\tvar n as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\n\n\tfunction counted() returns Count\n\t\treturn n\n\tend 'counted'\n\n\tfunction again() returns Count\n\t\treturn counted()\n\tend 'again'\nend 'Held'\n\nfunction main() returns ExitCode\n\tprint(\"\{Held.create().again()\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("sibling/main.maxtest", content: "function counted() returns Count\n\treturn 2\nend 'counted'\n\ntest 'one'\n\tif counted() != 2 then panic(\"one\")\nend 'one'\n")], errors: ""))
+	cases.push(MetTestsCase.make("unused", says: "the tests alone call a method that a module they alone name adds", files: [harness.TreeFile.make("unused/k/k.maxon", content: MetTestsNamed), harness.TreeFile.make("unused/n/n.maxon", content: "export extension k.Box\n\texport function shout() returns k.Num\n\t\treturn self.n\n\tend 'shout'\nend 'Box'\n\nexport function touch() returns Count\n\treturn 1\nend 'touch'\n"), harness.TreeFile.make("unused/m/m.maxon", content: "export function shown() returns k.Num\n\treturn k.make().n\nend 'shown'\n"), harness.TreeFile.make("unused/m/m.maxtest", content: "test 'one'\n\tif n.touch() != 1 then panic(\"one\")\n\tif k.make().shout() != 1 then panic(\"two\")\nend 'one'\n"), harness.TreeFile.make("unused/main.maxon", content: MetTestsMain)], errors: ""))
+	cases.push(MetTestsCase.make("constant", says: "a constant names one of the tests", files: [harness.TreeFile.make("constant/main.maxon", content: "let twice = limit + limit\n\nfunction main() returns ExitCode\n\tprint(\"\{twice\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("constant/main.maxtest", content: "let limit = 2 as Count\n\ntest 'one'\n\tif twice != 4 then panic(\"one\")\nend 'one'\n")], errors: "error E2004: constant/main.maxon:1:13: Undefined variable 'limit'\n"))
+	cases.push(MetTestsCase.make("type", says: "a signature names a typealias of the tests", files: [harness.TreeFile.make("type/main.maxon", content: "function given(n Small) returns Small\n\treturn n\nend 'given'\n\nfunction main() returns ExitCode\n\tprint(\"\{given(1)\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("type/main.maxtest", content: "typealias Small = int(0 to 9)\n\ntest 'one'\n\tif given(2) != 2 then panic(\"one\")\nend 'one'\n")], errors: "error E3011: type/main.maxon:1:18: Unknown type 'Small'\nerror E3011: type/main.maxon:1:33: Unknown type 'Small'\n"))
+	cases.push(MetTestsCase.make("exported", says: "another module names what the tests export", files: [harness.TreeFile.make("exported/main.maxon", content: "function main() returns ExitCode\n\tprint(\"\{a.helped()\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("exported/a/a.maxon", content: "export function one() returns Count\n\treturn 1\nend 'one'\n"), harness.TreeFile.make("exported/a/a.maxtest", content: "export function helped() returns Count\n\treturn 1\nend 'helped'\n\ntest 'one'\n\tif helped() != 1 then panic(\"one\")\nend 'one'\n")], errors: "error E2073: exported/main.maxon:2:12: module a declares no 'helped'\n"))
+	cases.push(MetTestsCase.depending("method", says: "a method is of an extension of a module that the tests alone name", source: "export function shown() returns k.Num\n\treturn k.make().shout()\nend 'shown'\n", added: "export extension k.Box\n\texport function shout() returns k.Num\n\t\treturn self.n\n\tend 'shout'\nend 'Box'\n", errors: "error E4006: method/m/m.maxon:2:18: Type 'Box' has no method named 'shout'\n"))
+	cases.push(MetTestsCase.depending("typealias", says: "a typealias is of such an extension", source: "export function shown() returns Count\n\tvar all = k.Box.List.create(0)\n\tall.push(k.make())\n\treturn all.count()\nend 'shown'\n", added: "export extension k.Box\n\texport typealias List = Array with k.Box\nend 'Box'\n", errors: "error E2073: typealias/m/m.maxon:2:18: type 'Box' has no static member named 'List'\n"))
+	cases.push(MetTestsCase.depending("static", says: "a static let is of such an extension", source: "export function shown() returns Count\n\treturn k.Box.limit\nend 'shown'\n", added: "export extension k.Box\n\texport static let limit = 3 as Count\nend 'Box'\n", errors: "error E2073: static/m/m.maxon:2:15: type 'Box' has no static member named 'limit'\n"))
+	cases.push(MetTestsCase.depending("interpolated", says: "an interpolation calls a method of such an extension", source: "export function shown() returns String\n\treturn \"\{k.make()\}\"\nend 'shown'\n", added: "export extension k.Box\n\texport function toString() returns String\n\t\treturn \"box\"\n\tend 'toString'\nend 'Box'\n", errors: "error E3016: interpolated/m/m.maxon:2:13: Type 'Box' used in string interpolation must have a toString method\n"))
+	var boxed = MetTestsCase.depending("boxed", says: "a conformance is of such an extension", source: "export function shown() returns String\n\treturn q.described(k.make())\nend 'shown'\n", added: MetTestsNamingBox, errors: "error E3005: boxed/m/m.maxon:2:11: argument type mismatch for 'x': type 'Box' does not implement interface 'Named'\n")
+	boxed.files.push(harness.TreeFile.make("boxed/q/q.maxon", content: "export function described(x n.Named) returns String\n\treturn x.name()\nend 'described'\n"))
+	cases.push(boxed)
+	var inherited = MetTestsCase.depending("inherited", says: "a method that an extension adds to an interface is reached through such a conformance", source: "export function shown() returns String\n\treturn \"\{k.make().label()\}\{q.one()\}\"\nend 'shown'\n", added: MetTestsNamingBox, errors: "error E4006: inherited/m/m.maxon:2:20: Type 'Box' has no method named 'label'\n")
+	inherited.files.push(harness.TreeFile.make("inherited/q/q.maxon", content: "export extension n.Named\n\texport function label() returns String\n\t\treturn self.name()\n\tend 'label'\nend 'Named'\n\nexport function one() returns Count\n\treturn 1\nend 'one'\n"))
+	cases.push(inherited)
+	cases.push(MetTestsCase.depending("required", says: "a method that such an extension adds to an interface meets a requirement of another", source: "type Thing implements k.Loud, k.Quiet\n\tvar n as k.Num\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\n\n\texport function hush() returns k.Num\n\t\treturn n\n\tend 'hush'\nend 'Thing'\n\nexport function shown() returns k.Num\n\treturn Thing.create().hush()\nend 'shown'\n", added: "export extension k.Quiet\n\texport function shout() returns k.Num\n\t\treturn self.hush()\n\tend 'shout'\nend 'Quiet'\n", errors: "error E3016: required/m/m.maxon:1:6: Partial interface implementation: type 'Thing' is missing 1 method(s):\n  - shout() returns Num\n"))
+	return cases
+end 'metTestsCases'
+
+let MetTestsTarget = "function main() returns ExitCode\n\t#if os(Wasi)\n\t\tnowhere()\n\t#endif\n\treturn 0\nend 'main'\n"
+
+let MetTestsTargetTests = "test 'one'\n\tif Directory.currentPath().path == \"\" then panic(\"one\")\nend 'one'\n"
+
+test 'check --tests compiles again only a program whose sources meet its files of tests'
+	let cases = metTestsCases()
+	var files = harness.TreeFileArray.create(0)
+	for met in cases 'files'
+		files.append(met.files.clone())
+	end 'files'
+	files.push(harness.TreeFile.make("target/main.maxon", content: MetTestsTarget))
+	files.push(harness.TreeFile.make("target/main.maxtest", content: MetTestsTargetTests))
+	let treeCase = harness.TreeCase.staged(MetTestsCaseDirName, files: files)
+	for met in cases 'cases'
+		let code = 0 as Count if met.errors == "" else 1
+		treeCase.expectRun([harness.CheckCommandName, met.name.clone()], exitCode: code, stdout: "", stderr: met.errors, left: files, what: "`maxon check {met.name}`: {met.says}")
+		treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, met.name.clone()], exitCode: code, stdout: "", stderr: met.errors, left: files, what: "`maxon check --tests {met.name}`: {met.says}")
+		try expectCompiles(treeCase, path: met.name, exitCode: code, compiles: met.compiles())
+	end 'cases'
+	// Its test alone calls what WebAssembly's system lacks, so only the check without it finds what the source is refused for there.
+	treeCase.expectRun(["lint", CheckWithTestsOption, "target"], exitCode: 1, stdout: "", stderr: "error E3004: target/main.maxon:3:3: call to undefined function 'nowhere'\n", left: files, what: "`maxon lint --tests target`")
+	treeCase.discard()
+end 'check --tests compiles again only a program whose sources meet its files of tests'

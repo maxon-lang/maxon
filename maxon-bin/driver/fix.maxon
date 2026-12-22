@@ -120,6 +120,8 @@ type FixProgram
 	var onlyFile as Option with String
 	// leavesOutTests says that files holds the program without its files of tests (Options.leavesOutTests).
 	var leavesOutTests as bool
+	// checksFrom are the modules that the program is checked for (Options.checksFrom).
+	var checksFrom as ast.StringList
 	// checkedTier is the widest tier of codes the program is checked for (Options.checkedTier): lint for `lint --fix`.
 	var checkedTier as diag.CodeTier
 	// reportsAll is whether the check reports every error it meets (Options.reportsAll), as the fixes need. A check that
@@ -130,7 +132,7 @@ type FixProgram
 	var entry as ast.ProgramEntry
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
-		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, leavesOutTests: false, checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main()}
+		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, leavesOutTests: false, checksFrom: ast.StringList.create(0), checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main()}
 	end 'make'
 
 	// ofText is the program of one file of text, path naming it in the diagnostics, for every target of the compiler.
@@ -302,27 +304,28 @@ enum CheckLanes
 end 'CheckLanes'
 
 // FixCheck is what the checks of a program found: its diagnostics, located in its files, each once and in order; what the
-// modules its checks reached read whose answer another target may give otherwise (targetReadsOf); and the check for each target it
-// was checked for, in their order.
+// modules its checks reached read whose answer another target may give otherwise (targetReadsOf); what they met of files of tests;
+// and the check for each target it was checked for, in their order.
 type FixCheck
 	var errs as diag.ErrorList
 	var reads as ast.TargetReads
+	var met as MetTests
 	var targets as TargetChecks
 
-	static function of(consumes errs diag.ErrorList, consumes reads ast.TargetReads, consumes targets TargetChecks) returns FixCheck
-		return FixCheck{errs: errs, reads: reads, targets: targets}
+	static function of(consumes errs diag.ErrorList, consumes reads ast.TargetReads, consumes met MetTests, consumes targets TargetChecks) returns FixCheck
+		return FixCheck{errs: errs, reads: reads, met: met, targets: targets}
 	end 'of'
 end 'FixCheck'
 
 typealias TargetChecks = Array with TargetCheck
 
-// checkFixing is the check of the program with its files of tests and, where it has them, as a build reads it without them
-// (testlessProgram): each finds errors that the other cannot (addErrorsAtNewPlaces). The timings of each check are reported
-// once the last has read its heap figures (TimingReport).
+// checkFixing is the check of the program with its files of tests and, where it has them and that check left something for it to
+// find (TestlessScope), as a build reads it without them (testlessProgram): each finds errors that the other cannot
+// (addErrorsAtNewPlaces). The timings of each check are reported once the last has read its heap figures (TimingReport).
 function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets) returns FixCheck
 	var timed = TimingReports.create(0)
 	var result = checkTargets(prog, libraries: libraries, lanes: lanes, checked: checked, timed: timed)
-	let testless = testlessProgram(prog)
+	let testless = testlessProgram(prog, scope: TestlessScope.after(result.errs, met: result.met.clone()))
 	if testless.isSome() 'testless'
 		let other = checkTargets(testless.unwrap(), libraries: libraries, lanes: lanes, checked: checked, timed: timed)
 		result.reads.merge(other.reads)
@@ -335,10 +338,11 @@ function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, 
 end 'checkFixing'
 
 // testlessProgram is prog as a build reads it, without its files of tests, where what a file of tests declares, an anchor among
-// it, is none of its module's. It is none where the program has no file of tests or nothing else, or where fix may change
-// only a file of tests (onlyFile), which no build reads.
-function testlessProgram(prog FixProgram) returns Option with FixProgram
-	if prog.changesOnlyAFileOfTests() then return Option.none
+// it, is none of its module's, to be checked for scope. It is none where the scope is nothing, where the program has no file of
+// tests or nothing else, or where fix may change only a file of tests (onlyFile), which no build reads.
+function testlessProgram(prog FixProgram, scope TestlessScope) returns Option with FixProgram
+	let from = scope.checksFrom()
+	if not from.isSome() or prog.changesOnlyAFileOfTests() then return Option.none
 	var sources = project.SourceFileList.create(0)
 	for file in prog.files 'files'
 		if not ast.endsWithMaxtest(file.path) then sources.push(file.clone())
@@ -347,6 +351,7 @@ function testlessProgram(prog FixProgram) returns Option with FixProgram
 	var built = prog.clone()
 	built.files = sources
 	built.leavesOutTests = true
+	built.checksFrom = from.unwrap()
 	built.checkedTier = diag.CodeTier.build
 	return Option.some(built)
 end 'testlessProgram'
@@ -357,6 +362,7 @@ end 'testlessProgram'
 function checkTargets(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets, mutates timed TimingReports) returns FixCheck
 	var all = diag.ErrorList.create(0)
 	var reads = ast.TargetReads.none()
+	var met = MetTests.none()
 	var found = TargetChecks.create(0)
 	var first = KeptByLater.none
 	for target in prog.targets 'targets'
@@ -374,11 +380,13 @@ function checkTargets(prog FixProgram, libraries FixLibraries, lanes CheckLanes,
 		end 'whole'
 		let own = ended.unwrap()
 		reads.merge(own.reads)
+		met.merge(own.met)
+		if refusedByTestsAlone(own.errs) then met.anywhere = true
 		addNewErrors(all, found: own.errs)
 		found.push(own)
 	end 'targets'
 	if runsOnSomeTarget(found) then all = errorsOfTargetsThatRun(found)
-	return FixCheck.of(all, reads: reads, targets: found)
+	return FixCheck.of(all, reads: reads, met: met, targets: found)
 end 'checkTargets'
 
 // runsOnSomeTarget is whether the program was checked for a target that cannot run it, refused where it calls what that target's
@@ -404,6 +412,15 @@ function refusesForTarget(errs diag.ErrorList) returns bool
 	end 'errors'
 	return false
 end 'refusesForTarget'
+
+// refusedByTestsAlone is whether errs refuse a target (refusesForTarget) at calls that files of tests alone make: a build may run
+// there, so that what the program is refused for there counts (errorsOfTargetsThatRun).
+function refusedByTestsAlone(errs diag.ErrorList) returns bool
+	for e in errs 'errors'
+		if e.cause == diag.ErrorCause.targetLacksEntry and not ast.endsWithMaxtest(e.file) then return false
+	end 'errors'
+	return refusesForTarget(errs)
+end 'refusedByTestsAlone'
 
 // errorsOfTargetsThatRun is the errors of the checks of the targets that run the program, each once: a target that cannot run it
 // (refusesForTarget) gives its refusals and what follows from them, the bodies it refused being unsound, and none of that is a
@@ -508,6 +525,7 @@ function fixOptions(prog FixProgram, target ast.Target) returns Options
 	options.reportsOwners = prog.endsOwners
 	options.checkedTier = prog.checkedTier
 	options.leavesOutTests = prog.leavesOutTests
+	options.checksFrom = prog.checksFrom.clone()
 	options.entry = prog.entry.clone()
 	options.reportsAs(prog.base)
 	return options

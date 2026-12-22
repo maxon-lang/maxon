@@ -96,6 +96,19 @@ type Resolver
 	export var inTypeBody as bool
 	// declOrdinal is the module's declaration being resolved.
 	export var declOrdinal as ast.DeclOrdinal
+	// inTests is whether that declaration stands in a file of tests, which no build reads.
+	export var inTests as bool
+	// testNames are the names that the module's files of tests declare, and met is what a declaration that a build reads met of
+	// what files of tests declare (ast.TestsMet).
+	var testNames as BoolStrMap
+	// siblings are the methods that the body of the type or the extension being resolved declares, and isCallee is whether the
+	// name being resolved is what a call calls: such a call is of the method, which outranks a function of the name (check's
+	// siblingMethod).
+	var siblings as BoolStrMap
+	var isCallee as bool
+	// standsAlone is whether the code being resolved is an expression that no function holds (resolveStandaloneExpr).
+	var standsAlone as bool
+	var met as ast.TestsMet
 	// closureDepth is how many bodies of closures enclose the code being resolved, each of which captures the
 	// names it uses from the one around it.
 	export var closureDepth as Count
@@ -117,7 +130,7 @@ type Resolver
 	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0), declMembers: ast.DeclMembersByDecl.new()}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0), declMembers: ast.DeclMembersByDecl.new()}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -225,12 +238,12 @@ end 'takeLookup'
 // noteDependency records that the module depends on the module that declares ref, which it names at off, unless that is
 // itself or the built-ins.
 function noteDependency(mutates r Resolver, p ast.Project, ref ast.DeclRef, off diag.U32)
-	if ref.module == r.modID or ref.module == diag.stdlibID or r.res.namesWhole(ref.module) then return
+	if ref.module == r.modID or ref.module == diag.stdlibID or r.res.namesWhole(ref.module, built: not r.inTests) then return
 	if ast.isModuleInstanceAlias(p, ref: ref) 'alias'
-		r.res.addAliasDep(ref.module, offset: off, ordinal: ref.ordinal)
+		r.res.addAliasDep(ref.module, offset: off, ordinal: ref.ordinal, built: not r.inTests)
 		return
 	end 'alias'
-	r.res.addDep(ref.module, offset: off)
+	r.res.addDep(ref.module, offset: off, built: not r.inTests)
 end 'noteDependency'
 
 // bareLookup looks up a name written without a module: a typealias of the type being resolved, else the module's own
@@ -239,7 +252,8 @@ end 'noteDependency'
 // extends, unless another module of the program declares one it does not export (hiddenInProgram), else a declaration of the standard library that the module sees and that no other module of the program declares
 // (libraryLookup). Another module's declarations are always qualified, so resolving a module reads of the others only the
 // names they declare, which every resolve waits for, and the declarations of the modules it names.
-function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
+function bareLookup(mutates r Resolver, p ast.Project, name String) returns LookupResult
+	meetTestName(r, name: name)
 	var memberSlot as Count
 	if r.members.find(name, slot: memberSlot) then return LookupResult.hit(r.members.valueAt(memberSlot).clone())
 	var fileSlot as Count
@@ -277,6 +291,49 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	if packaged.found then return packaged
 	return libraryLookup(r, p: p, name: name)
 end 'bareLookup'
+
+// meetTestName notes that a declaration that a build reads looks name up among the module's own where a file of tests declares
+// it, whatever the lookup then finds: without the files of tests the name may mean another declaration, or none. A call of a
+// method of the enclosing type meets none (Resolver.siblings).
+function meetTestName(mutates r Resolver, name String)
+	if not r.inTests and r.testNames.has(name) and not (r.isCallee and r.siblings.has(name)) then r.met = r.met.with(ast.TestsMet.here)
+end 'meetTestName'
+
+// enterSiblings files the methods that the body of a type or an extension declares, whose own bodies call each other bare, where
+// a name of a file of tests may be one of theirs.
+function enterSiblings(mutates r Resolver, methods ast.FuncDeclList)
+	if r.inTests or r.testNames.count() == 0 then return
+	for method in methods 'methods'
+		r.siblings.insert(method.name.clone(), value: true)
+	end 'methods'
+end 'enterSiblings'
+
+// enterTestNames files the names that the module's files of tests declare, those of the typealiases and static lets of their
+// types among them, which a bare name may find (ast.indexFileScopeMembers). One that another module sees, an extension,
+// whose members and conformances code finds without naming it, and a member that hides another type's (nestsUnderOther) may change
+// what any module means.
+function enterTestNames(mutates r Resolver, p ast.Project)
+	let own = ast.modIndex(r.modID)
+	if not ast.holdsTests(p.moduleAt(own)) then return
+	for d in p.moduleAt(own).decls 'decls'
+		if not ast.isInTests(p.moduleAt(own), offset: d.offset(r.tree)) then continue 'decls'
+		if d.isExtension() or d.level() != ast.Visibility.unexported or nestsUnderOther(p, name: d.name()) 'shown'
+			r.met = ast.TestsMet.anywhere
+			continue 'decls'
+		end 'shown'
+		r.testNames.insert(d.name(), value: true)
+		r.testNames.insert(ast.nestedAliasMember(d.name()).clone(), value: true)
+	end 'decls'
+end 'enterTestNames'
+
+// nestsUnderOther is whether name is a member's, `Owner.member`, and another declaration has the owner's name: such a member hides the
+// library's of that spelling from an extension of the other type, in any module (hiddenInProgram).
+function nestsUnderOther(p ast.Project, name String) returns bool
+	return match consumes ast.nestedAliasOwner(name) 'owner'
+		some(owner) gives p.stdlib.names.has(owner) or p.names().declarerCount(owner) > 1
+		none gives false
+	end 'owner'
+end 'nestsUnderOther'
 
 // inProgramLayer is whether the resolver's module is one of the program's, above the library and the scriptlib packages: the
 // one layer that sees the declarations of the program's other modules and the packages' public ones bare.
@@ -473,7 +530,7 @@ function refuseName(mutates r Resolver, node ast.NodeID, consumes code String, c
 	r.res.refusedNames.insert(node as Count, value: true)
 	if not reaches.isSome() then return
 	let module = reaches.clone().unwrap()
-	if not r.res.namesWhole(module) then r.res.addDep(module, offset: off)
+	if not r.res.namesWhole(module, built: not r.inTests) then r.res.addDep(module, offset: off, built: not r.inTests)
 end 'refuseName'
 
 // refuseUndeclared reports, at off, that the module which the qualified name written led to declares no name; first is the
@@ -500,6 +557,7 @@ function finishQualified(mutates r Resolver, p ast.Project, consumes ref ast.Dec
 		pushErr(errs, modID: r.modID, off: off, code: diag.errNotExported, msg: hiddenMessage(r, p: p, ref: ref))
 		return 0 as Count
 	end 'hid'
+	if ref.module == r.modID then meetTestName(r, name: ast.declName(p, ref: ref))
 	noteDependency(r, p: p, ref: ref, off: off)
 	return used
 end 'finishQualified'
@@ -647,7 +705,7 @@ end 'noteValueSendError'
 
 // isShadowedType is whether the bare name of a library type would not mean it as a type here: beside a type parameter of that
 // name, or where bare lookup finds another declaration.
-function isShadowedType(r Resolver, p ast.Project, name String) returns bool
+function isShadowedType(mutates r Resolver, p ast.Project, name String) returns bool
 	if r.typeParams.has(name) then return true
 	let found = bareLookup(r, p: p, name: name)
 	return not found.found or found.decl.module != diag.stdlibID
@@ -1311,7 +1369,9 @@ end 'resolveTryHandler'
 
 function resolveCallExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
 	let callee = ast.callExprCallee(r.tree, id: id)
+	r.isCallee = r.tree.kindOf(callee) == ast.NodeKind.nameExpr and not r.standsAlone
 	resolveExpr(r, p: p, ms: ms, id: callee, errs: errs)
+	r.isCallee = false
 	let argsRef = ast.callExprArgsRef(r.tree, id: id)
 	let n = r.tree.listLen(argsRef)
 	if n == 1 then recordDebugStreamName(r, callee: callee, arg: ast.argValue(r.tree, id: r.tree.listAt(argsRef, index: 0) as ast.NodeID))
@@ -1329,7 +1389,7 @@ function notePostDependency(mutates r Resolver, p ast.Project, callee ast.NodeID
 	if r.tree.kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(r.tree, id: callee) != ast.postMethodName then return
 	let found = ast.libraryModuleNamed(p, name: ast.libraryServiceModule)
 	if not found.isSome() then return
-	r.res.addDep(found.unwrap(), offset: r.tree.startOf(callee))
+	r.res.addDep(found.unwrap(), offset: r.tree.startOf(callee), built: not r.inTests)
 end 'notePostDependency'
 
 // recordDebugStreamName records the name that a call of __DebugStream.nameId writes, which the order numbers with the other
@@ -1684,7 +1744,9 @@ function resolveStandaloneExpr(mutates r Resolver, p ast.Project, ms ast.ModuleS
 	r.binders = BinderStack.create(0)
 	pushScope(r)
 	r.fields = BoolStrMap.new()
+	r.standsAlone = true
 	resolveExpr(r, p: p, ms: ms, id: e, errs: errs)
+	r.standsAlone = false
 	popScope(r)
 end 'resolveStandaloneExpr'
 
@@ -1710,6 +1772,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		let dExpr = td.fields.get(i).defaultRef
 		if dExpr != 0 then resolveStandaloneExpr(r, p: p, ms: ms, e: dExpr, errs: errs)
 	end 'flds'
+	enterSiblings(r, methods: td.methods)
 	for i in 0 upto td.methods.count() 'meths'
 		var surface = methodSurface(r, owner: td.name, m: td.methods.get(i))
 		if td.isService and not td.methods.get(i).isStatic 'message'
@@ -1718,6 +1781,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		end 'message'
 		resolveFuncDecl(r, p: p, ms: ms, f: td.methods.get(i).clone(), s: surface, fieldNames: fNames, isMethod: true, errs: errs)
 	end 'meths'
+	r.siblings = BoolStrMap.new()
 	r.members = ast.DeclRefIndex.new()
 	r.inTypeBody = false
 	r.typeParams = outer
@@ -1771,10 +1835,12 @@ end 'resolveEnumDecl'
 function resolveFieldlessBody(mutates r Resolver, p ast.Project, ms ast.ModuleState, owner String, statics ast.ConstDeclList, methods ast.FuncDeclList, s Surface, mutates errs diag.ErrorList)
 	resolveNestedAliases(r, p: p, ms: ms, owner: owner, aliases: ast.AliasDeclList.create(0), statics: statics, s: s, errs: errs)
 	let noFields = BoolStrMap.new()
+	enterSiblings(r, methods: methods)
 	for i in 0 upto methods.count() 'meths'
 		let surface = methodSurface(r, owner: owner, m: methods.get(i))
 		resolveFuncDecl(r, p: p, ms: ms, f: methods.get(i).clone(), s: surface, fieldNames: noFields, isMethod: true, errs: errs)
 	end 'meths'
+	r.siblings = BoolStrMap.new()
 	r.members = ast.DeclRefIndex.new()
 	r.inTypeBody = false
 end 'resolveFieldlessBody'
@@ -1879,6 +1945,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	end 'statics'
 	resolveConforms(r, p: p, s: s, conforms: xd.conforms, errs: errs)
 	enterConstraints(r, p: p, owner: name, s: s, constraints: xd.whereList, ofExtension: true, errs: errs)
+	enterSiblings(r, methods: xd.methods)
 	for i in 0 upto xd.methods.count() 'meths'
 		let surface = methodSurface(r, owner: name, m: xd.methods.get(i))
 		// The extension's where is the contract of each of its methods: only a type that meets it has them.
@@ -1890,6 +1957,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 		end 'cons'
 		resolveFuncDecl(r, p: p, ms: ms, f: xd.methods.get(i).clone(), s: surface, fieldNames: fieldNames, isMethod: true, errs: errs)
 	end 'meths'
+	r.siblings = BoolStrMap.new()
 	r.members = ast.DeclRefIndex.new()
 	r.extended = ""
 	r.inTypeBody = false
@@ -2115,7 +2183,7 @@ union Receiver
 	unknown
 end 'Receiver'
 
-function receiverOf(r Resolver, p ast.Project, ms ast.ModuleState, receiver ast.NodeID) returns Receiver
+function receiverOf(mutates r Resolver, p ast.Project, ms ast.ModuleState, receiver ast.NodeID) returns Receiver
 	let k = r.tree.kindOf(receiver)
 	if k == ast.NodeKind.memberExpr then return chainReceiver(r, p: p, ms: ms, receiver: receiver)
 	if k != ast.NodeKind.nameExpr then return Receiver.value
@@ -2332,7 +2400,7 @@ function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleInde
 		let target = modules.get(i)
 		// A package's members are the program's to reach: the library sees no layer above it, and the packages name one another.
 		if p.moduleAt(target).tier.isScriptlib and not reachesPackages then continue 'modules'
-		r.res.addDep(p.moduleAt(target).id, offset: 0)
+		r.res.addDep(p.moduleAt(target).id, offset: 0, built: not r.inTests)
 	end 'modules'
 end 'addModuleDeps'
 
@@ -2347,7 +2415,7 @@ function noteCoreDependency(mutates r Resolver, p ast.Project)
 	let helpers = ast.libraryModuleNamed(p, name: ast.libraryHelpersModule)
 	if helpers.holds(r.modID) then return
 	if ast.isRuntimeModule(p, modID: r.modID) then return
-	r.res.addDep(core.unwrap(), offset: 0 as diag.U32)
+	r.res.addDep(core.unwrap(), offset: 0 as diag.U32, built: true)
 end 'noteCoreDependency'
 
 // noteTestingDependency makes a module that declares a test depend on the library's testing module, whose TestFailure every
@@ -2359,7 +2427,7 @@ function noteTestingDependency(mutates r Resolver, p ast.Project)
 	if testing == r.modID then return
 	for d in p.moduleAt(ast.modIndex(r.modID)).decls 'decls'
 		if d.testName() != "" 'test'
-			r.res.addDep(testing, offset: 0 as diag.U32)
+			r.res.addDep(testing, offset: 0 as diag.U32, built: false)
 			return
 		end 'test'
 	end 'decls'
@@ -2370,11 +2438,11 @@ end 'noteTestingDependency'
 // library's table of members, which names the others, leaves out the unexported ones the staged module may call. A test of the
 // runtime depends on the runtime's module so: it names the runtime's functions bare, and by __Raw.codeAddress's literals.
 function noteStagedDependency(mutates r Resolver, p ast.Project)
-	if p.moduleAt(ast.modIndex(r.modID)).tier.testsRuntime then r.res.addDep(ast.runtimeSourceModule(p), offset: 0 as diag.U32)
+	if p.moduleAt(ast.modIndex(r.modID)).tier.testsRuntime then r.res.addDep(ast.runtimeSourceModule(p), offset: 0 as diag.U32, built: true)
 	let staged = p.moduleAt(ast.modIndex(r.modID)).tier.stagedModule.clone()
 	if staged == "" then return
 	match p.names().libraryModuleAt(staged) 'holder'
-		some(holder) then r.res.addDep(holder, offset: 0 as diag.U32)
+		some(holder) then r.res.addDep(holder, offset: 0 as diag.U32, built: true)
 		none then panic("resolve: no module of the library is {staged}, which the module is staged in")
 	end 'holder'
 end 'noteStagedDependency'
@@ -2444,16 +2512,28 @@ function extendsOwnType(r Resolver, p ast.Project, xd ast.ExtensionDecl) returns
 	end 'extended'
 end 'extendsOwnType'
 
+// enterFile goes on to a declaration of a file of tests, where inTests, or of a file that a build reads. The members noted
+// already are those of the kind of file left alone (ast.Resolution.depSeen).
+function enterFile(mutates r Resolver, inTests bool)
+	if r.inTests == inTests then return
+	r.inTests = inTests
+	r.notedValues = BoolStrMap.new()
+	r.notedTypes = BoolStrMap.new()
+	r.notedStatics = BoolStrMap.new()
+end 'enterFile'
+
 export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates errs diag.ErrorList)
 	let modID = ms.module
 	let modIdx = ast.modIndex(modID)
 	var r = Resolver.make(modID, tree: exchange(ms.ownTree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty())), res: exchange(ms.resolution, value: ast.Resolution.new(modID)))
 	let declCount = p.moduleAt(modIdx).decls.count()
+	enterTestNames(r, p: p)
 	let shadowed = shadowedAliases(r, p: p)
 	for i in 0 upto declCount 'eachD'
 		r.typeParams = TypeParamMap.new()
 		r.declOrdinal = try i as ast.DeclOrdinal otherwise panic("resolve: more declarations than an ordinal holds")
 		let d = p.moduleAt(modIdx).declAt(i).clone()
+		enterFile(r, inTests: ast.isInTests(p.moduleAt(modIdx), offset: d.offset(r.tree)))
 		if shadowed.count() > 0 then r.fileAliases = fileAliasesAt(r, p: p, shadowed: shadowed, offset: d.offset(r.tree))
 		resolveTopDecl(r, p: p, ms: ms, d: d, errs: errs)
 		noteReadByOthers(r, p: p, d: d, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls"))
@@ -2464,6 +2544,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	noteCoreDependency(r, p: p)
 	noteTestingDependency(r, p: p)
 	noteStagedDependency(r, p: p)
+	ms.testsMet = r.met
 	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty()))
 	ms.resolution = exchange(r.res, value: ast.Resolution.new(modID))
 end 'resolveModule'

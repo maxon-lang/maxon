@@ -450,7 +450,7 @@ service ProjectStation
 	// answerVerdict answers the caller of a verdict with the compile's errors, what its reached modules read of the target, which
 	// the modules' homes in the project hold, the reports of its timings that were not delivered, and what it leaves.
 	function answerVerdict(mutates self, ctx frozen with Context, consumes undelivered TimingReports, consumes kept KeptChecks, consumes products KnownProducts)
-		var verdict = CompileVerdict.of(exchange(errs, value: diag.ErrorList.create(0)), reads: targetReadsOf(p, reached: reached), timed: undelivered)
+		var verdict = CompileVerdict.of(exchange(errs, value: diag.ErrorList.create(0)), reads: targetReadsOf(p, reached: reached), met: MetTests.of(p), timed: undelivered)
 		verdict.state = Option.some(stateLeft(ctx, kept: kept, products: products))
 		answer(ctx, given: CompileEnd.ofVerdict(verdict))
 	end 'answerVerdict'
@@ -473,7 +473,8 @@ service ProjectStation
 	// answerBuild settles the errors of a build, which the compile's caller reports, and answers it, or exits at once where the
 	// build's options leave nothing to do after it.
 	function answerBuild(mutates self, ctx frozen with Context, known Known)
-		let built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
+		var built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
+		if ctx.compile.options.checksTests then built.met = MetTests.of(p)
 		if ctx.compile.cache.enabled() 'cache'
 			trimWhenDue(ctx.compile.cache)
 			boundWhenWritten(ctx.compile.cache)
@@ -543,7 +544,8 @@ service Signal
 end 'Signal'
 
 // CompileVerdict is what the end of a compile gives the caller that takes the verdict (EndTaker.verdict): the compile's errors,
-// located and unprinted; what the modules it reached read whose answer another target may give otherwise (targetReadsOf); the
+// located and unprinted; what the modules it reached read whose answer another target may give otherwise (targetReadsOf); what
+// they met of files of tests; the
 // reports of its timings, which its caller delivers once its last compile has read its heap figures (TimingReport); and the
 // library modules that a failed compile is to be done again with (hiddenModules), where the compile of services found names
 // that modules it did not reach hide, and then no errors or reads: a compile of one thread does that itself. state is what a
@@ -551,16 +553,17 @@ end 'Signal'
 type CompileVerdict
 	var errors as diag.ErrorList
 	var reads as ast.TargetReads
+	var met as MetTests
 	var timed as TimingReports
 	var reachesAlso as ast.StringList
 	var state as LeftState
 
-	static function of(consumes errors diag.ErrorList, consumes reads ast.TargetReads, consumes timed TimingReports) returns CompileVerdict
-		return CompileVerdict{errors: errors, reads: reads, timed: timed, reachesAlso: ast.StringList.create(0), state: Option.none}
+	static function of(consumes errors diag.ErrorList, consumes reads ast.TargetReads, consumes met MetTests, consumes timed TimingReports) returns CompileVerdict
+		return CompileVerdict{errors: errors, reads: reads, met: met, timed: timed, reachesAlso: ast.StringList.create(0), state: Option.none}
 	end 'of'
 
 	static function retrying(consumes reaches ast.StringList, consumes timed TimingReports) returns CompileVerdict
-		return CompileVerdict{errors: diag.ErrorList.create(0), reads: ast.TargetReads.none(), timed: timed, reachesAlso: reaches, state: Option.none}
+		return CompileVerdict{errors: diag.ErrorList.create(0), reads: ast.TargetReads.none(), met: MetTests.none(), timed: timed, reachesAlso: reaches, state: Option.none}
 	end 'retrying'
 end 'CompileVerdict'
 
