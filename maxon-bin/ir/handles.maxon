@@ -48,16 +48,19 @@ function tableStops(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns
 end 'tableStops'
 
 // handleTable is the table that the handle concrete, of the service's own type, is boxed with to be the interface handle
-// wanted, with the stubs of the conformance the module sees, which the verify stage held to the requirements. It is none
-// after it refused a conformance that the module does not see, or sees twice.
-function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, wanted ast.TypeID, mutates errs diag.ErrorList) returns Option with WitnessTable
+// wanted, with the stubs of the conformance the module sees, which the verify stage held to the requirements, of the types as
+// the module writes them, written and writtenIface: a condition on a type parameter is met by what the parameter is bounded by.
+// It is none after it refused a conformance that the module does not see, or sees twice.
+function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, written ast.TypeID, concrete ast.TypeID, writtenIface ast.TypeID, wanted ast.TypeID, mutates errs diag.ErrorList) returns Option with WitnessTable
 	let state = ast.serviceState(ms.types, reads: p.types, t: concrete)
 	let iface = ast.serviceState(ms.types, reads: p.types, t: wanted)
 	let mark = errs.count()
 	let stateName = ast.typeName(ms.types, reads: p.types, t: state)
 	let ifaceName = ast.typeName(ms.types, reads: p.types, t: iface)
 	var conformance = module
-	match consumes ast.conformanceSource(p, ms: ms, from: module, t: state, iface: iface) 'source'
+	let writtenState = ast.serviceState(ms.types, reads: p.types, t: written)
+	let bound = ast.serviceState(ms.types, reads: p.types, t: writtenIface)
+	match consumes ast.conformanceSource(p, ms: ms, from: module, t: writtenState, iface: bound) 'source'
 		found(c) then conformance = c.module
 		ambiguous(first, second) then pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: ast.ambiguousConformanceText(p, ms: ms, from: module, subject: stateName, ifaceName: ifaceName, first: first, second: second, what: "the handle", fix: "write the handle at one binding of the interface"), errs: errs)
 		absent then pushInstanceError(p, module: module, site: site, code: diag.errTypeMismatch, message: diag.notConforming(stateName, iface: ifaceName), errs: errs)

@@ -1,0 +1,159 @@
+export typealias Small = int(0 to 1000)
+
+export interface Shown
+	function shown() returns String
+end 'Shown'
+
+export extension Shown
+	export function twice() returns String
+		return "{self.shown()} {self.shown()}"
+	end 'twice'
+end 'Shown'
+
+extension String implements Shown
+	export function shown() returns String
+		return "text {self}"
+	end 'shown'
+end 'String'
+
+extension int implements Shown
+	export function shown() returns String
+		return "int {self}"
+	end 'shown'
+end 'int'
+
+export type Cell uses T implements Shown where T implements Stringable
+	export var item as T
+	export var n as Small
+	export static let limit = 42 as Small
+	export static let width = sizeof(T)
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item, n: 3}
+	end 'make'
+
+	export function shown() returns String
+		return "cell {self.item} {width} {limit}"
+	end 'shown'
+end 'Cell'
+
+export type Pile uses T where T implements Copyable
+	export var items as Array with T
+	export var n as Small
+	export static let none = Self{items: Array.create(0), n: 1}
+
+	export static function empty() returns Self
+		return none.clone()
+	end 'empty'
+end 'Pile'
+
+export union Either uses T
+	neither
+	one(item T)
+	both(item T, n Small)
+end 'Either'
+
+export function asks(x Shown) returns String
+	return x.shown()
+end 'asks'
+
+export interface Bumps
+	function bump(mutates self, by Small) returns Small
+	function told(mutates self, text String)
+end 'Bumps'
+
+export service Keeper uses T implements Bumps where T implements sendable
+	var item as T
+	var seen as Small
+
+	export static function create(consumes item T) returns Self
+		return Self{item: item, seen: 0}
+	end 'create'
+
+	export function bump(mutates self, by Small) returns Small
+		self.seen = try self.seen + by otherwise panic("out of range")
+		return self.seen
+	end 'bump'
+
+	export function told(mutates self, text String)
+		self.seen = try self.seen + 1 otherwise 0
+	end 'told'
+
+	export function given(consumes other T) returns T
+		return other
+	end 'given'
+end 'Keeper'
+
+export service Bell
+	var name as String
+
+	export static function create() returns Self
+		return Self{name: "bell"}
+	end 'create'
+
+	export function ring(by Small)
+		print("{self.name} {by}\n")
+		self.stop()
+	end 'ring'
+end 'Bell'
+
+export function sends(h Bumps.handle, n Small) returns Small
+	try h.told("a") otherwise panic("stopped")
+	let r = try h.bump(n) otherwise panic("stopped")
+	return await r
+end 'sends'
+
+export function services(t T, n Small) uses T returns String where T implements Stringable
+	let k = spawn Keeper.create("{t}")
+	let a = try await k.bump(n) otherwise 0
+	let g = try await k.given("other") otherwise "none"
+	let done = k.stopped()
+	let h = k.handle as Bumps.handle
+	let b = sends(h, n: n)
+	let bell = spawn Bell.create()
+	let timer = Timer.notifyAfter(1, message: bell.post(Bell.Message.ring(n)))
+	bell.wait()
+	let c = try await k.bump(0) otherwise 0
+	timer.cancel()
+	k.handle.shutdown()
+	k.wait()
+	await done
+	return "{a} {g} {b} {c}"
+end 'services'
+
+export enum Late implements Error
+	late
+end 'Late'
+
+export function pair(consumes t T, n Small) uses T returns (T, Small) throws Late where T implements Droppable
+	if n > 500 then throw Late.late
+	sleep(1)
+	return (t, n)
+end 'pair'
+
+export function coroutines(t T, n Small) uses T returns String where T implements Stringable and Cloneable and Droppable
+	let p = async pair(t.clone(), n: n)
+	let (a, at) = try await p otherwise panic("late")
+	let q = async pair("text", n: 999)
+	try await q otherwise (e) 'failed'
+		return "{a} {at} {e}"
+	end 'failed'
+	return "none"
+end 'coroutines'
+
+export function values(t T, n Small) uses T returns String where T implements Stringable and Copyable and Cloneable and Droppable
+	let e = Either.both(t.clone(), n: n)
+	let text = match e 'e'
+		neither gives "neither"
+		one(item) gives "one {item}"
+		both(item, m) gives "both {item} {m}"
+	end 'e'
+	var cells = Array.create(0) as Array with (Cell with T)
+	cells.push(Cell.make(t.clone()))
+	cells.push(Cell.make(t.clone()))
+	let ice = freeze(Cell.make(t.clone()))
+	var by = Map.create() as Map with (String, Cell with T)
+	try by.insert("k", value: Cell.make(t.clone())) otherwise panic("twice")
+	let pile = Pile.empty() as Pile with T
+	return "{text} {cells.count()} {asks(ice)} {asks("s")} {asks(n)} {Cell.make(t.clone()).twice()} {by.count()} {pile.n} {pile.items.count()}"
+end 'values'

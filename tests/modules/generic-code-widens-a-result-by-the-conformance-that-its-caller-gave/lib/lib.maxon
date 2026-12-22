@@ -1,0 +1,94 @@
+export interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+export interface Bag uses Iter
+	function iterate() returns Iter
+end 'Bag'
+
+// A Reader has its conformance in its declaration, and a Peeler by a condition.
+export type Reader uses T implements Cursor with String where T implements kit.Named
+	export var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function current() returns String
+		return "reads {self.item.name()}"
+	end 'current'
+end 'Reader'
+
+export type Peeler uses T
+	export var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Peeler'
+
+export extension Peeler implements Cursor with String where T implements kit.Named
+	function current() returns String
+		return "peels {self.item.name()}"
+	end 'current'
+end 'Peeler'
+
+export type Shelf uses T implements Bag with (Reader with T) where T implements kit.Named and Cloneable
+	var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function iterate() returns Reader with T
+		return Reader.make(self.item.clone())
+	end 'iterate'
+end 'Shelf'
+
+export type Crate uses T implements Bag with (Peeler with T) where T implements Cloneable
+	var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function iterate() returns Peeler with T
+		return Peeler.make(self.item.clone())
+	end 'iterate'
+end 'Crate'
+
+export function read(b Bag with (Cursor with String)) returns String
+	return b.iterate().current()
+end 'read'
+
+export function widened(t T) uses T returns String where T implements kit.Named and Cloneable and Droppable
+	return "{read(Shelf.make(t.clone()))}, {read(Crate.make(t.clone()))}"
+end 'widened'
+
+export interface Asks
+	function ask() returns String
+end 'Asks'
+
+export service Keeper uses T
+	var item as T
+
+	export static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	export function ask() returns String
+		return "asked"
+	end 'ask'
+end 'Keeper'
+
+export extension Keeper implements Asks where T implements kit.Named
+end 'Keeper'
+
+export function asked(h Asks.handle) returns String
+	let r = try h.ask() otherwise panic("the keeper stopped before it answered")
+	return await r
+end 'asked'
+
+export function handled(h Keeper.handle with T) uses T returns String where T implements kit.Named and Droppable
+	return asked(h.clone() as Asks.handle)
+end 'handled'

@@ -30,8 +30,14 @@ release's version as its heading when the release is cut.
   function given an integer or a float typealias of one name and range by two modules that each declare the conformance that it
   calls, each run the method of their own. So does a value that two modules put in an interface value that holds a method's result
   at an interface (`Bag with (Integer, Cursor with Integer)`), where each declares the result's conformance to it. In 0.6.0 the
-  second of the two ran the first's, or crashed.
+  second of the two ran the first's, or crashed. A generic function that puts a value in such an interface value runs, for a
+  result of its type parameter, the method of the conformance that its caller gave the parameter. 0.6.0 ran the one that the
+  function's own module sees.
   Fix: where a program counted on the first one's method, call that one.
+- A closure in generic code gives the right value where its result holds a value of the type parameter in a tuple
+  (`function() gives (kept.clone(), n)`) and the parameter is a number or a record of numbers. 0.6.0 compiled these programs, and
+  the caller read wrong words.
+  Fix: none is needed.
 - A static `let` of a generic type whose value reads, through `Self.` or through a typealias over the type's
   parameters, a static that each instance has, is itself one per instance, as one that reads it by its bare name is.
   Reading it through the type itself, as `Box.held`, is `E2056`. 0.6.0 compiled these programs where the value needed no

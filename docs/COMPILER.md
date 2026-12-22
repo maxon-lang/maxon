@@ -4659,7 +4659,9 @@ result) holds the lender's address. A `let` parameter is the address of the call
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
 function whose result is held in place, and which does not lend it, takes the address of an area after its arguments,
 writes the result there before its scopes end and returns the address (`resultWords`, `returnPlaced`); every caller passes
-one, so the function has no other way out and costs what its reads do. A returned literal is written straight into the
+one, so the function has no other way out and costs what its reads do. A closure's declaration writes its result over the
+type parameters of the code around it, so its body takes the type as the instance has it, and says itself whether it takes
+an area (`IrFunction.takesArea`). A returned literal is written straight into the
 area, each word read before any is stored (`placedRecordAt`); any other result is copied there. A call passes an area of
 its frame; an async call passes a box it makes (`unfilledBox`), which the promise owns once the function returns it, and
 which the coroutine frees where the function throws or never starts (`emitAsyncThunk`).
@@ -4938,7 +4940,11 @@ interface requires, its own and then those of the interfaces it extends (`ast.re
 routine or the method, so calling the entry is calling it with the arguments as they are. The program is closed, so no
 table is made at run time: every module that boxes a value with a conformance writes the table in its unit, and the link
 keeps one, as it does an instance. The table of a value widened to an interface instance (see "Interface values" in SUBSET.md, "Associated types held at an
-interface") ends its link name with `widened` and, in parentheses, the names of the tables that its stubs box the results with and of those that these hold in turn, each once,
+interface") ends its link name with `widened` and, in parentheses, the names of the tables that its stubs box the results
+with, in the order of the requirements, each with those that it holds in turn; one named before is `#` and its place among
+the names, from 1 (`HeldTables.linkName`), so a name grows with the tables and not with the ways to them. The conformance of
+each is decided for the types as the code writes them, so a result of a type parameter is boxed by the conformance that the
+caller of the generic gave. The name says all of this
 since it calls a **widening stub** (`ast.widenStub`) where the conformance's own table calls the method. Where a method
 lends by address and its requirement gives the value (a `let` receiver's lend of a place in `self`), the table's entry is
 a **load stub** (`ast.loadStub`), which calls the method and gives the value at the address as a borrow, loading it only

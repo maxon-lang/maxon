@@ -15,12 +15,18 @@ end 'ParamAccess'
 
 export typealias ParamAccessList = Array with ParamAccess
 
-// paramWords is how many parameter words the function f takes, in this order: the leading word (ast.leadingParams), each
-// declared parameter, the area of the result its caller passes (resultAreas), and the cell of the reply of a message that
-// defers it, which `reply.later()` takes (lowerReplyLater).
-export function paramWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns Count
+// declaredWords is how many parameter words a function takes before any area of its result: the leading word and each declared
+// parameter.
+function declaredWords(entry ast.FuncEntry) returns Count
+	return try (ast.leadingParams(entry) + entry.params.count()) as Count otherwise panic("ir: too many parameters")
+end 'declaredWords'
+
+// paramWords is how many parameter words the function f, whose result is of the type retTy, takes, in this order: the leading
+// word (ast.leadingParams), each declared parameter, the area of the result its caller passes (resultAreas), and the cell of
+// the reply of a message that defers it, which `reply.later()` takes (lowerReplyLater).
+export function paramWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, retTy ast.TypeID) returns Count
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
-	var words = try (ast.leadingParams(entry) + entry.params.count() + resultAreas(tt, reads: reads, b: b, f: entry)) as Count otherwise panic("ir: too many parameters")
+	var words = try declaredWords(entry) + resultAreas(tt, reads: reads, b: b, result: entry.result, t: retTy) otherwise panic("ir: too many parameters")
 	if ast.defers(entry) then words = table.successor(words)
 	return words
 end 'paramWords'
@@ -51,13 +57,24 @@ export function paramWordParam(tt ast.TypeSlot, reads ast.TypeTable, b ast.Built
 end 'paramWordParam'
 
 function requireParamWord(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, word Count)
-	if word < paramWords(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f) then return
+	if word < paramWords(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, retTy: ast.funcEntry(ft, funcReads: funcReads, f: f).retTy) then return
 	panic("ir: word {word} past the parameters of {ast.funcEntry(ft, funcReads: funcReads, f: f).name}")
 end 'requireParamWord'
 
+// closureAccesses are the accesses of every parameter word of the body f of a closure, in order: those that its declaration says,
+// and that of the area of its result, which only the body knows of (IrFunction.takesArea).
+export function closureAccesses(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns ParamAccessList
+	var accesses = ParamAccessList.create(0)
+	for word in 0 upto declaredWords(ast.funcEntry(ft, funcReads: funcReads, f: f.decl)) 'words'
+		accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.decl, word: word))
+	end 'words'
+	if f.takesArea then accesses.push(ParamAccess.changes)
+	return accesses
+end 'closureAccesses'
+
 // paramAccesses are the accesses of every parameter word of the function f, in order.
 export function paramAccesses(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns ParamAccessList
-	let words = paramWords(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f)
+	let words = paramWords(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, retTy: ast.funcEntry(ft, funcReads: funcReads, f: f).retTy)
 	var accesses = ParamAccessList.create(0)
 	for word in 0 upto words 'words'
 		accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, word: word))

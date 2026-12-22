@@ -1,0 +1,92 @@
+export interface Named
+	function name() returns String
+end 'Named'
+
+export interface Walks uses Next
+	function next() returns Next
+end 'Walks'
+
+// A Chain holds itself through a union, and a Tree through its Options and an array.
+export union Rest uses T
+	done
+	more(chain Chain with T)
+end 'Rest'
+
+export type Chain uses T
+	export var item as T
+	export var rest as Rest with T
+
+	export static function make(consumes item T, consumes rest Rest with T) returns Self
+		return Self{item: item, rest: rest}
+	end 'make'
+
+	export static function last(consumes item T) returns Self
+		return Self{item: item, rest: Rest.done}
+	end 'last'
+end 'Chain'
+
+export type Tree uses T
+	export var item as T
+	export var left as Option with (Tree with T)
+	export var under as Array with (Tree with T)
+
+	export static function leaf(consumes item T) returns Self
+		return Self{item: item, left: Option.none, under: Array.create(0)}
+	end 'leaf'
+end 'Tree'
+
+export function length(chain Chain with T) uses T returns Count
+	return match chain.rest 'rest'
+		done gives 1
+		more(next) gives try length(next) + 1 otherwise panic("a chain longer than any")
+	end 'rest'
+end 'length'
+
+export function weight(tree Tree with T) uses T returns Count
+	var sum = 1 as Count
+	match tree.left 'left'
+		some(each) then sum = try sum + weight(each) otherwise panic("a tree larger than any")
+		none then break
+	end 'left'
+	for each in tree.under 'under'
+		sum = try sum + weight(each) otherwise panic("a tree larger than any")
+	end 'under'
+	return sum
+end 'weight'
+
+export function chains(item T) uses T returns String where T implements Cloneable and Droppable
+	let one = Chain.last(item.clone())
+	let two = Chain.make(item.clone(), rest: Rest.more(one))
+	var three = Chain.make(item.clone(), rest: Rest.more(two.clone()))
+	let copy = three.clone()
+	three.rest = Rest.done
+	let count = function() gives length(copy)
+	return "{length(two)} {length(three)} {count()}"
+end 'chains'
+
+export function trees(item T) uses T returns String where T implements Cloneable and Droppable
+	var tree = Tree.leaf(item.clone())
+	tree.under.push(Tree.leaf(item.clone()))
+	tree.left = Option.some(tree.clone())
+	let copy = tree.clone()
+	tree.under.push(copy.clone())
+	tree.left = Option.none
+	return "{weight(copy)} {weight(tree)}"
+end 'trees'
+
+// A Ring gives itself, and is widened to an interface that holds it two levels deep.
+export type Ring implements Walks with Ring
+	export var n as Count
+
+	export static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	export function next() returns Ring
+		return Ring{n: self.n}
+	end 'next'
+end 'Ring'
+
+export function walk(w Walks with (Walks with Named)) returns String
+	return w.next().next().name()
+end 'walk'

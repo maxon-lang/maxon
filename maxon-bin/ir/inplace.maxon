@@ -243,12 +243,13 @@ function placeSlot(mutates l Lowerer, slot Count)
 	emit(l, i: newStoreSlot(slot, src: area, borrow: true))
 end 'placeSlot'
 
-// resultWords is how many words the result of the function f takes where it writes it to an area its caller passes after
-// its arguments (ast.resultInPlace), and 0 otherwise. An instance has its types substituted, so every call of it and its
-// own body read the same count (as ast.lentTupleElements).
-export function resultWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, f ast.FuncEntry) returns Count
-	if not ast.resultInPlace(tt, reads: reads, result: f.result, t: f.retTy) then return 0
-	return match holding(tt, reads: reads, b: b, t: f.retTy, holder: Holder.inVariable) 'holding'
+// resultWords is how many words the result result, of the type t, of a function takes where it writes it to an area its caller
+// passes after its arguments (ast.resultInPlace), and 0 otherwise. An instance has its types substituted, so every call of it and
+// its own body read the same count (as ast.lentTupleElements); the body of a closure has the type that the closure's declaration
+// writes, which the instance around it types (begin).
+function resultWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, result ast.ResultConv, t ast.TypeID) returns Count
+	if not ast.resultInPlace(tt, reads: reads, result: result, t: t) then return 0
+	return match holding(tt, reads: reads, b: b, t: t, holder: Holder.inVariable) 'holding'
 		heldAddress(words) gives words
 		heldWord or
 		heldString or
@@ -259,18 +260,18 @@ export function resultWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 	end 'holding'
 end 'resultWords'
 
-// resultAreas is how many words the function f takes after its parameters for the address of an area its caller passes
-// for the result, a lent tuple's (ast.lentTupleElements) or one held in place (resultWords): 1 or 0. Every convention that
-// places a function's words beyond its parameters counts it from here.
-export function resultAreas(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, f ast.FuncEntry) returns Count
-	if ast.lentTupleElements(tt, reads: reads, f: f) > 0 or resultWords(tt, reads: reads, b: b, f: f) > 0 then return 1
+// resultAreas is how many words a function takes after its parameters for the address of an area its caller passes
+// for the result result, of the type t, a lent tuple's (ast.lentTupleElements) or one held in place (resultWords): 1 or 0.
+// Every convention that places a function's words beyond its parameters counts it from here.
+export function resultAreas(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, result ast.ResultConv, t ast.TypeID) returns Count
+	if ast.lentTupleElements(tt, reads: reads, result: result, t: t) > 0 or resultWords(tt, reads: reads, b: b, result: result, t: t) > 0 then return 1
 	return 0
 end 'resultAreas'
 
 // resultAreaWord is the parameter word of the function fid that holds the address of the area its caller passes for the result,
-// if it takes one (resultAreas).
+// if it takes one (resultAreas), for a function that is called by name; the body of a closure says its own (IrFunction.takesArea).
 export function resultAreaWord(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Option with Count
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-	if resultAreas(ms.types, reads: p.types, b: p.builtins, f: entry) == 0 then return Option.none
-	return Option.some(try (ast.leadingParams(entry) + entry.params.count()) as Count otherwise panic("ir: too many parameters"))
+	if resultAreas(ms.types, reads: p.types, b: p.builtins, result: entry.result, t: entry.retTy) == 0 then return Option.none
+	return Option.some(declaredWords(entry))
 end 'resultAreaWord'

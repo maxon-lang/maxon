@@ -2,12 +2,15 @@
 // arguments, and bindWitnesses the conformances for their bounds; they are the function's own when it is an instance of a
 // generic function, and the ones of the function around it for the body of a behaviour.
 function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, consumes name String)
-	let paramCount = paramWords(ms.types, reads: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, f: fn)
-	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))
-	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))
+	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result
+	let given = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy, params: bindParams, args: bindArgs)
+	let paramCount = paramWords(ms.types, reads: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
+	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
+	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given)
 	l.b.keepsSpans = p.keepsSpans
 	l.b.start(fn, name: name, paramCount: paramCount)
-	l.b.f.lendsResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result == ast.ResultConv.resultBorrowed and (l.lentElements > 0 or not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn))
+	l.b.f.takesArea = l.lentElements > 0 or l.resultWords > 0
+	l.b.f.lendsResult = result == ast.ResultConv.resultBorrowed and (l.lentElements > 0 or not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn))
 	l.fn = fn
 	l.origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
 	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
@@ -1376,7 +1379,7 @@ function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	var wide = table.WideArgs.none
 	if not funcSignature(p, ms: ms, fid: fid, wide: wide).passesWordsOnly() then return ast.noFunc
-	if ast.lentTupleElements(ms.types, reads: p.types, f: entry) > 0 or resultWords(ms.types, reads: p.types, b: p.builtins, f: entry) > 0 then return ast.noFunc
+	if resultAreas(ms.types, reads: p.types, b: p.builtins, result: entry.result, t: entry.retTy) > 0 then return ast.noFunc
 	return fid
 end 'ownEntryFunction'
 

@@ -1082,9 +1082,10 @@ export type FuncEntry
 	// other function.
 	export var adapts as FuncID
 	export var widenedFrom as TypeID
-	// widenedIn is, for a widening stub, the module whose code widens the value: the table of the function's result is by the
-	// conformance that module sees, which the function's own module may not see.
-	export var widenedIn as diag.ModuleID
+	// widenedTable and widenedMethods are, for a widening stub, the name and the methods of the table of the function's result,
+	// which only the code that widens the value can make: it is by the conformances that code sees and was given.
+	export var widenedTable as String
+	export var widenedMethods as FuncIDList
 	export var byteParams as ParamIndexList
 	// refused is whether an error that halts refused the function's signature, so that its entry may lack what the declaration
 	// writes: a call of it is a consequence of that error.
@@ -1111,7 +1112,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedIn: diag.stdlibID, byteParams: ParamIndexList.create(0), refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
@@ -4125,13 +4126,13 @@ export function rangeTypeName(inclusive bool) returns String
 	return libraryRangeName if inclusive else libraryOpenRangeName
 end 'rangeTypeName'
 
-// lentTupleElements is how many elements the tuple has that a function lends, 0 for one that lends no tuple. A tuple it
-// lends is a box of borrows laid out as the tuple's own box, in the caller's frame: the caller passes its address after the
-// parameters, and the function writes the borrows there and returns it (docs/SUBSET.md, "Tuples"). An instance has its types
-// substituted, so every call of it and its own body read the same layout.
-export function lentTupleElements(tt TypeSlot, reads TypeTable, f FuncEntry) returns Count
-	if f.result != ResultConv.resultBorrowed or not isTupleType(tt, reads: reads, t: f.retTy) then return 0
-	return typeEntry(tt, reads: reads, t: f.retTy).typeArgs.count()
+// lentTupleElements is how many elements the tuple has that a function lends whose result is result, of the type t, 0 for one
+// that lends no tuple. A tuple it lends is a box of borrows laid out as the tuple's own box, in the caller's frame: the caller
+// passes its address after the parameters, and the function writes the borrows there and returns it (docs/SUBSET.md,
+// "Tuples"). An instance has its types substituted, so every call of it and its own body read the same layout.
+export function lentTupleElements(tt TypeSlot, reads TypeTable, result ResultConv, t TypeID) returns Count
+	if result != ResultConv.resultBorrowed or not isTupleType(tt, reads: reads, t: t) then return 0
+	return typeEntry(tt, reads: reads, t: t).typeArgs.count()
 end 'lentTupleElements'
 
 // isByAddress is whether a parameter of the convention is passed as the address of the caller's place.
@@ -4386,12 +4387,13 @@ end 'stubBehaviour'
 
 // widenStub is the function that the table of a value widened to an interface (Widening) calls for the requirement that
 // method meets: it takes what method takes, as method does, and puts the value of the type from that method gives in a value
-// of heldAt, with the table named heldTable, by the conformance that the module widenedIn sees, which it gives. Its name tells
-// it apart by the table it boxes with.
-export function widenStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, widenedIn diag.ModuleID, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String) returns FuncID
+// of heldAt, with the table named heldTable, whose methods are heldMethods, which it gives. Its name tells it apart by the
+// table it boxes with.
+export function widenStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String, heldMethods FuncIDList) returns FuncID
 	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "widened by {heldTable}")
 	ft.openEntry(stub).widenedFrom = from
-	ft.openEntry(stub).widenedIn = widenedIn
+	ft.openEntry(stub).widenedTable = heldTable.clone()
+	ft.openEntry(stub).widenedMethods = heldMethods.clone()
 	ft.openEntry(stub).retTy = heldAt
 	return stub
 end 'widenStub'

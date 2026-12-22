@@ -1541,7 +1541,8 @@ end 'main'
   interface it binds otherwise: an `UpBag`, which `implements Bag with (Integer, UpCursor)`, is put in a `Bag with
   (Integer, Cursor with Integer)` where `UpCursor` implements `Cursor with Integer`, as maxon's
   `associated-type-held-at-an-interface` holds it (`ast.widening`). Each type the instance binds is the one the
-  conformance binds, or an interface that type implements by the conformance the module sees, widened in turn; each
+  conformance binds, or an interface that type implements by the conformance the module sees, or, for a type parameter of
+  generic code, by the one its caller gave, widened in turn; each
   requirement takes and throws what it does at the conformance's bindings, and gives the same or, where its result is a
   held associated type itself, a value of the type the conformance binds there, which is put in a value of the interface
   it is held at. The value's table calls, for such a requirement, a stub that calls the conformer's method and puts what
