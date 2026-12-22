@@ -1453,7 +1453,7 @@ its owners and waits for them.
 
 ### Parallel loops
 
-`parallel` is a `for` whose iterations run at once on the processors: `parallel i in a upto b`, `parallel x in xs` and `parallel (i, x) in xs.enumerated()` over an `Array`. The body may write only its own element and what it declares (E3962); `break`, `return` and a jump out are E3961; it reads what is around it, which must cross between threads (E3963). A body that throws makes the loop throw the error of the lowest failing index, whose type may hold no promise and no OS handle (E3963) where a handler names it or the caller takes it. `@workers n` on the line above caps how many chunks run at once.
+`parallel` is a `for` whose iterations run at once on the processors: `parallel i in a upto b`, `parallel x in xs` and `parallel (i, x) in xs.enumerated()` over an `Array`. The body may write only its own element and what it declares (E3962); `break`, `return` and a jump out are E3961; it reads what is around it, which must cross between threads (E3963). A body that throws makes the loop throw the error of the lowest failing index, whose type may hold no promise and no OS handle (E3963), and must be droppable (E3919, since the loop drops the other iterations' errors), where a handler names it or the caller takes it. `@workers n` on the line above caps how many chunks run at once.
 
 ```maxon
 typealias Nums = Array with Count

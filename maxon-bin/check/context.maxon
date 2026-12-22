@@ -134,15 +134,17 @@ export type BlockFrame
 	export var node as ast.NodeID
 	// isParallel is whether the block is a parallel loop's body, whose own variables are firstInner and those after it; walked
 	// is the variable whose elements it lends to be changed, which the body may not name, or none; judged are the variables
-	// from around it whose reads were judged, once for each; and tries is how many tries are around the loop.
+	// from around it whose reads were judged, once for each; tries is how many tries are around the loop; and errorRefused
+	// is whether the loop was refused for an error that it cannot drop.
 	export var isParallel as bool
 	export var firstInner as ast.LocalID
 	export var walked as ast.LocalID
 	export var judged as ast.LocalIDList
 	export var tries as Count
+	export var errorRefused as bool
 
 	export static function make(consumes label String, isLoop bool, node ast.NodeID) returns BlockFrame
-		return BlockFrame{label: label, isLoop: isLoop, node: node, isParallel: false, firstInner: ast.noLocal, walked: ast.noLocal, judged: ast.LocalIDList.create(0), tries: 0}
+		return BlockFrame{label: label, isLoop: isLoop, node: node, isParallel: false, firstInner: ast.noLocal, walked: ast.noLocal, judged: ast.LocalIDList.create(0), tries: 0, errorRefused: false}
 	end 'make'
 end 'BlockFrame'
 
@@ -286,6 +288,11 @@ export type LackInfo
 	function nests() returns bool
 		return missing and stepAt(table.predecessor(steps.count())).reason == ast.LackReason.lackNesting
 	end 'nests'
+
+	// unbounded is whether what lacks the capability does only because a type parameter is not bounded to have it.
+	function unbounded() returns bool
+		return missing and stepAt(table.predecessor(steps.count())).reason == ast.LackReason.lackUnbounded
+	end 'unbounded'
 end 'LackInfo'
 
 // PendingMarks is how many checks a Checker had left for the verify, of each kind, when the check of a body started.
@@ -498,6 +505,8 @@ export type Checker
 	// tries are the tries around the code being checked that catch its failures, innermost last; bindings are the errors
 	// that the handlers being checked name, innermost last.
 	export var tries as TryFrameList
+	// passing is how many tries that pass their failures on are around the code being checked.
+	export var passing as Count
 	export var bindings as Array with TryBinding
 	// statement is the try that stands alone as the statement being checked, which alone may ignore a failure.
 	export var statement as ast.NodeID
@@ -628,7 +637,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capWalk: CapWalk.new(), tries: Array.create(0), bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameIds: ast.NameIds.none(), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), tooDeep: Option.none, waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capWalk: CapWalk.new(), tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameIds: ast.NameIds.none(), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), tooDeep: Option.none, waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame
@@ -1698,10 +1707,15 @@ end 'outcomeLacks'
 // undroppableText is E3919's words for a drop, which what names, of a value of the type t that info says cannot be dropped,
 // which code of the module from holds.
 function undroppableText(p ast.Project, ms ast.ModuleState, from diag.ModuleID, what String, t ast.TypeID, info LackInfo) returns String
-	let why = lackWhyText(p, ms: ms, info: info, capName: "Droppable")
 	let advice = endingAdvice(p, ms: ms, from: from, t: t, info: info, otherwise: "{lackFixText(p, ms: ms, info: info, capName: "Droppable")}, or end it with one of its destructors or move it on")
-	return "{what}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {advice}"
+	return "{cannotDropText(p, ms: ms, what: what, t: t, info: info)}; {advice}"
 end 'undroppableText'
+
+// cannotDropText is what of E3919 comes before its fix: the drop, which what names, and why the type t, which info says
+// cannot be dropped, does not allow it.
+function cannotDropText(p ast.Project, ms ast.ModuleState, what String, t ast.TypeID, info LackInfo) returns String
+	return "{what}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({lackWhyText(p, ms: ms, info: info, capName: "Droppable")})"
+end 'cannotDropText'
 
 // awaitAdvice is how the value that a promise gives is ended.
 let awaitAdvice = "`await` the promise and end the value it gives"
@@ -1714,8 +1728,7 @@ let dropEmptyMethod = "dropEmpty"
 function endingAdvice(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, info LackInfo, otherwise String) returns String
 	if info.nests() then return nestingAdvice(p, ms: ms, info: info)
 	let byPromise = lacksByPromise(p, ms: ms, info: info)
-	let last = try info.steps.count() - 1 otherwise panic("check: a lack with no step")
-	if info.stepAt(last).reason == ast.LackReason.lackUnbounded 'bound'
+	if info.unbounded() 'bound'
 		let other = "or move it on" if byPromise else "or end it with one of its destructors or move it on"
 		return "{lackFixText(p, ms: ms, info: info, capName: "Droppable")}, {other}"
 	end 'bound'
@@ -1875,8 +1888,7 @@ function copyAdviceText(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	var ow = otherwiseText.clone()
 	if ow == "" then ow = "move the whole value instead of copying it"
 	let why = lackWhyText(p, ms: ms, info: l, capName: "Copyable")
-	let last = l.stepAt(table.predecessor(l.steps.count())).reason
-	if last == ast.LackReason.lackUnbounded 'bound'
+	if l.unbounded() 'bound'
 		return "'{nameOfType(p, ms: ms, t: t)}' cannot be copied ({why}); {lackFixText(p, ms: ms, info: l, capName: "Copyable")}, then {ifCopyable}, or {ow}"
 	end 'bound'
 	return "'{nameOfType(p, ms: ms, t: t)}' cannot be copied ({why}), so {ow}"

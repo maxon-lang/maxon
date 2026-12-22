@@ -7,7 +7,12 @@ let LoopFailuresTests = "typealias Num = int(0 to 1000000)\n\ntypealias Nums = A
 // IntegerFailureTests fails each of its tests with an integer operation of a lower index than a throw of the same loop.
 let IntegerFailureTests = "typealias Num = int(0 to 1000000)\n\ntypealias Nums = Array with Num\n\nenum Small implements Error\n\tfirst\n\tsecond\nend 'Small'\n\nunion Lent implements Error\n\tplain\n\theld(items Nums)\nend 'Lent'\n\nfunction failSmall(fails bool) throws Small\n\tif fails then throw Small.second\nend 'failSmall'\n\nfunction failLent(fails bool, n Num) throws Lent\n\tif fails and n == 5 then throw Lent.plain\n\tif fails then throw Lent.held([n, n])\nend 'failLent'\n\ntest 'an integer operation after a type'\n\tparallel i in 0 upto 4 'outer'\n\t\tparallel j in 0 upto 4 'inner'\n\t\t\tif j == 1 then print(\"\{try (j + 1000000 + i) as Num\}\\n\")\n\t\t\tfailSmall(j == 2)\n\t\tend 'inner'\n\tend 'outer'\nend 'an integer operation after a type'\n\ntest 'an integer operation'\n\tparallel j in 0 upto 4 'inner'\n\t\tif j == 1 then print(\"\{try (j + 1000000) as Num\}\\n\")\n\tend 'inner'\nend 'an integer operation'\n"
 
+// LoopReportsTests has a loop whose first iteration comes last, and whose iterations past the lowest that fails fail before it.
+let LoopReportsTests = "test 'reports'\n\tparallel i in 0 upto 9 'l'\n\t\tif i == 0 or i == 3 then sleep(5)\n\t\tif i == 1 'handled'\n\t\t\ttry Expect.fail(\"handled\") otherwise ignore\n\t\tend 'handled'\n\t\tif i == 0 'first'\n\t\t\ttry Expect.fail(\"first\") otherwise ignore\n\t\tend 'first'\n\t\tExpect.lessThan(i, than: 3)\n\tend 'l'\nend 'reports'\n"
+
 let LoopFailuresWorkers = ["1", "2", "8"]
+
+let LoopReportsWorkers = "8"
 
 function loopFailuresReport() returns String
 	var report = "{ThrowingTestsFileName}:\n  ✗ one type\n  ✗ several types\n  ✗ an assertion among other errors\n  ✗ a loop in a loop\n  ✓ a loop that does not fail\n\n"
@@ -45,3 +50,13 @@ test 'test fails a test with an integer operation of its parallel loop as one in
 	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test` of integer operations that fail")
 	staged.discard()
 end 'test fails a test with an integer operation of its parallel loop as one in no loop does'
+
+test 'test writes the reports of the iterations of a parallel loop in index order up to the lowest that fails'
+	let staged = harness.CommandCase.stagedIn(LoopFailuresCaseDirName, files: [harness.TreeFile.make(ThrowingTestsFileName, content: LoopReportsTests)])
+	var report = "{ThrowingTestsFileName}:\n  ✗ reports\n\nFAIL  {ThrowingTestsFileName} > reports\n"
+	report = "{report}  FAIL {ThrowingTestsFileName}:8: Expect.fail\n    message: first\n  FAIL {ThrowingTestsFileName}:5: Expect.fail\n    message: handled\n"
+	report = "{report}  FAIL {ThrowingTestsFileName}:10: Expect.lessThan\n    expected: < 3\n    received: 3\n{ThrewTrailer}\n 0 pass\n 1 fail\n\n 1 test across 1 file.\n"
+	let ran = ranOverWorkers(staged, workers: LoopReportsWorkers)
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test` of a loop's reports")
+	staged.discard()
+end 'test writes the reports of the iterations of a parallel loop in index order up to the lowest that fails'

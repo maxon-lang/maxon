@@ -241,7 +241,8 @@
   and `parallel (i, x) in xs.enumerated()` over an `Array` run their body once for each index or element with
   the iterations split among the processors (see "The parallel loop" in SUBSET.md). It is a statement, not a library function taking
   a closure, so the body is an ordinary block that may throw; `parallel` is a reserved word, and the conversion warns
-  of a Maxon name `parallel`.
+  of a Maxon name `parallel`. The loop throws the error of one iteration and drops those of the others, so an error that
+  leaves the body to a handler that names it or to the function's caller must be one that can be dropped (`E3919`).
 - **A service is declared with `service`, which maxon does not have.** `service Name ... end 'Name'` has the body of a `type`,
   and its export and public instance methods are its messages by declaration, where maxon makes any type a service only where a
   `spawn` of it appears (see "Services" in SUBSET.md). Its rules (`E3216`, `E4014`, `E3956`, `E3217`, `E3140`, `E3221`, the policies) are

@@ -1,0 +1,81 @@
+// What the tests of the reports of a parallel loop share: a program that runs itself once for each kind of loop and reads the
+// reports of `Expect` that the loop wrote on standard error. compareLoops holds the parallel loop on one, two and eight
+// processors to the text of the plain `for`.
+
+let reportRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let plainForm = "plain"
+
+let parallelForm = "parallel"
+
+let processorCounts = ["1", "2", "8"]
+
+let processorsVariable = "MAXON_MAX_PROCS"
+
+let messageLabel = "  message: "
+
+// mostShown is how many messages of a loop are printed, the rest only counted.
+let mostShown = 40 as Count
+
+// LoopRun is what the program's arguments ask of it.
+export union LoopRun
+	// Run the loop of the kind, the parallel one where parallelLoop is true, and write its reports.
+	loop(kind String, parallelLoop bool)
+	// Compare the loops of every kind (compareLoops).
+	comparison
+end 'LoopRun'
+
+// askedLoop is what the program was started to do.
+export function askedLoop() returns LoopRun
+	let arguments = CommandLine.args()
+	if arguments.count() < 3 then return LoopRun.comparison
+	return LoopRun.loop(arguments.get(1).clone(), parallelLoop: arguments.get(2) == parallelForm)
+end 'askedLoop'
+
+// compareLoops runs the loops of each kind and prints the messages of the plain loop's reports, and whether the parallel loop
+// wrote the same text, or what it wrote.
+export function compareLoops(kinds StringArray) returns ExitCode
+	for kind in kinds 'kinds'
+		let plain = writtenBy(kind, form: plainForm, processors: "1", exitCode: 0)
+		print("{kind}:{messagesOf(plain)}\n")
+		for processors in processorCounts 'counts'
+			let written = writtenBy(kind, form: parallelForm, processors: processors, exitCode: 0)
+			if written != plain then print("{kind} on {processors} processors wrote:{messagesOf(written)}\n{written}")
+		end 'counts'
+	end 'kinds'
+	return 0
+end 'compareLoops'
+
+// reportsOn is the messages of the reports that the parallel loop of a kind wrote on that many processors, in a run that ends
+// with an exit code.
+export function reportsOn(kind String, processors String, exitCode ExitCode) returns String
+	return messagesOf(writtenBy(kind, form: parallelForm, processors: processors, exitCode: exitCode))
+end 'reportsOn'
+
+// writtenBy is what the program wrote on standard error as it ran one loop.
+function writtenBy(kind String, form String, processors String, exitCode ExitCode) returns String
+	let own = try Process.executablePath() otherwise panic("the program has no path")
+	var configuration = Configuration.create(Executable.path(own), deadline: reportRunDeadlineMs)
+	configuration.arguments = [kind.clone(), form.clone()]
+	var overrides = EnvMap.create()
+	overrides.upsert(processorsVariable, value: processors.clone())
+	configuration.environment = Environment.inheritUpdating(overrides)
+	let out = try configuration.run() otherwise (e) 'failed'
+		panic("the run of a loop failed: {e.displayReason()}")
+	end 'failed'
+	if out.exitCode() != exitCode as ExitInt then panic("the run of a loop exited with {out.exitCode()}: {out.stderr}")
+	return out.stderr.clone()
+end 'writtenBy'
+
+// messagesOf is the message of each report of a text, in order, and how many follow the first mostShown.
+function messagesOf(written String) returns String
+	var messages = ""
+	var count = 0 as Count
+	for line in written.split("\n") 'lines'
+		if not line.startsWith(messageLabel) then continue 'lines'
+		if count < mostShown then messages = "{messages} {line.replace(messageLabel, with: "")}"
+		count = try count + 1 otherwise panic("the messages pass a count")
+	end 'lines'
+	if count > mostShown then messages = "{messages} and {count - mostShown} more"
+	return messages
+end 'messagesOf'

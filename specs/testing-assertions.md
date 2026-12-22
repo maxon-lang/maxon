@@ -28,7 +28,9 @@ matcher without `try` is E3057 at compile time, naming it by its source name
 ### The message is printed, not carried
 
 The error a matcher throws is `TestFailure.assertion` and nothing more. The human-readable report
-is printed to **stderr at the assertion site**, before the throw.
+is printed to **stderr at the assertion site**, before the throw; inside a `parallel` loop, in index
+order: as the plain `for` prints the reports of its iterations, up to those of the lowest index that
+failed.
 
 That split is forced by the language and is the right split anyway. A caught error in Maxon is an
 enum you `match`; there is no `e.message()` and no way to attach a payload rendering two values of

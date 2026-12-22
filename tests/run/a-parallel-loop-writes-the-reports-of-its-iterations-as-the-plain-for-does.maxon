@@ -1,0 +1,176 @@
+// The reports of `Expect` that the iterations of a parallel loop write come in the order of the plain `for`, up to those of the
+// lowest index that failed, on any number of processors: whether the failure of an iteration leaves it or is caught, is made by a
+// function it calls, in a loop in it or in a coroutine it starts, awaits, cancels or drops, in a loop that is cancelled, and whether
+// the loop fails with an assertion, with another error or not at all. The iteration of index 0 sleeps, so the others come before it
+// where the loop has more than one worker, and so does the lowest that fails; in the loop of many iterations none does, so that
+// chunks end and report at once.
+// with: reports
+//> failing: 5
+//> caught: c0 c1 c2 c3 c4 c5 c6 c7 7
+//> foreign: c0 c1 c2 c3 c4 c5 c6
+//> passing: c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15
+//> cancelled: c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15
+//> nested: 0.0 0.1 0.2 0.3 0.4 0.5 c0 1.0 1.1 1.2 1.3 1.4 1.5 c1 2.0 2.1 2.2 2.3 deep
+//> handled: 0.0 0.1 0.2 0.3 deep c0 1.0 1.1 1.2 1.3 deep c1 2.0 2.1 2.2 2.3 deep c2 3.0 3.1 3.2 3.3 deep c3
+//> coroutines: 0a 0b 0.0 0.1 0.2 0.3 0.4 0.5 c0 1a 1b 1.0 1.1 1.2 1.3 1.4 1.5 c1 1
+//> ended: 0k 0d c0 1k 1d c1 2k 2d c2 3k 3d c3
+//> many: 0 c0 1 c1 2 c2 3 c3 4 c4 5 c5 6 c6 7 c7 8 c8 9 c9 10 c10 11 c11 12 c12 13 c13 14 c14 15 c15 16 c16 17 c17 18 c18 19 c19 and 360 more
+// unsupported-targets: wasm32-wasi
+typealias Index = int(0 to 1000000)
+
+typealias Reporters = Array with Promise with Index
+
+enum Broken implements Error
+	broken
+end 'Broken'
+
+let indices = 16 as Index
+
+let manyIndices = 200 as Index
+
+let loops = 4 as Index
+
+let innerIndices = 6 as Index
+
+// noLimit is a limit that no index of a loop reaches.
+let noLimit = 1000 as Index
+
+// slowest is how long the first iteration of a loop waits, and hour a wait that only a cancel ends.
+let slowest = 10 as Milliseconds
+
+let hour = 3600000 as Milliseconds
+
+function failFrom(i Index, limit Index) throws TestFailure
+	if i == limit then sleep(slowest)
+	try Expect.lessThan(i, than: limit, message: "{i}")
+end 'failFrom'
+
+function caughtFailure(message String)
+	try Expect.fail(message) otherwise ignore
+end 'caughtFailure'
+
+function innerIteration(i Index, j Index, limit Index) throws TestFailure
+	if j == 0 then sleep(2)
+	caughtFailure("{i}.{j}")
+	try Expect.isFalse(i >= limit and j >= 3, message: "deep")
+end 'innerIteration'
+
+function inner(i Index, limit Index, parallelLoop bool) throws TestFailure
+	if parallelLoop 'parallelLoop'
+		parallel j in 0 upto innerIndices 'each'
+			try innerIteration(i, j: j, limit: limit)
+		end 'each'
+	end 'parallelLoop' else 'plainLoop'
+		for j in 0 upto innerIndices 'each'
+			try innerIteration(i, j: j, limit: limit)
+		end 'each'
+	end 'plainLoop'
+end 'inner'
+
+function reportAfter(wait Milliseconds, message String) returns Index
+	sleep(wait)
+	caughtFailure(message)
+	return 1
+end 'reportAfter'
+
+// startedReports reports from the coroutine that runs it, from one that it starts and from a loop.
+function startedReports(i Index, parallelLoop bool) returns Index throws TestFailure
+	caughtFailure("{i}a")
+	let second = async reportAfter(1, message: "{i}b")
+	_ = await second
+	try inner(i, limit: noLimit, parallelLoop: parallelLoop)
+	return i
+end 'startedReports'
+
+function coroutines(i Index, parallelLoop bool) throws TestFailure
+	let started = async startedReports(i, parallelLoop: parallelLoop)
+	_ = try await started
+	caughtFailure("c{i}")
+	try failFrom(i, limit: 1)
+end 'coroutines'
+
+// endedReports ends two coroutines that wait and report, one by a cancel of its promise and one by the drop of what holds it.
+function endedReports(i Index)
+	let cancelled = async reportAfter(hour, message: "{i}k")
+	Scheduler.yield()
+	cancelled.cancel()
+	var dropped = Reporters.create(0)
+	dropped.push(async reportAfter(hour, message: "{i}d"))
+	Scheduler.yield()
+end 'endedReports'
+
+function iteration(kind String, i Index, parallelLoop bool) throws TestFailure
+	if kind == "many" then caughtFailure("{i}")
+	if kind != "many" and i == 0 then sleep(slowest)
+	if kind == "failing" 'failing'
+		try failFrom(i, limit: 5)
+		return
+	end 'failing'
+	if kind == "coroutines" 'coroutines'
+		try coroutines(i, parallelLoop: parallelLoop)
+		return
+	end 'coroutines'
+	if kind == "nested" then try inner(i, limit: 2, parallelLoop: parallelLoop)
+	if kind == "handled" 'handled'
+		try inner(i, limit: 0, parallelLoop: parallelLoop) otherwise ignore
+	end 'handled'
+	if kind == "ended" then endedReports(i)
+	caughtFailure("c{i}")
+	if kind == "caught" then try failFrom(i, limit: 7)
+end 'iteration'
+
+// foreignIteration fails with an error that is no assertion's.
+function foreignIteration(i Index) throws Broken
+	if i == 0 or i == 6 then sleep(slowest)
+	caughtFailure("c{i}")
+	if i >= 6 then throw Broken.broken
+end 'foreignIteration'
+
+function countOf(kind String) returns Index
+	if kind == "many" then return manyIndices
+	return indices if kind == "failing" or kind == "caught" or kind == "passing" or kind == "cancelled" else loops
+end 'countOf'
+
+function runForeign(parallelLoop bool) throws Broken
+	if parallelLoop 'parallelLoop'
+		parallel i in 0 upto indices 'loop'
+			try foreignIteration(i)
+		end 'loop'
+	end 'parallelLoop' else 'plainLoop'
+		for i in 0 upto indices 'loop'
+			try foreignIteration(i)
+		end 'loop'
+	end 'plainLoop'
+end 'runForeign'
+
+function runLoop(kind String, parallelLoop bool) throws TestFailure
+	if parallelLoop 'parallelLoop'
+		parallel i in 0 upto countOf(kind) 'loop'
+			try iteration(kind, i: i, parallelLoop: true)
+		end 'loop'
+	end 'parallelLoop' else 'plainLoop'
+		for i in 0 upto countOf(kind) 'loop'
+			try iteration(kind, i: i, parallelLoop: false)
+		end 'loop'
+	end 'plainLoop'
+end 'runLoop'
+
+function runKind(kind String, parallelLoop bool) returns ExitCode
+	if kind == "foreign" 'foreign'
+		try runForeign(parallelLoop) otherwise return 0
+	end 'foreign' else if kind == "cancelled" 'cancelled'
+		let looping = async runLoop(kind, parallelLoop: parallelLoop)
+		Scheduler.yield()
+		looping.cancel()
+	end 'cancelled' else 'other'
+		try runLoop(kind, parallelLoop: parallelLoop) otherwise return 0
+	end 'other'
+	return 0
+end 'runKind'
+
+function main() returns ExitCode
+	return match askedLoop() 'asked'
+		loop(kind, parallelLoop) gives runKind(kind, parallelLoop: parallelLoop)
+		comparison gives compareLoops(["failing", "caught", "foreign", "passing", "cancelled", "nested", "handled", "coroutines", "ended", "many"])
+	end 'asked'
+end 'main'

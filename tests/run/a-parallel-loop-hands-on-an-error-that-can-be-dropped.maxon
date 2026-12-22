@@ -1,0 +1,205 @@
+// A parallel loop drops the errors of every iteration but one, so it hands on only an error that can be dropped: an enum, or a
+// union whose payloads all drop, in generic code under a 'Droppable' bound. An error that cannot be dropped stays where the
+// body ends it or gives way to one that can be. A plain 'for' and a throw outside the loop drop nothing, and a union that a
+// loop never fails with is no matter of the loop's.
+//> enum: second
+//> droppable payloads: the error of the iteration 3
+//> a loop that cannot fail: closed 7
+//> ended in the body: closed 3
+//> converted: closed 3
+//> first
+//> plain for: closed 3
+//> thrown after the loop: closed 30
+//> generic: held
+typealias Num = int(0 to 1000)
+
+type Res
+	export var id as Num
+
+	static function make(id Num) returns Self
+		return Self{id: id}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Res'
+
+enum Small implements Error
+	first
+	second
+end 'Small'
+
+union Named implements Error
+	unnamed
+	named(name String)
+end 'Named'
+
+union Bad implements Error
+	plain
+	held(r Res)
+end 'Bad'
+
+union Box uses T implements Error
+	plain
+	held(v T)
+end 'Box'
+
+function failSmall(i Num) throws Small
+	if i == 3 then throw Small.second
+end 'failSmall'
+
+function failNamed(i Num) throws Named
+	if i == 3 then throw Named.named("the error of the iteration {i}")
+end 'failNamed'
+
+function check(i Num) returns Num throws Bad
+	if i == 3 or i == 30 then throw Bad.held(Res.make(i))
+	return i
+end 'check'
+
+function finish(consumes r Res)
+	r.close()
+end 'finish'
+
+function end_(consumes e Bad)
+	match consumes e 'm'
+		plain then print("plain\n")
+		held(r) then finish(r)
+	end 'm'
+end 'end_'
+
+function enumError()
+	try 'b'
+		parallel i in 0 upto 9 'l'
+			try failSmall(i)
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			first then print("first\n")
+			second then print("second\n")
+		end 'm'
+	end 'h'
+end 'enumError'
+
+function droppablePayloads()
+	try 'b'
+		parallel i in 0 upto 9 'l'
+			try failNamed(i)
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			unnamed then print("unnamed\n")
+			named(name) then print("{name}\n")
+		end 'm'
+	end 'h'
+end 'droppablePayloads'
+
+function cannotFail() throws Bad
+	var out = [0 as Num, 0]
+	parallel x in out 'l'
+		x = try x + 1 otherwise 0
+	end 'l'
+	throw Bad.held(Res.make(7))
+end 'cannotFail'
+
+function endedInTheBody()
+	parallel i in 0 upto 9 'l'
+		_ = try check(i) otherwise (e) 'h'
+			end_(e)
+			continue
+		end 'h'
+	end 'l'
+end 'endedInTheBody'
+
+function converts(i Num) throws Small
+	_ = try check(i) otherwise (e) 'h'
+		end_(e)
+		throw Small.first
+	end 'h'
+end 'converts'
+
+function converted()
+	try 'b'
+		parallel i in 0 upto 9 'l'
+			try converts(i)
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			first then print("first\n")
+			second then print("second\n")
+		end 'm'
+	end 'h'
+end 'converted'
+
+function plainFor()
+	try 'b'
+		for i in 0 upto 9 'l'
+			_ = try check(i)
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match consumes e 'm'
+			plain then print("plain\n")
+			held(r) then finish(r)
+		end 'm'
+	end 'h'
+end 'plainFor'
+
+function thrownAfterTheLoop()
+	var out = [0 as Num, 0]
+	try 'b'
+		parallel x in out 'l'
+			x = try x + 1 otherwise 0
+		end 'l'
+		_ = try check(30)
+	end 'b' otherwise (e) 'h'
+		match consumes e 'm'
+			plain then print("plain\n")
+			held(r) then finish(r)
+		end 'm'
+	end 'h'
+end 'thrownAfterTheLoop'
+
+function give(i Num, v T) uses T returns Num throws Box with T where T implements Copyable and Droppable
+	if i == 3 then throw Box.held(v.clone())
+	return i
+end 'give'
+
+function hands(v T) uses T throws Box with T where T implements Copyable and Droppable
+	parallel i in 0 upto 9 'l'
+		_ = try give(i, v: v)
+	end 'l'
+end 'hands'
+
+function generic()
+	try hands("text") otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held then print("held\n")
+		end 'm'
+	end 'h'
+end 'generic'
+
+function main() returns ExitCode
+	print("enum: ")
+	enumError()
+	print("droppable payloads: ")
+	droppablePayloads()
+	print("a loop that cannot fail: ")
+	try cannotFail() otherwise (e) 'cannot'
+		end_(e)
+	end 'cannot'
+	print("ended in the body: ")
+	endedInTheBody()
+	print("converted: ")
+	converted()
+	print("plain for: ")
+	plainFor()
+	print("thrown after the loop: ")
+	thrownAfterTheLoop()
+	print("generic: ")
+	generic()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

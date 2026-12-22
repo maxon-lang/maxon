@@ -1,0 +1,93 @@
+// A report of `Expect` in a parallel loop is on standard error once no iteration before its own is left to end, however the later
+// ones go on: here each of them waits until the first has reported and then ends the process. A report of a service's message is no
+// iteration's, so it is written at once, while the first iteration sleeps on.
+// with: reports
+// with: waiters
+//> stopped on 1: first
+//> stopped on 2: first
+//> stopped on 8: first
+//> served on 2: served
+//> served on 8: served
+// unsupported-targets: wasm32-wasi
+typealias Index = int(0 to 100)
+
+let indices = 4 as Index
+
+// outlasting is longer than this test may run and shorter than the deadline of its children, which the interpreter's clock passes.
+let outlasting = 30000 as Milliseconds
+
+let stoppedCode = 3 as ExitCode
+
+let openedAnswer = 1 as Amount
+
+service Gate
+	var opened as bool
+	var waiting as Waiters
+
+	static function create() returns Self
+		return Self{opened: false, waiting: Waiters.none()}
+	end 'create'
+
+	export function open(mutates self)
+		self.opened = true
+		self.waiting.answer(openedAnswer)
+	end 'open'
+
+	// passed answers once the gate is open.
+	export function passed(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.hold(pending, ready: self.opened, value: openedAnswer)
+	end 'passed'
+
+	export function say(message String) returns bool
+		try Expect.fail(message) otherwise return true
+		return false
+	end 'say'
+end 'Gate'
+
+function stopped(i Index, gate Gate.handle)
+	if i == 0 'first'
+		try Expect.fail("first") otherwise ignore
+		try gate.open() otherwise panic("the gate ended")
+		return
+	end 'first'
+	_ = try await gate.passed() otherwise panic("the gate ended")
+	Process.exit(stoppedCode)
+end 'stopped'
+
+function served(i Index, gate Gate.handle)
+	if i != 1 'other'
+		sleep(outlasting)
+		return
+	end 'other'
+	_ = try await gate.say("served") otherwise panic("the gate ended")
+	Process.exit(stoppedCode)
+end 'served'
+
+function runKind(kind String) returns ExitCode
+	let gate = spawn Gate.create()
+	parallel i in 0 upto indices 'loop'
+		if kind == "served" then served(i, gate: gate.handle)
+		if kind == "stopped" then stopped(i, gate: gate.handle)
+	end 'loop'
+	gate.handle.shutdown()
+	gate.wait()
+	return 0
+end 'runKind'
+
+function main() returns ExitCode
+	return match askedLoop() 'asked'
+		loop(kind, _) gives runKind(kind)
+		comparison gives runEach()
+	end 'asked'
+end 'main'
+
+function runEach() returns ExitCode
+	for processors in ["1", "2", "8"] 'counts'
+		print("stopped on {processors}:{reportsOn("stopped", processors: processors, exitCode: stoppedCode)}\n")
+	end 'counts'
+	for processors in ["2", "8"] 'counts'
+		print("served on {processors}:{reportsOn("served", processors: processors, exitCode: stoppedCode)}\n")
+	end 'counts'
+	return 0
+end 'runEach'

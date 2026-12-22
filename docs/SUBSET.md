@@ -3234,10 +3234,13 @@ What the body may do is proved by the checker from the borrow rules, with no run
   by the function's caller (`ast.loopFailureOf`, which the lowering asks too). It is then what a message may carry
   or a borrow, whose end `E3927` judges, and one whose type may hold a promise, an OS handle or the owner of a service is `E3963` at the failure: the coroutine of a promise that
   the iteration started runs in the strand of the iteration's green thread, which has ended by then. The type decides, whatever
-  case is thrown. Under a `try` block whose handler names no error, and in a `test`, the iteration drops the error, on the green
-  thread that made it, and waits there for the promises it held, so it may hold one; an error that cannot be dropped, as one that
-  holds a pin, is `E3919` at such a `try`. All three are judged at each instance where the type
-  mentions a type parameter (`ast.parallelRefusal`, `ir.requireParallelCrossings`).
+  case is thrown. The loop hands on the error of one iteration and drops those of the others, so the error is `Droppable` too,
+  else `E3919` at the loop (`check.requireLoopError`): the body ends such an error with a handler of its own, or throws one that
+  can be dropped. An error over a type parameter with no `Droppable` bound is refused so where the loop is written, as a `try`
+  whose handler names no error refuses it. Under such a `try` block, and in a `test`, the iteration drops the error, on the green
+  thread that made it, and waits there for the promises it held, so it may hold one; under the `try` an error that cannot be
+  dropped, as one that holds a pin, is `E3919` there. A promise, an OS handle and the owner of a service are judged at each
+  instance where the type mentions a type parameter (`ast.parallelRefusal`, `ir.requireParallelCrossings`).
 - `continue` of the loop ends one iteration; `break` of it, a jump to a loop around it, and `return` are `E3961`,
   which says to throw an error to stop the loop or to record what was found in the element. A `break` or `continue`
   of a loop inside the body is a plain one.
@@ -3255,6 +3258,11 @@ What the body may do is proved by the checker from the borrow rules, with no run
   to end early, a send that would park for backpressure (in a task's loop) fails with `SendError.cancelled`, and
   `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any
   loop does; the loop's wait for its iterations is no wait that a cancel ends.
+- The reports of `Expect` that its iterations make are written as the plain `for` writes them: in index order, up to those of
+  the lowest index that failed, whether the failure is caught or leaves the iteration, and also from a function that it calls, a
+  loop in it or a coroutine that it starts. Each is written as soon as every chunk before its own has ended without failing, so an
+  iteration that hangs holds back only the reports of chunks after its own; a panic ends the process with those unwritten. What
+  `print` and `printError` write comes at once, as does the report of a service's message.
 
 **Lowering** (`maxon-bin/ir/parallel.maxon`). The body becomes a chunk, a body of the function that the runtime's fork-join
 (`rt.parallelRun`, see "The runtime" in COMPILER.md) calls with a part naming its indices, `[low, high)`, and runs those iterations in
@@ -4489,7 +4497,7 @@ that compiles as the build does finds the home of the checkout it runs in by the
 (`project.addLibraryFrom`, `addLibraryFiles`), so what it does never depends on where its executable lives. The report prints each file's tests as
 maxon's does, the failures' details, the counts and the times, and `--no-timing` leaves the times out so that two runs print the
 same. The library's `TestFailure`
-is the error an assertion throws, and its `Expect` the assertion library a test body calls: each matcher prints its report to stderr at the call and throws `TestFailure.assertion`, with the caller's file and line from `__file__` and `__line__` (see "Default parameter values, static fields, default throws and fallthrough"). Its generic matchers need their type to be `Stringable` as well as `Equatable` or `Comparable`, since a generic body is checked once against its bounds (as maxon's, which checks each instance, needs it of the types it is called on).
+is the error an assertion throws, and its `Expect` the assertion library a test body calls: each matcher prints its report to stderr at the call (`__Builtins.writeReport`; inside a `parallel` loop in index order, see "The parallel loop") and throws `TestFailure.assertion`, with the caller's file and line from `__file__` and `__line__` (see "Default parameter values, static fields, default throws and fallthrough"). Its generic matchers need their type to be `Stringable` as well as `Equatable` or `Comparable`, since a generic body is checked once against its bounds (as maxon's, which checks each instance, needs it of the types it is called on).
 
 No attribute stands on a binding: maxon's `@heap` before a `let` or a `var` is not taken (see "Where it differs from
 Maxon"), and the attributes the language has, `@policy` and `@workers`, are minimaxon's own (see "The parallel loop" for

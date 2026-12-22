@@ -5535,7 +5535,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   address, a name, a process id, a signal), and ends with the line to write in a program that is to run only natively,
   `// native-only: <reason>`. A child's halt keeps the child's reason and adds the process it came from. The run stops at the
   operation and not before, since a module is lowered whole and a program that never reaches one may hold code that does.
-  `__Builtins.writeStandard` runs, adding its bytes to the captured output or error, as `print` does. Each halt has one reason of
+  `__Builtins.writeStandard` runs, adding its bytes to the captured output or error, as `print` does, and `__Builtins.writeReport`
+  adds a report in the order that the runtime writes the reports of a parallel loop in. Each halt has one reason of
   the closed set below, the `reason` rows of `maxon-bin/ir/runtime_entries.tsv`, which generate `HaltReason`; the names in the
   first column are held to those rows by `website/scripts/sync-docs.mjs`.
 
@@ -7075,7 +7076,12 @@ across a preemption, a blocking call handed off, timers and a completion of the 
   word of the error of its first index that failed; the lowest index's error is the loop's, every other is dropped by
   the job's drop code, and a chunk whose first index is past it is not run. Off a green thread, with one processor and
   with one index, the loop is one chunk, run in the part area the caller's frame gives it: no job is made, so such a loop
-  allocates nothing and is one call of the chunk code. `tests/runtime/parallel-run.maxon` holds it to results, the lowest index's error, nesting and
+  allocates nothing and is one call of the chunk code. The reports of failed assertions (`rt.writeReport`, which `Expect` calls) belong to
+  the chunk that makes them: a green thread holds the part whose chunk it runs (`greenPartOffset`), which a coroutine takes
+  over from the green thread that starts it, and the job queues the reports by chunk and writes each, or hands it to the chunk
+  of the loop around it, once every chunk before it has ended without failing, one thread at a time and off the lock; the join
+  frees those past the lowest failure. A loop that makes no report pays one atomic operation a chunk, which sets the chunk's
+  bit. The argument that none is lost, doubled or out of order is in the file's comment. `tests/runtime/parallel-run.maxon` holds the loop to results, the lowest index's error, nesting and
   bodies that park. Measured on a 16-thread x64 machine (Windows): a join of 8 to 512 empty indices takes 1.4 to 2.1 µs
   across the processors and 25 ns with one, where Go's equivalent (a goroutine per helper claiming the same chunks by an
   atomic add, a `WaitGroup` as the join) takes 2.5 to 4.3 µs and 50 to 80 ns; ten million squares written to an array

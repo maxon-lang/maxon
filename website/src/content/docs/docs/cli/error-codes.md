@@ -1400,7 +1400,7 @@ A value of a type that is not Copyable is copied.
 
 ### E3919 — `notDroppable`
 
-A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel().
+A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel(). A parallel loop throws the error of one iteration and drops those of the others, so an error of such a type does not leave its body: end it there with a handler of its own, or throw one that can be dropped.
 
 ### E3920 — `destructorMisuse`
 

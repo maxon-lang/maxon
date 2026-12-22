@@ -5086,7 +5086,9 @@ assertions throw `TestFailure.assertion` when they fail, and a test body calls t
 handles every error its body raises ([Uncaught Errors in Tests](#uncaught-errors-in-tests)), and a
 `TestFailure` fails it. Outside a test — in a helper function a test calls — an assertion needs `try` like
 any throwing call, and a forgotten one is a compile error (**E3057**), never an assertion whose failure goes
-unnoticed.
+unnoticed. A failed assertion prints its report to standard error before it throws; inside a
+[parallel loop](#the-parallel-loop--parallel) the reports of the iterations come in index order, as the plain `for`
+prints them, up to those of the lowest index that failed.
 
 `temperature.maxon`:
 
@@ -5859,6 +5861,10 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   that names it or the function's caller takes it, so one whose type may hold either, or the owner of a service, is **E3963** too: handle it in the
   body. It may borrow what outlives the loop, as any error may (**E3927**). Under a `try` block whose handler names no error, or in a test, each iteration drops its own error, which may hold
   a promise. Generic code is checked at each instance.
+- The loop throws the error of one iteration and drops those of the others, so an error that leaves the body to such a
+  handler or to the caller must be one that can be dropped: one that holds a value with a destructor is **E3919** at the
+  loop. End it in the body with a handler of its own, or throw one that can be dropped. An error over a type parameter
+  needs a `Droppable` bound there.
 - `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
   the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration
   below that index runs, and one past it may run too. The processors take the indices in chunks of consecutive ones: a

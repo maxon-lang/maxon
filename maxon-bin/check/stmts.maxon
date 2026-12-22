@@ -1914,26 +1914,30 @@ function endCatching(mutates c Checker) returns Caught
 	return caught
 end 'endCatching'
 
-// errorLeaves is the innermost parallel loop, where the error of a failure of the code being checked leaves its iteration: no try
-// in the loop's body catches it, and what is around the loop takes it (ast.LoopFailure). A loop with no try between it and a loop
-// around it has as many tries around it, so the two fail alike, as the lowering has them do (ir.loopFailure).
-function errorLeaves(c Checker, p ast.Project, ms ast.ModuleState) returns Option with ast.NodeID
+// errorLeaves is the block of the innermost parallel loop where the error of a failure of the code being checked leaves its
+// iteration: no try in the loop's body catches it, and what is around the loop takes it (ast.LoopFailure). A loop with no try
+// between it and a loop around it has as many tries around it, so the two fail alike, as the lowering has them do
+// (ir.loopFailure). With no try to catch it, the failure of the node source leaves only by a throw or a try that passes it
+// on, from a function that throws error: any other is refused as that, by the range analysis, which an error here would stop.
+function errorLeaves(c Checker, p ast.Project, ms ast.ModuleState, error ast.TypeID, source ast.NodeID) returns Option with Count
 	let innermost = innermostParallel(c)
 	if not innermost.isSome() then return Option.none
 	let at = innermost.unwrap()
 	let tries = c.tries.count()
 	if c.blockAt(at).tries != tries then return Option.none
 	let handled = tries > 0
+	let passed = c.passing > 0 or ms.tree().kindOf(source) == ast.NodeKind.throwStmt
+	if not handled and not (passed and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).errTy == error) then return Option.none
 	let names = (try c.tries.get(table.predecessor(tries)) otherwise panic("check: a try past those around the code")).names if handled else false
 	let becomes = ast.loopFailureOf(handled, names: names, inTest: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest)
-	return Option.some(c.blockAt(at).node) if becomes == ast.LoopFailure.failureTaken else Option.none
+	return Option.some(at) if becomes == ast.LoopFailure.failureTaken else Option.none
 end 'errorLeaves'
 
 // recordFailure notes that the node source can fail with the error e, for the try that catches it. Where the error leaves
-// an iteration of a parallel loop, it must cross to the code around the loop.
+// an iteration of a parallel loop, it is held to what may leave one (requireLoopError).
 function recordFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
-	match errorLeaves(c, p: p, ms: ms) 'left'
-		some(loop) then _ = requireParallelCrossing(c, p: p, ms: ms, loop: loop, crossing: ast.ParallelCrossing.make(ast.ParallelPart.error, at: source, ty: e), errs: errs)
+	match errorLeaves(c, p: p, ms: ms, error: e, source: source) 'left'
+		some(at) then requireLoopError(c, p: p, ms: ms, at: at, error: e, source: source, errs: errs)
 		none then break
 	end 'left'
 	if c.tries.count() == 0 then return
@@ -1942,6 +1946,17 @@ function recordFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	c.tries.get(last).certain.add(e, source: source)
 end 'recordFailure'
 
+// requireLoopError refuses the error of the node source, which leaves an iteration of the parallel loop whose block is at,
+// where it does not cross to the code around the loop, or cannot be dropped: the loop hands on one iteration's error and drops
+// those of the others. A loop is refused once for the drop.
+function requireLoopError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
+	let loop = c.blockAt(at).node
+	if not requireParallelCrossing(c, p: p, ms: ms, loop: loop, crossing: ast.ParallelCrossing.make(ast.ParallelPart.error, at: source, ty: error), errs: errs) then return
+	if c.blockAt(at).errorRefused then return
+	let droppable = requireDroppableError(c, p: p, ms: ms, node: loop, error: error, drops: "this parallel loop hands on the error of one iteration and drops those of the others", fix: "end it in the loop's body, with a handler of its own, or throw an error that can be dropped", errs: errs)
+	c.blockAt(at).errorRefused = not droppable
+end 'requireLoopError'
+
 // recordAccessFailure notes the error e of the access source, whose precondition the range analysis may prove. Such an error is a
 // case of an enum, which crosses anywhere.
 function recordAccessFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
@@ -1949,17 +1964,23 @@ function recordAccessFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
 	c.tries.get(c.tries.count() - 1).errors.add(e, source: source)
 end 'recordAccessFailure'
 
+// requireDroppableError is E3919 at node for an error that the code there may drop, as drops says, and cannot: fix says how
+// it is ended instead. It is false when it refused the error.
+function requireDroppableError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, error ast.TypeID, drops String, fix String, mutates errs diag.ErrorList) returns bool
+	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: error)
+	if not lacking.missing then return true
+	var how = fix.clone()
+	if lacking.unbounded() then how = "{lackFixText(p, ms: ms, info: lacking, capName: "Droppable")}, or {fix}"
+	failAt(c, p: p, ms: ms, node: node, code: undroppableCode(lacking), msg: "{cannotDropText(p, ms: ms, what: drops, t: error, info: lacking)}: {how}", errs: errs)
+	return false
+end 'requireDroppableError'
+
 // requireErrorsEnded is E3919 for a try that does not name the error it catches where that error cannot be dropped: the error of a
 // send of a message that takes a value that cannot be dropped holds the arguments the send gave back (docs/SUBSET.md, "Services"), so
 // the handler names the error, `otherwise (e)`, and ends what it holds.
 function requireErrorsEnded(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, errors ast.TypeIDList, mutates errs diag.ErrorList)
 	for error in errors 'errors'
-		let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: error)
-		if lacking.missing 'cannotDrop'
-			let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
-			failAt(c, p: p, ms: ms, node: node, code: undroppableCode(lacking), msg: "this try drops the error it catches without naming it, but '{nameOfType(p, ms: ms, t: error)}' cannot be dropped ({why}): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value", errs: errs)
-			return
-		end 'cannotDrop'
+		if not requireDroppableError(c, p: p, ms: ms, node: node, error: error, drops: "this try drops the error it catches without naming it", fix: "name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value", errs: errs) then return
 	end 'errors'
 end 'requireErrorsEnded'
 
@@ -1967,7 +1988,9 @@ end 'requireErrorsEnded'
 function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let body = ast.tryStmtBodyRef(ms.tree(), id: s)
 	if not ast.tryStmtHasOtherwise(ms.tree(), id: s) 'plain'
+		c.passing = table.successor(c.passing)
 		checkBlock(c, p: p, ms: ms, body: body, errs: errs)
+		c.passing = table.predecessor(c.passing)
 		return
 	end 'plain'
 	let mark = errs.count()

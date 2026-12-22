@@ -1,0 +1,93 @@
+// A 'Droppable' bound that a type parameter has from the interface it is bounded by, in the 'where' of an extension, of a type
+// or of a function, lets a parallel loop hand on an error over that parameter.
+//> held 3
+//> held 4
+//> held 5
+typealias Num = int(0 to 1000)
+
+interface Making
+	function again(i Num) returns Self
+end 'Making'
+
+interface Finisher extends Droppable, Making
+	function tag() returns Num
+end 'Finisher'
+
+type Plain implements Finisher
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function again(i Num) returns Self
+		return Self.make(i)
+	end 'again'
+
+	function tag() returns Num
+		return n
+	end 'tag'
+end 'Plain'
+
+union Held uses T implements Error
+	plain
+	held(v T)
+end 'Held'
+
+type Box uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Box'
+
+extension Box where T implements Finisher
+	function each() throws Held with T
+		parallel i in 0 upto 6 'l'
+			if i > 2 then throw Held.held(item.again(i))
+		end 'l'
+	end 'each'
+end 'Box'
+
+type Tight uses T where T implements Finisher
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function each() throws Held with T
+		parallel i in 0 upto 6 'l'
+			if i > 3 then throw Held.held(item.again(i))
+		end 'l'
+	end 'each'
+end 'Tight'
+
+function viaFinisher(x T) uses T throws Held with T where T implements Finisher
+	parallel i in 0 upto 6 'l'
+		if i > 4 then throw Held.held(x.again(i))
+	end 'l'
+end 'viaFinisher'
+
+function show(e Held with Plain)
+	match e 'm'
+		plain then print("plain\n")
+		held(v) then print("held {v.n}\n")
+	end 'm'
+end 'show'
+
+function main() returns ExitCode
+	let box = Box.make(Plain.make(1))
+	try box.each() otherwise (e) 'extension'
+		show(e)
+	end 'extension'
+	let tight = Tight.make(Plain.make(1))
+	try tight.each() otherwise (e) 'type'
+		show(e)
+	end 'type'
+	try viaFinisher(Plain.make(1)) otherwise (e) 'function'
+		show(e)
+	end 'function'
+	return 0
+end 'main'

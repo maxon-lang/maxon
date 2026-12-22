@@ -1,0 +1,71 @@
+// The error of a factory that a spawn calls, and the error of a send, which holds the arguments the send gave back, are held
+// to what a parallel loop hands on as the error of any call is.
+typealias Num = int(0 to 1000)
+
+type Res
+	export var id as Num
+
+	static function make(id Num) returns Self
+		return Self{id: id}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Res'
+
+union Bad implements Error
+	plain
+	held(r Res)
+end 'Bad'
+
+function finish(consumes r Res)
+	r.close()
+end 'finish'
+
+service Worker
+	var n as Num
+
+	static function create(i Num) returns Self throws Bad
+		if i > 2 then throw Bad.held(Res.make(i))
+		return Self{n: i}
+	end 'create'
+
+	export function take(consumes token Res)
+		token.close()
+	end 'take'
+end 'Worker'
+
+function spawns() throws Bad
+	parallel i in 0 upto 6 'l'
+		let worker = try spawn Worker.create(i)
+		worker.handle.shutdown()
+		worker.wait()
+	end 'l'
+end 'spawns'
+
+function main() returns ExitCode
+	try spawns() otherwise (e) 'spawned'
+		match consumes e 'm'
+			plain then print("plain\n")
+			held(r) then finish(r)
+		end 'm'
+	end 'spawned'
+	let worker = try spawn Worker.create(1) otherwise panic("the factory takes 1")
+	try 'b'
+		parallel i in 0 upto 6 'l'
+			try worker.take(Res.make(i))
+		end 'l'
+	end 'b' otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then finish(token)
+			cancelled(token) then finish(token)
+		end 'why'
+	end 'refused'
+	worker.handle.shutdown()
+	worker.wait()
+	return 0
+end 'main'
+
+// expect-error: E3919 at 40:2
+// expect-error: E3919 at 56:3

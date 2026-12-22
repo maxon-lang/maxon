@@ -1,0 +1,90 @@
+// A failure in a parallel loop's body that no try catches, and that the function does not pass on as an error it throws, is
+// refused as that alone, not as what the loop cannot hand on: a call with no try, and a try or a throw in a function that
+// throws nothing or another error, of an error that cannot be dropped or one that cannot leave its iteration.
+typealias Num = int(0 to 1000)
+
+type Res
+	export var id as Num
+
+	static function make(id Num) returns Self
+		return Self{id: id}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Res'
+
+union Bad implements Error
+	plain
+	held(r Res)
+end 'Bad'
+
+function check(i Num) returns Num throws Bad
+	if i > 2 then throw Bad.held(Res.make(i))
+	return i
+end 'check'
+
+union Pending implements Error
+	held(p Promise with Num)
+	plain
+end 'Pending'
+
+enum Other implements Error
+	other
+end 'Other'
+
+function later(n Num) returns Num
+	return n
+end 'later'
+
+function start(i Num) throws Pending
+	if i > 2 then throw Pending.held(async later(i))
+end 'start'
+
+function noTry()
+	parallel i in 0 upto 6 'l'
+		_ = check(i)
+	end 'l'
+end 'noTry'
+
+function noTryThoughItThrows() throws Bad
+	parallel i in 0 upto 6 'l'
+		_ = check(i)
+	end 'l'
+end 'noTryThoughItThrows'
+
+function throwsNothing()
+	parallel i in 0 upto 6 'l'
+		_ = try check(i)
+	end 'l'
+end 'throwsNothing'
+
+function throwsAnother() throws Other
+	parallel i in 0 upto 6 'l'
+		_ = try check(i)
+	end 'l'
+end 'throwsAnother'
+
+function throwStatement()
+	parallel i in 0 upto 6 'l'
+		if i > 2 then throw Bad.held(Res.make(i))
+	end 'l'
+end 'throwStatement'
+
+function promise()
+	parallel i in 0 upto 6 'l'
+		try start(i)
+	end 'l'
+end 'promise'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3057 at 47:7
+// expect-error: E3057 at 53:7
+// expect-error: E3059 at 59:7
+// expect-error: E3059 at 65:7
+// expect-error: E3059 at 71:17
+// expect-error: E3059 at 77:3

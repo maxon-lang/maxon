@@ -8,7 +8,8 @@
 // cancelled, and a cancel of the caller marks every worker that has not finished (endCoroutineWaits). A chunk that
 // fails keeps its error when its index is the lowest that has failed, which drops the error it replaces, and a chunk taken
 // past that index is not run: so a body that the checker should have refused shows another result under some seed, and the
-// lowest index's error and the chunks it abandons are the runtime's.
+// lowest index's error and the chunks it abandons are the runtime's. The reports of a chunk are written as the runtime writes
+// them, once every chunk before it has ended without failing (writeReport).
 
 // mostChunks is the most chunks a loop is split into, and mostWorkers the most workers that take them.
 let mostChunks = 8 as Count
@@ -18,9 +19,31 @@ let mostWorkers = 4 as Count
 // noFailedIndex is a job's lowest failed index while no chunk has failed.
 let noFailedIndex = 0xFFFFFFFFFFFFFFFF as Count
 
+// LoopReports are the reports of a parallel loop: the loop around it and that loop's chunk that runs it, 0 for none, the first
+// chunk that has not ended without failing, which of them have, and what each made that is not written.
+type LoopReports
+	var outerJob as Count
+	var outerChunk as Count
+	var turn as Count
+	var ended as BoolList
+	var queues as ReportQueues
+
+	static function make(outerJob Count, outerChunk Count, chunks Count) returns LoopReports
+		var queues = ReportQueues.create(0)
+		for _ in 0 upto chunks 'chunks'
+			queues.push(ByteArrays.create(0))
+		end 'chunks'
+		return LoopReports{outerJob: outerJob, outerChunk: outerChunk, turn: 0, ended: BoolList.filled(chunks, value: false), queues: queues}
+	end 'make'
+end 'LoopReports'
+
+typealias ReportQueues = Array with ByteArrays
+
+typealias LoopReportsList = Array with LoopReports
+
 // ParallelJobs are the parallel loops that run, by their row from 1: the thread that waits for one, the promise row and the
 // part of each worker, the chunk code, the count of indices, the size and the number of the chunks and the next to take,
-// and the lowest index that failed with its error's word, a number and the box of an error union.
+// the lowest index that failed with its error's word, a number and the box of an error union, and its reports.
 type ParallelJobs
 	var caller as project.CountList
 	var rows as CountLists
@@ -33,14 +56,15 @@ type ParallelJobs
 	var failIndex as project.CountList
 	var failN as ir.WordList
 	var failR as ir.WordList
+	var reports as LoopReportsList
 
 	static function new() returns ParallelJobs
-		var j = ParallelJobs{caller: project.CountList.create(0), rows: CountLists.create(0), parts: CountLists.create(0), code: project.CountList.create(0), count: project.CountList.create(0), size: project.CountList.create(0), chunks: project.CountList.create(0), next: project.CountList.create(0), failIndex: project.CountList.create(0), failN: ir.WordList.create(0), failR: ir.WordList.create(0)}
-		_ = j.add(0, chunkCode: 0, indices: 0, chunkSize: 0, chunkCount: 0)
+		var j = ParallelJobs{caller: project.CountList.create(0), rows: CountLists.create(0), parts: CountLists.create(0), code: project.CountList.create(0), count: project.CountList.create(0), size: project.CountList.create(0), chunks: project.CountList.create(0), next: project.CountList.create(0), failIndex: project.CountList.create(0), failN: ir.WordList.create(0), failR: ir.WordList.create(0), reports: LoopReportsList.create(0)}
+		_ = j.add(0, chunkCode: 0, indices: 0, chunkSize: 0, chunkCount: 0, reportsOf: LoopReports.make(0, outerChunk: 0, chunks: 0))
 		return j
 	end 'new'
 
-	function add(mutates self, t Count, chunkCode Count, indices Count, chunkSize Count, chunkCount Count) returns Count
+	function add(mutates self, t Count, chunkCode Count, indices Count, chunkSize Count, chunkCount Count, consumes reportsOf LoopReports) returns Count
 		let row = caller.count()
 		caller.push(t)
 		rows.push(project.CountList.create(0))
@@ -53,6 +77,7 @@ type ParallelJobs
 		failIndex.push(noFailedIndex)
 		failN.push(0)
 		failR.push(0)
+		reports.push(reportsOf)
 		return row
 	end 'add'
 
@@ -91,6 +116,10 @@ type ParallelJobs
 	function partAt(at Count) returns borrowed project.CountList
 		return try parts.get(at) otherwise panic("ParallelJobs.parts: an index past the end")
 	end 'partAt'
+
+	function reportsAt(at Count) returns borrowed LoopReports
+		return try reports.get(at) otherwise panic("ParallelJobs.reports: an index past the end")
+	end 'reportsAt'
 
 	function rowAt(at Count) returns borrowed project.CountList
 		return try rows.get(at) otherwise panic("ParallelJobs.rows: an index past the end")
@@ -141,6 +170,7 @@ function runParallel(mutates vm Vm, f ir.IrFunction, x ir.Instr, cap Count) thro
 		vm.h.markEnded(parts.get(k), site: vm.site())
 	end 'parts'
 	vm.threadAt(t).joining = 0
+	vm.parallels.reportsAt(job).queues = ReportQueues.create(0)
 	let n = vm.parallels.failNAt(job)
 	let w = vm.parallels.failRAt(job)
 	vm.setWords(result(x), n: n, w: w)
@@ -158,7 +188,8 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 	let size = try (count + (wanted - 1)) / wanted otherwise panic("interp: a chunk past memory")
 	let chunks = try (count + (size - 1)) / size otherwise panic("interp: a chunk past memory")
 	let workers = try 1 + vm.rng.intN(fewer(fewer(chunks, b: mostWorkers), b: cap)) otherwise panic("interp: workers past memory")
-	let job = vm.parallels.add(vm.cur, chunkCode: code, indices: count, chunkSize: size, chunkCount: chunks)
+	let reports = LoopReports.make(vm.threadAt(vm.cur).reportJob, outerChunk: vm.threadAt(vm.cur).reportChunk, chunks: chunks)
+	let job = vm.parallels.add(vm.cur, chunkCode: code, indices: count, chunkSize: size, chunkCount: chunks, reportsOf: reports)
 	let cancelled = isCancelled(vm)
 	for k in 0 upto workers 'workers'
 		let part = newBox(vm, words: (ir.partBytes / wordBytes) as Count)
@@ -166,6 +197,7 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 		setPartWord(vm, part: part, offset: ir.partEnvOffset, n: envN, r: envR)
 		var thread = Thread.new(code, behaviour: 0)
 		thread.job = job
+		thread.reportJob = job
 		thread.hold = holdOfRunning(vm)
 		thread.startN.push(0)
 		thread.startR.push(handleWord(part))
@@ -199,6 +231,7 @@ function takeChunk(mutates vm Vm, t Count) returns bool
 		try vm.parallels.next.set(job, value: table.successor(c)) otherwise panic("ParallelJobs.next: an index past the end")
 		let low = try c * vm.parallels.sizeAt(job) otherwise panic("interp: a chunk past memory")
 		if low > vm.parallels.failIndexAt(job) then continue 'take'
+		vm.threadAt(t).reportChunk = c
 		var high = (try low + vm.parallels.sizeAt(job) otherwise panic("interp: a chunk past memory")) as Count
 		if high > vm.parallels.countAt(job) then high = vm.parallels.countAt(job)
 		let part = partOf(vm, t: t)
@@ -249,7 +282,10 @@ function chunkFinished(mutates vm Vm, t Count) throws Halt
 	let r = vm.threadAt(t).retR
 	vm.threadAt(t).retN = 0
 	vm.threadAt(t).retR = 0
-	if n == 0 and r <= 0 then return
+	if n == 0 and r <= 0 'succeeded'
+		chunkEnded(vm, job: job, chunk: vm.threadAt(t).reportChunk)
+		return
+	end 'succeeded'
 	let index = try vm.h.cellWords.nAt(vm.h.field(partOf(vm, t: t), i: ir.partFailIndexOffset / wordBytes)) as Count otherwise panic("interp: a failed index past a count")
 	var word = n
 	// A box's number is 0, so the mark stands for it; a tagged word's is its key, which stays.
@@ -263,3 +299,46 @@ function chunkFinished(mutates vm Vm, t Count) throws Halt
 	end 'lowest'
 	if dropped > 0 then try drop(vm, o: dropped as Count)
 end 'chunkFinished'
+
+// chunkEnded says that a chunk whose code has come to its end ended without failing, unless its loop has failed at an index
+// before the chunk's last, and writes the reports that waited for it. A chunk that failed comes here too, once the drop of its
+// error has waited (workerGoesOn), and one past an index that failed holds back nothing that is written.
+function chunkEnded(mutates vm Vm, job Count, chunk Count)
+	let past = try table.successor(chunk) * vm.parallels.sizeAt(job) otherwise panic("interp: a chunk past memory")
+	if vm.parallels.failIndexAt(job) < past then return
+	try vm.parallels.reportsAt(job).ended.set(chunk, value: true) otherwise panic("LoopReports.ended: a chunk past its loop")
+	writeReports(vm, job: job)
+end 'chunkEnded'
+
+// entryWriteReport writes a text to standard error, in a chunk of a parallel loop once every chunk before it has ended without
+// failing.
+function entryWriteReport(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a report")
+	let job = vm.threadAt(vm.cur).reportJob
+	let chunk = vm.threadAt(vm.cur).reportChunk
+	writeReport(vm, job: job, chunk: chunk, report: vm.h.textAt(at).toByteArray())
+end 'entryWriteReport'
+
+function writeReport(mutates vm Vm, job Count, chunk Count, consumes report ByteArray)
+	if job == 0 'outside'
+		vm.appendStandard(ir.standardErrorStream, bytes: report)
+		return
+	end 'outside'
+	(try vm.parallels.reportsAt(job).queues.get(chunk) otherwise panic("LoopReports.queues: a chunk past its loop")).push(report)
+	writeReports(vm, job: job)
+end 'writeReport'
+
+// writeReports writes the reports of a loop that may be written, or gives them to the chunk around it.
+function writeReports(mutates vm Vm, job Count)
+	let outerJob = vm.parallels.reportsAt(job).outerJob
+	let outerChunk = vm.parallels.reportsAt(job).outerChunk
+	while vm.parallels.reportsAt(job).turn < vm.parallels.chunkAt(job) 'turns'
+		let turn = vm.parallels.reportsAt(job).turn
+		var queued = exchange(try vm.parallels.reportsAt(job).queues.get(turn) otherwise panic("LoopReports.queues: a chunk past its loop"), value: ByteArrays.create(0))
+		for report in queued.drain() 'reports'
+			writeReport(vm, job: outerJob, chunk: outerChunk, report: report)
+		end 'reports'
+		if not (try vm.parallels.reportsAt(job).ended.get(turn) otherwise panic("LoopReports.ended: a chunk past its loop")) then return
+		vm.parallels.reportsAt(job).turn = table.successor(turn)
+	end 'turns'
+end 'writeReports'

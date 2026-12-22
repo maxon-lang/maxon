@@ -1,0 +1,142 @@
+// A parallel loop fails with the error of one iteration and drops those of the others, so an error that cannot be dropped, as
+// one that holds a value with a destructor, leaves no loop where a handler names it or the function's caller takes it: by a
+// call, a throw, a loop in another's body, in an async function or through an error of generic code. A loop is refused once,
+// however many of its failures throw such an error, and under a handler that names none the handler alone is refused.
+typealias Num = int(0 to 1000)
+
+type Res
+	export var id as Num
+
+	static function make(id Num) returns Self
+		return Self{id: id}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Res'
+
+union Bad implements Error
+	plain
+	held(r Res)
+end 'Bad'
+
+union Box uses T implements Error
+	plain
+	held(v T)
+end 'Box'
+
+typealias ResBox = Box with Res
+
+function check(i Num) returns Num throws Bad
+	if i == 3 then throw Bad.plain
+	if i == 30 then throw Bad.held(Res.make(i))
+	return i
+end 'check'
+
+function boxed(i Num) returns Num throws ResBox
+	if i == 3 then throw ResBox.held(Res.make(i))
+	return i
+end 'boxed'
+
+function finish(consumes r Res)
+	r.close()
+end 'finish'
+
+function propagates() throws Bad
+	parallel i in 0 upto 40 'l'
+		_ = try check(i)
+		_ = try check(i + 1)
+	end 'l'
+end 'propagates'
+
+function throwsIt() throws Bad
+	parallel i in 0 upto 40 'l'
+		if i == 3 then throw Bad.held(Res.make(i))
+	end 'l'
+end 'throwsIt'
+
+function rethrows() throws Bad
+	parallel i in 0 upto 40 'l'
+		_ = try check(i) otherwise (e) 'h'
+			throw e
+		end 'h'
+	end 'l'
+end 'rethrows'
+
+function nested() throws Bad
+	parallel i in 0 upto 4 'l'
+		parallel k in 0 upto 4 'n'
+			_ = try check(i + k)
+		end 'n'
+	end 'l'
+end 'nested'
+
+function later() returns Num throws Bad
+	parallel i in 0 upto 40 'l'
+		_ = try check(i)
+	end 'l'
+	return 1
+end 'later'
+
+function generic() returns Num
+	try 'b'
+		parallel i in 0 upto 40 'l'
+			_ = try boxed(i)
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match consumes e 'm'
+			plain then return 1
+			held(r) then finish(r)
+		end 'm'
+	end 'h'
+	return 0
+end 'generic'
+
+function unnamed() returns Num
+	try 'b'
+		parallel i in 0 upto 40 'l'
+			_ = try check(i)
+		end 'l'
+	end 'b' otherwise 'h'
+		return 1
+	end 'h'
+	return 0
+end 'unnamed'
+
+function caught(consumes e Bad)
+	match consumes e 'm'
+		plain then print("plain\n")
+		held(r) then finish(r)
+	end 'm'
+end 'caught'
+
+function main() returns ExitCode
+	try propagates() otherwise (e) 'propagates'
+		caught(e)
+	end 'propagates'
+	try throwsIt() otherwise (e) 'throwsIt'
+		caught(e)
+	end 'throwsIt'
+	try rethrows() otherwise (e) 'rethrows'
+		caught(e)
+	end 'rethrows'
+	try nested() otherwise (e) 'nested'
+		caught(e)
+	end 'nested'
+	let p = async later()
+	let v = try await p otherwise (e) 'h'
+		caught(e)
+		return 0
+	end 'h'
+	print("{v} {generic()} {unnamed()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3919 at 47:2
+// expect-error: E3919 at 54:2
+// expect-error: E3919 at 60:2
+// expect-error: E3919 at 69:3
+// expect-error: E3919 at 76:2
+// expect-error: E3919 at 84:3
+// expect-error: E3919 at 97:2

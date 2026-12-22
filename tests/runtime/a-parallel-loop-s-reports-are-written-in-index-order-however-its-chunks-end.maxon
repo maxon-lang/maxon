@@ -1,0 +1,111 @@
+// The reports that the chunks of a parallel loop make (writeReport) are written once each and in index order, up to the lowest index
+// that failed, however the chunks' ends, their reports and the writes fall between one another: the loops here have a chunk for each
+// index, whose code reports and ends with nothing else between. In a pair the first index makes no report, so the loop's one report
+// meets the end that it waits for. Standard error is made standard output, so that the order is the test's output.
+//> all: 0 1 2 3 4 5 6 7
+//> failed: 0 1 2 3 4
+//> twice: 0 0 1 1 2 2 3 3 4 4 5 5
+//> pairs: 1 1 1 1 1 1 1 1
+//> nested: 0.0 0.1 0.2 1.0 1.1 1.2 2.0 2.1 2.2 3.0 3.1
+//> after: 0
+
+// An environment of the chunk code: the index that fails, how many reports an index makes, the index of the loop around it and the
+// first index that reports.
+let envFailsOffset = 0 as Count
+
+let envReportsOffset = 8 as Count
+
+let envOuterOffset = 16 as Count
+
+let envFirstOffset = 24 as Count
+
+let envBytes = 32 as Count
+
+let noIndex = 0xFFFFFFFFFFFFFFFF as Count
+
+let failedWord = 1 as Count
+
+let innerIndices = 3 as Count
+
+let pairs = 8 as Count
+
+function main() returns ExitCode
+	initSlot(standardError(), handle: slotHandle(standardSlot(standardOutputStream)))
+	testLoop("all", code: __Raw.codeAddress("reportChunk"), count: 8, fails: noIndex, reports: 1)
+	testLoop("failed", code: __Raw.codeAddress("reportChunk"), count: 8, fails: 4, reports: 1)
+	testLoop("twice", code: __Raw.codeAddress("reportChunk"), count: 6, fails: noIndex, reports: 2)
+	testPairs()
+	testLoop("nested", code: __Raw.codeAddress("nestedChunk"), count: 5, fails: 3, reports: 1)
+	if __Raw.loadWord(greenCurrent(), offset: greenPartOffset) != noPart then panic("a loop's caller is left in its chunk")
+	print("after:")
+	writeReport(" 0")
+	print("\n")
+	return 0
+end 'main'
+
+// testLoop runs a loop of count indices by its chunk code, which fails at an index that is below the count.
+function testLoop(name String, code Count, count Count, fails Count, reports Count)
+	let env = testEnv(fails, reports: reports, outer: noIndex, first: 0)
+	print("{name}:")
+	let failed = testRun(code, env: env, count: count) != noError
+	print("\n")
+	if failed != (fails < count) then panic("the loop {name} failed as its indices did not")
+	free(env)
+end 'testLoop'
+
+function testPairs()
+	let env = testEnv(noIndex, reports: 1, outer: noIndex, first: 1)
+	print("pairs:")
+	for _ in 0 upto pairs 'pairs'
+		if testRun(__Raw.codeAddress("reportChunk"), env: env, count: 2) != noError then panic("a loop of a pair failed")
+	end 'pairs'
+	print("\n")
+	free(env)
+end 'testPairs'
+
+function testEnv(fails Count, reports Count, outer Count, first Count) returns Count
+	let env = alloc(envBytes)
+	__Raw.storeWord(env, offset: envFailsOffset, value: fails)
+	__Raw.storeWord(env, offset: envReportsOffset, value: reports)
+	__Raw.storeWord(env, offset: envOuterOffset, value: outer)
+	__Raw.storeWord(env, offset: envFirstOffset, value: first)
+	return env
+end 'testEnv'
+
+function testRun(code Count, env Count, count Count) returns Count
+	let part = alloc(partBytes)
+	let word = parallelRun(code, env: env, count: count, drop: noDrop, part: part)
+	free(part)
+	return word
+end 'testRun'
+
+function reportChunk(part Count) returns Count
+	let env = __Raw.loadWord(part, offset: partEnvOffset)
+	let outer = __Raw.loadWord(env, offset: envOuterOffset)
+	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+		if i < __Raw.loadWord(env, offset: envFirstOffset) then continue 'indices'
+		for _ in 0 upto __Raw.loadWord(env, offset: envReportsOffset) 'reports'
+			writeReport(" {i}" if outer == noIndex else " {outer}.{i}")
+		end 'reports'
+		if i == __Raw.loadWord(env, offset: envFailsOffset) then return failedAt(part, index: i)
+	end 'indices'
+	return noError
+end 'reportChunk'
+
+// nestedChunk runs a loop of reportChunk for each index, which fails at its index 1 in the index of the outer loop that fails.
+function nestedChunk(part Count) returns Count
+	let env = __Raw.loadWord(part, offset: partEnvOffset)
+	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+		let fails = i == __Raw.loadWord(env, offset: envFailsOffset)
+		let inner = testEnv(1 if fails else noIndex, reports: 1, outer: i, first: 0)
+		let word = testRun(__Raw.codeAddress("reportChunk"), env: inner, count: innerIndices)
+		free(inner)
+		if word != noError then return failedAt(part, index: i)
+	end 'indices'
+	return noError
+end 'nestedChunk'
+
+function failedAt(part Count, index Count) returns Count
+	__Raw.storeWord(part, offset: partFailIndexOffset, value: index)
+	return failedWord
+end 'failedAt'

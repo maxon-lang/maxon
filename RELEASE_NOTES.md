@@ -393,6 +393,12 @@ release's version as its heading when the release is cut.
   Fix: handle the failure in the loop's body, or throw an error that holds only what crosses between threads; `await` in the
   iteration what it started; name no error in the handler of the `try` block around the loop, for which each iteration drops its
   own; walk values that hold a promise with a plain `for`.
+- A `parallel` loop whose body fails with an error that cannot be dropped, such as one that holds a value with a destructor,
+  is `E3919` at the loop where a handler that names the error, or the function's caller, takes it. The loop throws the error of
+  one iteration and drops those of the others: 0.6.0 compiled such a program, and never ended what the other errors held. In
+  generic code an error over a type parameter needs a `Droppable` bound there.
+  Fix: end the error in the loop's body with a handler of its own, or throw an error that can be dropped; in generic code,
+  bound the type parameter `where T implements Droppable`.
 - A cancel of a coroutine that waits in a run of a child process (`MxSubprocess.run`, `Configuration.run`, `Subprocess.run`,
   `Subprocess.runInDirectory`), and the drop of its promise, ends the wait, where 0.6.0 waited until the child had exited
   or the deadline had ended it. The run fails with `ioFailed`, the output it had read is dropped, and the cancel ends no process: the

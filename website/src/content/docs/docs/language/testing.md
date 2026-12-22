@@ -44,7 +44,9 @@ assertions throw `TestFailure.assertion` when they fail, and a test body calls t
 handles every error its body raises ([Uncaught Errors in Tests](#uncaught-errors-in-tests)), and a
 `TestFailure` fails it. Outside a test — in a helper function a test calls — an assertion needs `try` like
 any throwing call, and a forgotten one is a compile error (**E3057**), never an assertion whose failure goes
-unnoticed.
+unnoticed. A failed assertion prints its report to standard error before it throws; inside a
+[parallel loop](/docs/language/async/#the-parallel-loop--parallel) the reports of the iterations come in index order, as the plain `for`
+prints them, up to those of the lowest index that failed.
 
 `temperature.maxon`:
 
