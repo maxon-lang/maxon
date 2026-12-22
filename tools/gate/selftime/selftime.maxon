@@ -458,6 +458,27 @@ end 'requireCheckedOut'
 // workPrefix names the directory of a timing run in bin/, which bindir owns.
 export let workPrefix = "selftime-"
 
+// rowDateArgument has git print a commit's time for a row, in the zone of the environment, which is made UTC: the dates of any two
+// rows then compare as text in the order that the commits were made, whatever zone each was made in.
+let rowDateArgument = "--date=format-local:%Y-%m-%d %H:%M:%S"
+
+let utcZone = "UTC0"
+
+// recordOfCommit is a record of the tree's revision that has its commit alone: its time, its first digits and its subject as the note.
+export function recordOfCommit(tree String, revision String) returns Record throws sys.Failure
+	var utc = EnvMap.create()
+	utc.upsert("TZ", value: utcZone)
+	var info = StringArray.create(0)
+	info.append(["log", "-1", "--abbrev=8", rowDateArgument, "--format=%h%n%cd%n%s", revision.clone()])
+	let said = (try sys.capture(tree, env: utc, name: "git", args: info)).lines()
+	if said.count() < 3 then throw sys.fail("selftime: git does not say the commit {revision} of {tree}")
+	var record = Record.empty()
+	record.commit = said.get(0).clone()
+	record.date = said.get(1).clone()
+	record.note = said.get(2).clone()
+	return record
+end 'recordOfCommit'
+
 // measure builds maxon-bin/ of the options' tree, a path from the repository's root, with the seed, C1 and C2, and gives the record of
 // the builds: everything but the watch. The caller holds the machine's lock of the heavy commands, which the builds take every core of;
 // the measurement gives it up between its runs, so what it keeps across them is marked as held (sys.EntryMark) and the sources it
@@ -465,12 +486,8 @@ export let workPrefix = "selftime-"
 export function measure(root String, o Options, table hosts.Targets, log quiet.Log, mutates held sys.MachineHold) returns Record throws sys.Failure
 	let tree = try sys.absolute(root, path: o.tree)
 	try requireCheckedOut(TreeRevisions.at(tree), revision: o.commit, tree: tree)
-	var info = StringArray.create(0)
-	info.append(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
-	let said = (try sys.capture(tree, env: sys.noEnvironment(), name: "git", args: info)).lines()
-	if said.count() < 3 then throw sys.fail("selftime: git does not say the commit {o.commit} of {tree}")
-	var note = o.note.clone()
-	if note == "" then note = said.get(2).clone()
+	var stamped = try recordOfCommit(tree, revision: o.commit)
+	if o.note != "" then stamped.note = o.note.clone()
 	let lines = try countSelfLines(tree)
 	let host = try thisHost()
 	// The compilers that maxon-bin/ builds find runtime/ and stdlib/ by walking up from their own executable: they are built inside the
@@ -482,10 +499,6 @@ export function measure(root String, o Options, table hosts.Targets, log quiet.L
 		quiet.say(log, line: "selftime: {problem}")
 	end 'swept'
 	try sys.makeDirectories(work)
-	var stamped = Record.empty()
-	stamped.date = said.get(1).clone()
-	stamped.commit = said.get(0).clone()
-	stamped.note = note
 	stamped.host = host
 	stamped.lines = lines
 	let sources = try compilers.sourcesDigest(tree, table: table)

@@ -20,6 +20,10 @@
 // A rise that stays is one rise, named by the commit of its first row: it goes on until a row is both within the base's line and past
 // the line below the rise's own level, and a row past the line above that level is a further rise, with a commit of its own.
 //
+// A control that differs says what the machine now takes for the controlled commit, not from when: the rows that follow that
+// commit's, up to the control, are judged again against the base it begins, so a rise that stood over the commit is still the same
+// rise where it is past that base.
+//
 // Every verdict comes from one replay of the table in its order (replay), which reads no Watch cell but for the mark of a perturbed row.
 
 // watchRows is the most rows that a base holds.
@@ -465,11 +469,41 @@ type Replay
 	end 'controlOf'
 end 'Replay'
 
+// JudgedRows are the rows of a replay that the figure was judged of, each with what was said of it last.
+type JudgedRows
+	var rows as Rows
+	var judgements as Judgements
+
+	static function none() returns JudgedRows
+		return JudgedRows{rows: Rows.create(0), judgements: Judgements.create(0)}
+	end 'none'
+
+	function add(mutates self, row Row, consumes judgement Judgement)
+		rows.push(row.clone())
+		judgements.push(judgement)
+	end 'add'
+
+	// again judges, against the base that a control of the commit began, the rows that follow the commit's row: that base holds the
+	// commit's figure as the machine has it now, so a rise that stood over it stands from the row that is first past it.
+	function again(mutates self, mutates base Base, figure Watched, history History, commit String)
+		var following = false
+		for (i, row) in rows.enumerated() 'rows'
+			if following 'after'
+				match consumes base.take(figure, row: row, accepted: history.accepts(row, figure: figure)) 'judged'
+					some(judgement) then try judgements.set(i, value: judgement) otherwise panic("selftime: a row past the judged")
+					none then panic("selftime: a judged row has no figure")
+				end 'judged'
+			end 'after'
+			if sameCommit(row.commit, b: commit) then following = true
+		end 'rows'
+	end 'again'
+end 'JudgedRows'
+
 // replay folds the figure's base over the rows of the host in the table's order, from the first that has every column through Lint
 // spread %, each control right after the row that it follows.
 function replay(history History, host String, figure Watched) returns Replay
 	var base = Base.unstarted()
-	var judgements = Judgements.create(0)
+	var judged = JudgedRows.none()
 	var controls = ControlJudgements.create(0)
 	var begun = false
 	for row in history.builds 'rows'
@@ -477,20 +511,22 @@ function replay(history History, host String, figure Watched) returns Replay
 		if row.fullWidth then begun = true
 		if not begun then continue 'rows'
 		match consumes base.take(figure, row: row, accepted: history.accepts(row, figure: figure)) 'judged'
-			some(judged) then judgements.push(judged)
+			some(judgement) then judged.add(row, judgement: judgement)
 			none then break
 		end 'judged'
 		for control in history.controls 'controls'
 			if control.host != host or not sameCommit(control.after, b: row.commit) then continue 'controls'
 			let measured = history.rowOf(control.commit, host: host)
 			if not measured.isSome() then panic("selftime: a control of a commit with no row")
+			let before = base.generation
 			match consumes base.takeControl(figure, control: control, measured: measured.unwrap()) 'control'
-				some(judged) then controls.push(judged)
+				some(verdict) then controls.push(verdict)
 				none then break
 			end 'control'
+			if base.generation != before then judged.again(base, figure: figure, history: history, commit: control.commit)
 		end 'controls'
 	end 'rows'
-	return Replay.make(figure, judgements: judgements, controls: controls, generation: base.generation)
+	return Replay.make(figure, judgements: judged.judgements.clone(), controls: controls, generation: base.generation)
 end 'replay'
 
 // Offer is the figures whose rises began at one commit, which one acceptance takes.

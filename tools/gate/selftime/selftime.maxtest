@@ -915,6 +915,35 @@ test 'a control that differs by more than the line starts the base at its readin
 	expectCell(judgedIn(unmoved, record: flat(2140)), cell: "C2 +7.0% since c5")
 end 'a control that differs by more than the line starts the base at its reading, and one within it changes nothing'
 
+// controlledLint is a table of lints about 60000 ms, a commit c5 among them, then two rows, c6 and c7, whose lints took the
+// milliseconds given, and after those a control of c5 that took 66000.
+function controlledLint(later Count) returns String
+	var history = lintSpread(60000)
+	history.push(linted("asked", lint: 60000))
+	history.append(repeated(linted("later", lint: later), times: 2))
+	return controlledIn(tableOf(history), record: linted("c5", lint: 66000))
+end 'controlledLint'
+
+test 'a rise that stands over the commit of a control is the same rise after it, from the row that first is past the new base'
+	let after = controlledLint(72000)
+	let w = judgedIn(after, record: linted("now", lint: 72000))
+	expectCell(w, cell: "Lint +9.1% since c6")
+	if w.fresh() then panic("a rise that stood before the control reads as new: {w.words}")
+	if not w.standing.contains("starts at the control of c5 taken after c7") or not w.standing.contains("--commit=c6 ") then panic("the standing words are {w.standing}")
+	let accepted = acceptedIn(after, commit: "c6", figure: "Lint")
+	expectCell(judgedIn(accepted, record: linted("now", lint: 72000)), cell: "")
+end 'a rise that stands over the commit of a control is the same rise after it, from the row that first is past the new base'
+
+test 'a rise that the control shows to be the machine ends with it, and a rise after that is a new one'
+	let after = controlledLint(66000)
+	let quiet = judgedIn(after, record: linted("now", lint: 66000))
+	expectCell(quiet, cell: "")
+	if quiet.standing != "" or quiet.gain != "" then panic("a row at the control's level is said to differ: {quiet.text()}")
+	let higher = judgedIn(after, record: linted("now", lint: 72000))
+	expectCell(higher, cell: "Lint +9.1%")
+	if not higher.fresh() then panic("a rise after the control is not new: {higher.text()}")
+end 'a rise that the control shows to be the machine ends with it, and a rise after that is a new one'
+
 test 'a drift of rises each within the line is marked against the pinned base'
 	var history = Records.create(0)
 	for _ in 0 upto 5 'base'

@@ -77,9 +77,8 @@ type ScriptedTimer implements CommitTimer
 
 	function measure(mutates self, tree String, mutates _held sys.MachineHold) returns selftime.Record throws sys.Failure
 		let at = Repo.at(sys.inRoot(checkout, path: tree))
-		let head = (try at.out(args(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s"]))).lines()
-		let date = try head.get(1) otherwise panic("git log says no date")
-		let subject = (try head.get(2) otherwise panic("git log says no subject")).clone()
+		let stamped = try selftime.recordOfCommit(at.dir, revision: "HEAD")
+		let subject = stamped.note.clone()
 		if (try at.currentBranch()) != "" then panic("the commit is timed on a branch")
 		events.push("measure {subject}")
 		match during 'during'
@@ -88,8 +87,7 @@ type ScriptedTimer implements CommitTimer
 		end 'during'
 		during = Option.none
 		if failing.contains(subject) then throw sys.fail("{subject} does not build\nand says more")
-		let commit = try head.get(0) otherwise panic("git log says no commit")
-		var record = scriptedRecord(date, commit: commit, note: subject, millis: scripted(rises, subject: subject, quiet: quietMillis))
+		var record = scriptedRecord(stamped.date, commit: stamped.commit, note: subject, millis: scripted(rises, subject: subject, quiet: quietMillis))
 		record.cached = nanosOf(scripted(cachedRises, subject: subject, quiet: quietCachedMillis))
 		return record
 	end 'measure'
@@ -509,3 +507,28 @@ end 'a rebase of the rows with a change that it did not make stops the follow, w
 		b.remove()
 	end 'an abort that a file stays held against is tried again at the next step, the rows kept on the branch'
 #endif
+
+// commitAt commits to the checkout with the given time as that of the committer, its zone included.
+function commitAt(repo Repo, time String, message String)
+	var dated = EnvMap.create()
+	dated.upsert("GIT_COMMITTER_DATE", value: time.clone())
+	_ = try sys.capture(repo.dir, env: dated, name: "git", args: args(["commit", "--quiet", "--allow-empty", "-m", message.clone()])) otherwise (error) 'uncommitted'
+		panic("no commit of {time}: {error.text()}")
+	end 'uncommitted'
+end 'commitAt'
+
+function stamped(repo Repo, revision String) returns selftime.Record
+	return try selftime.recordOfCommit(repo.dir, revision: revision) otherwise (error) 'unread'
+		panic("no record of {revision}: {error.text()}")
+	end 'unread'
+end 'stamped'
+
+test 'a row is dated by its commit in UTC, so rows of commits made in other zones are in the order of the commits'
+	let r = branch()
+	commitAt(r.work, time: "2026-12-22T05:14:08+0000", message: "the first")
+	commitAt(r.work, time: "2026-12-21T21:18:09-0800", message: "the second")
+	let first = stamped(r.work, revision: "HEAD~1")
+	let second = stamped(r.work, revision: "HEAD")
+	if first.date != "2026-12-22 05:14:08" or second.date != "2026-12-22 05:18:09" or second.note != "the second" then panic("the rows are dated {first.date} and {second.date}, the second noted {second.note}")
+	r.remove()
+end 'a row is dated by its commit in UTC, so rows of commits made in other zones are in the order of the commits'
