@@ -1,0 +1,68 @@
+// `Boxed.put.sendError`, through a typealias of the instance `Box with Amount`, is the error of a send to that instance, in a
+// function and in the parameter of the message itself.
+//> first: 1
+//> second: 2 over 1
+typealias Amount = int(0 to 1000)
+
+typealias Boxed = Box with Amount
+
+typealias Earlier = Array with Boxed.put.sendError
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self) returns Amount
+		return self.id
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	static function create(like T) returns Self
+		return Self{}
+	end 'create'
+
+	export function put(consumes earlier Array with Boxed.put.sendError, consumes token Token, item T)
+		var all = earlier
+		all.dropEmpty()
+		_ = token.end()
+	end 'put'
+end 'Box'
+
+function endAll(consumes e Boxed.put.sendError, name String)
+	match consumes e 'e'
+		serviceStopped(earlier, token, _) then endBoth(earlier, token: token, name: name)
+		cancelled(earlier, token, _) then endBoth(earlier, token: token, name: name)
+	end 'e'
+end 'endAll'
+
+function endBoth(consumes earlier Earlier, consumes token Token, name String)
+	var all = earlier
+	let over = all.count()
+	for e in all.drain() 'each'
+		endAll(e, name: "first")
+	end 'each'
+	let id = token.end()
+	print("{name}: {id}{" over {over}" if over > 0 else ""}\n")
+end 'endBoth'
+
+function main() returns ExitCode
+	let box = spawn Box.create(0 as Amount)
+	let stopped = box.stopped()
+	box.handle.shutdown()
+	await stopped
+	var kept = Earlier.create(0)
+	try box.put(Earlier.create(0), token: Token.make(1), item: 5) otherwise (e) 'first'
+		kept.push(e)
+	end 'first'
+	try box.put(kept, token: Token.make(2), item: 6) otherwise (e) 'second'
+		endAll(e, name: "second")
+	end 'second'
+	box.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

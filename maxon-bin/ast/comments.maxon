@@ -1,0 +1,267 @@
+// The comments of a module's text: where they stand beside its code and its declarations, and which of them a fix of it would
+// take.
+
+// GapItem is one thing of the text between two tokens: the end of a line, a comment, the `#` that opens a directive or a
+// shebang line, any other text, which stands there only in an excluded region of an `#if`, or the end of the text asked for.
+// Blanks are passed over.
+export union GapItem
+	lineEnd(at Count)
+	comment(begin Count, until Count)
+	hash(at Count)
+	code(at Count)
+	finish
+end 'GapItem'
+
+// gapItem is the first thing at or after from in the text that runs until until, which starts outside every comment. The layout
+// (syntax.Parser) and the audit of declarations read the text between tokens with it, so that the comments that a layout
+// writes above a declaration are the ones the audit takes to be attached to it.
+export function gapItem(text String, from Count, until Count) returns GapItem
+	let at = pastLineBlanks(text, at: from)
+	if at >= until then return GapItem.finish
+	let c = text.byteAt(at)
+	if c == newlineByte then return GapItem.lineEnd(at)
+	if c == hashByte then return GapItem.hash(at)
+	if not startsComment(text, at: at) then return GapItem.code(at)
+	if text.byteAt(table.successor(at)) == starByte then return GapItem.comment(at, until: blockCommentEnd(text, at: at, finish: until))
+	var past = at
+	while past < until and text.byteAt(past) != newlineByte 'line'
+		past = table.successor(past)
+	end 'line'
+	return GapItem.comment(at, until: past)
+end 'gapItem'
+
+// DeclHeader is where a declaration stands in its module's text: linesBegin is where its lines start, with the comment lines
+// attached to it, which the layout writes above it with no blank or directive line between, and lead is its first token.
+export type DeclHeader
+	export var linesBegin as Count
+	export var lead as Count
+
+	export static function make(linesBegin Count, lead Count) returns DeclHeader
+		return DeclHeader{linesBegin: linesBegin, lead: lead}
+	end 'make'
+end 'DeclHeader'
+
+// HeaderScan reads the lines between the code before a declaration and its first token, keeping where the comment lines
+// attached to it begin.
+type HeaderScan
+	var lineBegin as Count
+	var attached as Option with Count
+	var holdsComment as bool
+	var holdsOther as bool
+	// lead is the first code on the declaration's line, where it stands before the token the declaration is read at.
+	var lead as Option with Count
+
+	static function at(lineBegin Count) returns HeaderScan
+		return HeaderScan{lineBegin: lineBegin, attached: Option.none, holdsComment: false, holdsOther: false, lead: Option.none}
+	end 'at'
+
+	// endLine ends the line at the newline at newline, and is where the next one starts.
+	function endLine(mutates self, newline Count) returns Count
+		if holdsOther or not holdsComment then attached = Option.none
+		holdsComment = false
+		holdsOther = false
+		lineBegin = table.successor(newline)
+		return lineBegin
+	end 'endLine'
+
+	function passComment(mutates self, t Tree, until Count) returns Count
+		if holdsOther then return until
+		if not attached.isSome() then attached = Option.some(lineBegin)
+		holdsComment = true
+		lineBegin = t.lineTable.startOf(until)
+		return until
+	end 'passComment'
+
+	// passOther passes the token at at, on a line that is none of the declaration's.
+	function passOther(mutates self, t Tree, at Count) returns Count
+		holdsOther = true
+		attached = Option.none
+		return tokenEnd(t, at: at)
+	end 'passOther'
+
+	// passCode passes the code at at, whose declaration's line starts at declLine and which is read at start: on that line it is
+	// the declaration's first token, and the scan is done.
+	function passCode(mutates self, t Tree, at Count, declLine Count, start Count) returns Count
+		if at < declLine then return self.passOther(t, at: at)
+		lead = Option.some(at)
+		return start
+	end 'passCode'
+end 'HeaderScan'
+
+// declHeader is where the declaration whose first line holds start stands (DeclHeader).
+export function declHeader(t Tree, start Count) returns DeclHeader
+	let declLine = t.lineTable.startOf(start)
+	var at = gapStart(t, at: start)
+	var scan = HeaderScan.at(at)
+	while true 'gap'
+		match gapItem(t.text, from: at, until: start) 'item'
+			finish then break 'gap'
+			lineEnd(newline) then at = scan.endLine(newline)
+			comment(_, until) then at = scan.passComment(t, until: until)
+			hash(place) then at = scan.passOther(t, at: place)
+			code(place) then at = scan.passCode(t, at: place, declLine: declLine, start: start)
+		end 'item'
+	end 'gap'
+	var linesBegin = declLine
+	match consumes scan.attached.clone() 'comments'
+		some(begin) then linesBegin = begin
+		none then break
+	end 'comments'
+	var lead = start
+	match consumes scan.lead.clone() 'lead'
+		some(first) then lead = first
+		none then break
+	end 'lead'
+	return DeclHeader.make(linesBegin, lead: lead)
+end 'declHeader'
+
+// gapStart is where the text between the code line before the one that holds at and that one begins, in at's file.
+function gapStart(t Tree, at Count) returns Count
+	let fileStart = t.lineTable.fileStartOf(at)
+	let i = firstLineEndingAt(t, at: at)
+	if i == 0 then return fileStart
+	let above = try t.lines.get(table.predecessor(i)) otherwise panic("comments: a line before the first")
+	let past = table.successor(above.until as Count)
+	return past if past > fileStart else fileStart
+end 'gapStart'
+
+// pastModifiers is the first token at or after from that is no modifier of a declaration, past the comments among them.
+function pastModifiers(t Tree, from Count) returns Count
+	var at = skipSpace(t, at: from)
+	while at < t.text.byteLength() 'modifiers'
+		let past = wordEnd(t.text, at: at)
+		if not modifierWords.contains(t.text.sliceBytes(at, endPos: past).clone()) then return at
+		at = skipSpace(t, at: past)
+	end 'modifiers'
+	return at
+end 'pastModifiers'
+
+// modifierWords are the words that may stand before a declaration's keyword (syntax.keywordAfterModifiers).
+let modifierWords = StringArray from ["export", "public", "static"]
+
+// takesComment is whether making edits, those of one fix, of the module whose tree is t takes a comment away: whether a
+// comment on the lines they touch is not there, line for line, once they are made. A deletion of a declaration
+// (deletesDeclaration) starts where its comment lines do (declHeader), and takes what stands before its keyword with it: those
+// comments describe it alone. Edits that meet each other are taken to take one, since no tool can make them.
+export function takesComment(t Tree, edits diag.FixEdits, deletesDeclaration bool) returns bool
+	var ours = diag.FixEdits.create(0)
+	for edit in edits 'edits'
+		if edit.module == t.module then ours.push(edit.clone())
+	end 'edits'
+	if ours.isEmpty() then return false
+	ours.sortBy(function(a diag.FixEdit, b diag.FixEdit) gives table.countOrderAfter(table.countOrder(a.begin as Count, b: b.begin as Count), a: a.until as Count, b: b.until as Count))
+	let first = try ours.get(0) otherwise panic("comments: a fix with no first edit")
+	let last = try ours.get(table.predecessor(ours.count())) otherwise panic("comments: a fix with no last edit")
+	let from = codeLineFrom(t, at: first.begin as Count)
+	let until = codeLineUntil(t, at: last.until as Count)
+	var read = from
+	if deletesDeclaration then read = pastModifiers(t, from: first.begin as Count)
+	let held = commentsBetween(t, from: read, until: until)
+	if held.isEmpty() then return false
+	var splice = table.Splice.of(t.text.sliceBytes(from, endPos: until).clone())
+	var made = from
+	for edit in ours 'applied'
+		if (edit.begin as Count) < made then return true
+		made = edit.until as Count
+		let begin = try (edit.begin as Count) - from otherwise panic("comments: an edit before the lines it touches")
+		let past = try (edit.until as Count) - from otherwise panic("comments: an edit before the lines it touches")
+		splice.replace(begin, until: past, replacement: edit.text)
+	end 'applied'
+	let written = splice.finished()
+	let after = Tree.new(t.module, text: written.clone(), lineTable: LineTable.ofText(written))
+	var left = table.StringMap.new() as table.StringMap with Count
+	for comment in commentsBetween(after, from: 0, until: written.byteLength()) 'left'
+		left.insert(comment.clone(), value: table.successor(left.getOr(comment, fallback: 0)))
+	end 'left'
+	for comment in held 'held'
+		let remaining = left.getOr(comment, fallback: 0)
+		if remaining == 0 then return true
+		left.insert(comment.clone(), value: table.predecessor(remaining))
+	end 'held'
+	return false
+end 'takesComment'
+
+// startsLineComment is whether the text at at opens a comment that runs to the end of its line.
+export function startsLineComment(text String, at Count) returns bool
+	return table.successor(at) < text.byteLength() and startsComment(text, at: at) and text.byteAt(table.successor(at)) == slashByte
+end 'startsLineComment'
+
+// codeEnd is past the last token from from until until that is no comment, or from where none stands there: where words
+// written after a header still belong to it, ahead of the comments that follow its code.
+export function codeEnd(t Tree, from Count, until Count) returns Count
+	var last = from
+	var i = from
+	while i < until 'tokens'
+		let past = tokenEnd(t, at: i)
+		if not isSpaceByte(t.text.byteAt(i)) and not startsComment(t.text, at: i) then last = past
+		i = past
+	end 'tokens'
+	return last
+end 'codeEnd'
+
+// codeLineFrom is where the last code line that starts at or before at starts, or the start of the text. No comment holds
+// either place, so the text from it reads as it does in the module.
+function codeLineFrom(t Tree, at Count) returns Count
+	let i = firstLineEndingAt(t, at: at)
+	if i < t.lines.count() 'holds'
+		let held = t.lines.get(i)
+		if held.begin as Count <= at then return held.begin as Count
+	end 'holds'
+	if i == 0 then return 0
+	let above = try t.lines.get(table.predecessor(i)) otherwise panic("comments: a line before the first")
+	return above.begin as Count
+end 'codeLineFrom'
+
+// codeLineUntil is where the first code line that ends at or after at ends, or the end of the text.
+function codeLineUntil(t Tree, at Count) returns Count
+	let i = firstLineEndingAt(t, at: at)
+	if i == t.lines.count() then return t.text.byteLength()
+	let line = try t.lines.get(i) otherwise panic("comments: a line past the last")
+	return line.until as Count
+end 'codeLineUntil'
+
+// commentsBetween are the comments of t's text from from until until, each with its lines trimmed of their blanks, those
+// inside a string's interpolations with them.
+function commentsBetween(t Tree, from Count, until Count) returns StringArray
+	var found = StringArray.create(0)
+	pushComments(t, from: from, until: until, found: found)
+	return found
+end 'commentsBetween'
+
+function pushComments(t Tree, from Count, until Count, mutates found StringArray)
+	var i = from
+	while i < until 'tokens'
+		let past = tokenEnd(t, at: i)
+		if startsComment(t.text, at: i) 'comment'
+			found.push(lineTrimmed(t.text.sliceBytes(i, endPos: past).clone()))
+		end 'comment' else if t.text.byteAt(i) == quoteByte 'string'
+			pushInterpolationComments(t, from: table.successor(i), until: past, found: found)
+		end 'string'
+		i = past
+	end 'tokens'
+end 'pushComments'
+
+// pushInterpolationComments pushes the comments of the interpolations of the string whose contents run from from until until.
+function pushInterpolationComments(t Tree, from Count, until Count, mutates found StringArray)
+	var i = from
+	while i < until 'chars'
+		let c = t.text.byteAt(i)
+		if c == openBraceByte 'interpolation'
+			let past = bracketEnd(t, at: i, finish: until, closes: true)
+			pushComments(t, from: table.successor(i), until: past, found: found)
+			i = past
+		end 'interpolation' else 'plain'
+			// A backslash passes over the byte after it, which may be a brace.
+			if c == backslashByte then i = table.successor(i)
+			i = table.successor(i)
+		end 'plain'
+	end 'chars'
+end 'pushInterpolationComments'
+
+function lineTrimmed(comment String) returns String
+	var lines = StringArray.create(0)
+	for line in comment.split("\n") 'lines'
+		lines.push(table.blankTrimmed(line, fromStart: true, fromEnd: true).clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'lineTrimmed'

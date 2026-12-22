@@ -144,6 +144,13 @@ export type LineTable
 		return try ends.get(try after - 1 otherwise panic("LineTable: a line before the first file's")) otherwise panic("LineTable: a file past the last")
 	end 'fileEndAt'
 
+	// fileStartOf is where the file of the line that holds at starts.
+	export function fileStartOf(at Count) returns Count
+		let index = indexOf(at)
+		let (after, _) = firsts.binarySearchBy(function(first Count) gives Ordering.lessThan if first <= index else Ordering.greaterThan)
+		return startAt(try firsts.get(try after - 1 otherwise panic("LineTable: a line before the first file's")) otherwise panic("LineTable: a file past the last"))
+	end 'fileStartOf'
+
 	// isFirstOfFile is whether the line that holds at is its file's first.
 	export function isFirstOfFile(at Count) returns bool
 		return isFirstIndex(indexOf(at))
@@ -491,7 +498,8 @@ function locateError(p Project, mutates e diag.CompileError)
 end 'locateError'
 
 // locateFix places each edit of a fix in its file, and is false when one lies in no file of the program, which a tool cannot
-// edit.
+// edit. No tool applies an unplaced fix, so this is where a fix that takes a comment of its author's (takesComment) is made a
+// choice, whatever its kind's rule says.
 function locateFix(p Project, mutates fix diag.Fix) returns bool
 	for i in 0 upto fix.edits.count() 'edits'
 		let module = fix.edits.get(i).module
@@ -504,6 +512,11 @@ function locateFix(p Project, mutates fix diag.Fix) returns bool
 		fix.edits.get(i).fileBegin = try (fix.edits.get(i).begin as Count) - start otherwise panic("positions: a fix before its file")
 		fix.edits.get(i).fileUntil = try (fix.edits.get(i).until as Count) - start otherwise panic("positions: a fix before its file")
 	end 'edits'
+	for i in 0 upto fix.edits.count() 'modules'
+		let module = fix.edits.get(i).module
+		if i > 0 and (try fix.edits.get(table.predecessor(i)) otherwise panic("positions: no edit before the {i}th")).module == module then continue 'modules'
+		if takesComment(p.moduleAt(modIndex(module)).tree, edits: fix.edits, deletesDeclaration: fix.isKind(diag.FixKind.deleteUnused)) then fix.standing = diag.FixStanding.choice
+	end 'modules'
 	return true
 end 'locateFix'
 

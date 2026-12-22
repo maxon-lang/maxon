@@ -42,8 +42,8 @@ end 'main'
   a method of another type, a free function and an `extension` written there all read and write it. Reading
   or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
 - A type cannot contain itself, directly or through other types: `var next as Node` inside `Node` is
-  **E4014** (`recursive type references are not allowed`). Use a container such as `Array with Node` or an
-  index.
+  **E4014** (`type 'Node' contains a reference cycle`). Hold it through a container, as in `Array with Node`, or an
+  interface value.
 
 ### Construction
 

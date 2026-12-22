@@ -617,6 +617,10 @@ export type TypeEntry
 	export var isNoncopyable as bool
 	// isService is whether the type was declared with `service`, whose export and public instance methods are messages by declaration.
 	export var isService as bool
+	// requestTy is, on a service, its request union, which the parse stage makes with it so that every module names the one type,
+	// and the declare stage of the service's module gives its cases (check.declareRequestUnions). It is none on an instance, on a
+	// service that has no request union (declaresRequestUnion) and on any other type.
+	export var requestTy as TypeID
 	// requiresService is whether an interface was declared with `requires service`: each method that meets one of its
 	// requirements meets the rules of a message of a service fed from outside, which a message that calls one relies on.
 	export var requiresService as bool
@@ -673,6 +677,12 @@ export type TypeEntry
 	// refused is whether an error refused a member of the type's declaration, so that its entry may lack what the declaration
 	// writes: a use of a member it lacks is a consequence of that error.
 	export var refused as bool
+	// nestsByPromise is, on a generic type, whether the types that a value of it holds or that a promise gives go on for ever:
+	// it holds itself over a larger type argument each time, and a promise is on every such way (check.markNestingTypes). A walk that
+	// follows what a promise gives ends at such a type itself, by followedParts, or refuses it.
+	export var nestsByPromise as bool
+	// nestingGives are, on a type that nests so, its type parameters whose values it holds or has a promise give.
+	export var nestingGives as TypeIDList
 	// threadBound is, on a record the library declares, whether a value of it is bound to the green thread that made it on
 	// the target's system (libraryThreadBoundOn): a value that is or holds one never reaches another green thread
 	// (threadBoundWithin).
@@ -687,7 +697,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, mayBorrow: false, family: noType, refused: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, mayBorrow: false, family: noType, refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -774,6 +784,12 @@ export type TypeEntry
 		fieldRoster.push(field.name)
 		fields.push(field)
 	end 'addFieldInfo'
+
+	// dropFieldsFrom takes the field at 'at' and those after it from the entry.
+	export function dropFieldsFrom(mutates self, at Count)
+		fields.truncate(at)
+		fieldRoster = MemberRoster.of(fields)
+	end 'dropFieldsFrom'
 
 	export function addCase(mutates self, consumes c CaseInfo)
 		caseRoster.push(c.name)
@@ -2724,26 +2740,8 @@ function collectTypeParams(tt TypeSlot, reads TypeTable, t TypeID, mutates found
 	end 'each'
 end 'collectTypeParams'
 
-// holdsGrowingInstance is whether the type holds an instance of origin, itself or in its arguments, over an argument that
-// is built from type parameters without being one: the instances of origin that a program needs are then never all
-// found, since each holds a larger one. An argument that is a type parameter, as in a type that holds itself with its
-// parameters swapped, repeats. The types of a function's parameters and result are not held by value, so growth through
-// one is finite.
-export function holdsGrowingInstance(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID) returns bool
-	// A function value holds its parameters' types by reference, so its layout is the same whatever they are.
-	if typeKind(tt, reads: reads, t: t) == TypeKind.funcTy then return false
-	let isInstanceOfOrigin = typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 and typeEntry(tt, reads: reads, t: t).effectiveOrigin() == origin
-	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
-		if isInstanceOfOrigin and typeKind(tt, reads: reads, t: arg) != TypeKind.typeParam and mentionsTypeParam(tt, reads: reads, t: arg) 'grows'
-			return true
-		end 'grows'
-		if holdsGrowingInstance(tt, reads: reads, t: arg, origin: origin) then return true
-	end 'each'
-	return false
-end 'holdsGrowingInstance'
-
 // typeNesting is how many levels deep instances nest in t: 0 for a type with no type argument (TypeNesting).
-export function typeNesting(tt TypeSlot, reads TypeTable, t TypeID) returns TypeNesting
+function typeNesting(tt TypeSlot, reads TypeTable, t TypeID) returns TypeNesting
 	return nestingBelow(tt, reads: reads, t: t, depth: 0 as TypeNesting)
 end 'typeNesting'
 

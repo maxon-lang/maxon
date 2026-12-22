@@ -1,0 +1,20 @@
+let QuickFixCommentUri = "file:///quick-fix-takes-a-comment.maxon"
+
+let QuickFixCommentLine = "\ttwice(/* why */ 1)\n"
+
+let QuickFixCommentSource = "function note() returns ExitCode\n\tprint(\"noted\\n\")\n\treturn 0\nend 'note'\n\nfunction twice(n ExitCode) returns ExitCode\n\treturn n\nend 'twice'\n\nfunction main() returns ExitCode\n\tnote()\n\ttwice(/* why */ 1)\n\tnote()\n\treturn twice(0)\nend 'main'\n"
+
+let QuickFixCommentFixable = 2
+
+let QuickFixCommentedCallLine = 11
+
+test 'a quick fix that would take a comment is offered, never preferred, and fix all leaves it'
+	let session = runQuickFixSession(QuickFixCommentUri, texts: quickFixTexts(QuickFixCommentSource), apply: QuickFixToApply.fixAll(QuickFixCommentFixable))
+	let note = "the buffer holds two dropped impure results ({harness.DiscardedImpureResultCode}) and, on line {QuickFixCommentedCallLine + 1}, a discarded pure result ({harness.DiscardedPureResultCode}) whose argument carries a comment. Deleting that line takes the comment, so its quick fix is a choice: offered, never preferred, and no part of fix all."
+	let record = try quickFixRecordOf(session, note: note)
+	let choice = try requiredSingleFix(record, code: harness.DiscardedPureResultCode, line: QuickFixCommentedCallLine, note: note)
+	try Expect.isFalse(choice.isPreferred, message: "{note} The deletion was offered as `{choice.title}`, marked preferred.")
+	let result = try requiredApplied(record, note: note)
+	try Expect.contains(result.fixedText, needle: QuickFixCommentLine, message: "{note} The fix-all edit {textEditsRendering(result.fix.edits)} must leave the commented line as written; the buffer sent back was:\n{result.fixedText}")
+	try expectNoPublishedCode(result.republished, code: harness.DiscardedImpureResultCode, note: note)
+end 'a quick fix that would take a comment is offered, never preferred, and fix all leaves it'

@@ -65,12 +65,16 @@ function serviceMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		none gives owner
 	end 'written'
 	if instance == ast.noType then return ast.noType
+	// A typealias of an instance, `IntBox.put.sendError`, names what the service's declaration has, at that instance.
+	let declared = ast.originOf(ms.types, reads: p.types, t: owner)
+	var made = site.clone()
+	made.owner = ast.typeEntry(ms.types, reads: p.types, t: declared).decl.clone()
 	return match site.member 'member'
 		handle gives instantiateOver(c, p: p, ms: ms, off: site.off, orig: p.builtins.serviceOrigin, arg: instance, errs: errs)
 		owner gives instantiateOver(c, p: p, ms: ms, off: site.off, orig: p.builtins.serviceOwnerOrigin, arg: instance, errs: errs)
-		request gives requestUnionAt(c, p: p, ms: ms, site: site, service: owner, instance: instance, errs: errs)
-		sendError gives sendErrorAt(c, p: p, ms: ms, site: site, nt: owner, instance: instance, errs: errs)
-		awaitError gives awaitErrorNamed(c, p: p, ms: ms, site: site, nt: owner, errs: errs)
+		request gives requestUnionAt(c, p: p, ms: ms, site: made, service: declared, instance: instance, errs: errs)
+		sendError gives sendErrorAt(c, p: p, ms: ms, site: made, nt: declared, instance: instance, errs: errs)
+		awaitError gives awaitErrorNamed(c, p: p, ms: ms, site: made, nt: declared, errs: errs)
 	end 'member'
 end 'serviceMember'
 
@@ -111,18 +115,19 @@ function namesMessage(c Checker, p ast.Project, ms ast.ModuleState, owner ast.Ty
 end 'namesMessage'
 
 // requestUnionAt is the request union of the service that site names, at instance (atServiceInstance), or none where a
-// parameter of a message names no type (requestUnionOf), which the name's refusal is a consequence of, or where a message
+// parameter of a message names no type (declareRequestUnion), which the name's refusal is a consequence of, or where a message
 // has a name no case of a union takes (refusesCaseName), which refuses the site.
 function requestUnionAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, service ast.TypeID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let made = requestUnionOf(c, p: p, ms: ms, service: service)
-	if made == ast.noType 'unmade'
+	let made = ast.typeEntry(ms.types, reads: p.types, t: service).requestTy
+	// The declare stage of the service's module may still run beside this module's typealiases, which name the union unread.
+	let settled = c.typing.declared or site.owner.module == c.modID
+	if settled and ast.typeEntry(ms.types, reads: p.types, t: made).refused 'unmade'
 		diag.pushConsequence(errs, code: diag.errUnknownType, message: "Unknown type '{site.written}': a parameter of a message of '{ast.declName(p, ref: site.owner)}' names no type, which is refused where it is declared, and the request union holds the arguments of every message", module: c.modID, offset: site.off)
 		return ast.noType
 	end 'unmade'
 	var refused = false
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: made).cases.count() 'messages'
-		let name = ast.typeEntry(ms.types, reads: p.types, t: made).caseAt(i).name.clone()
-		refused = refusesCaseName(c, declared: DeclaredMember.message, name: name, off: site.off, errs: errs) or refused
+	for m in serviceDeclOf(p, decl: site.owner).methods 'messages'
+		if ast.isMessageKind(m) then refused = refusesCaseName(c, declared: DeclaredMember.message, name: m.name, off: site.off, errs: errs) or refused
 	end 'messages'
 	if refused then return ast.noType
 	let own = atOwnParams(p, ms: ms, t: made)
@@ -273,8 +278,8 @@ function refuseForSendError(c Checker, ms ast.ModuleState, site ServiceMemberSit
 	checkFailFixed(c.modID, off: site.off, code: diag.errUnknownType, msg: msg, fix: fix, errs: errs)
 end 'refuseForSendError'
 
-// sendErrorFix writes SendError over the whole of the name at site, where its bare name may stand there and no comment would
-// be lost with the name. SendBusyError has no fix.
+// sendErrorFix writes SendError over the whole of the name at site, where its bare name may stand there. SendBusyError has
+// no fix.
 function sendErrorFix(t ast.Tree, site ServiceMemberSite, error ast.BuiltinSendError) returns diag.Fix
 	let fixed = match error 'error'
 		stopped gives site.bars.admitsBare(error)
@@ -282,9 +287,17 @@ function sendErrorFix(t ast.Tree, site ServiceMemberSite, error ast.BuiltinSendE
 	end 'error'
 	if not fixed or not site.extent.isSome() then return diag.Fix.none()
 	let extent = site.extent.clone().unwrap()
-	if ast.holdsComment(t, from: extent.begin as Count, until: extent.until as Count) then return diag.Fix.none()
 	return replaceFix(t, kind: diag.FixKind.sendError, begin: extent.begin, until: extent.until, text: error.rawValue)
 end 'sendErrorFix'
+
+// isSendErrorUnion is whether t is the error that the compiler makes for the send of a message or a requirement, or an instance
+// of it: the one union beside a service's request union that is named in the declaration of another type.
+function isSendErrorUnion(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
+	if entry.kind != ast.TypeKind.unionTy or not entry.hasDecl then return false
+	return not ast.declaresItself(p, tt: ms.types, reads: p.types, t: origin) and requestServiceOf(p, ms: ms, t: origin) == ast.noType
+end 'isSendErrorUnion'
 
 // messageRefusal says why the service nt has no message called so to name a member of: it declares none, its declaration was
 // refused, whose signature the member would be made of, or what it declares of that name is no message.
@@ -459,7 +472,7 @@ end 'pendingAt'
 
 // allocMemberShell makes the type of the member of the message of the service or interface nt named so, which conforms to
 // Error and has no case yet: a send error is a union whose case holds the arguments, generic over the service's type
-// parameters where one of them names one (messageNamesServiceParams), and an await error is an enum. It is named as maxon
+// parameters where one of them names one (declareGenericSends), and an await error is an enum. It is named as maxon
 // names it, `Sink.take.sendError`, and is of the declare stage's segment wherever it is made, as the declarations' types are,
 // since the declare stage completes it.
 function allocMemberShell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String, member ast.ServiceMember) returns ast.TypeID
@@ -472,32 +485,11 @@ function allocMemberShell(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'member'
 	var e = ast.TypeEntry.inDeclOf(kind, name: "{ast.typeName(ms.types, reads: p.types, t: nt)}.{message}.{member.word()}", owner: ast.typeEntry(ms.types, reads: p.types, t: nt))
 	e.conforms.push(p.builtins.errorTy)
-	if member == ast.ServiceMember.sendError and messageNamesServiceParams(c, p: p, ms: ms, service: nt, message: message) 'generic'
+	if member == ast.ServiceMember.sendError and ast.sendErrorIsGeneric(p, ms: ms, service: ast.typeEntry(ms.types, reads: p.types, t: nt).decl, message: message) 'generic'
 		e.typeParams = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)
 	end 'generic'
 	return ast.allocShell(ms.types, module: c.modID, e: e, completer: ast.Phase.declare)
 end 'allocMemberShell'
-
-// messageNamesServiceParams is whether a parameter of the message of the generic service called so names one of the service's
-// type parameters, read from its declaration where its signature is not declared yet (messageParamType), as declareSendError
-// reads it from the signature: its send error is then over them.
-function messageNamesServiceParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, message String) returns bool
-	if not ast.typeEntry(ms.types, reads: p.types, t: service).isService then return false
-	let serviceParams = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: service).typeParams)
-	if serviceParams.count() == 0 then return false
-	let decl = ast.typeEntry(ms.types, reads: p.types, t: service).decl.clone()
-	let fid = methodNamed(p, ms: ms, t: service, name: message)
-	for m in serviceDeclOf(p, decl: decl).methods 'methods'
-		if m.name != message then continue 'methods'
-		for (j, param) in m.params.enumerated() 'params'
-			let t = messageParamType(c, p: p, ms: ms, service: service, fid: fid, decl: decl, param: param, index: j as Count)
-			for tp in serviceParams 'serviceParams'
-				if ast.mentionsType(ms.types, reads: p.types, t: t, target: tp) then return true
-			end 'serviceParams'
-		end 'params'
-	end 'methods'
-	return false
-end 'messageNamesServiceParams'
 
 // refuseUnmade refuses, once the pass of the kind member has run, every name of a member of that kind that it gave no case,
 // and drops the module's pending members of that kind.
@@ -508,7 +500,8 @@ function refuseUnmade(mutates c Checker, p ast.Project, ms ast.ModuleState, memb
 			others.push(pending.clone())
 			continue 'pending'
 		end 'other'
-		if ast.typeEntry(ms.types, reads: p.types, t: pending.ty).cases.count() != 0 then continue 'pending'
+		// One marked refused is of a message whose growth is refused at its parameter (refuseGrowingTypes).
+		if ast.typeEntry(ms.types, reads: p.types, t: pending.ty).cases.count() != 0 or ast.typeEntry(ms.types, reads: p.types, t: pending.ty).refused then continue 'pending'
 		for name in pending.names 'names'
 			refuseMemberName(c, p: p, ms: ms, name: name, member: member, errs: errs)
 		end 'names'

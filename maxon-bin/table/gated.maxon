@@ -1,0 +1,50 @@
+// GatedWork is what is left to do of a search in which a piece of work may wait on a key until the search opens it. Each piece is
+// given out once, whether its key opens before the piece comes or after it, and one whose key never opens is never given out.
+export type GatedWork uses W
+	var ready as Array with W
+	var opened as IntMap with bool
+	var held as IntMap with (Array with W)
+
+	export static function new() returns Self
+		return Self{ready: Array.create(0), opened: IntMap.new(), held: IntMap.new()}
+	end 'new'
+
+	// add gives work that waits on nothing.
+	export function add(mutates self, consumes work W)
+		ready.push(work)
+	end 'add'
+
+	// addBehind gives work that waits on key.
+	export function addBehind(mutates self, key Count, consumes work W) where W implements Droppable
+		if opened.has(key) 'open'
+			ready.push(work)
+			return
+		end 'open'
+		var waiting as Array with W
+		match consumes held.remove(key) 'others'
+			some(others) then waiting = others
+			none then waiting = Array.create(0)
+		end 'others'
+		waiting.push(work)
+		held.insert(key, value: waiting)
+	end 'addBehind'
+
+	// open gives out the work that waits on key, and any that comes later.
+	export function open(mutates self, key Count) where W implements Droppable
+		if opened.has(key) then return
+		opened.insert(key, value: true)
+		match consumes held.remove(key) 'waiting'
+			some(waiting) then ready.append(waiting)
+			none then return
+		end 'waiting'
+	end 'open'
+
+	export function isOpen(key Count) returns bool
+		return opened.has(key)
+	end 'isOpen'
+
+	// next is a piece of work to do, or none where all that is left waits.
+	export function next(mutates self) returns Option with W
+		return Option.some(try ready.pop() otherwise return Option.none)
+	end 'next'
+end 'GatedWork'

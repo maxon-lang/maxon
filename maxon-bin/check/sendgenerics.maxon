@@ -1,0 +1,249 @@
+// Which errors of sends are generic (docs/SUBSET.md, "Services"): the error of a message of a generic service that takes a value
+// of one of its type parameters is over them. A header, or the target of a typealias, may name the error before the message's
+// own header is declared, and the message may take the error itself, so the answer is read from the parameters' types as they
+// are written and resolves none of them.
+//
+// A parameter may name a type parameter through a typealias, or through the error of another message, and the typealias or the
+// message through others. Each is a NamingSource, whose types are followed once, and what names another waits until that one is
+// found to name a type parameter, so that the order they are written in and met in decides nothing.
+
+// NamingSource is a message of a generic service of the module, whose types are its parameters', or a typealias that the
+// service's messages reach, whose types are its target's.
+type NamingSource
+	var owner as ast.DeclRef
+	// message is the message's name, or none for a typealias.
+	var message as Option with String
+	// inside is whether the types are written where 'Self' is the service, in its body or an extension of it: a generic type
+	// written there with no 'with' takes its type arguments from the service's by name (boundByName).
+	var inside as bool
+
+	static function make(owner ast.DeclRef, consumes message Option with String, inside bool) returns Self
+		return Self{owner: owner.clone(), message: message, inside: inside}
+	end 'make'
+end 'NamingSource'
+
+typealias NamingSources = Array with NamingSource
+
+// NamingStep is what is to be followed of the types of a NamingSource.
+union NamingStep
+	written(tr ast.NodeID)
+	// arguments are the type arguments that the type written at tr gives the generic type target.
+	arguments(tr ast.NodeID, target ast.TypeID)
+	aliased(ref ast.DeclRef)
+	// found is the end of a way to a type parameter of the service.
+	found
+end 'NamingStep'
+
+// NamingVisit is a step to follow for the source numbered by.
+type NamingVisit
+	var by as Count
+	var step as NamingStep
+
+	static function make(by Count, consumes step NamingStep) returns Self
+		return Self{by: by, step: step}
+	end 'make'
+end 'NamingVisit'
+
+typealias NamingWork = table.GatedWork with NamingVisit
+
+typealias NamingNumbers = table.StringMap with Count
+
+// NamingSearch is the search for the sources that name a type parameter of their service, whose numbers its work opens.
+type NamingSearch
+	var sources as NamingSources
+	var messages as NamingNumbers
+	var aliases as NamingNumbers
+	var work as NamingWork
+
+	static function new() returns Self
+		return Self{sources: NamingSources.create(0), messages: NamingNumbers.new(), aliases: NamingNumbers.new(), work: NamingWork.new()}
+	end 'new'
+
+	// addSource gives the number of a source that the search did not have.
+	function addSource(mutates self, consumes source NamingSource) returns Count
+		sources.push(source)
+		return table.predecessor(sources.count())
+	end 'addSource'
+end 'NamingSearch'
+
+// declareGenericSends finds the messages of the module's generic services whose errors of a send are generic, and keeps them in
+// the module's tables (ast.sendErrorIsGeneric), before anything of the module names such an error.
+function declareGenericSends(p ast.Project, mutates ms ast.ModuleState)
+	var search = NamingSearch.new()
+	for (i, declared) in p.moduleAt(ast.modIndex(ms.module)).decls.enumerated() 'decls'
+		match declared 'declared'
+			typeDecl(td) then addMessages(search, td: td, ref: ast.DeclRef.make(ms.module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")))
+			funcDecl(_) then break
+			constDecl(_) then break
+			enumDecl(_) then break
+			unionDecl(_) then break
+			aliasDecl(_) then break
+			interfaceDecl(_) then break
+			extensionDecl(_) then break
+		end 'declared'
+	end 'decls'
+	while true 'search'
+		match consumes search.work.next() 'next'
+			some(visit) then followNaming(p, ms: ms, search: search, visit: visit)
+			none then return
+		end 'next'
+	end 'search'
+end 'declareGenericSends'
+
+// addMessages adds the messages of td, declared at ref, where it is a generic service, with the types of their parameters.
+function addMessages(mutates search NamingSearch, td ast.TypeDecl, ref ast.DeclRef)
+	if not td.isService or td.typeParams.count() == 0 then return
+	for m in td.methods 'methods'
+		if not ast.isMessageKind(m) then continue 'methods'
+		let by = search.addSource(NamingSource.make(ref, message: Option.some(m.name.clone()), inside: true))
+		search.messages.insert(messageKey(ref, message: m.name), value: by)
+		for param in m.params 'params'
+			if param.typeRef != 0 then search.work.add(NamingVisit.make(by, step: NamingStep.written(param.typeRef)))
+		end 'params'
+	end 'methods'
+end 'addMessages'
+
+function messageKey(service ast.DeclRef, message String) returns String
+	return "{service.ordinal}.{message}"
+end 'messageKey'
+
+function followNaming(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, visit NamingVisit)
+	if search.work.isOpen(visit.by) then return
+	match visit.step 'step'
+		written(tr) then followWritten(p, ms: ms, search: search, by: visit.by, tr: tr)
+		arguments(tr, target) then followArguments(p, ms: ms, search: search, by: visit.by, tr: tr, target: target)
+		aliased(ref) then followAliased(p, ms: ms, search: search, by: visit.by, ref: ref)
+		found then nameParam(ms, search: search, by: visit.by)
+	end 'step'
+end 'followNaming'
+
+// nameParam notes that the source by names a type parameter of its service.
+function nameParam(mutates ms ast.ModuleState, mutates search NamingSearch, by Count)
+	search.work.open(by)
+	let source = table.itemAt(search.sources, at: by).clone()
+	match source.message 'message'
+		some(name) then ms.tables.noteGenericSend(source.owner.ordinal, message: name)
+		none then return
+	end 'message'
+end 'nameParam'
+
+function followWritten(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID)
+	if ast.typeRefIsTuple(ms.tree(), id: tr) 'tuple'
+		followList(ms, search: search, by: by, refs: ast.typeRefElemsRef(ms.tree(), id: tr))
+		return
+	end 'tuple'
+	// The parameters of a message and the typealiases beside it have the service's type parameters in scope and no others.
+	if ast.resolutionOf(p, ms: ms).typeParamSlots.has(tr as Count) 'parameter'
+		nameParam(ms, search: search, by: by)
+		return
+	end 'parameter'
+	let bare = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0
+	if bare and ast.typeRefName(ms.tree(), id: tr) == "Self" 'service'
+		if table.itemAt(search.sources, at: by).inside then nameParam(ms, search: search, by: by)
+		return
+	end 'service'
+	// A typealias written Owner.member is of an Owner with no type parameters, or a range (bindMemberRefs refuses any other), and
+	// neither names one of the service's.
+	if namesMemberTypealias(p, ms: ms, tr: tr) then return
+	match consumes serviceMemberSiteAt(p, ms: ms, tr: tr) 'member'
+		some(site) then followMember(p, ms: ms, search: search, by: by, tr: tr, site: site)
+		none then followDecl(p, ms: ms, search: search, by: by, tr: tr)
+	end 'member'
+end 'followWritten'
+
+// followList has each of the types that the list refs writes followed.
+function followList(ms ast.ModuleState, mutates search NamingSearch, by Count, refs diag.U32)
+	for i in 0 upto ms.tree().listLen(refs) 'each'
+		search.work.add(NamingVisit.make(by, step: NamingStep.written(ms.tree().listAt(refs, index: i) as ast.NodeID)))
+	end 'each'
+end 'followList'
+
+// followArguments follows the type arguments that tr writes, or notes that those it takes by name are the service's.
+function followArguments(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID, target ast.TypeID)
+	let args = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
+	if ms.tree().listLen(args) > 0 'written'
+		followList(ms, search: search, by: by, refs: args)
+		return
+	end 'written'
+	if table.itemAt(search.sources, at: by).inside and boundByName(p, ms: ms, target: target, selfTy: declTypeOf(p, ms: ms, ref: table.itemAt(search.sources, at: by).owner)).count() > 0 then nameParam(ms, search: search, by: by)
+end 'followArguments'
+
+// followMember follows tr, which names the member of a service or an interface at site: it is over the type arguments that tr
+// gives its owner, or those of the instance that the typealias it is named through is of, but for an await error, which is
+// never generic, and a send error, which is where its message's is.
+function followMember(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID, site ServiceMemberSite)
+	if site.member == ast.ServiceMember.awaitError then return
+	let instance = ast.aliasInstanceNode(p, ref: site.owner)
+	if not instance.isSome() 'declaration'
+		let owner = declTypeOrNone(p, ms: ms, ref: site.owner)
+		if owner == ast.noType then return
+		let arguments = NamingVisit.make(by, step: NamingStep.arguments(tr, target: owner))
+		if site.member == ast.ServiceMember.sendError 'sendError'
+			addBehindSend(p, ms: ms, search: search, service: site.owner, message: site.message, visit: arguments)
+			return
+		end 'sendError'
+		search.work.add(arguments)
+		return
+	end 'declaration'
+	if site.owner.module != ms.module or site.member != ast.ServiceMember.sendError then return
+	match consumes ast.nodeDecl(p, ms: ms, node: instance.unwrap() as Count) 'service'
+		some(named) then addBehindSend(p, ms: ms, search: search, service: named, message: site.message, visit: NamingVisit.make(by, step: NamingStep.aliased(site.owner.clone())))
+		none then return
+	end 'service'
+end 'followMember'
+
+// addBehindSend has visit followed where the error of the send of the message of the service is generic.
+function addBehindSend(p ast.Project, ms ast.ModuleState, mutates search NamingSearch, service ast.DeclRef, message String, consumes visit NamingVisit)
+	if service.module != ms.module 'foreign'
+		if ast.sendErrorIsGeneric(p, ms: ms, service: service, message: message) then search.work.add(visit)
+		return
+	end 'foreign'
+	var slot as Count
+	if search.messages.find(messageKey(service, message: message), slot: slot) then search.work.addBehind(search.messages.valueAt(slot), work: visit)
+end 'addBehindSend'
+
+// followDecl follows tr where it names a declaration: a typealias is of what its target writes, since the typealiases stage has
+// not given it a type yet, and any other generic type is over its arguments.
+function followDecl(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID)
+	let named = ast.nodeDecl(p, ms: ms, node: tr as Count)
+	if not named.isSome() then return
+	let ref = named.unwrap()
+	if ast.declIsAlias(p, ref: ref) 'typealias'
+		followAliased(p, ms: ms, search: search, by: by, ref: ref)
+		return
+	end 'typealias'
+	let target = declTypeOrNone(p, ms: ms, ref: ref)
+	if target != ast.noType then followArguments(p, ms: ms, search: search, by: by, tr: tr, target: target)
+end 'followDecl'
+
+// followAliased has the source by found where the typealias ref names a type parameter of the service, whose target is followed
+// the first time the service's messages reach it. One of another module names none.
+function followAliased(p ast.Project, ms ast.ModuleState, mutates search NamingSearch, by Count, ref ast.DeclRef)
+	if ref.module != ms.module then return
+	let source = aliasSource(p, ms: ms, search: search, by: by, ref: ref)
+	search.work.addBehind(source, work: NamingVisit.make(by, step: NamingStep.found))
+end 'followAliased'
+
+// aliasSource is the number of the typealias ref of the module among the sources of the service of the source by.
+function aliasSource(p ast.Project, ms ast.ModuleState, mutates search NamingSearch, by Count, ref ast.DeclRef) returns Count
+	let owner = table.itemAt(search.sources, at: by).owner.clone()
+	let key = "{owner.ordinal}.{ref.ordinal}"
+	var slot as Count
+	if search.aliases.find(key, slot: slot) then return search.aliases.valueAt(slot)
+	// A name with no qualifier reaches a typealias of a type's body only from the type, so one met here is the service's.
+	let made = search.addSource(NamingSource.make(owner, message: Option.none, inside: ast.isNestedAlias(ast.declName(p, ref: ref))))
+	search.aliases.insert(key, value: made)
+	match ast.aliasTargetOf(p, ref: ref) 'target'
+		instance(node) then search.work.add(NamingVisit.make(made, step: NamingStep.written(node)))
+		functionType(node) then addFunctionType(p, ms: ms, search: search, by: made, node: node)
+		range then return made
+		notAlias then panic("check: a typealias that is none")
+	end 'target'
+	return made
+end 'aliasSource'
+
+function addFunctionType(p ast.Project, ms ast.ModuleState, mutates search NamingSearch, by Count, node ast.NodeID)
+	for tr in funcTypeRefs(p, ms: ms, fn: node) 'types'
+		search.work.add(NamingVisit.make(by, step: NamingStep.written(tr)))
+	end 'types'
+end 'addFunctionType'

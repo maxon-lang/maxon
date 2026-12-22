@@ -1196,11 +1196,11 @@ A directory of the program cannot be spelled as a module name.
 
 ### E3184 — `genericTypeGrowsWithoutBound`
 
-A field of a generic type holds that type again over a type built from its own parameters, so its instances never end.
+A field of a generic type, a payload of a generic union, or a parameter of a message of a generic service through its request union or its send error, holds that type again over a larger type argument each time, so its instances never end; or a value is dropped whose type does so through what a promise gives, which the drop of the promise would drop. Declare it over the type's own parameters, or take each such value apart so that none is dropped.
 
 The compiler reports it as:
 
-- `field '{field}' of generic type '{owner}' is declared '{declared}', which holds '{owner}' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion`
+- `{noun} '{member}' of generic type '{owner}' is declared '{declared}', which holds '{owner}' again over a type built from its own type parameters: instantiating it would nest without end. Declare the {noun} over the type's own parameters, or remove the recursion`
 
 ### E3185 — `rawSurfaceOutsideLibraryTier`
 
@@ -1675,11 +1675,11 @@ The compiler reports it as:
 
 ### E4014 — `irTypeCycle`
 
-A type contains itself.
+A type contains itself, directly or through other types. Hold it through a container, as in `Array with Node`, or an interface value.
 
 The compiler reports it as:
 
-- `type '{name}' contains a reference cycle (via {path}); recursive type references are not allowed`
+- `type '{name}' contains a reference cycle (via {path}); hold it through a container, as in 'Array with {name}', or an interface value`
 
 ## Back end (E5xxx)
 

@@ -56,7 +56,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); recursive type references are not allowed
+error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
 error E2015: <fragment>:10:10: Unsupported: a field access through 'next', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
 ```
 
@@ -86,7 +86,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); recursive type references are not allowed
+error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
 error E2015: <fragment>:10:10: Unsupported: a field access through 'next', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
 ```
 
@@ -113,7 +113,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); recursive type references are not allowed
+error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
 error E2015: <fragment>:10:3: Unsupported: a field access through 'next', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
 ```
 

@@ -200,8 +200,8 @@
 - **A type may hold itself through a container or an interface value.** `var children as Array with Folder` in
   `Folder`, or an interface value whose conformer holds the type, is accepted, where maxon refuses each as a reference
   cycle (`E4014`) for the order in which it destroys a value's parts: here a value has one owner and its drop routine calls
-  itself down the tree (see "Ownership" in SUBSET.md). Only a type that contains itself directly, or through a generic instance that
-  grows without end, is `E4014`.
+  itself down the tree (see "Ownership" in SUBSET.md). Only a type that contains itself directly is `E4014`,
+  and a generic one that holds itself over a larger type argument each time is `E3184`.
   A generic type that holds an instance of itself directly (`next as Node with T` in `type Node uses T`) contains itself,
   `E4014`, where maxon's cycle check does not walk the fields of a generic instance and accepts it.
 - **A service has one owner, which its scope ends, and its handles own nothing.** maxon counts a service's handles, ends it

@@ -1,0 +1,464 @@
+// A generic type that holds itself over a larger type argument each time has instances without end, which no walk of the parts of
+// a type would come to the end of (E3184). It may do so through other generic types and through a collection, and the types the
+// compiler makes for a generic service hold what its messages take, so each is judged with the types that the module declares.
+// One that does so only by what a promise gives, in the payload of a union or through two types, has instances that run out for
+// every walk but one that asks what a promise gives. It is legal and marked (markNestingTypes), so that a drop of a value of it
+// is refused where the program makes one (lacksCap), and any other such walk ends (ast.followedParts).
+//
+// The parts of a type are followed as every walk of them is (ast.holdsBorrow): into the fields of a record, the payloads of a
+// union, and what a collection or a frozen value holds, and not into a handle or a function, which hold no value of what they
+// name. What a promise gives is followed too, and the steps made there are told apart (ArgStep.byPromise). Each type argument
+// written in a part makes the argument of one type from the parameters of another, and the instances run out unless a loop of
+// such steps builds a larger argument from a smaller one. Types name each other in a loop only within one module, so each module
+// finds its own.
+
+// GrowthOwner is what makes a generic type of the module hold its parts: its declaration, the messages of a service, whose
+// request union it is, or one of them, whose send error it is.
+union GrowthOwner
+	declared(ref ast.DeclRef)
+	requests(service ast.TypeID)
+	sendError(service ast.TypeID, message String)
+	// foreign is a type of another module or one the compiler has whole, which begins no loop of this module.
+	foreign
+end 'GrowthOwner'
+
+// GrowthType is a generic type of the graph. first is the number of the first of its type parameters among those of the graph.
+type GrowthType
+	var origin as ast.TypeID
+	var owner as GrowthOwner
+	var parts as HeldParts
+	var first as Count
+
+	static function make(origin ast.TypeID, consumes owner GrowthOwner, consumes parts HeldParts, first Count) returns Self
+		return Self{origin: origin, owner: owner, parts: parts, first: first}
+	end 'make'
+end 'GrowthType'
+
+typealias GrowthTypes = Array with GrowthType
+
+// GrowthVisit is a type to follow, which the part at the place part of the type at the place holder names: promised is whether
+// it names it in what a promise gives.
+type GrowthVisit
+	var holder as Count
+	var part as Count
+	var ty as ast.TypeID
+	var promised as bool
+
+	static function make(holder Count, part Count, ty ast.TypeID) returns Self
+		return Self{holder: holder, part: part, ty: ty, promised: false}
+	end 'make'
+
+	// within is the visit of arg, a type argument of the type this visits.
+	function within(arg ast.TypeID, inPromise bool) returns Self
+		return Self{holder: holder, part: part, ty: arg, promised: inPromise}
+	end 'within'
+end 'GrowthVisit'
+
+typealias GrowthWork = table.GatedWork with GrowthVisit
+
+// ArgStep is a type argument, for the parameter to of a type, that the visit at names the parameter from of its holder in:
+// grows is whether it is built from the parameter without being it, and byPromise whether only a walk that asks what a promise
+// gives makes the step.
+type ArgStep
+	var from as Count
+	var to as Count
+	var grows as bool
+	var byPromise as bool
+	var at as GrowthVisit
+
+	static function make(from Count, to Count, grows bool, byPromise bool, at GrowthVisit) returns Self
+		return Self{from: from, to: to, grows: grows, byPromise: byPromise, at: at.clone()}
+	end 'make'
+
+	// precedes is whether the part the step is made in comes before that of other in the order the module declares its types.
+	function precedes(other ArgStep) returns bool
+		return at.holder < other.at.holder or (at.holder == other.at.holder and at.part < other.at.part)
+	end 'precedes'
+end 'ArgStep'
+
+typealias ArgSteps = Array with ArgStep
+
+typealias GrowthTypeMap = table.IntMap with Count
+
+// GrowthGraph is the generic types that those of the module reach, and the steps between their type parameters.
+type GrowthGraph
+	var types as GrowthTypes
+	var byOrigin as GrowthTypeMap
+	var steps as ArgSteps
+	var params as Count
+	// work is the types to follow. It opens the type parameters whose values their types hold (heldKey), or hold or have a
+	// promise give (givenKey): a walk of an instance follows the arguments of those alone.
+	var work as GrowthWork
+
+	static function new() returns Self
+		return Self{types: GrowthTypes.create(0), byOrigin: GrowthTypeMap.new(), steps: ArgSteps.create(0), params: 0 as Count, work: GrowthWork.new()}
+	end 'new'
+
+	// openParam notes that the type parameter numbered param is one whose values its type holds, or has a promise give.
+	function openParam(mutates self, param Count, promised bool)
+		if not promised then work.open(heldKey(param))
+		work.open(givenKey(param))
+	end 'openParam'
+
+	// growing is the first step, in the order the module declares its types, that a loop of steps grows by which no promise makes.
+	function growing() returns Option with ArgStep
+		var first as Option with ArgStep
+		first = Option.none
+		for step in growingSteps(false) 'steps'
+			let precedes = match first 'first'
+				some(found) gives step.precedes(found)
+				none gives true
+			end 'first'
+			if precedes then first = Option.some(step.clone())
+		end 'steps'
+		return first
+	end 'growing'
+
+	// growingSteps are the steps that a loop of steps grows by, those that only a promise makes among them where promises.
+	function growingSteps(promises bool) returns ArgSteps
+		var found = ArgSteps.create(0)
+		let loops = self.loopsOf(promises)
+		for step in steps 'loops'
+			if not step.grows or (step.byPromise and not promises) then continue 'loops'
+			if table.itemAt(loops, at: step.from) == table.itemAt(loops, at: step.to) then found.push(step.clone())
+		end 'loops'
+		return found
+	end 'growingSteps'
+
+	// loopsOf is, by type parameter, the number of the component of the steps it is in, those that only a promise makes among them
+	// where promises: two of one component are in a loop.
+	function loopsOf(promises bool) returns table.Places
+		var sources = table.Places.create(0)
+		var targets = table.Places.create(0)
+		for step in steps 'steps'
+			if step.byPromise and not promises then continue 'steps'
+			sources.push(step.from)
+			targets.push(step.to)
+		end 'steps'
+		var edges = table.Csr.new()
+		edges.build(sources, targets: targets, nodes: params)
+		return edges.components().rowsOf(params)
+	end 'loopsOf'
+end 'GrowthGraph'
+
+function heldKey(param Count) returns Count
+	return try param * 2 otherwise panic("check: too many type parameters")
+end 'heldKey'
+
+function givenKey(param Count) returns Count
+	return try heldKey(param) + 1 otherwise panic("check: too many type parameters")
+end 'givenKey'
+
+// refuseGrowingTypes refuses each field, payload and message parameter by which a generic type of the module holds itself over a
+// larger type argument each time, and takes the type from it, so that every type left has instances that run out, but for those
+// that only a promise gives, whose types it marks. It takes the messages it refused out of declared. It follows the declaration
+// of every member of the module.
+function refuseGrowingTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	var refused = false
+	while true 'loops'
+		let graph = growthGraph(c, p: p, ms: ms)
+		let growing = graph.growing()
+		if not growing.isSome() 'bounded'
+			markNestingTypes(p, ms: ms, graph: graph)
+			break 'loops'
+		end 'bounded'
+		let at = growing.unwrap().at.clone()
+		refuseGrowingPart(c, p: p, ms: ms, holder: table.itemAt(graph.types, at: at.holder), part: at.part, errs: errs)
+		refused = true
+	end 'loops'
+	if not refused then return
+	var kept = ast.FuncIDList.create(0)
+	for f in declared 'declared'
+		if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused then kept.push(f)
+	end 'declared'
+	declared = kept
+end 'refuseGrowingTypes'
+
+// markNestingTypes marks each type of the module that a loop of steps grows in by a promise, with its type parameters whose values
+// it holds or has a promise give (ast.TypeEntry.nestsByPromise). It marks each type of such a loop, for a step that grows in the
+// loop leads to every one of them.
+function markNestingTypes(p ast.Project, mutates ms ast.ModuleState, graph GrowthGraph)
+	let steps = graph.growingSteps(true)
+	if steps.count() == 0 then return
+	let loops = graph.loopsOf(true)
+	var grown = GrowthTypeMap.new()
+	for step in steps 'steps'
+		grown.insert(table.itemAt(loops, at: step.from), value: step.from)
+	end 'steps'
+	for holder in graph.types 'types'
+		// A type of another module that nests was marked there.
+		if ast.typeEntry(ms.types, reads: p.types, t: holder.origin).nestsByPromise then continue 'types'
+		let own = ast.typeEntry(ms.types, reads: p.types, t: holder.origin).typeParams.clone()
+		var nests = false
+		for i in 0 upto own.count() 'loops'
+			nests = nests or grown.has(table.itemAt(loops, at: try holder.first + i otherwise panic("check: too many type parameters")))
+		end 'loops'
+		if not nests then continue 'types'
+		ms.types.openEntry(holder.origin).nestsByPromise = true
+		for (i, param) in own.enumerated() 'params'
+			let number = try holder.first + (i as Count) otherwise panic("check: too many type parameters")
+			if graph.work.isOpen(givenKey(number)) then ms.types.openEntry(holder.origin).nestingGives.push(param)
+		end 'params'
+	end 'types'
+end 'markNestingTypes'
+
+// growthGraph is the graph of the module's generic types: those it declares, each followed by its request union, and then the send
+// errors that the module names before they are made, and the types they reach.
+function growthGraph(c Checker, p ast.Project, ms ast.ModuleState) returns GrowthGraph
+	var graph = GrowthGraph.new()
+	for t in declaredTypes(c, p: p, ms: ms) 'types'
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+		// A typealias of an instance has the type of another declaration.
+		if entry.typeParams.count() == 0 or (entry.kind != ast.TypeKind.record and entry.kind != ast.TypeKind.unionTy) then continue 'types'
+		_ = addGrowthType(p, ms: ms, graph: graph, origin: t, owner: GrowthOwner.declared(entry.decl.clone()))
+		if entry.requestTy != ast.noType then _ = addGrowthType(p, ms: ms, graph: graph, origin: entry.requestTy, owner: GrowthOwner.requests(t))
+	end 'types'
+	for pending in c.pendingMembers 'pending'
+		if ast.typeEntry(ms.types, reads: p.types, t: pending.ty).typeParams.count() == 0 then continue 'pending'
+		_ = addGrowthType(p, ms: ms, graph: graph, origin: pending.ty, owner: GrowthOwner.sendError(pending.nt, message: pending.message.clone()))
+	end 'pending'
+	while true 'walk'
+		match consumes graph.work.next() 'next'
+			some(visit) then followGrowth(p, ms: ms, graph: graph, visit: visit)
+			none then break 'walk'
+		end 'next'
+	end 'walk'
+	return graph
+end 'growthGraph'
+
+// addGrowthType adds the generic type origin to the graph, once, with its parts to follow, and gives its place there.
+function addGrowthType(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, origin ast.TypeID, consumes owner GrowthOwner) returns Count
+	var slot as Count
+	if graph.byOrigin.find(origin as Count, slot: slot) then return graph.byOrigin.valueAt(slot)
+	let at = graph.types.count()
+	graph.byOrigin.insert(origin as Count, value: at)
+	let parts = growthParts(p, ms: ms, origin: origin, owner: owner)
+	for (i, part) in parts.enumerated() 'parts'
+		graph.work.add(GrowthVisit.make(at, part: i as Count, ty: part.ty))
+	end 'parts'
+	graph.types.push(GrowthType.make(origin, owner: owner, parts: parts, first: graph.params))
+	graph.params = try graph.params + ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() otherwise panic("check: too many type parameters")
+	return at
+end 'addGrowthType'
+
+// growthParts are the types that the generic type origin holds, at its own type parameters: a send error, which has no case
+// before the module's are made, holds the parameters of its message.
+function growthParts(p ast.Project, ms ast.ModuleState, origin ast.TypeID, owner GrowthOwner) returns HeldParts
+	match owner 'owner'
+		sendError(of, message) then return messageParts(p, ms: ms, message: methodNamed(p, ms: ms, t: of, name: message))
+		declared(_) then break
+		requests(_) then break
+		foreign then break
+	end 'owner'
+	return heldParts(ast.typeEntry(ms.types, reads: p.types, t: origin))
+end 'growthParts'
+
+function messageParts(p ast.Project, ms ast.ModuleState, message ast.FuncID) returns HeldParts
+	var parts = HeldParts.create(0)
+	if message == ast.noFunc then return parts
+	for (i, param) in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message).params.enumerated() 'params'
+		parts.push(HeldPart.make(param.ty, place: PartPlace.make(i as Count, caseAt: 0 as Count)))
+	end 'params'
+	return parts
+end 'messageParts'
+
+// followGrowth follows the type that visit is, as a walk of the parts of its holder does.
+function followGrowth(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit)
+	if visit.ty == ast.noType then return
+	match ast.typeKind(ms.types, reads: p.types, t: visit.ty) 'kind'
+		typeParam then holdParam(p, ms: ms, graph: graph, visit: visit)
+		record or
+		unionTy then followInstance(p, ms: ms, graph: graph, visit: visit)
+		builtinArray or
+		builtinGroups or
+		builtinFrozen then followArgs(p, ms: ms, graph: graph, visit: visit, promised: visit.promised)
+		builtinPromise then followArgs(p, ms: ms, graph: graph, visit: visit, promised: true)
+		builtinCursor or
+		builtinView or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		constFloat or
+		enumTy or
+		interfaceTy or
+		funcTy then return
+	end 'kind'
+end 'followGrowth'
+
+function holdParam(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit)
+	match consumes paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: visit.ty) 'own'
+		some(number) then graph.openParam(number, promised: visit.promised)
+		none then return
+	end 'own'
+end 'holdParam'
+
+function followArgs(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit, promised bool)
+	for arg in ast.typeArgsOf(ms.types, reads: p.types, t: visit.ty) 'args'
+		graph.work.add(visit.within(arg, inPromise: promised))
+	end 'args'
+end 'followArgs'
+
+// followInstance notes the steps that the type arguments of the instance that visit is make, and follows those whose values the
+// instance holds.
+function followInstance(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit)
+	let args = ast.typeArgsOf(ms.types, reads: p.types, t: visit.ty)
+	if args.count() == 0 then return
+	let to = addGrowthType(p, ms: ms, graph: graph, origin: ast.originOf(ms.types, reads: p.types, t: visit.ty), owner: GrowthOwner.foreign)
+	let byPromise = visit.promised and not nestsAsMember(p, ms: ms, graph: graph, visit: visit, to: to, args: args)
+	for (j, arg) in args.enumerated() 'args'
+		let toParam = try table.itemAt(graph.types, at: to).first + (j as Count) otherwise panic("check: too many type parameters")
+		if not visit.promised then graph.work.addBehind(heldKey(toParam), work: visit.within(arg, inPromise: false))
+		graph.work.addBehind(givenKey(toParam), work: visit.within(arg, inPromise: true))
+		for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: arg) 'params'
+			match consumes paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: param) 'own'
+				some(from) then graph.steps.push(ArgStep.make(from, to: toParam, grows: arg != param, byPromise: byPromise, at: visit))
+				none then continue 'params'
+			end 'own'
+		end 'params'
+	end 'args'
+end 'followInstance'
+
+// nestsAsMember is whether the instance of the type at the place to, over args, that visit is, in what a promise gives, is in a
+// field of its own type over a larger argument. Such a field is refused where it is declared, as one that holds the instance
+// itself is: every value of the type has it.
+function nestsAsMember(p ast.Project, ms ast.ModuleState, graph GrowthGraph, visit GrowthVisit, to Count, args ast.TypeIDList) returns bool
+	let holder = table.itemAt(graph.types, at: visit.holder).origin
+	if to != visit.holder or ast.typeKind(ms.types, reads: p.types, t: holder) != ast.TypeKind.record then return false
+	for arg in args 'args'
+		if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.typeParam and ast.mentionsTypeParam(ms.types, reads: p.types, t: arg) then return true
+	end 'args'
+	return false
+end 'nestsAsMember'
+
+// paramNumber is the number in the graph of the type parameter param of the type at holder, or none where param is not one of it.
+function paramNumber(p ast.Project, ms ast.ModuleState, graph GrowthGraph, holder Count, param ast.TypeID) returns Option with Count
+	for (i, own) in ast.typeEntry(ms.types, reads: p.types, t: table.itemAt(graph.types, at: holder).origin).typeParams.enumerated() 'params'
+		if own == param then return Option.some(try table.itemAt(graph.types, at: holder).first + (i as Count) otherwise panic("check: too many type parameters"))
+	end 'params'
+	return Option.none
+end 'paramNumber'
+
+// GrowingMember is what an author wrote a growing part as: a field, a payload or a parameter called name, declared at the node
+// decl, whose type is written at written, which is 0 for a field that takes its type from its default.
+type GrowingMember
+	var noun as String
+	var name as String
+	var decl as ast.NodeID
+	var written as ast.NodeID
+
+	static function make(consumes noun String, consumes name String, decl ast.NodeID, written ast.NodeID) returns Self
+		return Self{noun: noun, name: name, decl: decl, written: written}
+	end 'make'
+end 'GrowingMember'
+
+// refuseGrowth refuses the member of the type named owner, whose type held holds owner again over larger arguments.
+function refuseGrowth(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, member GrowingMember, owner String, held ast.TypeID, mutates errs diag.ErrorList)
+	let declared = nameOfType(p, ms: ms, t: held, b: brandOfWrittenType(p, ms: ms, tr: member.written, t: held, nested: true))
+	let at = member.written if member.written != 0 else member.decl
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errGenericGrowsWithoutBound, msg: diag.genericTypeGrowsWithoutBound(member.noun, member: member.name, owner: owner, declared: declared), errs: errs)
+end 'refuseGrowth'
+
+// refuseGrowingPart refuses the part of the type holder, by which a loop grows, and takes its type from it.
+function refuseGrowingPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, holder GrowthType, part Count, mutates errs diag.ErrorList)
+	let grown = (try holder.parts.get(part) otherwise panic("check: a growing part past the end")).clone()
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: holder.origin).name.clone()
+	match holder.owner 'owner'
+		declared(ref) then refuseGrowth(c, p: p, ms: ms, member: writtenMember(p, ms: ms, ref: ref, origin: holder.origin, place: grown.place), owner: owner, held: grown.ty, errs: errs)
+		requests(of) then refuseGrowingMessage(c, p: p, ms: ms, service: of, message: ast.typeEntry(ms.types, reads: p.types, t: holder.origin).caseAt(grown.place.caseAt).name.clone(), owner: owner, grown: grown, errs: errs)
+		sendError(of, message) then refuseGrowingMessage(c, p: p, ms: ms, service: of, message: message, owner: owner, grown: grown, errs: errs)
+		foreign then panic("check: a loop of the module's types grows by a type of another's")
+	end 'owner'
+	dropPart(p, ms: ms, holder: holder, place: grown.place)
+end 'refuseGrowingPart'
+
+// writtenMember is the member at place of the type origin, as the declaration ref writes it.
+function writtenMember(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, origin ast.TypeID, place PartPlace) returns GrowingMember
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
+	return match ast.moduleDecl(p, ref: ref) 'decl'
+		typeDecl(td) gives declaredField(td, name: entry.fieldAt(place.member).name)
+		unionDecl(ud) gives declaredPayload(ud, name: entry.caseAt(place.caseAt).name, at: place.member)
+		funcDecl(_) gives panic("check: a generic type declared by a function")
+		constDecl(_) gives panic("check: a generic type declared by a constant")
+		enumDecl(_) gives panic("check: a generic type declared by an enum")
+		aliasDecl(_) gives panic("check: a generic type declared by a typealias")
+		interfaceDecl(_) gives panic("check: a generic type declared by an interface")
+		extensionDecl(_) gives panic("check: a generic type declared by an extension")
+	end 'decl'
+end 'writtenMember'
+
+function declaredField(td ast.TypeDecl, name String) returns GrowingMember
+	for f in td.fields 'fields'
+		if f.name == name then return GrowingMember.make("field", name: name.clone(), decl: f.id, written: f.typeRef)
+	end 'fields'
+	panic("check: '{td.name}' declares no field '{name}'")
+end 'declaredField'
+
+function declaredPayload(ud ast.UnionDecl, name String, at Count) returns GrowingMember
+	for cs in ud.cases 'cases'
+		if cs.name == name then return GrowingMember.make("payload", name: "{name}.{cs.fieldAt(at).name}", decl: cs.fieldAt(at).id, written: cs.fieldAt(at).typeRef)
+	end 'cases'
+	panic("check: '{ud.name}' declares no case '{name}'")
+end 'declaredPayload'
+
+// refuseGrowingMessage refuses the parameter at grown's place of the message of the service, which the type named owner, made for
+// the service, holds, and the message with it, as a fault of its header does.
+function refuseGrowingMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, message String, owner String, grown HeldPart, mutates errs diag.ErrorList)
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: service).decl.clone()
+	for m in serviceDeclOf(p, decl: decl).methods 'methods'
+		if m.name != message then continue 'methods'
+		let param = m.paramAt(grown.place.member)
+		refuseGrowth(c, p: p, ms: ms, member: GrowingMember.make("parameter", name: "{message}.{param.name}", decl: param.id, written: param.typeRef), owner: owner, held: grown.ty, errs: errs)
+		break 'methods'
+	end 'methods'
+	dropParam(c, p: p, ms: ms, service: service, message: message, at: grown.place.member)
+end 'refuseGrowingMessage'
+
+// dropPart takes the field at place of the type holder from it, with those after it, or the type of the payload there, and marks
+// the type refused, as a member refused where it is declared does: a use of what is gone is a consequence of the refusal. A send
+// error that has no case yet takes the types its message has left.
+function dropPart(p ast.Project, mutates ms ast.ModuleState, holder GrowthType, place PartPlace)
+	let kind = ast.typeKind(ms.types, reads: p.types, t: holder.origin)
+	if kind == ast.TypeKind.record then ms.types.openEntry(holder.origin).dropFieldsFrom(place.member)
+	if place.caseAt < ast.typeEntry(ms.types, reads: p.types, t: holder.origin).cases.count() then ms.types.openEntry(holder.origin).caseAt(place.caseAt).payloadAt(place.member).ty = ast.noType
+	ms.types.openEntry(holder.origin).refused = true
+end 'dropPart'
+
+// dropParam takes the type of the parameter at 'at' of the message of the service from its header and from the request union, and
+// marks both refused, and the send error of the message where the module names it.
+function dropParam(c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, message String, at Count)
+	let fid = methodNamed(p, ms: ms, t: service, name: message)
+	var specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.clone()
+	var types = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypes.clone()
+	try types.set(at, value: ast.noType) otherwise panic("check: no type of a parameter {at}")
+	var spec = (try specs.get(at) otherwise panic("check: no parameter {at}")).clone()
+	spec.ty = ast.noType
+	spec.set(ast.ParamFlag.refused, on: true)
+	try specs.set(at, value: spec) otherwise panic("check: no parameter {at}")
+	ms.funcs.openEntry(fid).setParams(specs)
+	ms.funcs.openEntry(fid).paramTypes = types
+	ms.funcs.openEntry(fid).refused = true
+	let requests = ast.typeEntry(ms.types, reads: p.types, t: service).requestTy
+	if requests != ast.noType 'requests'
+		let caseAt = ast.typeEntry(ms.types, reads: p.types, t: requests).findCase(message).unwrap()
+		ms.types.openEntry(requests).caseAt(caseAt).payloadAt(at).ty = ast.noType
+		ms.types.openEntry(requests).refused = true
+	end 'requests'
+	match consumes pendingAt(c, nt: service, message: message, member: ast.ServiceMember.sendError) 'named'
+		some(pending) then ms.types.openEntry((try c.pendingMembers.get(pending) otherwise panic("check: no pending member {pending}")).ty).refused = true
+		none then return
+	end 'named'
+end 'dropParam'

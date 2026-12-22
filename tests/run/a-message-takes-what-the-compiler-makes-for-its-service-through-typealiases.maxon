@@ -1,0 +1,106 @@
+// A message may name the request union of its service, and the error of its own send, through typealiases: of an array of the
+// union, of a generic service's union at an instance, and of the error at an instance, whose message has a parameter of the
+// service's type parameter only after the one that names it. A typealias of the service names a request as the service does.
+//> plain 1
+//> put 3 over 1
+//> box: ended token 4
+typealias Amount = int(0 to 1000)
+
+typealias Requests = Array with Store.request
+
+typealias Asked = Box.request with Amount
+
+typealias Refusal = Keeper.take.sendError with Amount
+
+typealias AmountBox = Box with Amount
+
+typealias AskedList = Array with Asked
+
+typealias Refusals = Array with Refusal
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Store
+	var puts as Amount
+
+	static function create() returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, consumes more Requests)
+		self.puts = try self.puts + 1 otherwise 0
+		print("plain {more.count()}\n")
+	end 'put'
+end 'Store'
+
+service Box uses T where T implements sendable
+	var puts as Amount
+
+	static function create(like T) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, earlier Array with Asked, item T)
+		self.puts = try self.puts + 1 otherwise 0
+	end 'put'
+end 'Box'
+
+service Keeper uses T where T implements sendable
+	var takes as Amount
+
+	static function create(like T) returns Self
+		return Self{takes: 0}
+	end 'create'
+
+	export function take(mutates self, consumes refused Array with Refusal, consumes token Token, item T)
+		token.end("box")
+		endAll(refused)
+		self.takes = try self.takes + 1 otherwise 0
+	end 'take'
+end 'Keeper'
+
+function endAll(consumes refused Refusals)
+	var all = refused
+	for e in all.drain() 'each'
+		match consumes e 'e'
+			serviceStopped(earlier, token, _) then endBoth(earlier, token: token)
+			cancelled(earlier, token, _) then endBoth(earlier, token: token)
+		end 'e'
+	end 'each'
+end 'endAll'
+
+function endBoth(consumes earlier Refusals, consumes token Token)
+	token.end("error")
+	endAll(earlier)
+end 'endBoth'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	var more = Requests.create(0)
+	more.push(Store.request.put(Requests.create(0)))
+	try store.put(more) otherwise panic("put is refused")
+	store.handle.shutdown()
+	store.wait()
+	var asked = AskedList.create(0)
+	asked.push(AmountBox.request.put(AskedList.create(0), item: 2))
+	match AmountBox.request.put(asked, item: 3) 'r'
+		put(earlier, item) then print("put {item} over {earlier.count()}\n")
+	end 'r'
+	let keeper = spawn Keeper.create(0 as Amount)
+	try keeper.take(Refusals.create(0), token: Token.make(4), item: 1) otherwise panic("take is refused")
+	keeper.handle.shutdown()
+	keeper.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

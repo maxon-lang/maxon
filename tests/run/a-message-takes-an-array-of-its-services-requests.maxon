@@ -1,0 +1,48 @@
+// A message may take the request union of its own service in an array, which is empty or holds requests made before it: a
+// request that holds others is made, sent in a message and read by the service.
+//> put 2 over 2
+//>   put 1 over 1
+//>   count
+//> count 1
+typealias Amount = int(0 to 1000)
+
+typealias Requests = Array with Store.request
+
+service Store
+	var puts as Amount
+
+	static function create() returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, consumes previous Array with Store.request, n Amount)
+		self.puts = try self.puts + 1 otherwise 0
+		print("put {n} over {previous.count()}\n")
+		for r in previous 'each'
+			match r 'r'
+				put(earlier, m) then print("  put {m} over {earlier.count()}\n")
+				count then print("  count\n")
+			end 'r'
+		end 'each'
+	end 'put'
+
+	export function count() returns Amount
+		return self.puts
+	end 'count'
+end 'Store'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	var held = Requests.create(0)
+	held.push(Store.request.count)
+	var outer = Requests.create(0)
+	outer.push(Store.request.put(held, n: 1))
+	outer.push(Store.request.count)
+	try store.put(outer, n: 2) otherwise panic("put is refused")
+	print("count {try await store.count() otherwise 0}\n")
+	store.handle.shutdown()
+	store.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

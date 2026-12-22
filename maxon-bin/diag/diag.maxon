@@ -36,7 +36,8 @@ end 'FixEdit'
 export typealias FixEdits = Array with FixEdit
 
 // FixStanding is whether a fix is the one change that keeps the program's meaning, which a tool applies without asking,
-// or one of several changes that differ in what the program does, which only the author chooses between.
+// or only the author's to make: one of several changes that differ in what the program does, or a change that would take
+// a comment, which placing a fix makes one whatever its kind (ast.takesComment).
 export enum FixStanding
 	onlyChange
 	choice
@@ -61,6 +62,9 @@ export enum FixRule
 	// releasesNothing holds where binding the unread value to `_` releases nothing that its local would hold to the end of
 	// its scope (check.UnreadLocal).
 	releasesNothing
+	// namedByNoneKept holds where no dead declaration that stays, for the comment its deletion would take, names the one
+	// deleted (check.reportUnusedDeclarations).
+	namedByNoneKept
 end 'FixRule'
 
 // FixKind is what a fix changes: a summary counts by its word, and its rule decides its standing. A new member fails the
@@ -165,6 +169,7 @@ export enum FixKind
 			endsDecl gives FixRule.oneEnding
 			cast gives FixRule.keepsValue
 			discardUnread gives FixRule.releasesNothing
+			deleteUnused gives FixRule.namedByNoneKept
 			tryFailure or
 			copyToArray or
 			copyThaw or
@@ -192,7 +197,6 @@ export enum FixKind
 			ownerEnds or
 			ownerBinding or
 			unexport or
-			deleteUnused or
 			extensionAnchor or
 			qualify or
 			endLabel or
@@ -202,7 +206,8 @@ export enum FixKind
 end 'FixKind'
 
 // Fix is the change that a diagnostic's message names, as edits of the source that are made together, the kind of change
-// it is and its standing, which the kind decides (FixKind.rule). A diagnostic whose message names no change has none.
+// it is and its standing, which the kind decides (FixKind.rule) but for a change that would take a comment
+// (ast.takesComment). A diagnostic whose message names no change has none.
 export type Fix
 	export var kind as Option with FixKind
 	export var edits as FixEdits
@@ -221,7 +226,8 @@ export type Fix
 			changesInPlace or
 			oneEnding or
 			keepsValue or
-			releasesNothing panic("fix: a fix of kind '{kind.word()}' is judged by its rule {kind.rule().name}: make it with Fix.judged")
+			releasesNothing or
+			namedByNoneKept panic("fix: a fix of kind '{kind.word()}' is judged by its rule {kind.rule().name}: make it with Fix.judged")
 		end 'rule'
 		return Fix{kind: Option.some(kind), edits: edits, standing: standing}
 	end 'make'
@@ -234,12 +240,23 @@ export type Fix
 		return Fix{kind: Option.some(kind), edits: edits, standing: standing}
 	end 'judged'
 
-	// joined adds the edits of other to this fix, which keeps its kind where it has one and is a choice where either is.
+	// joined adds the edits of other to this fix, which keeps its kind where it has one and is a choice where either is. An
+	// edit both make is made once, as where two interfaces require one method lent.
 	export function joined(mutates self, other Fix)
 		if not kind.isSome() then kind = other.kind.clone()
-		edits.append(other.edits.clone())
+		for edit in other.edits 'edits'
+			if not makes(edit) then edits.push(edit.clone())
+		end 'edits'
 		if other.isChoice() then standing = FixStanding.choice
 	end 'joined'
+
+	// makes is whether one of the fix's edits writes what edit writes where edit writes it.
+	function makes(edit FixEdit) returns bool
+		for held in edits 'held'
+			if held.module == edit.module and held.begin == edit.begin and held.until == edit.until and held.text == edit.text then return true
+		end 'held'
+		return false
+	end 'makes'
 
 	export function isKind(wanted FixKind) returns bool
 		return match kind 'kind'

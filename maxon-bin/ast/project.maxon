@@ -545,7 +545,27 @@ export type ModuleTables
 		let k = written()
 		(try open.get(k) otherwise panic("open: index out of range")).heads.push(h)
 	end 'pushConformanceHead'
+
+	// sendIsGeneric is whether the error of the send of the message of the service declared at service is generic.
+	export function sendIsGeneric(service DeclOrdinal, message String) returns bool
+		let key = genericSendKey(service, message: message)
+		for k in 0 upto partCount() 'parts'
+			if part(k).genericSends.has(key) then return true
+		end 'parts'
+		return false
+	end 'sendIsGeneric'
+
+	export function noteGenericSend(mutates self, service DeclOrdinal, message String)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).genericSends.insert(genericSendKey(service, message: message), value: true)
+	end 'noteGenericSend'
 end 'ModuleTables'
+
+function genericSendKey(service DeclOrdinal, message String) returns String
+	return "{service}.{message}"
+end 'genericSendKey'
+
+typealias GenericSends = table.StringMap with bool
 
 typealias TablesParts = Array with TablesPart
 
@@ -582,6 +602,9 @@ type TablesPart
 	// heads are the conformances that the module's declarations and extensions write, which a type written Owner.member reads
 	// before the declare stage.
 	var heads as ConformanceHeadList
+	// genericSends are the messages of the module's generic services whose errors of a send are generic (genericSendKey), which
+	// the aliases stage finds, since a typealias may name one.
+	var genericSends as GenericSends
 	// memberDecls are the typealiases that the types written Owner.member are bound to, and the static lets that the values
 	// written so are, by their node, which a check stage finds after the resolve, as an extension of Owner may add them.
 	var memberDecls as NodeDeclMap
@@ -605,7 +628,7 @@ type TablesPart
 	var refusedMembers as NodeIDList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), heads: ConformanceHeadList.create(0), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
 	end 'new'
 
 	function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
@@ -670,6 +693,12 @@ end 'declType'
 export function conformanceHeadOf(p Project, ms ModuleState, ref DeclRef, iface TypeID) returns Option with TypeID
 	return tablesOf(p, ms: ms, module: ref.module).conformanceHead(ref.ordinal, iface: iface)
 end 'conformanceHeadOf'
+
+// sendErrorIsGeneric is whether the error of the send of the message of the service that ref declares is generic over the
+// service's type parameters: whether a parameter of the message names one.
+export function sendErrorIsGeneric(p Project, ms ModuleState, service DeclRef, message String) returns bool
+	return tablesOf(p, ms: ms, module: service.module).sendIsGeneric(service.ordinal, message: message)
+end 'sendErrorIsGeneric'
 
 // elemBrandOf is the brand of the elements of a value of brand b (ModuleTables.elemBrands), noBrand where they carry none.
 export function elemBrandOf(p Project, ms ModuleState, b Brand) returns Brand
@@ -1496,7 +1525,7 @@ export function declKindOf(p Project, ref DeclRef) returns DeclKind
 end 'declKindOf'
 
 // declaresItself is whether the declaration of the type t is its own, whose body holds its members: not a type the compiler
-// makes and names in the module of another's declaration, as a service's request union (check.requestUnionOf) or the error of
+// makes and names in the module of another's declaration, as a service's request union (TypeEntry.requestTy) or the error of
 // a message's send is named in the service's.
 export function declaresItself(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return typeEntry(tt, reads: reads, t: t).hasDecl and declName(p, ref: typeEntry(tt, reads: reads, t: t).decl) == typeEntry(tt, reads: reads, t: t).name

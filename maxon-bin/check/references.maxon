@@ -16,9 +16,12 @@ export type TopDecl
 	export var memberExports as ExportWords
 	export var linesBegin as diag.U32
 	export var linesUntil as diag.U32
+	// staysWhenDead is whether no tool deletes those lines where the declaration is dead: the deletion would take a comment
+	// (ast.takesComment), or a generator writes the file.
+	export var staysWhenDead as bool
 
-	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32) returns TopDecl
-		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, memberExports: memberExports, linesBegin: linesBegin, linesUntil: linesUntil}
+	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32, staysWhenDead bool) returns TopDecl
+		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, memberExports: memberExports, linesBegin: linesBegin, linesUntil: linesUntil, staysWhenDead: staysWhenDead}
 	end 'make'
 end 'TopDecl'
 
@@ -133,8 +136,6 @@ end 'ModuleReferences'
 export typealias ModuleReferencesList = Array with frozen with ModuleReferences
 
 let exportWord = "export "
-
-let commentStart = "//"
 
 let directiveStart = "#"
 
@@ -361,6 +362,7 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 		end 'extension'
 	end 'extensions'
 	enterSupport(decls, module: module)
+	leaveGenerated(decls, module: module, t: module.tree)
 	let resolution = p.resolutionAt(m)
 	for i in resolution.decls.inKeyOrder() 'resolved'
 		walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
@@ -409,6 +411,17 @@ function enterSupport(mutates decls TopDeclList, module ast.Module)
 	end 'decls'
 end 'enterSupport'
 
+// leaveGenerated marks as staying when dead the declarations of decls, of module, that stand in a file a generator writes
+// (project.isGeneratedSource), which no tool changes.
+function leaveGenerated(mutates decls TopDeclList, module ast.Module, t ast.Tree)
+	for file in module.files 'files'
+		if not project.isGeneratedSource(t.text.sliceBytes(file.start as Count, endPos: file.endOff as Count).clone()) then continue 'files'
+		for i in 0 upto decls.count() 'decls'
+			if decls.get(i).nameAt >= file.start and decls.get(i).nameAt < file.endOff then decls.get(i).staysWhenDead = true
+		end 'decls'
+	end 'files'
+end 'leaveGenerated'
+
 // readLocals are the locals of typing that a name or a closure's capture reads, by local.
 function readLocals(typing ast.Typing) returns table.IntMap with bool
 	var read = table.IntMap.new() as table.IntMap with bool
@@ -448,15 +461,13 @@ function namedInInactive(t ast.Tree, local ast.LocalEntry) returns bool
 end 'namedInInactive'
 
 // blockReaches is whether every line after the one that holds from, up to the one that holds until, is indented at least depth
-// tabs, where the lines that hold no code, blank, a comment or a directive, are not judged.
+// tabs, where the lines that hold no code, blank, a comment or a directive, are not judged: the code is found past the comments,
+// so that no line inside a block comment is taken for code.
 function blockReaches(t ast.Tree, depth Count, from Count, until Count) returns bool
-	var line = ast.logicalLineAfter(t, at: from)
-	while line <= until 'lines'
-		let width = indentWidth(t.text, begin: line)
-		let first = offsetPast(line, by: width)
-		let holdsCode = first < t.text.byteLength() and t.text.byteAt(first) != newlineByte and not startsWith(t.text, at: first, word: commentStart) and not startsWith(t.text, at: first, word: directiveStart)
-		if holdsCode and width < depth then return false
-		line = ast.logicalLineAfter(t, at: line)
+	var at = ast.skipSpace(t, at: ast.logicalLineAfter(t, at: from))
+	while at <= until 'lines'
+		if not startsWith(t.text, at: at, word: directiveStart) and indentWidth(t.text, begin: ast.logicalLineBegin(t, at: at)) < depth then return false
+		at = ast.skipSpace(t, at: ast.logicalLineAfter(t, at: at))
 	end 'lines'
 	return true
 end 'blockReaches'
@@ -555,15 +566,18 @@ end 'addMethodDecls'
 // placedDecl is the declaration whose first line holds start and whose lines end at until, as the audits judge it (TopDecl).
 function placedDecl(t ast.Tree, consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, start Count, until Count) returns TopDecl
 	let begin = t.lineTable.startOf(start)
-	let lead = ast.skipSpace(t, at: begin)
-	let own = exportAt(t, at: lead)
-	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin, exportUntil: own.until, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: ast.textOffset(commentedBegin(t, begin: begin)), linesUntil: ast.textOffset(until))
+	let header = ast.declHeader(t, start: start)
+	let own = exportAt(t, at: header.lead)
+	let linesBegin = ast.textOffset(header.linesBegin)
+	let linesUntil = ast.textOffset(until)
+	let takesComment = ast.takesComment(t, edits: editsOf(t.module, begin: linesBegin, until: linesUntil, text: ""), deletesDeclaration: true)
+	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin, exportUntil: own.until, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil, staysWhenDead: takesComment)
 end 'placedDecl'
 
-// exportAt is the `export` at at with the space after it, empty at at where none stands there.
+// exportAt is the `export` at at with the blanks after it, empty at at where none stands there.
 function exportAt(t ast.Tree, at Count) returns ExportWord
 	var until = at
-	if startsWith(t.text, at: at, word: exportWord) then until = ast.skipSpace(t, at: try at + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
+	if startsWith(t.text, at: at, word: exportWord) then until = ast.pastLineBlanks(t.text, at: try at + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
 	return ExportWord.make(ast.textOffset(at), until: ast.textOffset(until))
 end 'exportAt'
 
@@ -639,17 +653,6 @@ function nameStart(t ast.Tree, at Count) returns Count
 	end 'leaders'
 	return begin
 end 'nameStart'
-
-// commentedBegin is where the comment lines of its file directly above the line at begin start, or begin where there are none.
-function commentedBegin(t ast.Tree, begin Count) returns Count
-	var at = begin
-	while not t.lineTable.isFirstOfFile(at) 'lines'
-		let above = t.lineTable.lineAbove(at)
-		if not startsWith(t.text, at: above, word: commentStart) then return at
-		at = above
-	end 'lines'
-	return at
-end 'commentedBegin'
 
 // declarationUntil is where the lines of the declaration whose first line starts at begin end, with one blank line after
 // them: a block's ends after the `end` line that stands as far in as its first line, which may be its second line where its
@@ -739,7 +742,7 @@ function exposureOf(text String, begin Count, kind ast.DeclKind) returns Exposur
 	for word in visibleWords 'visible'
 		if startsWith(text, at: first, word: word) then return Exposure.member
 	end 'visible'
-	if kind == ast.DeclKind.interfaceDecl then return Exposure.inside if startsWith(text, at: first, word: commentStart) or startsWith(text, at: first, word: endWord) else Exposure.declared
+	if kind == ast.DeclKind.interfaceDecl then return Exposure.inside if ast.startsLineComment(text, at: first) or startsWith(text, at: first, word: endWord) else Exposure.declared
 	for word in memberWords 'member'
 		if startsWith(text, at: first, word: word) then return Exposure.inside
 	end 'member'
@@ -1014,16 +1017,27 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 		end 'decls'
 	end 'modules'
 	spreadMarks(facts, index: index, marks: live, spread: MarkSpread.life)
+	// A dead declaration that no tool deletes stays, and what it names must stay with it, or the program left would name what
+	// is gone: one whose deletion would take a comment, one of a generated file, and one of a module the audit judges not.
+	var kept = Marks.create(0)
+	for (m, module) in facts.enumerated() 'modules'
+		let unjudged = not (try judged.get(m) otherwise panic("check: a module past the judged"))
+		for decl in module.decls 'decls'
+			kept.push((decl.staysWhenDead or unjudged) and not table.itemAt(live, at: kept.count()))
+		end 'decls'
+	end 'modules'
+	spreadMarks(facts, index: index, marks: kept, spread: MarkSpread.life)
 	let values = verdictValues(verdicts)
 	for (m, module) in facts.enumerated() 'modules'
 		if not (try judged.get(m) otherwise panic("check: a module past the judged")) then continue 'modules'
 		for (d, decl) in module.decls.enumerated() 'decls'
-			if (try live.get(index.flatOf(m as Count, d: d as Count)) otherwise panic("check: a declaration past the live")) then continue 'decls'
+			let flat = index.flatOf(m as Count, d: d as Count)
+			if table.itemAt(live, at: flat) then continue 'decls'
 			let noun = match consumes unusedNoun(decl.kind) 'noun'
 				some(word) gives word
 				none panic("check: a declaration the audit does not judge is not live")
 			end 'noun'
-			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin, until: decl.linesUntil))
+			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt, fix: judgedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin, until: decl.linesUntil, text: "", rule: diag.FixRule.namedByNoneKept, holds: not table.itemAt(kept, at: flat)))
 		end 'decls'
 		for local in module.unread 'locals'
 			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt, fix: unreadFix(module.module, local: local, verdicts: values))
@@ -1041,11 +1055,18 @@ function unexportFix(module diag.ModuleID, decl TopDecl) returns diag.Fix
 	return diag.Fix.make(diag.FixKind.unexport, edits: edits)
 end 'unexportFix'
 
-function deletedFix(module diag.ModuleID, kind diag.FixKind, begin diag.U32, until diag.U32) returns diag.Fix
+// judgedFix is the fix of kind that writes text over the bytes of module from begin until until, the only change where its
+// rule holds.
+function judgedFix(module diag.ModuleID, kind diag.FixKind, begin diag.U32, until diag.U32, text String, rule diag.FixRule, holds bool) returns diag.Fix
+	return diag.Fix.judged(kind, edits: editsOf(module, begin: begin, until: until, text: text), rule: rule, holds: holds)
+end 'judgedFix'
+
+// editsOf is the one edit that writes text over the bytes of module from begin until until.
+function editsOf(module diag.ModuleID, begin diag.U32, until diag.U32, text String) returns diag.FixEdits
 	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.make(module, begin: begin, until: until, text: ""))
-	return diag.Fix.make(kind, edits: edits)
-end 'deletedFix'
+	edits.push(diag.FixEdit.make(module, begin: begin, until: until, text: text.clone()))
+	return edits
+end 'editsOf'
 
 // unreadFix is the repair of local, a `let` or a `var`, of module that the verdict on its value chooses, as maxon's repair does: an erased value's
 // statement is deleted where it stands alone on its lines, since `_ = ` of it is itself refused (E3064, E3067); a discarded
@@ -1057,7 +1078,7 @@ function unreadFix(module diag.ModuleID, local UnreadLocal, verdicts VerdictValu
 	return match verdict.unwrap() 'value'
 		erased gives deletedLinesFix(module, begin: local.linesBegin, until: local.linesUntil) if local.alone else diag.Fix.none()
 		kept gives diag.Fix.none()
-		discarded gives unreadDiscardFix(module, local: local)
+		discarded gives judgedFix(module, kind: diag.FixKind.discardUnread, begin: local.bindBegin, until: local.valueBegin, text: unreadDiscard, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
 	end 'value'
 end 'unreadFix'
 
@@ -1072,9 +1093,3 @@ function verdictValues(verdicts UnreadVerdicts) returns VerdictValues
 	end 'verdicts'
 	return values
 end 'verdictValues'
-
-function unreadDiscardFix(module diag.ModuleID, local UnreadLocal) returns diag.Fix
-	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.make(module, begin: local.bindBegin, until: local.valueBegin, text: unreadDiscard))
-	return diag.Fix.judged(diag.FixKind.discardUnread, edits: edits, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
-end 'unreadDiscardFix'

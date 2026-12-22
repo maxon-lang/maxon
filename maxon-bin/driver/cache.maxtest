@@ -1352,14 +1352,15 @@ function expectEdits(use String, base String, top String, main String, edits Arr
 	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
 end 'expectEdits'
 
-// Each field needs a store, past both the leaf and the shared body budgets of opt/inline.maxon.
-let extraFields = 320
+// uncopiedRepeats is how many statements or stores make a body too large for another module to copy, whatever each costs past
+// its one operation, the least any has: over maxBodyOps, the most a copied body has.
+let uncopiedRepeats = 320
 
 // manyFields are the fields after the first of a record that is too large for its factory to be a leaf, and manyValues their
 // values in its literal.
 function manyFields() returns String
 	var fields = ast.StringList.create(0)
-	for i in 0 upto extraFields 'fields'
+	for i in 0 upto uncopiedRepeats 'fields'
 		fields.push("\texport var f{i} as Count\n")
 	end 'fields'
 	return fields.joined(separator: "")
@@ -1367,16 +1368,16 @@ end 'manyFields'
 
 function manyValues() returns String
 	var values = ast.StringList.create(0)
-	for i in 0 upto extraFields 'values'
+	for i in 0 upto uncopiedRepeats 'values'
 		values.push(", f{i}: 1")
 	end 'values'
 	return values.joined(separator: "")
 end 'manyValues'
 
-// Each call costs at least four operations, so the body exceeds the 300-operation copy budget.
+// manySteps are the statements of a body that is too large for another module to copy.
 function manySteps() returns String
 	var steps = ast.StringList.create(0)
-	for _ in 0 upto 96 'steps'
+	for _ in 0 upto uncopiedRepeats 'steps'
 		steps.push("\tnote()\n")
 	end 'steps'
 	return steps.joined(separator: "")
@@ -1400,6 +1401,13 @@ test 'an unexported member that the conformance or the extension of another modu
 	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
 	expectEdits("cache-members", base: base, top: top, main: main, edits: [BaseEdit.make("another result of a static function that meets a requirement", before: "fresh() returns Count\n\t\treturn 4", after: "fresh() returns bool\n\t\treturn true", remakesTop: true), BaseEdit.make("a static function of the name that top's extension adds", before: "\texport function worth()", after: "\tstatic function spare() returns Count\n\t\treturn 8\n\tend 'spare'\n\n\texport function worth()", remakesTop: true)])
 end 'an unexported member that the conformance or the extension of another module meets is read by that module'
+
+test 'the request union of a service of another module is one type after an edit of its messages'
+	let base = "function note()\n\tprint(\"\")\nend 'note'\n\nexport service Store\n\tvar puts as Count\n\n\texport static function create() returns Self\n\t\treturn Self\{puts: 0\}\n\tend 'create'\n\n\texport function put(mutates self, earlier Array with Store.request, n Count)\n{manySteps().replace("\t", with: "\t\t")}\t\tself.puts = n\n\tend 'put'\n\n\texport function get() returns Count\n\t\treturn self.puts\n\tend 'get'\nend 'Store'\n\nexport function named(all Array with Store.request) returns String\n\tvar names = \"\"\n\tfor r in all 'each'\n\t\tnames = \"\{names\} \{r.name\}\{r.rawValue\}\"\n\tend 'each'\n\treturn names\nend 'named'\n"
+	let top = "typealias Requests = Array with base.Store.request\n\nexport function two() returns Count\n\tvar all = Requests.create(0)\n\tall.push(base.Store.request.get)\n\tall.push(base.Store.request.put(all.clone(), n: 3))\n\tprint(\"\{base.named(all)\}\\n\")\n\treturn 1\nend 'two'\n"
+	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	expectEdits("cache-requests", base: base, top: top, main: main, edits: [BaseEdit.make("a message before the others", before: "\texport function put(", after: "\texport function first(to Count)\n\t\treturn\n\tend 'first'\n\n\texport function put(", remakesTop: true), BaseEdit.make("a message without its last parameter", before: "put(mutates self, earlier Array with Store.request, n Count)", after: "put(mutates self, earlier Array with Store.request)", remakesTop: true), BaseEdit.make("another body of a message that is too large to copy", before: "self.puts = n", after: "self.puts = 5", remakesTop: false)])
+end 'the request union of a service of another module is one type after an edit of its messages'
 
 // LanguageRead is a program whose module top uses a type of its module base so that the language reads a static member of the name
 // member, by calling it or by answering the name where the type declares none, and an edit of base that changes the member.

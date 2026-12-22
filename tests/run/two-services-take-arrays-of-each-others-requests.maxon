@@ -1,0 +1,59 @@
+// The messages of two services may each take the request union of the other service, and a second message its own service's, in
+// arrays: a request that holds one of the other service, which holds one of the first, is made, sent and read.
+//> put 1: take 2
+//> gather 1
+//> done
+typealias Amount = int(0 to 1000)
+
+typealias Firsts = Array with First.request
+
+typealias Seconds = Array with Second.request
+
+service First
+	var puts as Amount
+
+	static function create() returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, consumes others Array with Second.request)
+		self.puts = try self.puts + 1 otherwise 0
+		for r in others 'each'
+			match r 'r'
+				take(firsts, n) then print("put {firsts.count()}: take {n}\n")
+			end 'r'
+		end 'each'
+	end 'put'
+
+	export function gather(consumes own Array with First.request) returns Amount
+		return try own.count() as Amount otherwise 0
+	end 'gather'
+end 'First'
+
+service Second
+	var takes as Amount
+
+	static function create() returns Self
+		return Self{takes: 0}
+	end 'create'
+
+	export function take(mutates self, consumes firsts Array with First.request, n Amount)
+		self.takes = n
+	end 'take'
+end 'Second'
+
+function main() returns ExitCode
+	let first = spawn First.create()
+	var firsts = Firsts.create(0)
+	firsts.push(First.request.put(Seconds.create(0)))
+	var seconds = Seconds.create(0)
+	seconds.push(Second.request.take(firsts.clone(), n: 2))
+	try first.put(seconds) otherwise panic("put is refused")
+	print("gather {try await first.gather(firsts) otherwise 0}\n")
+	first.handle.shutdown()
+	first.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -556,7 +556,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:4:7: type 'Ll' contains a reference cycle (via Ll → cons.t: Ll); recursive type references are not allowed
+error E4014: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:4:7: type 'Ll' contains a reference cycle (via Ll → cons.t: Ll); hold it through a container, as in 'Array with Ll', or an interface value
 error E3900: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:22:19: 'h' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
@@ -599,7 +599,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/model-linear/model-finding-ae-mutual-union-drop.maxon:4:7: type 'A' contains a reference cycle (via A → a1.b: B → b1.a: A); recursive type references are not allowed
+error E4014: specs/model-linear/model-finding-ae-mutual-union-drop.maxon:4:7: type 'A' contains a reference cycle (via A → a1.b: B → b1.a: A); hold it through a container, as in 'Array with A', or an interface value
 ```
 
 <!-- test: model-finding-ae-union-method-plain -->

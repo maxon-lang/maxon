@@ -208,7 +208,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A type that contains itself directly, or through a generic instance that grows without end, has no finite size and is `E4014`:
+A type that contains itself directly is `E4014`:
 
 ```maxon error
 type Node

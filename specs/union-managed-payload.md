@@ -2263,7 +2263,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:2:7: type 'Tree' contains a reference cycle (via Tree → node.left: Tree); recursive type references are not allowed
+error E4014: <fragment>:2:7: type 'Tree' contains a reference cycle (via Tree → node.left: Tree); hold it through a container, as in 'Array with Tree', or an interface value
 ```
 
 <!-- test: error.wrong-union-in-a-nested-union-payload -->

@@ -2,100 +2,127 @@
 // itself, that it implements the interfaces it names, and that the type arguments of an instance meet the bounds of the
 // parameters they stand for.
 
-// checkCycle refuses a type or a union that contains itself, which would have no finite size.
-function checkCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, t ast.TypeID, fields ast.FieldDeclList, mutates errs diag.ErrorList)
+// PartPlace is where a type holds a part: a record's field, or a payload of a union's case, both by their places, a send
+// error that has none yet counting as one case.
+type PartPlace
+	var member as Count
+	var caseAt as Count
+
+	static function make(member Count, caseAt Count) returns Self
+		return Self{member: member, caseAt: caseAt}
+	end 'make'
+end 'PartPlace'
+
+type HeldPart
+	var ty as ast.TypeID
+	var place as PartPlace
+
+	static function make(ty ast.TypeID, place PartPlace) returns Self
+		return Self{ty: ty, place: place.clone()}
+	end 'make'
+end 'HeldPart'
+
+typealias HeldParts = Array with HeldPart
+
+// heldParts are the types that a nominal type holds, at its own type parameters.
+function heldParts(entry ast.TypeEntry) returns HeldParts
+	var parts = HeldParts.create(0)
+	for (i, field) in entry.fields.enumerated() 'fields'
+		parts.push(HeldPart.make(field.ty, place: PartPlace.make(i as Count, caseAt: 0 as Count)))
+	end 'fields'
+	for (ci, cs) in entry.cases.enumerated() 'cases'
+		for (i, field) in cs.payload.enumerated() 'payload'
+			parts.push(HeldPart.make(field.ty, place: PartPlace.make(i as Count, caseAt: ci as Count)))
+		end 'payload'
+	end 'cases'
+	return parts
+end 'heldParts'
+
+// CycleSite is where a type that contains itself is refused: at its own declaration, or, for the request union of a service, at
+// the parameter of the messages that begins the cycle.
+union CycleSite
+	declared(decl ast.NodeID)
+	messages(methods ast.FuncDeclList)
+
+	// nodeAt is the node that a cycle which begins with the part at first is refused at.
+	function nodeAt(first PartPlace) returns ast.NodeID
+		return match self 'site'
+			declared(decl) gives decl
+			messages(methods) gives requestParam(methods, place: first)
+		end 'site'
+	end 'nodeAt'
+end 'CycleSite'
+
+// requestParam is the parameter of a message among methods that is the payload at place of their service's request union, whose
+// cases are the messages in the order of their declarations.
+function requestParam(methods ast.FuncDeclList, place PartPlace) returns ast.NodeID
+	var caseAt = 0 as Count
+	for m in methods 'methods'
+		if not ast.isMessageKind(m) then continue 'methods'
+		if caseAt == place.caseAt then return m.paramAt(place.member).id
+		caseAt = table.successor(caseAt)
+	end 'methods'
+	panic("check: no message is the case {place.caseAt} of a request union")
+end 'requestParam'
+
+// CycleSearch is the search for a way from a type to itself through what it holds. intoErrors is whether it goes into a send
+// error, and path is the way it is at.
+type CycleSearch
+	var target as ast.TypeID
+	var intoErrors as bool
+	var path as HeldParts
+	var spelled as ast.StringList
+	var visited as BoolIntMap
+
+	static function make(target ast.TypeID, intoErrors bool) returns Self
+		return Self{target: target, intoErrors: intoErrors, path: HeldParts.create(0), spelled: ast.StringList.create(0), visited: BoolIntMap.new()}
+	end 'make'
+end 'CycleSearch'
+
+// checkCycle refuses a type or a union that contains itself, which would have no finite size. A request union that a send error
+// leads back to is legal, as a send error that holds itself is, so the search from one goes into no send error.
+function checkCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site CycleSite, t ast.TypeID, mutates errs diag.ErrorList)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: t)
-	var path = ast.StringList.create(0)
-	var visited = BoolIntMap.new()
-	var growing = false
-	var members = ast.TypeIDList.create(0)
-	if not reaches(p, ms: ms, from: own, target: own, path: path, members: members, visited: visited, growing: growing) 'finite'
-		return
-	end 'finite'
-	if c.cycled.has(own as Count) then return
-	for m in members 'members'
-		c.cycled.insert(m as Count, value: true)
+	var search = CycleSearch.make(own, intoErrors: requestServiceOf(p, ms: ms, t: own) == ast.noType)
+	if not reaches(p, ms: ms, search: search, from: own) or c.cycled.has(own as Count) then return
+	for part in search.path 'members'
+		c.cycled.insert(part.ty as Count, value: true)
 	end 'members'
 	let name = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
-	if growing 'growing'
-		// Each type of the loop is one declaration of it, which is refused once, at the first.
-		for m in members 'declared'
-			let origin = ast.originOf(ms.types, reads: p.types, t: m)
-			let kind = ast.typeKind(ms.types, reads: p.types, t: origin)
-			if kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy 'nominal'
-				let instanceOfOwnParams = ast.selfType(ms.types, reads: p.types, declTy: origin)
-				c.cycled.insert(instanceOfOwnParams as Count, value: true)
-			end 'nominal'
-		end 'declared'
-		let first = try path.first() otherwise panic("a cycle that grows has a path")
-		refuseGrowth(c, p: p, ms: ms, site: site, t: t, fields: fields, first: first, errs: errs)
-		return
-	end 'growing'
-	failAt(c, p: p, ms: ms, node: site, code: diag.errTypeCycle, msg: diag.typeReferenceCycle(name, path: "{name} → {path.joined(separator: " → ")}"), errs: errs)
+	let first = try search.path.first() otherwise panic("check: a cycle has a path")
+	failAt(c, p: p, ms: ms, node: site.nodeAt(first.place), code: diag.errTypeCycle, msg: diag.typeReferenceCycle(name, path: "{name} → {search.spelled.joined(separator: " → ")}"), errs: errs)
 end 'checkCycle'
 
-// refuseGrowth refuses a type whose field first, the one the search for itself began with, holds it again over larger
-// arguments through other generic types. A union has no field to name, so it is refused as a type that contains itself.
-function refuseGrowth(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, t ast.TypeID, fields ast.FieldDeclList, first String, mutates errs diag.ErrorList)
-	let name = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
-	for i in 0 upto fields.count() 'fields'
-		let f = fields.get(i)
-		if first.startsWith("{f.name}: ") 'named'
-			let own = ast.selfType(ms.types, reads: p.types, declTy: t)
-			let held = ast.fieldType(ms.types, reads: p.types, owner: own, index: i)
-			refuseGrowingField(c, p: p, ms: ms, f: f, owner: name, held: held, errs: errs)
-			return
-		end 'named'
-	end 'fields'
-	failAt(c, p: p, ms: ms, node: site, code: diag.errTypeCycle, msg: "type '{name}' has no finite size: via {first} it contains itself with a larger type argument each time", errs: errs)
-end 'refuseGrowth'
-
-// reaches is whether a value of type from contains one of type target. A type that contains itself with a larger type
-// argument each time never repeats, so it is found by how deeply its instances nest, and sets growing.
-function reaches(p ast.Project, mutates ms ast.ModuleState, from ast.TypeID, target ast.TypeID, mutates path ast.StringList, mutates members ast.TypeIDList, mutates visited BoolIntMap, mutates growing bool) returns bool
-	let kind = ast.typeKind(ms.types, reads: p.types, t: from)
-	let orig = ast.originOf(ms.types, reads: p.types, t: from)
-	if kind == ast.TypeKind.record 'record'
-		for fi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).fields.count() 'fields'
-			let held = ast.fieldType(ms.types, reads: p.types, owner: from, index: fi)
-			let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name}: {nameOfType(p, ms: ms, t: held)}"
-			if followEdge(p, ms: ms, edge: edge, held: held, target: target, path: path, members: members, visited: visited, growing: growing) 'found'
-				return true
-			end 'found'
-		end 'fields'
-	end 'record' else if kind == ast.TypeKind.unionTy 'union'
-		for ci in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
-			for pi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count() 'payload'
-				let held = ast.payloadType(ms.types, reads: p.types, owner: from, caseIndex: ci, index: pi)
-				let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).name}.{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payloadAt(pi).name}: {nameOfType(p, ms: ms, t: held)}"
-				if followEdge(p, ms: ms, edge: edge, held: held, target: target, path: path, members: members, visited: visited, growing: growing) 'found'
-					return true
-				end 'found'
-			end 'payload'
-		end 'cases'
-	end 'union'
+// reaches is whether a value of type from contains one of the type that search looks for. The instances it walks run out, since
+// no type of the module grows (refuseGrowingTypes).
+function reaches(p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, from ast.TypeID) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: from)
+	for part in heldParts(ast.typeEntry(ms.types, reads: p.types, t: origin)) 'parts'
+		let held = partAt(p, ms: ms, owner: from, place: part.place)
+		search.path.push(HeldPart.make(held, place: part.place))
+		search.spelled.push("{partName(ast.typeEntry(ms.types, reads: p.types, t: origin), place: part.place)}: {nameOfType(p, ms: ms, t: held)}")
+		if held == search.target then return true
+		if not search.visited.has(held as Count) and (search.intoErrors or not isSendErrorUnion(p, ms: ms, t: held)) 'unseen'
+			search.visited.insert(held as Count, value: true)
+			if reaches(p, ms: ms, search: search, from: held) then return true
+		end 'unseen'
+		_ = try search.path.pop() otherwise panic("a part left that was never followed")
+		_ = try search.spelled.pop() otherwise panic("a part left that was never followed")
+	end 'parts'
 	return false
 end 'reaches'
 
-// followEdge follows one edge of the search for target: a field or a payload that holds the type held.
-function followEdge(p ast.Project, mutates ms ast.ModuleState, edge String, held ast.TypeID, target ast.TypeID, mutates path ast.StringList, mutates members ast.TypeIDList, mutates visited BoolIntMap, mutates growing bool) returns bool
-	path.push(edge.clone())
-	members.push(held)
-	if held == target then return true
-	if ast.nestsTooDeep(ast.typeNesting(ms.types, reads: p.types, t: held)) 'deep'
-		growing = true
-		return true
-	end 'deep'
-	if not visited.has(held as Count) 'unseen'
-		visited.insert(held as Count, value: true)
-		if reaches(p, ms: ms, from: held, target: target, path: path, members: members, visited: visited, growing: growing) 'inside'
-			return true
-		end 'inside'
-	end 'unseen'
-	_ = try path.pop() otherwise panic("an edge left that was never followed")
-	_ = try members.pop() otherwise panic("a member left that was never followed")
-	return false
-end 'followEdge'
+// partAt is the type of the part at place of the type owner, at its type arguments.
+function partAt(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, place PartPlace) returns ast.TypeID
+	if ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.record then return ast.fieldType(ms.types, reads: p.types, owner: owner, index: place.member)
+	return ast.payloadType(ms.types, reads: p.types, owner: owner, caseIndex: place.caseAt, index: place.member)
+end 'partAt'
+
+// partName is the part at place of the type entry as a path names it: a field, or a payload after its case.
+function partName(entry ast.TypeEntry, place PartPlace) returns String
+	if entry.kind == ast.TypeKind.record then return entry.fieldAt(place.member).name.clone()
+	return "{entry.caseAt(place.caseAt).name}.{entry.caseAt(place.caseAt).payloadAt(place.member).name}"
+end 'partName'
 
 // refuseInconstructibleFieldBase refuses a member of a bare field name of the receiver whose type is a record no value of which
 // could exist, since its fields close a cycle of records (E2015, as maxon's parser refuses the base): there is no box for
@@ -267,7 +294,7 @@ function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
 		let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: own)
 		if lacking.missing 'lacks'
-			failAt(c, p: p, ms: ms, node: site, code: lackCode(copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", errs: errs)
+			failAt(c, p: p, ms: ms, node: site, code: lackCode(lacking, copies: copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", errs: errs)
 			return false
 		end 'lacks'
 	end 'extends'
@@ -989,7 +1016,7 @@ end 'requireConforms'
 // program instead.
 function boundFixText(p ast.Project, ms ast.ModuleState, from diag.ModuleID, param ast.TypeID, info LackInfo, capName String) returns String
 	let last = try info.steps.count() - 1 otherwise panic("check: a lack with no step")
-	if info.stepAt(last).reason != ast.LackReason.lackUnbounded 'held'
+	if info.stepAt(last).reason != ast.LackReason.lackUnbounded and not info.nests() 'held'
 		let owner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
 		if owner == p.builtins.promiseOrigin then return awaitAdvice
 		if owner != ast.noType and capName == capabilityName(false) and endsEmpty(p, ms: ms, from: from, t: owner) then return emptyingAdvice(lacksByPromise(p, ms: ms, info: info))
@@ -1027,7 +1054,8 @@ function failLackedCapability(c Checker, p ast.Project, mutates ms ast.ModuleSta
 		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}, and {keptOut.unwrap()}", errs: errs)
 		return
 	end 'borrow'
-	checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}: {boundFixText(p, ms: ms, from: c.modID, param: param, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: capName), errs: errs)
+	let code = undroppableCode(lacking) if lacking.nests() else diag.errBoundNotMet
+	checkFailFixed(c.modID, off: off, code: code, msg: "{names.subject} must be {capName}{extended}, but {why}: {boundFixText(p, ms: ms, from: c.modID, param: param, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: capName), errs: errs)
 end 'failLackedCapability'
 
 // BoundNames is how a refusal of a type argument against a bound names the argument, its parameter and the bound, and what

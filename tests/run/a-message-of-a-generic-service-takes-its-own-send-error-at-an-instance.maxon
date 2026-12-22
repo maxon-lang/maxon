@@ -1,0 +1,86 @@
+// A message of a generic service may take the error of its own send at an instance, `Box.put.sendError with Amount`, written
+// before the parameter that makes the error generic: a send to the stopped box gives back the error that an earlier one gave.
+//> first: ended token 1
+//> second: ended token 2
+//> seven over 1
+typealias Amount = int(0 to 1000)
+
+typealias Earlier = Array with (Box.put.sendError with Amount)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	var puts as Amount
+
+	static function create(like T) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, consumes earlier Array with (Box.put.sendError with Amount), consumes token Token, item T)
+		token.end("box")
+		endAll(earlier, by: "box")
+		self.puts = try self.puts + 1 otherwise 0
+	end 'put'
+end 'Box'
+
+function endAll(consumes earlier Earlier, by String)
+	var all = earlier
+	for e in all.drain() 'each'
+		match consumes e 'e'
+			serviceStopped(inner, token, _) then endBoth(inner, token: token, by: by)
+			cancelled(inner, token, _) then endBoth(inner, token: token, by: by)
+		end 'e'
+	end 'each'
+end 'endAll'
+
+function endBoth(consumes earlier Earlier, consumes token Token, by String)
+	token.end(by)
+	endAll(earlier, by: by)
+end 'endBoth'
+
+function refusedBy(box Box.handle with Amount, id Amount) returns Earlier
+	var kept = Earlier.create(0)
+	try box.put(Earlier.create(0), token: Token.make(id), item: id) otherwise (e) 'refused'
+		kept.push(e)
+	end 'refused'
+	return kept
+end 'refusedBy'
+
+function main() returns ExitCode
+	let amounts = spawn Box.create(0 as Amount)
+	let amountsStopped = amounts.stopped()
+	amounts.handle.shutdown()
+	await amountsStopped
+	let words = spawn Box.create("none")
+	let wordsStopped = words.stopped()
+	words.handle.shutdown()
+	await wordsStopped
+	try words.put(refusedBy(amounts, id: 1), token: Token.make(2), item: "seven") otherwise (e) 'refused'
+		match consumes e 'e'
+			serviceStopped(earlier, token, item) then endWith(earlier, token: token, item: item)
+			cancelled(earlier, token, item) then endWith(earlier, token: token, item: item)
+		end 'e'
+	end 'refused'
+	amounts.wait()
+	words.wait()
+	return 0
+end 'main'
+
+function endWith(consumes earlier Earlier, consumes token Token, item String)
+	let over = earlier.count()
+	endAll(earlier, by: "first")
+	token.end("second")
+	print("{item} over {over}\n")
+end 'endWith'
+
+// unsupported-targets: wasm32-wasi

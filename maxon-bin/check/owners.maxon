@@ -222,7 +222,7 @@ function matchLeavingFix(o Ownership, t ast.Tree, calls ast.StringList, owners a
 		end 'uses'
 	end 'named'
 	let lineStart = ast.logicalLineBegin(t, at: begin)
-	let indentEnd = indentEndOf(t.text, lineStart: lineStart)
+	let indentEnd = ast.pastLineBlanks(t.text, at: lineStart)
 	if indentEnd != begin then return diag.Fix.none()
 	return insertCallsFix(t, at: lineStart, indent: t.text.sliceBytes(lineStart, endPos: indentEnd), calls: calls)
 end 'matchLeavingFix'
@@ -255,20 +255,11 @@ function startsWithWord(text String, at Count, word String) returns bool
 	return text.sliceBytes(at, endPos: past) == word
 end 'startsWithWord'
 
-// indentEndOf is the first byte of the line starting at lineStart that is not a blank.
-function indentEndOf(text String, lineStart Count) returns Count
-	var at = lineStart
-	while at < text.byteLength() and ast.isLineBlank(text.byteAt(at)) 'indent'
-		at = at + 1
-	end 'indent'
-	return at
-end 'indentEndOf'
-
 // exitFix writes the calls on lines of their own before the exit at at, which starts its line; with a value, the exit is a
 // return whose value is taken into the local result first (returnedAfterEdits).
 function exitFix(t ast.Tree, at diag.U32, calls ast.StringList, value ast.NodeID, result String, label String) returns diag.Fix
 	let lineStart = ast.logicalLineBegin(t, at: at as Count)
-	let indentEnd = indentEndOf(t.text, lineStart: lineStart)
+	let indentEnd = ast.pastLineBlanks(t.text, at: lineStart)
 	let indent = t.text.sliceBytes(lineStart, endPos: indentEnd).clone()
 	if indentEnd != at as Count 'sharesItsLine'
 		var valueBegin = 0 as Count
@@ -297,7 +288,7 @@ function blockEndFix(t ast.Tree, body diag.U32, calls ast.StringList, header dia
 	var from = header as Count
 	if count > 0 then from = t.startOf(t.listAt(body, index: count - 1) as ast.NodeID) as Count
 	let lineStart = ast.logicalLineBegin(t, at: from)
-	let indentEnd = indentEndOf(t.text, lineStart: lineStart)
+	let indentEnd = ast.pastLineBlanks(t.text, at: lineStart)
 	var width = try indentEnd - lineStart otherwise panic("owners: an indent before its line")
 	var indent = t.text.sliceBytes(lineStart, endPos: indentEnd).clone()
 	if count == 0 'empty'
@@ -309,7 +300,7 @@ function blockEndFix(t ast.Tree, body diag.U32, calls ast.StringList, header dia
 	var at = ast.logicalLineAfter(t, at: lineStart)
 	while at < t.text.byteLength() 'lines'
 		let next = ast.logicalLineAfter(t, at: at)
-		let first = indentEndOf(t.text, lineStart: at)
+		let first = ast.pastLineBlanks(t.text, at: at)
 		let blank = first >= t.text.byteLength() or t.text.byteAt(first) == newlineByte or t.text.byteAt(first) == carriageReturnByte
 		if not blank and (try first - at otherwise panic("owners: an indent before its line")) < width 'closes'
 			return insertCallsFix(t, at: at, indent: indent, calls: calls)
@@ -333,7 +324,7 @@ end 'StatementStart'
 function statementStart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns StatementStart
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let t = ms.tree()
-	return StatementStart.make(site, start: indentEndOf(t.text, lineStart: ast.logicalLineBegin(t, at: site as Count)))
+	return StatementStart.make(site, start: ast.pastLineBlanks(t.text, at: ast.logicalLineBegin(t, at: site as Count)))
 end 'statementStart'
 
 // spawnStatement is the finding of a bare spawn statement, whose owner nothing ends: in a service's code its fix makes it the
@@ -397,7 +388,7 @@ function ownerEndUnwaited(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	let lineStart = ast.logicalLineBegin(t, at: start)
 	let call = "{name}.{member}()"
 	let past = start + call.byteLength()
-	if indentEndOf(t.text, lineStart: lineStart) != start or past > t.text.byteLength() or t.text.sliceBytes(start, endPos: past) != call then return
+	if ast.pastLineBlanks(t.text, at: lineStart) != start or past > t.text.byteLength() or t.text.sliceBytes(start, endPos: past) != call then return
 	if past < t.text.byteLength() and t.text.byteAt(past) != newlineByte then return
 	let indent = t.text.sliceBytes(lineStart, endPos: start).clone()
 	let nameEnd = start + name.byteLength()

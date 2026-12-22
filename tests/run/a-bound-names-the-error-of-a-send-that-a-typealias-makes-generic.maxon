@@ -1,0 +1,76 @@
+// The bound of a type may name the error of a send whose message names its service's type parameter only through a typealias
+// of the service, which is written after it.
+//> shown 1
+typealias Small = int(0 to 10)
+
+interface Shown uses Item
+	function show(consumes item Item)
+end 'Shown'
+
+type Reader uses U where U implements Shown with (Box.put.sendError with Small)
+	var by as U
+
+	static function make(consumes by U) returns Self
+		return Self{by: by}
+	end 'make'
+
+	function read(consumes e Box.put.sendError with Small)
+		self.by.show(e)
+	end 'read'
+end 'Reader'
+
+type Printer implements Shown with (Box.put.sendError with Small)
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function show(consumes item Box.put.sendError with Small)
+		match consumes item 'item'
+			serviceStopped(token, items) then endWith(token, items: items)
+			cancelled(token, items) then endWith(token, items: items)
+		end 'item'
+	end 'show'
+end 'Printer'
+
+type Token
+	static function make() returns Token
+		return Token{}
+	end 'make'
+
+	function end(destructs self)
+		print("shown ")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	typealias Items = frozen with (Array with T)
+
+	static function create(like T) returns Self
+		return Self{}
+	end 'create'
+
+	export function put(consumes token Token, consumes items Items)
+		token.end()
+		print("{items.count()}\n")
+	end 'put'
+end 'Box'
+
+function endWith(consumes token Token, items frozen with (Array with Small))
+	token.end()
+	print("{items.count()}\n")
+end 'endWith'
+
+function main() returns ExitCode
+	let box = spawn Box.create(0 as Small)
+	let stopped = box.stopped()
+	box.handle.shutdown()
+	await stopped
+	let reader = Reader.make(Printer.make())
+	try box.put(Token.make(), items: freeze([3])) otherwise (e) 'refused'
+		reader.read(e)
+	end 'refused'
+	box.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1183,7 +1183,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:4:6: type 'U' contains a reference cycle (via U → link: Link → next.u: U); recursive type references are not allowed
+error E4014: <fragment>:4:6: type 'U' contains a reference cycle (via U → link: Link → next.u: U); hold it through a container, as in 'Array with U', or an interface value
 ```
 
 <!-- test: a-type-that-holds-itself-through-a-union-payload-is-refused-whichever-is-declared-first -->
@@ -1230,7 +1230,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:4:7: type 'Link' contains a reference cycle (via Link → next.u: U → link: Link); recursive type references are not allowed
+error E4014: <fragment>:4:7: type 'Link' contains a reference cycle (via Link → next.u: U → link: Link); hold it through a container, as in 'Array with Link', or an interface value
 ```
 
 <!-- test: a-value-whose-type-holds-itself-through-an-array-is-sent-whole -->

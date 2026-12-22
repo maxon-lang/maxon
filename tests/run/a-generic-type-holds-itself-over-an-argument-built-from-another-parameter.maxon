@@ -1,0 +1,72 @@
+// A field may hold the generic type itself over an argument built from one of its type parameters where the arguments run out:
+// a Pair of A and B holds pairs of A and an array of A, which hold no others, and one of the values an interface gives, which
+// it never holds itself, may be over a larger argument each time. The payload of a union does the same.
+//> pair 3 q: 2 of 1 and 0
+//> union 4: 1
+//> given 0
+typealias Small = int(0 to 10)
+
+typealias Smalls = Array with Small
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type Pair uses A, B
+	typealias Kids = Array with (Pair with (A, Array with A))
+	export var a as A
+	export var b as B
+	export var kids as Kids
+
+	static function make(consumes a A, consumes b B, consumes kids Kids) returns Self
+		return Self{a: a, b: b, kids: kids}
+	end 'make'
+end 'Pair'
+
+union Fork uses A, B
+	leaf(a A, b B)
+	node(kids Array with (Fork with (A, Array with A)))
+end 'Fork'
+
+type Given uses T
+	typealias Sources = Array with (Source with (Given with (Array with T)))
+	var item as T
+	var sources as Sources
+
+	static function make(consumes item T) returns Self
+		return Self{item: item, sources: Sources.create(0)}
+	end 'make'
+
+	function count() returns Count
+		return self.sources.count()
+	end 'count'
+end 'Given'
+
+typealias Kids = Array with (Pair with (Small, Smalls))
+
+typealias Forks = Array with (Fork with (Small, Smalls))
+
+function sizeOf(fork Fork with (Small, String)) returns Count
+	return match fork 'fork'
+		leaf(_, _) gives 0
+		node(kids) gives kids.count()
+	end 'fork'
+end 'sizeOf'
+
+function main() returns ExitCode
+	var one = Smalls.create(0)
+	one.push(7)
+	var kids = Kids.create(0)
+	kids.push(Pair.make(1, b: one, kids: Kids.create(0)))
+	kids.push(Pair.make(2, b: Smalls.create(0), kids: Kids.create(0)))
+	let pair = Pair.make(3 as Small, b: "q", kids: kids)
+	let first = (try pair.kids.get(0) otherwise panic("no first")).b.count()
+	let second = (try pair.kids.get(1) otherwise panic("no second")).b.count()
+	print("pair {pair.a} {pair.b}: {pair.kids.count()} of {first} and {second}\n")
+	var forks = Forks.create(0)
+	forks.push(Fork.leaf(4, b: Smalls.create(0)))
+	print("union 4: {sizeOf(Fork.node(forks))}\n")
+	let given = Given.make(6 as Small)
+	print("given {given.count()}\n")
+	return 0
+end 'main'

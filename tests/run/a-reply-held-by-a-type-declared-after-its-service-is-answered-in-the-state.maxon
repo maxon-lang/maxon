@@ -1,0 +1,52 @@
+// No function returns the Box that holds the Reply (E3222): the message that answers it takes it out of the service's state.
+// schedules: 4
+//> answered later
+typealias Parked = Option with (Reply with String)
+
+service Desk
+	var held as Box
+
+	static function create() returns Self
+		return Self{held: Box.empty()}
+	end 'create'
+
+	export function ask(mutates self) returns String throws ReplyStopped
+		let pending = reply.later()
+		self.held.pending = Parked.some(pending)
+		return
+	end 'ask'
+
+	export function release(mutates self, consumes text String) returns String
+		match consumes exchange(self.held.pending, value: Parked.none) 'held'
+			some(pending) then return answered(pending, text: text)
+			none then return "none"
+		end 'held'
+	end 'release'
+end 'Desk'
+
+type Box
+	var pending as Parked
+
+	static function empty() returns Self
+		return Self{pending: Parked.none}
+	end 'empty'
+end 'Box'
+
+function answered(consumes pending Reply with String, consumes text String) returns String
+	pending.answer(text)
+	return "answered"
+end 'answered'
+
+function main() returns ExitCode
+	let desk = spawn Desk.create()
+	let asked = try desk.ask() otherwise panic("a running service takes the send")
+	let released = try desk.release("later") otherwise panic("a running service takes the send")
+	let how = await released
+	let answer = try await asked otherwise "stopped"
+	print("{how} {answer}\n")
+	desk.handle.shutdown()
+	desk.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

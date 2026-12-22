@@ -90,15 +90,23 @@ function defersReply(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 	end 'let'
 end 'defersReply'
 
-// requireResultHoldsNoReply refuses a function whose result, a message's reply among them, can hold a Reply. A static function
-// of the type nt that returns the type is the factory of a service's state, which the service holds, and is not walked.
-function requireResultHoldsNoReply(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, ret ast.TypeID, mutates errs diag.ErrorList)
-	if f.isStatic and nt != ast.noType and ret != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ret).effectiveOrigin() == ast.typeEntry(ms.types, reads: p.types, t: nt).effectiveOrigin() 'factory'
-		return
-	end 'factory'
-	if not ast.holdsReply(ms.types, reads: p.types, t: ret) then return
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errReplyDeferralRefused, msg: "'{f.name}' returns a type that can hold a Reply: {leavesHoldingCode}, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held", errs: errs)
-end 'requireResultHoldsNoReply'
+// requireResultsHoldNoReply refuses each function of declared whose result, a message's reply among them, can hold a Reply. A
+// static function of a type that returns the type is the factory of a service's state, which the service holds, and is let
+// be. It follows the declaration of every member of the module, which a result's type may hold a Reply by.
+function requireResultsHoldNoReply(c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, mutates errs diag.ErrorList)
+	for fid in declared 'declared'
+		let returned = ast.replyTypeOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))
+		if returned == ast.noType or not ast.holdsReply(ms.types, reads: p.types, t: returned) then continue 'declared'
+		refuseReplyResult(c, p: p, ms: ms, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone(), errs: errs)
+	end 'declared'
+end 'requireResultsHoldNoReply'
+
+// refuseReplyResult refuses f, whose result can hold a Reply, where it is no factory of its type.
+function refuseReplyResult(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncEntry, mutates errs diag.ErrorList)
+	let made = ast.originOf(ms.types, reads: p.types, t: ast.replyTypeOf(f))
+	if f.isStatic and f.ownerTy != ast.noType and made == ast.originOf(ms.types, reads: p.types, t: f.ownerTy) then return
+	failAt(c, p: p, ms: ms, node: f.nodeID, code: diag.errReplyDeferralRefused, msg: "'{f.name}' returns a type that can hold a Reply: {leavesHoldingCode}, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held", errs: errs)
+end 'refuseReplyResult'
 
 // callReplyLater types `reply.later()`: the reply of the message whose body it is a first-level `let` of, as a `Reply with R`,
 // a call of the built-in floor at the message's reply type.

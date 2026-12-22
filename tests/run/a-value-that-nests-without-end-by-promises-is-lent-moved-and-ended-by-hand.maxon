@@ -1,0 +1,127 @@
+// A value of a type that nests without end by promises is made, lent and given on, swapped out of its place, taken out of an array
+// and out of a field, and taken apart by a match, where nothing drops it: a place it was moved out of is dropped empty.
+//> lent 3
+//> lent 4
+//> lent 5
+//> closed 6
+//> closed 3
+//> closed 4
+//> closed 5
+//> closed 7
+//> closed 8
+typealias Small = int(0 to 10)
+
+type Own is noncopyable
+	var number as Small
+
+	static function make(number Small) returns Self
+		return Self{number: number}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.number}\n")
+	end 'close'
+end 'Own'
+
+union Nest uses T
+	leaf(item T)
+	node(next Promise with (Nest with (Array with T)))
+
+	static function make(consumes item T) returns Self
+		return Self.leaf(item)
+	end 'make'
+end 'Nest'
+
+typealias OwnNest = Nest with Own
+
+typealias OwnNestArray = Array with (Nest with Own)
+
+// Tagged has a type parameter that it holds no value of.
+union Tagged uses T, X
+	leaf(item T)
+	node(next Promise with (Tagged with (Array with T, X)))
+end 'Tagged'
+
+type Tags
+	var plain as Tagged with (Small, Small)
+	var replies as Tagged with (Small, Reply with Small)
+end 'Tags'
+
+function tags() returns Tags
+	panic("never called")
+end 'tags'
+
+function lend(nest Nest with Own)
+	match nest 'nest'
+		leaf(item) then print("lent {item.number}\n")
+		node(_) then print("a promise\n")
+	end 'nest'
+end 'lend'
+
+function finish(consumes nest Nest with Own)
+	match consumes nest 'nest'
+		leaf(item) then item.close()
+		node(next) then panic("no node is made")
+	end 'nest'
+end 'finish'
+
+function give(number Small) returns Nest with Own
+	return OwnNest.make(Own.make(number))
+end 'give'
+
+function show(nest Nest with Small)
+	let read = function() gives lentNumber(nest)
+	print("lent {read()}\n")
+end 'show'
+
+function lentNumber(nest Nest with Small) returns Small
+	return match nest 'nest'
+		leaf(item) gives item
+		node(_) gives 0
+	end 'nest'
+end 'lentNumber'
+
+function swap(mutates nest Nest with Own, consumes other Nest with Own) returns Nest with Own
+	return exchange(nest, value: other)
+end 'swap'
+
+type Box
+	var nest as Nest with Own
+
+	static function make(number Small) returns Self
+		return Self{nest: give(number)}
+	end 'make'
+
+	function close(destructs self)
+		finish(self.nest)
+	end 'close'
+end 'Box'
+
+function emptied()
+	var nests = OwnNestArray.create(0)
+	for number in 7 to 7 'numbers'
+		nests.push(give(number))
+	end 'numbers'
+	while nests.count() > 0 'nests'
+		finish(nests.pop())
+	end 'nests'
+	nests.dropEmpty()
+end 'emptied'
+
+function main() returns ExitCode
+	let first = OwnNest.leaf(Own.make(3))
+	lend(first)
+	let second = give(4)
+	lend(second)
+	let third = give(5)
+	lend(third)
+	var held = give(6)
+	finish(swap(held, other: first))
+	finish(held)
+	finish(second)
+	finish(third)
+	emptied()
+	let box = Box.make(8)
+	box.close()
+	return 0
+end 'main'

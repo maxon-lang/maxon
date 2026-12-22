@@ -72,6 +72,60 @@ type GapScan
 	end 'holdsDirective'
 end 'GapScan'
 
+// GapReader gathers a gap's lines from its items, in order: held is whether the line being read holds something, and pending
+// its comments, which its end makes one comment line.
+type GapReader
+	var lines as GapScan
+	var pending as ast.StringList
+	var held as bool
+
+	static function new() returns GapReader
+		return GapReader{lines: GapScan.new(), pending: ast.StringList.create(0), held: false}
+	end 'new'
+
+	// flush makes the pending comments a comment line.
+	function flush(mutates self)
+		if pending.count() > 0 then lines.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
+	end 'flush'
+
+	// endLine ends the line at the newline at newline, and is where the next one starts.
+	function endLine(mutates self, newline Count) returns Count
+		if pending.count() > 0 'comment'
+			self.flush()
+		end 'comment' else if not held 'blank'
+			lines.add(GapLine.blank, text: "")
+		end 'blank'
+		held = false
+		return table.successor(newline)
+	end 'endLine'
+
+	function comment(mutates self, text String, begin Count, until Count) returns Count
+		let made = commentLines(text, at: begin, stop: until)
+		for i in 0 upto made.count() 'lines'
+			if i > 0 then self.flush()
+			pending.push(made.get(i).clone())
+		end 'lines'
+		held = true
+		return until
+	end 'comment'
+
+	function shebang(mutates self, consumes text String)
+		pending.push(text)
+		held = true
+	end 'shebang'
+
+	function directive(mutates self, kind GapLine, consumes text String)
+		self.flush()
+		lines.add(kind, text: text)
+		held = true
+	end 'directive'
+
+	function finished(mutates self) returns GapScan
+		self.flush()
+		return exchange(lines, value: GapScan.new())
+	end 'finished'
+end 'GapReader'
+
 // isDirectiveLine is whether the line of a gap is a directive.
 function isDirectiveLine(kind GapLine) returns bool
 	return kind != GapLine.blank and kind != GapLine.comment
@@ -286,7 +340,7 @@ type Parser
 			format.out.push(ast.byteNewline)
 			return
 		end 'newline'
-		appendRange(format.out, text: src.text, begin: start, until: lexemeEnd(try toks.get(pos) otherwise panic("toks: index out of range")))
+		table.appendRange(format.out, text: src.text, begin: start, until: lexemeEnd(try toks.get(pos) otherwise panic("toks: index out of range")))
 	end 'formatToken'
 
 	// depthAfterIndentTokens is the indentation of the code line that starts at the current token, which is the first of
@@ -730,51 +784,61 @@ type Parser
 
 	// gapLines is the lines of the gap from prevEnd until lineStart, the start of a line of code. The comments of one line of the
 	// text are one comment line, each line of a block comment's body is a line of its own, and the comments before the code on
-	// its line are a line above it.
-	function gapLines(lineStart Count) returns GapScan
-		var gap = GapScan.new()
-		var pending = ast.StringList.create(0)
-		var held = false
+	// its line, or between the modifiers it opens with, are a line above it.
+	function gapLines(mutates self, lineStart Count) returns GapScan
+		var reader = GapReader.new()
 		var at = prevEnd
-		while at < lineStart 'gap'
-			let c = src.text.byteAt(at)
-			if c == ast.byteNewline 'lineEnd'
-				if pending.count() > 0 'comment'
-					gap.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
-				end 'comment' else if not held 'blank'
-					gap.add(GapLine.blank, text: "")
-				end 'blank'
-				held = false
-				at = table.successor(at)
-			end 'lineEnd' else if ast.isLineBlank(c) 'space'
-				at = table.successor(at)
-			end 'space' else if c == byteSlash 'comment'
-				let stop = commentEnd(src.text, at: at, limit: lineStart)
-				let lines = commentLines(src.text, at: at, stop: stop)
-				for i in 0 upto lines.count() 'lines'
-					if i > 0 then gap.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
-					pending.push(lines.get(i).clone())
-				end 'lines'
-				held = true
-				at = stop
-			end 'comment' else if self.isShebangAt(at) 'shebang'
-				let stop = self.lineEndWithin(at, lineStart: lineStart)
-				pending.push(src.text.sliceBytes(at, endPos: trimmedEnd(src.text, begin: at, until: stop)).clone())
-				held = true
-				at = stop
-			end 'shebang' else if c == byteHash 'directive'
-				if pending.count() > 0 then gap.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
-				let stop = self.directiveLineEnd(at, lineStart: lineStart)
-				gap.add(self.directiveKindAt(at, stop: stop), text: src.text.sliceBytes(at, endPos: stop).clone())
-				held = true
-				at = stop
-			end 'directive' else 'other'
-				panic("the gap before a line holds text that is no comment and no directive")
-			end 'other'
+		while true 'gap'
+			match ast.gapItem(src.text, from: at, until: lineStart) 'item'
+				finish then break 'gap'
+				lineEnd(newline) then at = reader.endLine(newline)
+				comment(begin, until) then at = reader.comment(src.text, begin: begin, until: until)
+				hash(place) then at = self.hashLine(reader, at: place, lineStart: lineStart)
+				code(_) then panic("the gap before a line holds text that is no comment and no directive")
+			end 'item'
 		end 'gap'
-		if pending.count() > 0 then gap.add(GapLine.comment, text: joinedComment(pending))
-		return gap
+		self.headerComments(reader)
+		return reader.finished()
 	end 'gapLines'
+
+	// hashLine reads into reader the line that the `#` at at opens, a shebang or a directive, and is where it ends.
+	function hashLine(mutates reader GapReader, at Count, lineStart Count) returns Count
+		if self.isShebangAt(at) 'shebang'
+			let stop = self.lineEndWithin(at, lineStart: lineStart)
+			reader.shebang(src.text.sliceBytes(at, endPos: trimmedEnd(src.text, begin: at, until: stop)).clone())
+			return stop
+		end 'shebang'
+		let stop = self.directiveLineEnd(at, lineStart: lineStart)
+		reader.directive(self.directiveKindAt(at, stop: stop), text: src.text.sliceBytes(at, endPos: stop).clone())
+		return stop
+	end 'hashLine'
+
+	// headerComments reads into reader the comments between the modifiers that the line of the current token opens with, so
+	// that they are written above the line and not after it: a modifier that goes (E3092's repair) leaves them there.
+	function headerComments(mutates self, mutates reader GapReader)
+		var first = pos
+		while first < toks.count() and (toks.get(first).kind == TokenKind.indent or toks.get(first).kind == TokenKind.dedent) 'blocks'
+			first = table.successor(first)
+		end 'blocks'
+		let keyword = keywordAfterModifiers(toks, at: first)
+		if keyword == first or keyword >= toks.count() then return
+		let headerEnd = lexemeStart(toks.get(keyword))
+		if format.hoistedUntil >= headerEnd then return
+		for i in first upto keyword 'modifiers'
+			var at = lexemeEnd(toks.get(i))
+			let next = lexemeStart(try toks.get(table.successor(i)) otherwise panic("toks: index out of range"))
+			while true 'gap'
+				match ast.gapItem(src.text, from: at, until: next) 'item'
+					finish then break 'gap'
+					comment(begin, until) then at = reader.comment(src.text, begin: begin, until: until)
+					lineEnd(_) then panic("a modifier and the word after it are on two lines")
+					hash(_) then panic("a modifier and the word after it have a '#' between them")
+					code(_) then panic("a modifier and the word after it have text between them")
+				end 'item'
+			end 'gap'
+		end 'modifiers'
+		format.hoistedUntil = headerEnd
+	end 'headerComments'
 
 	// lineEndWithin is where the line that starts at begin ends, or lineStart when the gap ends before the line does.
 	function lineEndWithin(begin Count, lineStart Count) returns Count

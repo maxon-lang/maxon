@@ -89,8 +89,15 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'bound'
 	for i in 0 upto info.paramSpecs.count() 'owned'
 		let conv = info.paramSpecs.get(i).conv
-		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and partLacks(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: info.paramSpecs.get(i).ty).missing 'undroppable'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: asyncUndroppable(name, param: info.paramSpecs.get(i).name, ty: nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)), errs: errs)
+		if conv != ast.Convention.convConsumes and conv != ast.Convention.convDestructs then continue 'owned'
+		let ty = info.paramSpecs.get(i).ty
+		let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: ty)
+		if lacking.nests() 'nests'
+			failAt(c, p: p, ms: ms, node: e, code: undroppableCode(lacking), msg: undroppableText(p, ms: ms, from: c.modID, what: "a cancel of `async {name}(…)` before the coroutine starts drops the argument for '{info.paramSpecs.get(i).name}'", t: ty, info: lacking), errs: errs)
+			return false
+		end 'nests'
+		if lacking.missing 'undroppable'
+			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: asyncUndroppable(name, param: info.paramSpecs.get(i).name, ty: nameOfType(p, ms: ms, t: ty)), errs: errs)
 			return false
 		end 'undroppable'
 	end 'owned'

@@ -699,14 +699,12 @@ function toArrayFix(t ast.Tree, e ast.NodeID) returns diag.Fix
 	return diag.Fix.make(diag.FixKind.copyToArray, edits: toArrayEdits(t, e: e))
 end 'toArrayFix'
 
-// respelledCopyFix writes text in place of the `method()` that ends call, the respelling of a call that copies already.
-function respelledCopyFix(t ast.Tree, call ast.NodeID, method String, consumes text String) returns diag.Fix
-	let found = ast.innerEnd(t, e: call)
-	if not found.isSome() then return diag.Fix.none()
-	let until = found.unwrap()
-	let wrote = "{method}()".byteLength()
-	if until < wrote then return diag.Fix.none()
-	return replaceFix(t, kind: diag.FixKind.copyToArray, begin: ast.textOffset(until - wrote), until: ast.textOffset(until), text: text)
+// respelledCopyFix names method in place of the method that call calls, the respelling of a call that copies already.
+function respelledCopyFix(t ast.Tree, call ast.NodeID, consumes method String) returns diag.Fix
+	let callee = ast.callExprCallee(t, id: call)
+	if t.kindOf(callee) != ast.NodeKind.memberExpr then return diag.Fix.none()
+	let begin = t.memberNameStart(callee)
+	return replaceFix(t, kind: diag.FixKind.copyToArray, begin: begin, until: ast.textOffset(ast.wordEnd(t.text, at: begin as Count)), text: method)
 end 'respelledCopyFix'
 
 function toArrayEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
@@ -1298,8 +1296,7 @@ end 'deletedLinesFix'
 
 // unreachableFix deletes the lines of the statements of a block that never run: from the line of the statement first, the
 // first that follows a keyword terminator, to the end of the block, which the layout ends at the first line indented less. A
-// line that holds code and a comment after it is the author's to change, and so is a statement that shares its line with
-// code that stays, so neither has a fix.
+// statement that shares its line with code that stays has no fix.
 function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
 	let begin = t.startOf(first) as Count
 	let lineStart = ast.logicalLineBegin(t, at: begin)
@@ -1307,13 +1304,7 @@ function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
 	if indent == 0 or not isGrouping(t.text, begin: offsetPast(lineStart, by: indent), until: begin) then return diag.Fix.none()
 	var at = lineStart
 	while at < t.text.byteLength() and indentWidth(t.text, begin: at) >= indent 'lines'
-		let next = ast.logicalLineAfter(t, at: at)
-		var physical = at
-		while physical < next 'physical'
-			if ast.trailsComment(t, at: physical) then return diag.Fix.none()
-			physical = t.lineTable.afterOf(physical)
-		end 'physical'
-		at = next
+		at = ast.logicalLineAfter(t, at: at)
 	end 'lines'
 	return replaceFix(t, kind: diag.FixKind.unreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")
 end 'unreachableFix'
@@ -1335,18 +1326,23 @@ function labelDroppedFix(t ast.Tree, arg ast.NodeID) returns diag.Fix
 	let value = ast.exprStart(t, e: ast.argValue(t, id: arg))
 	let colon = begin + label.byteLength()
 	if not holdsAt(t.text, at: begin, word: label) or colon >= value or t.text.byteAt(colon) != colonByte then return diag.Fix.none()
-	return replaceFix(t, kind: diag.FixKind.argumentLabel, begin: ast.textOffset(begin), until: ast.textOffset(value), text: "")
+	return replaceFix(t, kind: diag.FixKind.argumentLabel, begin: ast.textOffset(begin), until: ast.textOffset(ast.pastLineBlanks(t.text, at: offsetPast(colon, by: 1))), text: "")
 end 'labelDroppedFix'
 
-// qualifiedCaseFix writes the case of the pattern pattern bare, by deleting the type's name and the dot before it.
+// qualifiedCaseFix writes the case of the pattern pattern bare, by deleting the type's name and the dot before it, each on its
+// own so that what stands between them stays.
 function qualifiedCaseFix(t ast.Tree, pattern ast.NodeID) returns diag.Fix
 	let begin = t.startOf(pattern) as Count
 	let qualifier = ast.patternCaseName(t, id: pattern).clone()
 	let member = ast.patternMember(t, id: pattern).clone()
-	let dot = ast.skipSpace(t, at: offsetPast(begin, by: qualifier.byteLength()))
+	let qualifierEnd = offsetPast(begin, by: qualifier.byteLength())
+	let dot = ast.skipSpace(t, at: qualifierEnd)
 	let bare = ast.skipSpace(t, at: offsetPast(dot, by: 1))
 	if not holdsAt(t.text, at: begin, word: qualifier) or not holdsAt(t.text, at: dot, word: ".") or not holdsAt(t.text, at: bare, word: member) then return diag.Fix.none()
-	return replaceFix(t, kind: diag.FixKind.bareCase, begin: ast.textOffset(begin), until: ast.textOffset(bare), text: "")
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(begin), until: ast.textOffset(ast.pastLineBlanks(t.text, at: qualifierEnd)), text: ""))
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(dot), until: ast.textOffset(ast.pastLineBlanks(t.text, at: offsetPast(dot, by: 1))), text: ""))
+	return diag.Fix.make(diag.FixKind.bareCase, edits: edits)
 end 'qualifiedCaseFix'
 
 // discardResultFix writes '_ = ' at at in module, the start of a statement that is a call alone, which then discards the call's
@@ -1430,10 +1426,7 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList, sole boo
 	end 'where'
 	let named = ", Ends" if td.conforms != 0 else " implements Ends"
 	let endLine = t.lineTable.startOf(t.startOf(td.closer) as Count)
-	var indentEnd = endLine
-	while ast.isLineBlank(t.text.byteAt(indentEnd)) 'indent'
-		indentEnd = table.successor(indentEnd)
-	end 'indent'
+	let indentEnd = ast.pastLineBlanks(t.text, at: endLine)
 	let indent = "{t.text.sliceBytes(endLine, endPos: indentEnd)}\t"
 	let body = linesText("{indent}\t", calls: calls)
 	var edits = diag.FixEdits.create(0)
@@ -1534,22 +1527,13 @@ function requiresServiceFix(p ast.Project, ms ast.ModuleState, iface ast.TypeID)
 	end 'declared'
 end 'requiresServiceFix'
 
-// requiresServiceHeaderFix writes 'requires service' at the end of the header of the interface declared at decl, before a
-// comment that ends the line.
+// requiresServiceHeaderFix writes 'requires service' at the end of the header of the interface declared at decl.
 function requiresServiceHeaderFix(t ast.Tree, decl ast.NodeID) returns diag.Fix
 	return insertFix(t, kind: diag.FixKind.requiresService, at: ast.textOffset(headerEnd(t, at: t.startOf(decl) as Count)), text: " {requiresServiceWords}")
 end 'requiresServiceHeaderFix'
 
-// headerEnd is where the code of the header of the declaration that starts at at ends, on its line as the lexer reads it: before
-// a comment that ends the line and the blanks before it, where words written after the header still belong to it.
+// headerEnd is where the code of the header of the declaration that starts at at ends, on its line as the lexer reads it:
+// words written after the header there still belong to it, ahead of the comments that follow its code.
 function headerEnd(t ast.Tree, at Count) returns Count
-	let finish = ast.logicalLineEnd(t, at: at)
-	var code = at
-	while code < finish and not holdsAt(t.text, at: code, word: "//") 'header'
-		code = table.successor(code)
-	end 'header'
-	while code > at and ast.isLineBlank(t.text.byteAt(code - 1)) 'blank'
-		code = code - 1
-	end 'blank'
-	return code
+	return ast.codeEnd(t, from: at, until: ast.logicalLineEnd(t, at: at))
 end 'headerEnd'

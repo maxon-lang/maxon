@@ -7,7 +7,31 @@
 
 // TypesWalked are the types a walk of a type's graph reached, which it does not walk again. It is a set and not a list: a walk
 // asks it at every edge, so a list would make the walk quadratic in the types the graph reaches.
-typealias TypesWalked = table.IntMap with bool
+type TypesWalked
+	var types as table.IntMap with bool
+	// nesting are the generic types that nest without end (TypeEntry.nestsByPromise) that the walk followed the parts of an
+	// instance of.
+	var nesting as table.IntMap with bool
+
+	static function new() returns Self
+		return Self{types: table.IntMap.new(), nesting: table.IntMap.new()}
+	end 'new'
+
+	function has(t TypeID) returns bool
+		return types.has(t as Count)
+	end 'has'
+
+	function add(mutates self, t TypeID)
+		types.insert(t as Count, value: true)
+	end 'add'
+
+	// follows notes that the walk follows the parts of an instance of origin, and is whether it is the first one.
+	function follows(mutates self, origin TypeID) returns bool
+		if nesting.has(origin as Count) then return false
+		nesting.insert(origin as Count, value: true)
+		return true
+	end 'follows'
+end 'TypesWalked'
 
 // holdsBorrow is whether a value of the type t holds a borrow: a cursor of a raw buffer points into the buffer it was made
 // from, and so does every value of a type that holds one, a record with a field of such a type, a union with such a payload,
@@ -72,8 +96,8 @@ end 'argsHoldBorrow'
 // nominalHoldsBorrow is whether a field of a record, a tuple's element among them, or a payload of a union holds a borrow,
 // at the instance's type arguments. A type that contains itself is looked at once.
 function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
-	if visiting.has(t as Count) then return false
-	visiting.insert(t as Count, value: true)
+	if visiting.has(t) then return false
+	visiting.add(t)
 	for part in partTypes(tt, reads: reads, t: t) 'parts'
 		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting) then return true
 	end 'parts'
@@ -96,6 +120,20 @@ function partTypes(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeI
 	return out
 end 'partTypes'
 
+// followedParts are the types that a walk which follows what a promise gives too, and gathers one answer over all it reaches, goes
+// on to from the record or the union t: its parts. In a type that nests without end by promises (TypeEntry.nestsByPromise)
+// that is so of the first instance alone. Any other adds only what its type arguments do, where the type holds or gives a
+// value of them, since all else its parts reach is what those of the first do: so the walk ends, with the answer it would have.
+function followedParts(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns TypeIDList
+	let origin = originOf(tt, reads: reads, t: t)
+	if not typeEntry(tt, reads: reads, t: origin).nestsByPromise or visiting.follows(origin) then return partTypes(tt, reads: reads, t: t)
+	var given = TypeIDList.create(0)
+	for (i, param) in typeEntry(tt, reads: reads, t: origin).typeParams.enumerated() 'params'
+		if typeEntry(tt, reads: reads, t: origin).nestingGives.contains(param) then given.push(typeArgAt(tt, reads: reads, t: t, index: i as Count))
+	end 'params'
+	return given
+end 'followedParts'
+
 // ownsLendable is whether a value of the type t owns storage that a borrow of it could point into, beside what it borrows.
 // A value that holds no borrow does where it is managed. Of those that hold one, a cursor and a view own none, a collection
 // and a frozen value own their elements, a type parameter may be anything, and a record, a tuple or a union does where a
@@ -111,8 +149,8 @@ function ownsLendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, muta
 	let k = typeKind(tt, reads: reads, t: t)
 	if k == TypeKind.builtinCursor or k == TypeKind.builtinView then return false
 	if k != TypeKind.record and k != TypeKind.unionTy then return true
-	if visiting.has(t as Count) then return false
-	visiting.insert(t as Count, value: true)
+	if visiting.has(t) then return false
+	visiting.add(t)
 	for part in partTypes(tt, reads: reads, t: t) 'parts'
 		if ownsLendableWithin(tt, reads: reads, t: part, visiting: visiting) then return true
 	end 'parts'
@@ -150,14 +188,21 @@ export function copiesThroughTable(mutates tt TypeSlot, reads TypeTable, t TypeI
 	return holdsKind(tt, reads: reads, t: t, held: Held.witness)
 end 'copiesThroughTable'
 
-// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, what releasesOnDrop does or what
-// copiesThroughTable does.
+// holdsNesting is whether a value of the type t, by the parts holdsReply looks through, is or holds one of a type that nests
+// without end by promises (TypeEntry.nestsByPromise), which no program drops: the check refuses each drop of one.
+export function holdsNesting(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return holdsKind(tt, reads: reads, t: t, held: Held.nesting)
+end 'holdsNesting'
+
+// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, what releasesOnDrop does, what
+// copiesThroughTable does or what holdsNesting does.
 enum Held
 	reply
 	owner
 	view
 	release
 	witness
+	nesting
 end 'Held'
 
 // isHeld is whether t, of kind, is itself what held looks for.
@@ -167,6 +212,7 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 		owner gives kind == TypeKind.builtinOwner
 		view gives kind == TypeKind.builtinView
 		witness gives kind == TypeKind.interfaceTy
+		nesting gives typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).nestsByPromise
 		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or kind == TypeKind.interfaceTy or (kind == TypeKind.record and (hasDestructor(tt, reads: reads, t: t) or hasNativeDrop(tt, reads: reads, t: t)))
 	end 'held'
 end 'isHeld'
@@ -178,8 +224,8 @@ end 'holdsKind'
 
 // holdsKindWithin is whether a value of the type t is or holds what held looks for.
 function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked) returns bool
-	if t == noType or visiting.has(t as Count) then return false
-	visiting.insert(t as Count, value: true)
+	if t == noType or visiting.has(t) then return false
+	visiting.add(t)
 	let k = typeKind(tt, reads: reads, t: t)
 	if isHeld(tt, reads: reads, t: t, kind: k, held: held) then return true
 	return match k 'k'
@@ -225,7 +271,7 @@ function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held,
 end 'argsHoldKind'
 
 function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked) returns bool
-	for part in partTypes(tt, reads: reads, t: t) 'parts'
+	for part in followedParts(tt, reads: reads, t: t, visiting: visiting) 'parts'
 		if holdsKindWithin(tt, reads: reads, t: part, held: held, visiting: visiting) then return true
 	end 'parts'
 	return false
@@ -242,8 +288,8 @@ export function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) retu
 end 'threadBound'
 
 function threadBoundWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	if t == noType or visiting.has(t as Count) then return Option.none
-	visiting.insert(t as Count, value: true)
+	if t == noType or visiting.has(t) then return Option.none
+	visiting.add(t)
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		record gives recordThreadBound(tt, reads: reads, t: t, visiting: visiting)
 		unionTy gives partsThreadBound(tt, reads: reads, t: t, visiting: visiting)
@@ -291,19 +337,10 @@ function recordThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutat
 end 'recordThreadBound'
 
 function partsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	let orig = originOf(tt, reads: reads, t: t)
-	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
-		let field = fieldType(tt, reads: reads, owner: t, index: fi)
-		let why = threadBoundWithin(tt, reads: reads, t: field, visiting: visiting)
+	for part in followedParts(tt, reads: reads, t: t, visiting: visiting) 'parts'
+		let why = threadBoundWithin(tt, reads: reads, t: part, visiting: visiting)
 		if why.isSome() then return why
-	end 'fields'
-	for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
-		for pi in 0 upto (try typeEntry(tt, reads: reads, t: orig).cases.get(ci) otherwise panic("cases: index out of range")).payload.count() 'payload'
-			let payload = payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi)
-			let why = threadBoundWithin(tt, reads: reads, t: payload, visiting: visiting)
-			if why.isSome() then return why
-		end 'payload'
-	end 'cases'
+	end 'parts'
 	return Option.none
 end 'partsThreadBound'
 
@@ -434,7 +471,7 @@ end 'unsendableFrom'
 // unsendableWithin keeps every record and union it walked in visiting, never only those on the path: a part walked once
 // gave none or ended the walk, so a second walk of it gives none too.
 function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	if visiting.has(t as Count) then return Option.none
+	if visiting.has(t) then return Option.none
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		invalid gives Option.none
 		primBool gives Option.none
@@ -491,7 +528,7 @@ end 'boxRefusalCode'
 
 // partsUnsendable is why a record or a union cannot cross: the first of its fields or payloads that cannot, or none.
 function partsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	visiting.insert(t as Count, value: true)
+	visiting.add(t)
 	let orig = originOf(tt, reads: reads, t: t)
 	if typeKind(tt, reads: reads, t: t) == TypeKind.record 'record'
 		for i in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'

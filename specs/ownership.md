@@ -1238,7 +1238,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/ownership/cycle-direct-self-ref.maxon:4:6: type 'Node' contains a reference cycle (via Node → next: Node); recursive type references are not allowed
+error E4014: specs/ownership/cycle-direct-self-ref.maxon:4:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
 ```
 
 <!-- test: cycle-enum-self-ref -->
@@ -1256,7 +1256,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/ownership/cycle-enum-self-ref.maxon:4:7: type 'Link' contains a reference cycle (via Link → link.next: Link); recursive type references are not allowed
+error E4014: specs/ownership/cycle-enum-self-ref.maxon:4:7: type 'Link' contains a reference cycle (via Link → link.next: Link); hold it through a container, as in 'Array with Link', or an interface value
 ```
 
 <!-- test: a-type-may-hold-itself-through-a-container -->
@@ -1308,7 +1308,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: type 'A' contains a reference cycle (via A → b: B → a: A); recursive type references are not allowed
+error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: type 'A' contains a reference cycle (via A → b: B → a: A); hold it through a container, as in 'Array with A', or an interface value
 ```
 
 <!-- test: a-type-may-reach-itself-through-an-interface-conformer -->

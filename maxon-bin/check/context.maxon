@@ -278,6 +278,11 @@ export type LackInfo
 	function stepAt(at Count) returns borrowed LackStep
 		return try steps.get(at) otherwise panic("LackInfo.steps: an index past the end")
 	end 'stepAt'
+
+	// nests is whether what lacks the capability does because it nests without end (ast.LackReason.lackNesting).
+	function nests() returns bool
+		return missing and stepAt(table.predecessor(steps.count())).reason == ast.LackReason.lackNesting
+	end 'nests'
 end 'LackInfo'
 
 // PendingMarks is how many checks a Checker had left for the verify, of each kind, when the check of a body started.
@@ -958,7 +963,7 @@ function viewCopyOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) 
 			let receiver = ast.memberExprObj(t, id: callee)
 			let rt = ast.nodeType(c.typing, node: receiver)
 			if rt != ast.noType and ast.typeKind(ms.types, reads: p.types, t: rt) == ast.TypeKind.builtinView 'view'
-				return respelledCopyFix(ms.tree(), call: e, method: cloneMethod, text: "toArray()")
+				return respelledCopyFix(ms.tree(), call: e, method: toArrayMethod.clone())
 			end 'view'
 		end 'clone'
 	end 'call'
@@ -1574,10 +1579,20 @@ function capabilityName(copies bool) returns String
 	return "Copyable" if copies else "Droppable"
 end 'capabilityName'
 
-function lackCode(copies bool) returns String
-	return diag.errNotCopyable if copies else diag.errNotDroppable
+// lackCode is the code of the refusal of a type for the capability it lacks, Copyable where copies and else Droppable.
+function lackCode(info LackInfo, copies bool) returns String
+	return diag.errNotCopyable if copies else undroppableCode(info)
 end 'lackCode'
 
+// undroppableCode is the code of the refusal of a drop that info says a type does not allow: where the type nests without end,
+// its declaration is at fault, though only a drop meets it.
+function undroppableCode(info LackInfo) returns String
+	return diag.errGenericGrowsWithoutBound if info.nests() else diag.errNotDroppable
+end 'undroppableCode'
+
+// lacksCap is why a value of the type t lacks need, or that it does not. Every drop that a body or a declaration makes is
+// allowed by it, or refused, so it is the one walk that meets a type which nests without end by promises: it refuses such a
+// type where it comes to a second instance of it, unless a part it asked before lacks need itself.
 function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
 	if t == ast.noType then return LackInfo.ok()
 	match ast.ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
@@ -1599,7 +1614,12 @@ function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return l.clone()
 	end 'foundHit'
 	if c.capVisiting.has(key) then return LackInfo.ok()
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	let nests = need.asksDrop() and ast.typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise
+	let nestKey = "{capTag}|{origin}|nests"
+	if nests and c.capVisiting.has(nestKey) then return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackNesting))
 	c.capVisiting.insert(key.clone(), value: true)
+	if nests then c.capVisiting.insert(nestKey.clone(), value: true)
 	var res = LackInfo.ok()
 	for i in 0 upto ast.capPartCount(ms.types, reads: p.types, t: t) 'parts'
 		let partTy = ast.capPartType(ms.types, reads: p.types, t: t, index: i)
@@ -1610,6 +1630,7 @@ function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		end 'miss'
 	end 'parts'
 	_ = c.capVisiting.remove(key)
+	if nests then _ = c.capVisiting.remove(nestKey)
 	if res.missing or c.capVisiting.isEmpty() then c.capKnown.insert(key, value: res.clone())
 	return res
 end 'lacksCap'
@@ -1633,13 +1654,7 @@ end 'boundLacks'
 // its function gave, so a promise there is Droppable where its result and its error are. A promise of its own, in a local, is
 // must-use whatever it gives (E3213).
 function partLacks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
-	let drops = match need 'drops'
-		droppable or
-		droppableButOwners gives true
-		copyable or
-		oneOwner gives false
-	end 'drops'
-	if not drops or not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return lacksCap(c, p: p, ms: ms, need: need, t: t)
+	if not need.asksDrop() or not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return lacksCap(c, p: p, ms: ms, need: need, t: t)
 	let given = outcomeLacks(c, p: p, ms: ms, need: need, promise: t, outcome: ast.promiseResult(ms.types, reads: p.types, t: t), place: "as its result")
 	if given.missing then return given
 	return outcomeLacks(c, p: p, ms: ms, need: need, promise: t, outcome: ast.promiseError(ms.types, reads: p.types, t: t), place: "as its error")
@@ -1669,6 +1684,7 @@ let dropEmptyMethod = "dropEmpty"
 // moved on: a type parameter is bounded; a collection is emptied, each value ended, a promise's by its await, and then ended
 // by its dropEmpty; a value a promise gives is ended after its await; any other is ended as otherwise says.
 function endingAdvice(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, info LackInfo, otherwise String) returns String
+	if info.nests() then return nestingAdvice(p, ms: ms, info: info)
 	let byPromise = lacksByPromise(p, ms: ms, info: info)
 	let last = try info.steps.count() - 1 otherwise panic("check: a lack with no step")
 	if info.stepAt(last).reason == ast.LackReason.lackUnbounded 'bound'
@@ -1679,6 +1695,17 @@ function endingAdvice(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t a
 	if byPromise then return "{awaitAdvice}, or move it on"
 	return otherwise.clone()
 end 'endingAdvice'
+
+// nestingAdvice is how a program does without the drop of a type that nests without end, which info ends at.
+function nestingAdvice(p ast.Project, ms ast.ModuleState, info LackInfo) returns String
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: info.stepAt(table.predecessor(info.steps.count())).owner))
+	var params = ast.StringList.create(0)
+	for param in origin.typeParams 'params'
+		params.push(ast.typeEntry(ms.types, reads: p.types, t: param).name.clone())
+	end 'params'
+	let own = params.joined(separator: ", ")
+	return "have it hold '{origin.name} with {own if params.count() == 1 else "({own})"}', over its own type parameters, instead, or take each value of it apart, so that none is dropped"
+end 'nestingAdvice'
 
 // emptyingAdvice is how a collection of values that cannot be dropped is ended, where byPromise says they are promises or
 // what promises give.
@@ -1710,28 +1737,21 @@ function lackWhyText(p ast.Project, ms ast.ModuleState, info LackInfo, capName S
 	let n = info.steps.count()
 	for i in 0 upto n 'each'
 		if i > 0 then buf.append("; ".toByteArray())
-		let oName = nameOfType(p, ms: ms, t: info.steps.get(i).owner)
-		let r = info.steps.get(i).reason
-		if r == ast.LackReason.lackNone 'part'
-			let pName = nameOfType(p, ms: ms, t: info.steps.get(i).partTy)
-			buf.append("'{oName}' holds '{pName}' {info.steps.get(i).place}".toByteArray())
-		end 'part' else if r == ast.LackReason.lackDeclared 'dec'
-			buf.append("'{oName}' is declared 'is noncopyable'".toByteArray())
-		end 'dec' else if r == ast.LackReason.lackDestructor 'dtor'
-			buf.append("'{oName}' has a destructor".toByteArray())
-		end 'dtor' else if r == ast.LackReason.lackMutatesCaptures 'captures'
-			buf.append("'{oName}' mutates captures, so its closure holds state that only one owner may change".toByteArray())
-		end 'captures' else if r == ast.LackReason.lackInterface 'interface'
-			buf.append("a '{oName}' value holds a value of any type that implements '{oName}', which need not be Copyable".toByteArray())
-		end 'interface' else if r == ast.LackReason.lackPromise 'promise'
-			buf.append("'{oName}' owns a coroutine, which exactly one owner awaits".toByteArray())
-		end 'promise' else if r == ast.LackReason.lackReply 'reply'
-			buf.append("'{oName}' is a reply that one service answers once".toByteArray())
-		end 'reply' else if r == ast.LackReason.lackOwner 'owner'
-			buf.append("'{oName}' is the owner of a service, the one value that ends it".toByteArray())
-		end 'owner' else 'unb'
-			buf.append("the type parameter '{oName}' is not known to be {capName}".toByteArray())
-		end 'unb'
+		let step = info.stepAt(i)
+		let oName = nameOfType(p, ms: ms, t: step.owner)
+		let why = match step.reason 'reason'
+			lackNone gives "'{oName}' holds '{nameOfType(p, ms: ms, t: step.partTy)}' {step.place}"
+			lackDeclared gives "'{oName}' is declared 'is noncopyable'"
+			lackDestructor gives "'{oName}' has a destructor"
+			lackMutatesCaptures gives "'{oName}' mutates captures, so its closure holds state that only one owner may change"
+			lackInterface gives "a '{oName}' value holds a value of any type that implements '{oName}', which need not be Copyable"
+			lackPromise gives "'{oName}' owns a coroutine, which exactly one owner awaits"
+			lackReply gives "'{oName}' is a reply that one service answers once"
+			lackOwner gives "'{oName}' is the owner of a service, the one value that ends it"
+			lackNesting gives "'{oName}' holds the same over a larger type again, and so on without end"
+			lackUnbounded gives "the type parameter '{oName}' is not known to be {capName}"
+		end 'reason'
+		buf.append(why.toByteArray())
 	end 'each'
 	return String.from(buf)
 end 'lackWhyText'
@@ -1740,6 +1760,7 @@ function lackFixText(p ast.Project, ms ast.ModuleState, info LackInfo, capName S
 	let lastIdx = try info.steps.count() - 1 otherwise 0 as Count
 	let oName = nameOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)
 	let r = info.stepAt(lastIdx).reason
+	if info.nests() then return nestingAdvice(p, ms: ms, info: info)
 	if r == ast.LackReason.lackDeclared then return "remove 'is noncopyable' from '{oName}' if its values can be copied"
 	if r != ast.LackReason.lackUnbounded and lacksByPromise(p, ms: ms, info: info) then return awaitAdvice.clone()
 	if r == ast.LackReason.lackDestructor 'dtor'

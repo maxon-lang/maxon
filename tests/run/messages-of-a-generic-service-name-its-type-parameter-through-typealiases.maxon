@@ -1,0 +1,135 @@
+// A message of a generic service that names its type parameter only through a typealias has a generic error of its send,
+// whatever else names the typealias and in whatever order: put names it first in the arguments of an error that is not
+// generic, set after its own value, and stack through a chain of typealiases written from the last to the first.
+//> put 1: 2 items
+//> set 2: 1 item
+//> stack 3: 2 rows
+typealias Small = int(0 to 10)
+
+typealias Row = frozen with (Array with Small)
+
+typealias Shelf = Array with Row
+
+typealias Shelves = Array with Shelf
+
+typealias Rows = frozen with Shelves
+
+type Token
+	var id as Small
+
+	static function make(id Small) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by} {self.id}: ")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	typealias Stack = frozen with (Array with Shelf)
+	typealias Shelf = Array with Items
+	typealias Items = frozen with (Array with T)
+	var puts as Small
+
+	static function create(like T) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function other(consumes token Token)
+		token.end("other")
+	end 'other'
+
+	export function put(consumes earlier Array with (Box.other.sendError with Items), consumes token Token, consumes items Items)
+		var all = earlier
+		all.dropEmpty()
+		token.end("put")
+		print("{items.count()}")
+	end 'put'
+
+	export function set(consumes items Items, consumes earlier Array with (Box.other.sendError with Items), consumes token Token)
+		var all = earlier
+		all.dropEmpty()
+		token.end("set")
+		print("{items.count()}")
+	end 'set'
+
+	export function stack(consumes earlier Array with (Box.other.sendError with Stack), consumes token Token, consumes items Stack)
+		var all = earlier
+		all.dropEmpty()
+		token.end("stack")
+		print("{items.count()}")
+	end 'stack'
+end 'Box'
+
+typealias Others = Array with (Box.other.sendError with Row)
+
+typealias StackOthers = Array with (Box.other.sendError with Rows)
+
+function putBack(consumes e Box.put.sendError with Small)
+	match consumes e 'e'
+		serviceStopped(earlier, token, items) then endPut(earlier, token: token, items: items)
+		cancelled(earlier, token, items) then endPut(earlier, token: token, items: items)
+	end 'e'
+end 'putBack'
+
+function endPut(consumes earlier Others, consumes token Token, items Row)
+	var all = earlier
+	all.dropEmpty()
+	token.end("put")
+	print("{items.count()} items\n")
+end 'endPut'
+
+function setBack(consumes e Box.set.sendError with Small)
+	match consumes e 'e'
+		serviceStopped(items, earlier, token) then endSet(earlier, token: token, items: items)
+		cancelled(items, earlier, token) then endSet(earlier, token: token, items: items)
+	end 'e'
+end 'setBack'
+
+function endSet(consumes earlier Others, consumes token Token, items Row)
+	var all = earlier
+	all.dropEmpty()
+	token.end("set")
+	print("{items.count()} item\n")
+end 'endSet'
+
+function stackBack(consumes e Box.stack.sendError with Small)
+	match consumes e 'e'
+		serviceStopped(earlier, token, items) then endStack(earlier, token: token, items: items)
+		cancelled(earlier, token, items) then endStack(earlier, token: token, items: items)
+	end 'e'
+end 'stackBack'
+
+function endStack(consumes earlier StackOthers, consumes token Token, items Rows)
+	var all = earlier
+	all.dropEmpty()
+	token.end("stack")
+	let rows = (try items.get(0) otherwise panic("no row")).count()
+	print("{rows} rows\n")
+end 'endStack'
+
+function main() returns ExitCode
+	let box = spawn Box.create(0 as Small)
+	let stopped = box.stopped()
+	box.handle.shutdown()
+	await stopped
+	try box.put(Others.create(0), token: Token.make(1), items: freeze([3, 4])) otherwise (e) 'put'
+		putBack(e)
+	end 'put'
+	try box.set(freeze([5]), earlier: Others.create(0), token: Token.make(2)) otherwise (e) 'set'
+		setBack(e)
+	end 'set'
+	var shelf = Shelf.create(0)
+	shelf.push(freeze([1]))
+	shelf.push(freeze([2]))
+	var shelves = Shelves.create(0)
+	shelves.push(shelf)
+	try box.stack(StackOthers.create(0), token: Token.make(3), items: freeze(shelves)) otherwise (e) 'stack'
+		stackBack(e)
+	end 'stack'
+	box.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

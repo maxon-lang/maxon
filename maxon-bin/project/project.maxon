@@ -1894,7 +1894,18 @@ end 'allocDeclShell'
 function allocRecordShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, mutates errs diag.ErrorList)
 	let e = recordEntry(p, inLibrary: ms.source.tier.isLibrary, td: td, targetReads: ms.targetReads)
 	allocDeclShell(ms, ref: ref, e: e, tps: td.typeParams, errs: errs)
+	if ast.declaresRequestUnion(td) then allocRequestShell(ms, p: p, ref: ref)
 end 'allocRecordShell'
+
+// allocRequestShell makes the request union of the service that ref declares, with the service's type parameters as its own.
+function allocRequestShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef)
+	let declared = ast.declType(p, ms: ms, ref: ref).unwrap()
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: declared)
+	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.unionTy, name: ast.nestedAliasName(owner.name, name: ast.ServiceMember.request.word()), owner: owner)
+	e.typeParams = ast.cloneTypeArgs(owner.typeParams)
+	let made = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
+	ms.types.openEntry(declared).requestTy = made
+end 'allocRequestShell'
 
 function recordEntry(p ast.Project, inLibrary bool, td ast.TypeDecl, mutates targetReads ast.TargetReads) returns ast.TypeEntry
 	var e = ast.TypeEntry.make(ast.TypeKind.record, name: td.name.clone())

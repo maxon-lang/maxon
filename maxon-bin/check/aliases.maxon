@@ -78,12 +78,9 @@ end 'aliasCycle'
 type NamedAliases
 	export var refs as DeclRefList
 	export var offs as ast.U32List
-	// readMembers are the members of services whose messages' parameters were walked, each once: a parameter may name the
-	// member that holds it.
-	export var readMembers as ast.StringList
 
 	static function none() returns Self
-		return Self{refs: DeclRefList.create(0), offs: ast.U32List.create(0), readMembers: ast.StringList.create(0)}
+		return Self{refs: DeclRefList.create(0), offs: ast.U32List.create(0)}
 	end 'none'
 end 'NamedAliases'
 
@@ -106,68 +103,14 @@ function namedAliases(p ast.Project, ms ast.ModuleState, tr ast.NodeID, mutates 
 	namedAliasesOfList(p, ms: ms, ref: ast.typeRefElemsRef(ms.tree(), id: tr), named: named)
 end 'namedAliases'
 
-// namedThroughMember appends what the type tr, where it is written a member of a type, is made from: the typealias of an
-// instance that it is a member of (`IntWrapper.Idx`), whose brand the member's values carry, and, for a member of a service,
-// what the messages' parameters name.
+// namedThroughMember appends, where the type tr is written a member of a type, the typealias of an instance that it is a member
+// of (`IntWrapper.Idx`), whose brand the member's values carry.
 function namedThroughMember(p ast.Project, ms ast.ModuleState, tr ast.NodeID, mutates named NamedAliases)
-	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
-	if not slot.isSome() then return
-	let ref = ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap())
-	pushIfInstanceAlias(p, ref: ref.owner.clone(), off: ms.tree().startOf(tr), named: named)
-	match ref.named 'member'
-		alias(_) then return
-		service(member, message) then namedMessageParams(p, ms: ms, service: ref.owner.clone(), member: member, message: message, named: named)
-	end 'member'
+	match consumes memberOwnerRef(p, ms: ms, tr: tr) 'owner'
+		some(owner) then pushIfInstanceAlias(p, ref: owner, off: ms.tree().startOf(tr), named: named)
+		none then return
+	end 'owner'
 end 'namedThroughMember'
-
-// namedMessageParams appends the typealiases that the parameter types name which the type of a service's member is made from
-// before the declare stage: every message's for a request union, and the message's for the send error of a generic service
-// (requestUnionOf, messageNamesServiceParams). Another module's are declared before this one's.
-function namedMessageParams(p ast.Project, ms ast.ModuleState, consumes service ast.DeclRef, member ast.ServiceMember, message String, mutates named NamedAliases)
-	if service.module != ms.module then return
-	var wholeRequest = false
-	match member 'member'
-		request then wholeRequest = true
-		sendError then break
-		handle or
-		owner or
-		awaitError then return
-	end 'member'
-	let read = "{ast.declKey(service)} {member.word()} {message}"
-	if named.readMembers.contains(read) then return
-	named.readMembers.push(read)
-	// A member name's owner may be a declaration of any kind until the name is checked.
-	if ast.declKindOf(p, ref: service) != ast.DeclKind.typeDecl then return
-	let decl = serviceDeclOf(p, decl: service)
-	if not decl.isService or (not wholeRequest and decl.typeParams.count() == 0) then return
-	for m in decl.methods 'methods'
-		if not (ast.isMessageKind(m) and (wholeRequest or m.name == message)) then continue 'methods'
-		for param in m.params 'params'
-			if param.typeRef == 0 then continue 'params'
-			namedAliases(p, ms: ms, tr: param.typeRef, named: named)
-			// A send error reads no parameter after the first that names one of the service's type parameters, and a later
-			// one may name the error itself.
-			if not wholeRequest and writesTypeParam(ms, tr: param.typeRef, params: decl.typeParams) then continue 'methods'
-		end 'params'
-	end 'methods'
-end 'namedMessageParams'
-
-// writesTypeParam is whether the type reference tr writes one of params, itself or among its type arguments and elements.
-function writesTypeParam(ms ast.ModuleState, tr ast.NodeID, params ast.TypeParamList) returns bool
-	if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0 'bare'
-		for param in params 'params'
-			if param.name == ast.typeRefName(ms.tree(), id: tr) then return true
-		end 'params'
-	end 'bare'
-	return anyWritesTypeParam(ms, ref: ast.typeRefTypeArgsRef(ms.tree(), id: tr), params: params) or anyWritesTypeParam(ms, ref: ast.typeRefElemsRef(ms.tree(), id: tr), params: params)
-end 'writesTypeParam'
-
-function anyWritesTypeParam(ms ast.ModuleState, ref diag.U32, params ast.TypeParamList) returns bool
-	for i in 0 upto ms.tree().listLen(ref) 'each'
-		if writesTypeParam(ms, tr: ms.tree().listAt(ref, index: i) as ast.NodeID, params: params) then return true
-	end 'each'
-	return false
-end 'anyWritesTypeParam'
 
 // namedThroughConformer appends the typealias ref that tr names, and, where tr names it through the conformance of a type the
 // module declares (conformerAliasAt), the typealiases that the conformance's clause names, which bind the interface's
@@ -320,7 +263,7 @@ function refusePlainMemberAliases(c Checker, p ast.Project, ms ast.ModuleState, 
 		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		match ast.aliasTargetOf(p, ref: ref) 'target'
 			instance(node) then refusePlainMemberAlias(c, p: p, ms: ms, ref: ref, tr: node, errs: errs)
-			functionType then break
+			functionType(_) then break
 			range then break
 			notAlias then break
 		end 'target'

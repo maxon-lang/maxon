@@ -550,12 +550,19 @@ end 'copyArrayByElement'
 // dropPromise is the drop of a promise, which cancels it as `p.cancel()` does: the coroutine is marked, so it does not
 // start or its sleeps end at once, it is waited for, and what its function gave, a value or an error, is dropped. The
 // ownership pass drops no promise a program holds (E3213), so this meets the empty place an await leaves, and a promise
-// that a coroutine cancelled before it started was given to own.
+// that a coroutine cancelled before it started was given to own. One that gives a type which nests without end by promises
+// (ast.holdsNesting) is dropped where its place is empty alone, and would need the routines of types without end otherwise.
 function dropPromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 2)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncCancel)
 	let result = ast.promiseResult(ms.types, reads: p.types, t: ty)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
+	if ast.holdsNesting(ms.types, reads: p.types, t: result) or ast.holdsNesting(ms.types, reads: p.types, t: errTy) 'nests'
+		RoutineOp.trap.emit(u, a: a)
+		RoutineOp.bind(done).emit(u, a: a)
+		rEpilogue(u, a: a)
+		return
+	end 'nests'
+	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncCancel)
 	let managed = ast.holdsManaged(ms.types, reads: p.types, t: result)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncDropWait)

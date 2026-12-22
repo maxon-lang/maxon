@@ -1316,7 +1316,7 @@ end 'wrap'
   top-level one, named `Pool.Items` in messages, with the type as its scope: the bare name spells it in the type's
   own body (a field, a signature, an expression such as `Items.create(0)`) and shadows a module typealias of the same name
   there, but not the type's own name, which stays the type in its body as in maxon, and the type's parameters are in scope in its target, so `Items` of `Pool with Element` is the instance at the
-  type's own parameter. The body of a type with no type parameters has one instance, so its typealias of an instance or of a function type is also the bare name of that type in every file of the module (`Bag.create(0)`, `returns Bag`), as in maxon (`ast.indexFileScopeMembers`); a ranged or tuple one, one of a generic type, an interface or an extension, and a name that a declaration of the module or another such member takes, has none. Declaring one twice in a body is `E3061`. A field that holds the type again over a type built from its parameters (`var kids as Array with (Nest with (T, Cell with U))`) is `E3184`, since its instances never end; so is one that holds another generic type over its own parameters that holds this one again, and the error is at the field, before the `E4014` of a type that contains itself. A field of a function type has a finite layout whatever its parameters and result name, so growth through one is no error. An `interface`'s body declares
+  type's own parameter. The body of a type with no type parameters has one instance, so its typealias of an instance or of a function type is also the bare name of that type in every file of the module (`Bag.create(0)`, `returns Bag`), as in maxon (`ast.indexFileScopeMembers`); a ranged or tuple one, one of a generic type, an interface or an extension, and a name that a declaration of the module or another such member takes, has none. Declaring one twice in a body is `E3061`. A field by which the type holds itself over a larger argument each time (`var kids as Array with (Nest with (T, Cell with U))`) is `E3184`, since its instances never end, where one whose arguments run out (`var kids as Array with (Pair with (A, Array with A))` in `Pair uses A, B`) is legal; so is one that holds another generic type over its own parameters that holds this one again, and the error is at the field, before the `E4014` of a type that contains itself. The rule is one for every type that holds others (`check.refuseGrowingTypes`): a payload of a generic union, and a parameter of a message of a generic service, whose request union and send error hold it, are refused as a field is. A handle, a function type, an interface value and a type parameter whose values its type never holds have a finite layout whatever they name, so growth through one is no error; a field that holds its own type so through a promise is, since what a promise gives is dropped with it. A payload, or several types together, may hold the type so through a promise (`node(next Promise with (Nest with (Array with T)))` in `Nest`): the declaration is legal, and `E3184` is at each place that would drop a value of the type or of what holds one (`check.lacksCap`), since the drop of a promise drops what it gives and would need drops without end. Such a value may be lent, moved, swapped out of its place and taken apart by a `match consumes`. An `interface`'s body declares
   them the same way, over its own parameters, and a requirement spells one by its bare name; the interface's typealias is no member that
   `Holder.Items` names (`E3011`), nor is it one that another typealias of the interface names (`typealias Nested = Array with Items` in it is
   `E3011`, `Unknown type 'Holder.Items'`), and a type that implements the interface declares its own. Not supported: a typealias in an `enum`
@@ -1429,7 +1429,7 @@ end 'wrap'
   arguments (`ast.instantiateType`), so every module that needs an instance gets the same type, each holding its own copy
   of the entry, and the order in which modules interned it is never visible in any output. An instance reads the declaration's fields, cases and
   methods and substitutes its arguments.
-- **Limits.** A generic type may not contain itself, even with a larger type argument each time (`E4014`), and a
+- **Limits.** A generic type may not contain itself (`E4014`), nor hold itself with a larger type argument each time (`E3184`), and a
   generic function may not call itself with ever larger type arguments (`E3906`, past a nesting depth of 16); a generic type
   whose methods reach an instance of itself through such a growing argument is maxon's `E2015`, at the start of the call that
   asks for the too deep instance, as maxon refuses it (its instances are as unbounded here as there). An instance of a generic
@@ -3381,7 +3381,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   names a type parameter one union for every instance. The service's own module
   makes the error once its headers are all declared, since only then is a kind known to take such a value, so a header may name it
   before: where a name of a service of the module is resolved, `allocMemberShell` makes the union empty (`PendingMember`), a
-  shell of the declare stage's segment like the types of the declarations, and `declareSendErrors`, which runs at the end of the
+  shell of the declare stage's segment like the types of the declarations, generic where the message's parameters, as they are
+  written, name a type parameter of the service (`check.declareGenericSends`, `ast.sendErrorIsGeneric`), and `declareSendErrors`, which runs at the end of the
   declare stage's headers, gives it its case (kinds that take the error of another are found by a second pass) or refuses the
   name, and forgets what the module learnt of which types can be dropped meanwhile. A module that names the service reads the
   message's entry (`sendErrTy`), which its declare stage wrote, so the error is made only in the declare stage of its module, in a
@@ -3498,10 +3499,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   a frame area of the sender's that borrows the arguments, made only once the send found the service behind: a plain send
   and a send of a kind with a policy to a service that is not behind compile as they did, and a type with no message that
   names a policy has no union. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
-  `T.request.unionCases` are declared by nothing: the checker makes each where code of any module first names it, in a type, a
-  case it makes or a member it reads (`check.requestUnionOf`, `check.serviceMember`), as a structure keyed by the service
-  (`ast.nestedShape`), so every module that names it has the one type, the text of a string makes none, and a service whose body
-  declares a member `request` has none. The request union of a generic service takes the service's type parameters as its own,
+  `T.request.unionCases` are declared by nothing: the compiler makes them. The union is a type of the service's own module, made with the
+  service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestTy`) and given its cases once the module's
+  messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; its `unionCases` is a
+  structure keyed by the union (`ast.nestedShape`), the text of a string makes none, and a service whose body
+  declares a member `request` has neither. A message may take the request union of its own service, or of one whose messages take
+  its own, in a container (`consumes earlier Array with Store.request`) or behind the error of a send; one that takes it directly
+  makes the union contain itself, `E4014` at the parameter, as a declared union with a payload of its own type does. The request union of a generic service takes the service's type parameters as its own,
   so it is named at an instance, `Box.request with Small`, a case made of it infers the instance from its payload as any
   generic union's does, and `Box.request.unionCases` is one enum for every instance; its payloads are the parameters alone,
   where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(ByClient.make())`,
@@ -3748,8 +3752,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   twice, in a message with no reply or with an interface value as its reply, in a generic type, without `throws ReplyStopped`,
   or in what is no message; a deferring message's `return` with a value, its `throw` or propagating `try`, and a call of it
   other than a send; and every way a Reply would leave the service code that holds it: a function whose result can hold one (a
-  factory of a service's state aside), an async call of a function that takes one, a closure that captures one, and a value
-  that holds one widened to an interface type. `await` of a Reply is `E3005`. The interpreter models a Reply as an object of
+  factory of a service's state aside), wherever the module declares the types it holds one through, an async call of a function
+  that takes one, a closure that captures one, and a value that holds one widened to an interface type. `await` of a Reply is `E3005`. The interpreter models a Reply as an object of
   the promise row it answers, whose free fails it, and its oracles hold every reply to one answer; `fuzz --services` parks
   replies of a deferring kind and answers some, so the stops of its graphs drop the others. A deferring message of a
   `service` is checked at its declaration, whether or not a module spawns it, and `reply.later()` in any other function, a method of a
@@ -3938,7 +3942,8 @@ whitespace, blank lines anywhere, CRLF line endings, a missing final newline, an
   interpolation is accepted; one that the file ends is `E1007`. `fmt` writes a block comment as `//` lines (one for each of its lines,
   trimmed, a leading `*` dropped, an empty one `//`); a comment taken out from between two tokens of a line, from a
   joined break, from an interpolation or from after a directive's words goes after that line, one `//` comment for all
-  of them in the order of the text, and one before the code of its line goes on the line above.
+  of them in the order of the text, and one before the code of its line goes on the line above, as does one between the
+  `export`, `public` and `static` that open the line.
 - Exactly one blank line separates two top-level declarations, and a comment block after the last one. Inside a
   type, an enum or a union, exactly one blank line comes before each function (a method or a static function), unless
   it is the first line of the body; a comment above the function goes after the blank line. Where a blank line comes

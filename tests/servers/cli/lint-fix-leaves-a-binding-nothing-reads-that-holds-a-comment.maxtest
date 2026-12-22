@@ -1,0 +1,32 @@
+let LintFixCommentedBindingCaseDirName = "cli-lint-fix-leaves-a-binding-nothing-reads-that-holds-a-comment"
+
+let LintFixCommentedBindingProgram = "function noisy() returns Count\n\tprint(\"noisy\\n\")\n\treturn 1\nend 'noisy'\n\nfunction main() returns ExitCode\n\tlet first = /* the call must stay */ noisy()\n\tlet second = 2 // kept for the reader\n\treturn 0\nend 'main'\n"
+
+let LintFixMovedBindingCaseDirName = "cli-lint-fix-discards-a-binding-once-the-layout-moves-its-comment"
+
+// The third binding's repair has the file laid out, which moves each comment to the end of its line: past the value that a
+// discard keeps, and still on the line that deleting a binding would take.
+let LintFixMovedBindingThird = "\tlet third = 3\n\treturn 0\nend 'main'\n"
+
+let LintFixMovedBindingBefore = "function noisy() returns Count\n\tprint(\"noisy\\n\")\n\treturn 1\nend 'noisy'\n\nfunction main() returns ExitCode\n\tlet first = /* the call must stay */ noisy()\n\tlet second = /* kept for the reader */ 2\n"
+
+let LintFixMovedBindingAfter = "function noisy() returns Count\n\tprint(\"noisy\\n\")\n\treturn 1\nend 'noisy'\n\nfunction main() returns ExitCode\n\t_ = noisy() // the call must stay\n\tlet second = 2 // kept for the reader\n\treturn 0\nend 'main'\n"
+
+let LintFixMovedBindingFinding = "error E3219: app/main.maxon:8:6: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '\n"
+
+let LintFixCommentedBindingFindings = "error E3219: app/main.maxon:7:6: unused local: 'first' is bound and nothing reads it; delete it, or discard its value with '_ = '\nerror E3219: app/main.maxon:8:6: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '\n"
+
+test 'lint --fix leaves a binding nothing reads where discarding or deleting it would take a comment'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixCommentedBindingProgram)]
+	let treeCase = harness.TreeCase.staged(LintFixCommentedBindingCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintFixCommentedBindingFindings, left: files, what: "`maxon lint --fix app` of a program whose two unread locals each carry a comment")
+	treeCase.discard()
+end 'lint --fix leaves a binding nothing reads where discarding or deleting it would take a comment'
+
+test 'lint --fix discards a binding once the layout has moved its comment past the value, which the discard keeps'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixMovedBindingBefore}{LintFixMovedBindingThird}")]
+	let treeCase = harness.TreeCase.staged(LintFixMovedBindingCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixMovedBindingAfter)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 2 finding(s) in app/main.maxon\n", stderr: LintFixMovedBindingFinding, left: repaired, what: "`maxon lint --fix app` of a program with two commented unread locals and one without a comment")
+	treeCase.discard()
+end 'lint --fix discards a binding once the layout has moved its comment past the value, which the discard keeps'

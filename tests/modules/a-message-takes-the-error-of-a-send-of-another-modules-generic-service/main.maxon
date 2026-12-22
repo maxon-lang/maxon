@@ -1,0 +1,56 @@
+// A message of a generic service that takes the error of a send of another module's generic service, over its own type
+// parameter, has a generic error itself, also where a typealias before it names the error.
+//> ended 1
+//> kept 1
+typealias Kept = Array with (Keeper.keep.sendError with lib.Small)
+
+service Keeper uses T where T implements sendable
+	static function create(like T) returns Self
+		return Self{}
+	end 'create'
+
+	export function keep(consumes errors Array with (lib.Box.put.sendError with T))
+		var all = errors
+		all.dropEmpty()
+	end 'keep'
+end 'Keeper'
+
+function endAll(consumes errors Array with (lib.Box.put.sendError with lib.Small))
+	var all = errors
+	for e in all.drain() 'each'
+		match consumes e 'e'
+			serviceStopped(token, _) then token.end()
+			cancelled(token, _) then token.end()
+		end 'e'
+	end 'each'
+end 'endAll'
+
+function main() returns ExitCode
+	let box = spawn lib.Box.create(0 as lib.Small)
+	let boxStopped = box.stopped()
+	box.handle.shutdown()
+	await boxStopped
+	let keeper = spawn Keeper.create(0 as lib.Small)
+	let keeperStopped = keeper.stopped()
+	keeper.handle.shutdown()
+	await keeperStopped
+	var kept = Kept.create(0)
+	try box.put(lib.Token.make(1), items: freeze([2])) otherwise (refused) 'put'
+		try keeper.keep([refused]) otherwise (e) 'keep'
+			kept.push(e)
+		end 'keep'
+	end 'put'
+	let count = kept.count()
+	for e in kept.drain() 'each'
+		match consumes e 'e'
+			serviceStopped(errors) then endAll(errors)
+			cancelled(errors) then endAll(errors)
+		end 'e'
+	end 'each'
+	print("kept {count}\n")
+	box.wait()
+	keeper.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

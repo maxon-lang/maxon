@@ -1,0 +1,77 @@
+// The request union of Store takes the error of a send of Other, which gives back a request of Store: a request is made that
+// holds such an error, and the error a request that holds none.
+//> get 3
+//> ended token 5
+//> get 4
+typealias Small = int(0 to 10)
+
+type Token
+	var id as Small
+
+	static function make(id Small) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Other
+	var seen as Small
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function m(mutates self, consumes r Store.request, consumes token Token) returns Small
+		self.seen = try self.seen + 1 otherwise 0
+		token.end()
+		finishRequest(r)
+		return self.seen
+	end 'm'
+end 'Other'
+
+service Store
+	var kept as Small
+
+	static function create() returns Self
+		return Self{kept: 0}
+	end 'create'
+
+	export function put(mutates self, consumes x Other.m.sendError)
+		self.kept = try self.kept + 1 otherwise 0
+		finishError(x)
+	end 'put'
+
+	export function get(n Small) returns Small
+		return n
+	end 'get'
+end 'Store'
+
+function finishError(consumes x Other.m.sendError)
+	match consumes x 'x'
+		serviceStopped(r, token) then finishBoth(r, token: token)
+		cancelled(r, token) then finishBoth(r, token: token)
+	end 'x'
+end 'finishError'
+
+function finishBoth(consumes r Store.request, consumes token Token)
+	token.end()
+	finishRequest(r)
+end 'finishBoth'
+
+function finishRequest(consumes r Store.request)
+	match consumes r 'r'
+		put(x) then finishError(x)
+		get(n) then print("get {n}\n")
+	end 'r'
+end 'finishRequest'
+
+function main() returns ExitCode
+	finishRequest(Store.request.get(3))
+	finishRequest(Store.request.put(Other.m.sendError.cancelled(Store.request.get(4), token: Token.make(5))))
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

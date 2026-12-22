@@ -1279,8 +1279,8 @@ end 'main'
   a method of another type, a free function and an `extension` written there all read and write it. Reading
   or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
 - A type cannot contain itself, directly or through other types: `var next as Node` inside `Node` is
-  **E4014** (`recursive type references are not allowed`). Use a container such as `Array with Node` or an
-  index.
+  **E4014** (`type 'Node' contains a reference cycle`). Hold it through a container, as in `Array with Node`, or an
+  interface value.
 
 ### Construction
 
@@ -5764,6 +5764,10 @@ Output: `total=7`.
   the same way, the type arguments after the member being the service's: `Box.request with Small`,
   `Box.take.sendError with Small`, `Box.work.awaitError with Small`. Inside the service the member written bare is at
   the service's own parameters; outside it, bare, it is **E2056**.
+- **A message may take these types too**, of its own service as of another. The request union holds what the messages take, so
+  a message takes requests of its own service in a container, `consumes earlier Array with Store.request`: a parameter
+  `earlier Store.request` makes the union contain itself, which is **E4014**. A message of a generic service that takes one of
+  them over a larger type argument than its own, `Array with (Box.request with (Box.handle with T))`, is **E3184**.
 - **Inside a message**, `self.handle` is a handle to the service itself, `self.stop()` stops it after the queued
   messages, and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A `type` has none of
   these (**E3222**).
