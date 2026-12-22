@@ -29,6 +29,10 @@ type HelloHandler implements HttpHandler
 		return Self{greeting: greeting}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: greeting, contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -84,6 +88,10 @@ type DescribingHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let parts = exchange.request.target().split("?")
@@ -147,6 +155,10 @@ type DescribingHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let described = describe(exchange.request)
 		return exchange.respondWith(StatusCode.ok, body: described, contentType: HttpFieldValue.plainText)
@@ -204,6 +216,10 @@ type CountingHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let received = exchange.requestBody.count()
 		return exchange.respondWith(StatusCode.ok, body: "{received}", contentType: HttpFieldValue.plainText)
@@ -252,6 +268,10 @@ type TagHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let lower = valueOf(exchange.request, name: HttpFieldName from "x-maxon-tag")
 		let upper = valueOf(exchange.request, name: HttpFieldName from "X-MAXON-TAG")
@@ -295,6 +315,10 @@ type AcceptHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let accepted = match exchange.request.field(HttpFieldName.accept) 'lookup'
@@ -357,6 +381,10 @@ type PlainHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
@@ -429,6 +457,10 @@ type PlainHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -484,6 +516,10 @@ type PlainHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "second", contentType: HttpFieldValue.plainText)
@@ -545,6 +581,10 @@ type PlainHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -604,6 +644,10 @@ type PlainHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
@@ -694,6 +738,10 @@ type NotingHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let note = match exchange.request.field(NoteField) 'lookup'
 			found(value) gives value.clone()
@@ -762,6 +810,10 @@ type PlainHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
@@ -832,6 +884,10 @@ type PlainHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "serving", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -873,6 +929,10 @@ type PlainHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "unused", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -887,7 +947,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:16: use of moved value 'server': its ownership moved to a destructor
+error E3102: <fragment>:19:16: use of moved value 'server': its ownership moved to a destructor
 ```
 
 ### A `Host` that is not an authority answers 400
@@ -899,6 +959,10 @@ type PublicHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "public", contentType: HttpFieldValue.plainText)
@@ -963,6 +1027,10 @@ type HostHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let seen = "{hostOf(exchange.request)} {exchange.request.target()}"
@@ -1052,6 +1120,10 @@ type TightHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let seen = "x-tight={tightOf(exchange.request)}"
 		return exchange.respondWith(StatusCode.ok, body: seen, contentType: HttpFieldValue.plainText)
@@ -1122,6 +1194,10 @@ type LineHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let seen = "{exchange.request.method.name} {exchange.request.target()} [{String.from(exchange.requestBody)}]"
@@ -1201,6 +1277,10 @@ type HelloHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "hello", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -1269,6 +1349,10 @@ type ForgetfulHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		if exchange.request.target() != SilentPath 'answers'
 			return exchange.respondWith(StatusCode.ok, body: "remembered", contentType: HttpFieldValue.plainText)
@@ -1284,7 +1368,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3013: <fragment>:9:11: missing return statement: 'handle'
+error E3013: <fragment>:13:11: missing return statement: 'handle'
 ```
 
 ### `serve` answers a protocol fault and serves on
@@ -1298,6 +1382,10 @@ type PlainHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "after", contentType: HttpFieldValue.plainText)
@@ -1363,6 +1451,10 @@ type PlainHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
@@ -1452,6 +1544,10 @@ type PlainHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -1519,6 +1615,10 @@ type CountingHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let received = exchange.requestBody.count()
@@ -1600,6 +1700,10 @@ type SeenHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let seen = "{exchange.request.method.name} {exchange.request.target()} host={hostOf(exchange.request)}"
 		return exchange.respondWith(StatusCode.ok, body: seen, contentType: HttpFieldValue.plainText)
@@ -1680,6 +1784,10 @@ type SeenHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let seen = "{hostOf(exchange.request)} {exchange.request.target()}"
 		return exchange.respondWith(StatusCode.ok, body: seen, contentType: HttpFieldValue.plainText)
@@ -1751,6 +1859,10 @@ type StatusHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let target = exchange.request.target()
@@ -1865,6 +1977,10 @@ type FirstHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		print("served {exchange.request.target()}\n")
 		return exchange.respondWith(StatusCode.ok, body: "first answered", contentType: HttpFieldValue.plainText)
@@ -1926,6 +2042,10 @@ type AnswerHandler implements HttpHandler
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "answered", contentType: HttpFieldValue.plainText)
@@ -1993,6 +2113,10 @@ type SpinHandler implements HttpHandler
 	static function create(gate Gate.handle) returns Self
 		return Self{gate: gate.clone()}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		if exchange.request.target() == "/spin" 'spin'
@@ -2071,6 +2195,10 @@ type CountingHandler implements HttpHandler
 		return Self{tally: tally.clone()}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		_ = try tally.record() otherwise panic("the tally is open")
 		return exchange.respondWith(StatusCode.ok, body: "counted", contentType: HttpFieldValue.plainText)
@@ -2118,6 +2246,10 @@ type CountingHandler implements HttpHandler
 		return Self{served: 0}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		self.served = try self.served + 1 otherwise panic("out of range")
 		return exchange.respondWith(StatusCode.ok, body: "{self.served}", contentType: HttpFieldValue.plainText)
@@ -2132,5 +2264,118 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/http-server/http-server.error.a-handler-that-writes-its-own-fields-is-refused.maxon:11:11: 'CountingHandler.handle' writes its receiver, but 'HttpHandler.handle' does not declare `mutates self`
+error E3210: specs/http-server/http-server.error.a-handler-that-writes-its-own-fields-is-refused.maxon:15:11: 'CountingHandler.handle' writes its receiver, but 'HttpHandler.handle' does not declare `mutates self`
+```
+
+### A handler may refuse a request from its head
+
+<!-- test: http-server.a-handler-may-refuse-a-request-from-its-head -->
+<!-- procs: 1 -->
+A handler's refusal comes before the body limit, before `100 Continue`, and before the client sends a body.
+A refusal with a body closes the connection after draining, while a refusal without a body can keep it for the next request.
+```maxon
+let Refusal = "refused"
+
+let Acceptance = "accepted"
+
+let ClientDeadlineMs = 5000
+
+let ReadBufferBytes = 4096
+
+let BodyPrefixBytes = 32768
+
+let BodyTail = "tail"
+
+type AdmissionHandler implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		if head.target() == "/refuse" 'refused'
+			return HttpAdmission.refused(HttpAnswer.create(StatusCode.forbidden, fields: HttpFields.create(), body: Refusal))
+		end 'refused'
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: Acceptance, contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'AdmissionHandler'
+
+function connected(port NetworkPort) returns TcpClient
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	try client.setReadDeadline(ClientDeadlineMs) otherwise panic("a client read deadline")
+	try client.setWriteDeadline(ClientDeadlineMs) otherwise panic("a client write deadline")
+	return client
+end 'connected'
+
+function expectAnswer(mutates client TcpClient, statusLine String, body String, closes bool)
+	let separator = "\r\n\r\n"
+	var answer = ""
+	while true 'reading'
+		if let endOfHead = try answer.findFirst(separator) 'head'
+			let head = answer.sliceBytes(0, endPos: endOfHead.bytePos())
+			let lines = "{head}\r\n"
+			if not lines.startsWith("{statusLine}\r\n") then panic("unexpected status in {head}")
+			if not lines.contains("\r\nContent-Length: {body.byteLength()}\r\n") then panic("unexpected content length in {head}")
+			let closesConnection = lines.contains("\r\nConnection: close\r\n")
+			if closesConnection != closes then panic("unexpected connection field in {head}")
+			let bodyStart = try endOfHead.bytePos() + separator.byteLength() otherwise panic("the body starts after the head")
+			let received = answer.sliceBytes(bodyStart, endPos: answer.byteLength())
+			if received.byteLength() >= body.byteLength() 'body'
+				if received != body then panic("unexpected answer body {received}")
+				return
+			end 'body'
+		end 'head'
+		let bytes = try client.readSome(ReadBufferBytes) otherwise panic("the client reads its answer")
+		if bytes.isEmpty() then panic("the answer ended before it was complete")
+		answer = "{answer}{String.from(bytes)}"
+	end 'reading'
+end 'expectAnswer'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	var sending = connected(port)
+	// Before the accept loop starts, queue more body bytes than one server read can take.
+	var prefix = "0123456789abcdef"
+	while prefix.byteLength() < BodyPrefixBytes 'grow'
+		prefix = "{prefix}{prefix}"
+	end 'grow'
+	let bodyLength = prefix.byteLength() + BodyTail.byteLength()
+	_ = try sending.send("POST /refuse HTTP/1.1\r\nHost: a\r\nContent-Length: {bodyLength}\r\n\r\n{prefix}") otherwise panic("the first part of the body is queued")
+	var config = ServerConfig.create()
+	config.maxBodyBytes = 16
+	config.lingerMs = ClientDeadlineMs
+	let serving = server.serve(freeze(AdmissionHandler.create()), config: config)
+	expectAnswer(sending, statusLine: "HTTP/1.1 403 Forbidden", body: Refusal, closes: true)
+	_ = try sending.send(BodyTail) otherwise panic("the client can finish sending after the refusal")
+	try sending.shutdownWrite() otherwise panic("the client finishes sending")
+	let rest = try sending.readSome(ReadBufferBytes) otherwise panic("the connection closes cleanly")
+	if not rest.isEmpty() then panic("the server sent bytes after the refusal")
+	try sending.close() otherwise ignore
+
+	var unsent = connected(port)
+	_ = try unsent.send("POST /refuse HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\n\r\n") otherwise panic("the head without its body is sent")
+	expectAnswer(unsent, statusLine: "HTTP/1.1 403 Forbidden", body: Refusal, closes: true)
+	try unsent.close() otherwise ignore
+
+	var expecting = connected(port)
+	_ = try expecting.send("POST /refuse HTTP/1.1\r\nHost: a\r\nContent-Length: 32\r\nExpect: 100-continue\r\n\r\n") otherwise panic("the head with Expect is sent")
+	expectAnswer(expecting, statusLine: "HTTP/1.1 403 Forbidden", body: Refusal, closes: true)
+	try expecting.close() otherwise ignore
+
+	var kept = connected(port)
+	_ = try kept.send("GET /refuse HTTP/1.1\r\nHost: a\r\n\r\n") otherwise panic("the bodyless request is sent")
+	expectAnswer(kept, statusLine: "HTTP/1.1 403 Forbidden", body: Refusal, closes: false)
+	_ = try kept.send("GET /accept HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise panic("the next request is sent")
+	expectAnswer(kept, statusLine: "HTTP/1.1 200 OK", body: Acceptance, closes: true)
+	try kept.close() otherwise ignore
+	serving.stop(1000)
+	return 0
+end 'main'
+```
+```exitcode
+0
 ```

@@ -5,12 +5,21 @@
 // answer is a send on the socket under the write deadline that throws nothing: a failed send is the connection's, which reads
 // it in the Wire's outcome and closes.
 
-/// What a server calls for each request a connection reads, in the connection's own message: once the request's head and body
-/// have come, with the exchange that answers it. It requires service: each method that meets `handle` waits on no other
-/// service and names a policy for each kind it sends (docs/SUBSET.md, "An interface that requires service"), so a connection may call
-/// it. A handler is shared, frozen, by every connection of its server, and is read only; state that changes lives in a
-/// service the handler holds a handle to.
+/// A handler's decision on a request's head.
+public union HttpAdmission
+	/// Read the body under the server's limits and call `handle` once the request is whole.
+	accepted
+	/// Send this answer without calling `handle`. If the request has a body, the connection lingers and closes.
+	refused(answer HttpAnswer)
+end 'HttpAdmission'
+
+/// What a server calls in the connection's own message. Both methods wait on no other service and name a policy for
+/// each kind they send (docs/SUBSET.md, "An interface that requires service"). Every connection shares the handler
+/// frozen. State that changes lives in a service the handler holds a handle to.
 public interface HttpHandler requires service
+	/// Decide once per parsed head, before checking the body length against the cap, sending `100 Continue` or reading the body.
+	function admit(head RequestHead) returns HttpAdmission
+	/// Answer an accepted request once its head and body have come.
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 end 'HttpHandler'
 
@@ -297,10 +306,8 @@ function restOf(opened file.FileStreamReader) returns Count throws __ManagedFile
 	return try left + (opened.unreadBytes() as Count) otherwise panic("restOf: a file longer than a count")
 end 'restOf'
 
-// How an answer to one request is written: whether the connection is kept after it (the request did not say `Connection:
-// close`, was not HTTP/1.0 without `keep-alive`, and the server is not stopping), its HTTP/1 minor version, whether it was a
-// HEAD, whose answer is the head a GET would have with no body (RFC 9110 §9.3.2), and the write deadline. An exchange answers
-// by it, and so does the connection, for an answer deferred.
+// How an answer is written by an exchange or by the connection on a refusal or a deferred answer. A HEAD gets the
+// head a GET would have with no body (RFC 9110 §9.3.2).
 type Answering
 	let keeps as bool
 	let minorVersion as Count

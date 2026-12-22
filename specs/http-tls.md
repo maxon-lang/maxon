@@ -149,6 +149,10 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		let security = live.security()
@@ -324,6 +328,10 @@ type EchoHandler implements HttpHandler
 	static function create() returns EchoHandler
 		return EchoHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
@@ -504,6 +512,10 @@ type BodyEchoHandler implements HttpHandler
 		return BodyEchoHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let body = String.from(exchange.requestBody)
 		return exchange.respondWith(StatusCode.ok, body: body, contentType: HttpFieldValue.octetStream)
@@ -671,6 +683,10 @@ type EchoHandler implements HttpHandler
 	static function create() returns EchoHandler
 		return EchoHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
@@ -867,6 +883,10 @@ type ChainHandler implements HttpHandler
 		return ChainHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		let body = match live.security() 'security'
@@ -1042,6 +1062,10 @@ type EchoHandler implements HttpHandler
 	static function create() returns EchoHandler
 		return EchoHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
@@ -1282,6 +1306,10 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		let security = live.security()
@@ -1483,6 +1511,10 @@ type ServedHandler implements HttpHandler
 		return ServedHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		return live.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
@@ -1651,6 +1683,10 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		let security = live.security()
@@ -1697,6 +1733,10 @@ type RedirectHandler implements HttpHandler
 	static function create(location String) returns RedirectHandler
 		return RedirectHandler{location: location.clone()}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var fields = HttpFields.create()
@@ -1857,6 +1897,10 @@ type EchoHandler implements HttpHandler
 	static function create() returns EchoHandler
 		return EchoHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
@@ -2077,6 +2121,10 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		let security = live.security()
@@ -2176,6 +2224,10 @@ type SecurityHandler implements HttpHandler
 	static function create() returns SecurityHandler
 		return SecurityHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
@@ -2291,6 +2343,10 @@ type EchoHandler implements HttpHandler
 	static function create() returns EchoHandler
 		return EchoHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
@@ -2550,6 +2606,10 @@ type AnswerHandler implements HttpHandler
 	static function create() returns AnswerHandler
 		return AnswerHandler{}
 	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		return exchange.respondWith(StatusCode.ok, body: "answered", contentType: HttpFieldValue.plainText)

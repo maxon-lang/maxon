@@ -481,8 +481,10 @@ receives an `interrupt` or `terminate` signal, and 1 when a read of standard inp
 **HTTP transport.** With `--http`, the server binds `127.0.0.1` only (exiting 1 naming `127.0.0.1:<port>` and the reason if binding
 fails) and writes one flushed JSON line on standard output: `{"endpoint":"http://127.0.0.1:<port>/mcp"}`. Repeating an HTTP option
 is refused by name with exit 1. Nothing else is ever written to standard output; diagnostic lines go to standard error starting
-`maxon mcp: `. Request bodies are capped at 64 MiB; a body past the cap is refused `413` with an empty body by the HTTP connection
-before the handler runs. Admitted requests are checked in order and the first failure decides, returning a JSON-RPC error with
+`maxon mcp: `. The server accepts up to four connections per configured session slot (32 by default). Further clients
+wait in the operating system's backlog until a connection ends. Each connection can have only one request awaiting an answer.
+The server checks the request head through the `Content-Type` check below before reading the body or sending `100 Continue`.
+It then limits the body to 64 MiB (`413` with an empty body past the limit). The first failed MCP check returns a JSON-RPC error with
 `"id": null` and `Content-Type: application/json`:
 
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (`403` otherwise); `Origin`, when present, must be `http://` plus one of

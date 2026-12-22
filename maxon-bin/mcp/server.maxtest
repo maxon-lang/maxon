@@ -19,30 +19,28 @@ function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate) retur
 	return call
 end 'makeCall'
 
-function makeFacts(method HttpMethod = HttpMethod.post, target String = "/mcp", hosts StringArray = ["127.0.0.1:8080"], origins StringArray = StringArray.create(0), contentTypes StringArray = ["application/json"], sessionIds StringArray = ["session-token"], protocolVersions StringArray = [ProtocolVersion]) returns RequestFacts
-	return RequestFacts.make(method, target: target, hosts: hosts, origins: origins, contentTypes: contentTypes, sessionIds: sessionIds, protocolVersions: protocolVersions)
-end 'makeFacts'
-
 function assertAnswerRefused(label String, answer HttpAnswer, expectedStatus Count, expectedSnippet String)
 	let gotStatus = answer.status.number() as Count
 	if gotStatus != expectedStatus then panic("{label}: expected status {expectedStatus}, got {gotStatus} ({answer.body})")
 	if not answer.body.contains(expectedSnippet) then panic("{label}: expected body to contain '{expectedSnippet}', got {answer.body}")
 end 'assertAnswerRefused'
 
-function checkPostOrder(status Count, snippet String, method HttpMethod = HttpMethod.post, target String = "/mcp", hosts StringArray = ["127.0.0.1:8080"], origins StringArray = StringArray.create(0), contentTypes StringArray = ["application/json"], sessionIds StringArray = ["session-token"], protocolVersions StringArray = [ProtocolVersion], body String = DefaultPingBody)
-	let facts = RequestFacts.make(method, target: target, hosts: hosts, origins: origins, contentTypes: contentTypes, sessionIds: sessionIds, protocolVersions: protocolVersions)
-	match consumes admitPost(facts, body: body, port: TestHttpPort) 'admitted'
-		refused(answer) then assertAnswerRefused("POST {status}/{snippet}", answer: answer, expectedStatus: status, expectedSnippet: snippet)
-		ready then panic("POST {status}/{snippet}: expected refusal, got ready")
-	end 'admitted'
-end 'checkPostOrder'
+function checkRequestOrder(status Count, snippet String, method HttpMethod = HttpMethod.post, target String = "/mcp", hosts StringArray = ["127.0.0.1:8080"], origins StringArray = StringArray.create(0), contentTypes StringArray = ["application/json"], sessionIds StringArray = ["session-token"], protocolVersions StringArray = [ProtocolVersion], body String = DefaultPingBody)
+	let facts = RequestFacts.make(method, target: target.clone(), hosts: hosts.clone(), origins: origins.clone(), contentTypes: contentTypes.clone(), sessionIds: sessionIds.clone(), protocolVersions: protocolVersions.clone())
+	match consumes admitTestRequest(facts, body: body) 'admission'
+		refused(answer) then assertAnswerRefused("{method.name} {status}/{snippet}", answer: answer, expectedStatus: status, expectedSnippet: snippet)
+		ready then panic("expected {status}/{snippet}, got ready")
+	end 'admission'
+end 'checkRequestOrder'
 
-function assertDeleteRefused(session Session, status Count, snippet String, facts RequestFacts)
-	match consumes admitDelete(session, facts: facts, port: TestHttpPort) 'deleted'
-		refused(answer) then assertAnswerRefused("DELETE {status}/{snippet}", answer: answer, expectedStatus: status, expectedSnippet: snippet)
-		found then panic("DELETE {status}/{snippet}: expected refusal, got found")
-	end 'deleted'
-end 'assertDeleteRefused'
+function admitTestRequest(facts RequestFacts, body String) returns PostAdmission
+	match consumes admitHead(facts, port: TestHttpPort) 'head'
+		refused(answer) then return PostAdmission.refused(answer)
+		accepted then break
+	end 'head'
+	if facts.method != HttpMethod.post then panic("expected a head refusal, got accepted")
+	return admitPost(singleField(facts.protocolVersions), body: body)
+end 'admitTestRequest'
 
 function assertFinishOutcome(mutates session Session, key CallKey, expectAnswer bool, what String)
 	let before = session.replies.count()
@@ -236,6 +234,19 @@ test 'parseMcpOptions validates http port, host spellings, bounds and http-only 
 	if not hostProblem.toLower().contains("loopback") then panic("host refusal must mention loopback: {hostProblem}")
 end 'parseMcpOptions validates http port, host spellings, bounds and http-only flags'
 
+test 'http limits open connections to four per configured session'
+	let config = match consumes parseMcpOptions(["--http", "--max-sessions=3"], ordered: false) 'options'
+		http(cfg) gives cfg.serverConfig()
+		stdio or
+		refused panic("expected HTTP options")
+	end 'options'
+	let cap = match config.maxConnections 'cap'
+		atMost(connections) gives connections
+		unlimited panic("MCP must bound its HTTP arrivals")
+	end 'cap'
+	if cap != 12 then panic("expected 12 connections for three sessions, got {cap}")
+end 'http limits open connections to four per configured session'
+
 test 'http host, origin, media type and session id helpers'
 	for okAuthority in ["127.0.0.1:8080", "localhost:8080"] 'okAuthorities'
 		if not isAllowedHost(okAuthority, port: TestHttpPort) then panic("{okAuthority} host must be allowed")
@@ -253,25 +264,28 @@ test 'http host, origin, media type and session id helpers'
 end 'http host, origin, media type and session id helpers'
 
 test 'http head and DELETE admission checks apply in ruled order and first failure decides'
-	let emptySession = unitSession()
-	checkPostOrder(403, snippet: "Host", target: "/other", hosts: ["evil.example:8080"], origins: ["http://evil.example:8080"])
-	checkPostOrder(403, snippet: "missing Host", method: HttpMethod.get, hosts: StringArray.create(0), origins: ["http://evil.example:8080"])
-	checkPostOrder(403, snippet: "Origin", origins: ["http://evil.example:8080"], sessionIds: ["a", "b"])
-	checkPostOrder(400, snippet: "repeated Mcp-Session-Id", target: "/other", sessionIds: ["a", "b"])
-	checkPostOrder(400, snippet: "repeated Host", method: HttpMethod.get, hosts: ["127.0.0.1:8080", "localhost:8080"])
-	assertDeleteRefused(emptySession, status: 403, snippet: "Origin", facts: makeFacts(method: HttpMethod.delete, target: "/other", origins: ["http://evil.example:8080"]))
-	assertDeleteRefused(emptySession, status: 400, snippet: "repeated MCP-Protocol-Version", facts: makeFacts(method: HttpMethod.delete, target: "/other", protocolVersions: [ProtocolVersion, ProtocolVersion]))
-	assertDeleteRefused(emptySession, status: 400, snippet: "MCP-Protocol-Version", facts: makeFacts(method: HttpMethod.delete, sessionIds: ["unknown-session"], protocolVersions: ["1999-01-01"]))
-	emptySession.events.dropEmpty()
+	checkRequestOrder(403, snippet: "Host", target: "/other", hosts: ["evil.example:8080"], origins: ["http://evil.example:8080"])
+	checkRequestOrder(403, snippet: "missing Host", method: HttpMethod.get, hosts: StringArray.create(0), origins: ["http://evil.example:8080"])
+	checkRequestOrder(403, snippet: "Origin", origins: ["http://evil.example:8080"], sessionIds: ["a", "b"])
+	checkRequestOrder(400, snippet: "repeated Mcp-Session-Id", target: "/other", sessionIds: ["a", "b"])
+	checkRequestOrder(400, snippet: "repeated Host", method: HttpMethod.get, hosts: ["127.0.0.1:8080", "localhost:8080"])
+	checkRequestOrder(403, snippet: "Origin", method: HttpMethod.delete, target: "/other", origins: ["http://evil.example:8080"])
+	checkRequestOrder(400, snippet: "repeated MCP-Protocol-Version", method: HttpMethod.delete, target: "/other", protocolVersions: [ProtocolVersion, ProtocolVersion])
+	checkRequestOrder(400, snippet: "MCP-Protocol-Version", method: HttpMethod.delete, sessionIds: ["unknown-session"], protocolVersions: ["1999-01-01"])
+	checkRequestOrder(400, snippet: "MCP-Protocol-Version", method: HttpMethod.delete, sessionIds: StringArray.create(0), protocolVersions: ["1999-01-01"])
+	checkRequestOrder(400, snippet: "missing Mcp-Session-Id", method: HttpMethod.delete, sessionIds: [""])
+	checkRequestOrder(400, snippet: "missing Mcp-Session-Id", method: HttpMethod.delete, sessionIds: StringArray.create(0))
 end 'http head and DELETE admission checks apply in ruled order and first failure decides'
 
 test 'http post route, media type, body and protocol version checks apply in ruled order'
-	checkPostOrder(404, snippet: "Not Found", method: HttpMethod.get, target: "/other")
-	checkPostOrder(405, snippet: "Method Not Allowed", method: HttpMethod.get, contentTypes: ["text/plain"])
-	checkPostOrder(415, snippet: "Unsupported Media Type", contentTypes: ["text/plain"], body: "\{")
-	checkPostOrder(400, snippet: "-32700", protocolVersions: ["1999-01-01"], body: "\{")
-	checkPostOrder(400, snippet: "MCP-Protocol-Version", protocolVersions: ["1999-01-01"])
-	let initOk = match consumes admitPost(makeFacts(protocolVersions: ["1999-01-01"]), body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}", port: TestHttpPort) 'initVer'
+	checkRequestOrder(404, snippet: "Not Found", method: HttpMethod.get, target: "/other")
+	checkRequestOrder(405, snippet: "Method Not Allowed", method: HttpMethod.get, contentTypes: ["text/plain"])
+	checkRequestOrder(415, snippet: "Unsupported Media Type", contentTypes: ["text/plain"], body: "\{")
+	checkRequestOrder(415, snippet: "Unsupported Media Type", contentTypes: [JsonMediaType, JsonMediaType], body: "\{")
+	checkRequestOrder(400, snippet: "-32700", protocolVersions: ["1999-01-01"], body: "\{")
+	checkRequestOrder(400, snippet: "MCP-Protocol-Version", protocolVersions: ["1999-01-01"])
+	let init = RequestFacts.make(HttpMethod.post, target: McpRoutePath, hosts: ["127.0.0.1:8080"], origins: StringArray.create(0), contentTypes: [JsonMediaType], sessionIds: StringArray.create(0), protocolVersions: ["1999-01-01"])
+	let initOk = match consumes admitTestRequest(init, body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}") 'initVer'
 		ready gives true
 		refused gives false
 	end 'initVer'

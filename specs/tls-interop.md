@@ -2851,6 +2851,10 @@ type InteropHandler implements HttpHandler
 		return InteropHandler{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
 		let security = live.security()

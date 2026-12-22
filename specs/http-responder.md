@@ -71,6 +71,10 @@ type AuthHandler implements HttpHandler
 		return AuthHandler{auth: auth.clone()}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let token = exchange.request.target().clone()
 		let (responder, answered) = exchange.respondLater()
@@ -122,6 +126,10 @@ type HastyHandler implements HttpHandler
 		return Self{}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let skip = exchange.request.target() == "/skip"
 		let (responder, answered) = exchange.respondLater()
@@ -141,7 +149,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: <fragment>:11:4: 'responder' still holds its value at this 'return', which drops it, but 'HttpResponder' cannot be dropped ('HttpResponder' has a destructor); a 'HttpResponder' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: <fragment>:15:4: 'responder' still holds its value at this 'return', which drops it, but 'HttpResponder' cannot be dropped ('HttpResponder' has a destructor); a 'HttpResponder' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: answering-twice-is-refused -->

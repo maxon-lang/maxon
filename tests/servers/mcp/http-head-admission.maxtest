@@ -1,0 +1,30 @@
+function expectHeadRefusal(address HttpMcpAddress, expected Count, method String = "POST", target String = McpRoutePath, host String = "", contentType String = "application/json", extra String = "") throws McpClientError
+	var authority = address.authority()
+	if not host.isEmpty() then authority = host.clone()
+	let head = "{method} {target} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: {contentType}\r\n{extra}Content-Length: 1\r\n\r\n"
+	let answer = match consumes try address.trySendRaw(head) 'response'
+		answered(given) gives given
+		closedWithoutResponse throws McpClientError.failed("no answer to {head}")
+	end 'response'
+	if answer.statusCode != expected then throw McpClientError.failed("expected {expected} before sending the body of {head} but got {answer.statusCode}: {answer.body}")
+end 'expectHeadRefusal'
+
+function checkUnsentBodies(address HttpMcpAddress) throws McpClientError
+	try expectHeadRefusal(address, expected: HttpForbiddenStatus, host: ForeignHost)
+	try expectHeadRefusal(address, expected: HttpForbiddenStatus, extra: "Origin: {ForeignOrigin}\r\n")
+	try expectHeadRefusal(address, expected: HttpNotFoundStatus, target: "/elsewhere")
+	try expectHeadRefusal(address, expected: HttpMethodNotAllowedStatus, method: "GET")
+	try expectHeadRefusal(address, expected: HttpUnsupportedMediaTypeStatus, contentType: "text/plain")
+	try expectHeadRefusal(address, expected: HttpBadRequestStatus, extra: "Mcp-Session-Id: a\r\nMcp-Session-Id: b\r\n")
+	try expectHeadRefusal(address, expected: HttpBadRequestStatus, method: "DELETE")
+	try expectHeadRefusal(address, expected: HttpBadRequestStatus, method: "DELETE", extra: "Mcp-Session-Id: a\r\nMCP-Protocol-Version: unknown\r\n")
+end 'checkUnsentBodies'
+
+test 'the MCP server refuses each invalid head while the client withholds the announced body'
+	var server = try startHttpServer()
+	try checkUnsentBodies(server.address) otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message())
+	end 'failed'
+	let code = try stopHttpServer(server)
+	try Expect.equal(code, expected: 0)
+end 'the MCP server refuses each invalid head while the client withholds the announced body'

@@ -1,0 +1,66 @@
+let SingleSessionConnections = 4
+
+let PastHeldId = TimeoutCallId + SingleSessionConnections
+
+typealias PendingPosts = Array with TcpClient
+
+function closePosts(consumes pending PendingPosts)
+	var posts = pending
+	for socket in posts.drain() 'pending'
+		try socket.close() otherwise ignore
+	end 'pending'
+end 'closePosts'
+
+function queuedPing(server HttpMcpServer, mutates gate harness.Rendezvous, dir FilePath, arguments String, mutates posts PendingPosts) returns HttpWireAnswer throws McpClientError
+	let sessionId = try server.initializeOk()
+	for id in TimeoutCallId upto PastHeldId 'fill'
+		let body = toolCallRequest(id, tool: ExecuteTool, argumentsJson: arguments)
+		posts.push(try server.address.sendPost(body, sessionId: sessionId))
+		// The session retries held calls from the end. The first call must be free by the tick that frees any connection.
+		if id == TimeoutCallId then try awaitHeldTimeout(gate)
+	end 'fill'
+	for _ in 1 upto SingleSessionConnections 'held'
+		try awaitHeldTimeout(gate)
+	end 'held'
+	// Processing this ping before a held POST completes would reject its duplicate id.
+	posts.push(try server.address.sendPost(methodRequest(TimeoutCallId, method: PingMethod), sessionId: sessionId))
+	harness.removeFile(dir.join(TimeoutGate))
+	for id in TimeoutCallId upto PastHeldId 'released'
+		let post = try posts.remove(0) otherwise panic("one POST was sent per held call")
+		let answer = match consumes try HttpMcpAddress.readRaw(post) 'reply'
+			answered(given) gives given
+			closedWithoutResponse throws McpClientError.failed("held call {id} closed without an answer")
+		end 'reply'
+		if answer.statusCode != HttpOkStatus then throw McpClientError.failed("held call {id} answered {answer.statusCode}: {answer.body}")
+		let doc = try answer.bodyDoc()
+		if responseId(doc) != id or not toolCallIsError(doc) or not structuredText(doc, key: ErrorKey).contains(DeadlineMarker) then throw McpClientError.failed("expected the timeout answer for call {id}: {answer.body}")
+	end 'released'
+	let ping = try posts.remove(0) otherwise panic("the ping was sent after the held calls")
+	return match consumes try HttpMcpAddress.readRaw(ping) 'ping'
+		answered(given) gives given
+		closedWithoutResponse throws McpClientError.failed("the queued ping closed without an answer")
+	end 'ping'
+end 'queuedPing'
+
+test 'an MCP HTTP client past the connection cap waits until a held POST releases its id'
+	var (server, gate, dir) = try startTimeoutServer("mcp-http-arrivals", extraOptions: ["{McpMaxSessionsOptionPrefix}1"])
+	let hold = harness.Rendezvous.open()
+	var posts = PendingPosts.create(0)
+	let answer = try queuedPing(server, gate: gate, dir: dir, arguments: timeoutArguments(hold), posts: posts) otherwise (e) 'failed'
+		closePosts(posts)
+		hold.close()
+		gate.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	end 'failed'
+	closePosts(posts)
+	hold.close()
+	gate.close()
+	let code = try stopHttpServer(server, cleanupDirs: [dir.clone()])
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(answer.statusCode, expected: HttpOkStatus, message: "the queued ping answered {answer.statusCode}: {answer.body}")
+	let doc = try answer.bodyDoc() otherwise (e) 'badBody'
+		throw failTest(e.message())
+	end 'badBody'
+	try Expect.equal(responseId(doc), expected: TimeoutCallId)
+	try Expect.isTrue(doc.hasChild(doc.root, key: "result"), message: answer.body)
+end 'an MCP HTTP client past the connection cap waits until a held POST releases its id'

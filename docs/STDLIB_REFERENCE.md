@@ -5950,6 +5950,10 @@ type Hello implements HttpHandler
 		return Hello{greeting: greeting.clone()}
 	end 'create'
 
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let target = exchange.request.target()
 		return exchange.respondWith(StatusCode.ok, body: "{greeting} {target}", contentType: HttpFieldValue.plainText)
@@ -6287,10 +6291,25 @@ and any message may send it. An answer to a connection that has ended goes nowhe
 
 | Requirement | Description |
 |-------------|-------------|
+| `admit(head RequestHead)` returns `HttpAdmission` | Decide on the parsed head before the body size check, any `100 Continue` and any read of the body. |
 | `handle(consumes exchange HttpExchange)` returns `HttpAnswered` | Answer one exchange. It throws nothing: a handler answers its own failures. |
 
-`HttpHandler` requires `service`, so a connection may call it: `handle` waits on no other service. A handler is shared,
+`HttpHandler` requires `service`, so a connection may call it. Neither method waits on another service. A handler is shared,
 frozen, by every connection of its server, and is read only.
+
+### HttpAdmission
+
+```maxon
+union HttpAdmission
+	accepted
+	refused(answer HttpAnswer)
+end 'HttpAdmission'
+```
+
+Return `HttpAdmission.accepted` to let the connection read the body and call `handle` on a complete request.
+Return `HttpAdmission.refused(answer)` to send the answer immediately and skip `handle`. If the request
+declares a nonempty body or uses chunked framing, the connection lingers and closes after sending the answer.
+Otherwise the usual keep-alive rules apply.
 
 ### HttpServerError
 

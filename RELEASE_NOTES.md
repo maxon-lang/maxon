@@ -46,6 +46,8 @@ release's version as its heading when the release is cut.
   (`walkOf(makeItems()) if c else w`), which is `E3927`, and so is the fallback of a `try` that lends a place
   (`try box.at(0) otherwise Held.full(walkOf(makeItems()))`). 0.6.0 compiled these programs and read freed memory.
   Fix: change the value after the loop, or walk a copy of it; bind what the branch borrows to a local before the branch.
+- Every `HttpHandler` must decide whether to accept a request before the server reads its body.
+  Fix: Add `function admit(head RequestHead) returns HttpAdmission` to each handler and return `HttpAdmission.accepted` to keep its existing behavior.
 - A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine that backpressure would
   slow: a send that was parked for room when the coroutine was cancelled, and a later one of it that finds the service
   behind, which 0.6.0 never failed. The send's error of a message that takes a value that cannot be dropped

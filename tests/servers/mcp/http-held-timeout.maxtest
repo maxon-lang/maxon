@@ -6,11 +6,15 @@ let TimeoutCallId = 2
 
 let TimeoutCallSeconds = 1
 
-function actOnHeldTimeout(mutates server HttpMcpServer, sessionId Option with String, mutates gate harness.Rendezvous, dir FilePath, shutdown bool) throws McpClientError
+function awaitHeldTimeout(mutates gate harness.Rendezvous) throws McpClientError
 	let signal = try gate.heard(HttpReadDeadlineMs) otherwise (e) 'notHeld'
 		throw McpClientError.failed("no timed-out call reached {TimeoutGate}: {e.explained()}")
 	end 'notHeld'
 	if signal != "call" then throw McpClientError.failed("unexpected signal at {TimeoutGate}: {signal}")
+end 'awaitHeldTimeout'
+
+function actOnHeldTimeout(mutates server HttpMcpServer, sessionId Option with String, mutates gate harness.Rendezvous, dir FilePath, shutdown bool) throws McpClientError
+	try awaitHeldTimeout(gate)
 	let duplicate = try server.address.post(methodRequest(TimeoutCallId, method: PingMethod), sessionId: sessionId)
 	if duplicate.statusCode != HttpBadRequestStatus then throw McpClientError.failed("the timed-out POST must still be held at {TimeoutGate}, duplicate id answered {duplicate.statusCode}: {duplicate.body}")
 	if shutdown 'endInput'
@@ -23,35 +27,46 @@ function actOnHeldTimeout(mutates server HttpMcpServer, sessionId Option with St
 	harness.removeFile(dir.join(TimeoutGate))
 end 'actOnHeldTimeout'
 
+function timeoutArguments(hold harness.Rendezvous) returns String
+	let main = harness.functionSource("main", statements: ["_ = cameTo(\"{hold.port()}\", said: \"running\", held: true)", "return 0"])
+	return argumentsOf([sourceMember("{main}\n\n{harness.cameToSource()}"), secondsMember(TimeoutCallSeconds)])
+end 'timeoutArguments'
+
 function postUntilTimeout(mutates server HttpMcpServer, mutates gate harness.Rendezvous, dir FilePath, shutdown bool) returns HttpRawOutcome throws McpClientError
 	let sessionId = try server.initializeOk()
 	let hold = harness.Rendezvous.open()
-	let main = harness.functionSource("main", statements: ["_ = cameTo(\"{hold.port()}\", said: \"running\", held: true)", "return 0"])
-	let arguments = argumentsOf([sourceMember("{main}\n\n{harness.cameToSource()}"), secondsMember(TimeoutCallSeconds)])
-	let body = toolCallRequest(TimeoutCallId, tool: ExecuteTool, argumentsJson: arguments)
-	let post = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone())
+	let body = toolCallRequest(TimeoutCallId, tool: ExecuteTool, argumentsJson: timeoutArguments(hold))
+	let post = try server.address.sendPost(body, sessionId: sessionId) otherwise (e) 'notSent'
+		hold.close()
+		throw e
+	end 'notSent'
 	try actOnHeldTimeout(server, sessionId: sessionId, gate: gate, dir: dir, shutdown: shutdown) otherwise (e) 'failed'
-		post.cancel()
+		try post.close() otherwise ignore
 		hold.close()
 		throw e
 	end 'failed'
 	hold.close()
-	let outcome = try (await post).unwrap()
+	let outcome = try HttpMcpAddress.readRaw(post)
 	if not shutdown then server.managed.process.closeStdin()
 	return outcome
 end 'postUntilTimeout'
 
-function heldTimeoutOutcome(caseName String, shutdown bool) returns HttpRawOutcome throws TestFailure
+function startTimeoutServer(caseName String, extraOptions StringArray = StringArray.create(0)) returns (HttpMcpServer, harness.Rendezvous, FilePath) throws TestFailure
 	let dir = harness.freshOutsideCheckoutDir(caseName)
-	let dirs = [dir.clone()]
-	var gate = harness.Rendezvous.open()
+	let gate = harness.Rendezvous.open()
 	harness.writeCorpusFile(dir, fileName: TimeoutGate, content: "held")
 	harness.writeCorpusFile(dir, fileName: "{TimeoutGate}.port", content: portText(gate))
-	var server = try startHttpServer(environment: Environment.inheritUpdating([McpGatesVariable: "{dir.path}"])) otherwise (failure) 'notStarted'
+	let server = try startHttpServer(extraOptions, environment: Environment.inheritUpdating([McpGatesVariable: "{dir.path}"])) otherwise (failure) 'notStarted'
 		gate.close()
-		discardStagedDirs(dirs)
+		discardStagedDirs([dir.clone()])
 		throw failure
 	end 'notStarted'
+	return (server, gate, dir)
+end 'startTimeoutServer'
+
+function heldTimeoutOutcome(caseName String, shutdown bool) returns HttpRawOutcome throws TestFailure
+	var (server, gate, dir) = try startTimeoutServer(caseName)
+	let dirs = [dir.clone()]
 	let outcome = try postUntilTimeout(server, gate: gate, dir: dir, shutdown: shutdown) otherwise (e) 'failed'
 		gate.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)

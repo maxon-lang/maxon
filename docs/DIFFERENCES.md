@@ -2924,7 +2924,10 @@
     and cookies (the COOK- cases, which ask an application to echo them). No upgrade is served, so an Upgrade is never a 101
     (WS-UPGRADE-INVALID-VER).
 - **A handler answers through a linear exchange and returns the token the answer gives** (`stdlib/net/http/exchange.maxon`).
-  `HttpHandler`'s one requirement is `handle(consumes exchange HttpExchange) returns HttpAnswered`, and it throws nothing,
+  The connection calls `admit(head RequestHead) returns HttpAdmission` on the parsed head before checking the body length,
+  sending `100 Continue` or reading the body. A handler returns `accepted` or `refused(answer HttpAnswer)`. After sending
+  a refusal for a request with a body the connection lingers and closes. For a complete accepted request the connection
+  calls `handle(consumes exchange HttpExchange) returns HttpAnswered`, which throws nothing,
   where maxon's is `handle(exchange mutable HttpExchange) throws HttpServerError` beside `faulted(fault)`, which is gone: a
   handler answers its own failures (`return exchange.fail(StatusCode.internalServerError)`). An `HttpExchange` owns the
   request (`request`, a `RequestHead`, and `requestBody`) and the connection's socket and the answer's outcome, a `Wire`,
@@ -2983,6 +2986,10 @@
   	static function create(tally Tally.handle) returns Self
   		return Self{tally: tally.clone()}
   	end 'create'
+
+  	function admit(head RequestHead) returns HttpAdmission
+  		return HttpAdmission.accepted
+  	end 'admit'
 
   	function handle(consumes exchange HttpExchange) returns HttpAnswered
   		_ = try self.tally.record() otherwise return exchange.fail(StatusCode.serviceUnavailable)

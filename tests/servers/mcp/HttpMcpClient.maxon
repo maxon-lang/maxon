@@ -142,7 +142,7 @@ public type HttpMcpAddress
 		return "{EndpointSchemePrefix}{self.hostName}:{self.port}"
 	end 'loopbackOrigin'
 
-	public function trySendRaw(requestText String, readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
+	function sendRaw(requestText String, readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns TcpClient throws McpClientError
 		var client = try TcpClient.connect(LoopbackAddress, port: self.port, deadlineMs: HttpConnectDeadlineMs) otherwise (e) 'noConn'
 			throw McpClientError.failed("HttpMcpAddress: could not connect to {LoopbackAddress}:{self.port}: {e.name}")
 		end 'noConn'
@@ -154,6 +154,20 @@ public type HttpMcpAddress
 			try client.close() otherwise ignore
 			throw McpClientError.failed("HttpMcpAddress: send failed: {e.name}")
 		end 'sendFailed'
+		return client
+	end 'sendRaw'
+
+	function sendPost(body String, sessionId Option with String) returns TcpClient throws McpClientError
+		let raw = self.rawRequestText("POST", target: McpRoutePath, host: self.authority(), origin: "", sessionId: sessionId, contentType: Option.some("application/json"), protocolVersion: Option.none, extraHeaders: HttpHeaderPairs.create(0), body: body)
+		return try self.sendRaw(raw)
+	end 'sendPost'
+
+	public function trySendRaw(requestText String, readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
+		return try HttpMcpAddress.readRaw(try self.sendRaw(requestText, readDeadlineMs: readDeadlineMs))
+	end 'trySendRaw'
+
+	static function readRaw(consumes socket TcpClient) returns HttpRawOutcome throws McpClientError
+		var client = socket
 		var raw = ByteArray.create(0)
 		while true 'reading'
 			let chunk = try client.readSome(HttpReadChunkBytes) otherwise (e) 'readFailed'
@@ -166,7 +180,7 @@ public type HttpMcpAddress
 		try client.close() otherwise ignore
 		if raw.isEmpty() then return HttpRawOutcome.closedWithoutResponse
 		return HttpRawOutcome.answered(try parseRawHttpAnswer(String.from(raw)))
-	end 'trySendRaw'
+	end 'readRaw'
 
 	function rawRequestText(method String, target String, host String, origin String, sessionId Option with String, contentType Option with String, protocolVersion Option with String, extraHeaders HttpHeaderPairs, body String) returns String
 		var raw = "{method} {target} HTTP/1.1{HttpLineBreak}"
