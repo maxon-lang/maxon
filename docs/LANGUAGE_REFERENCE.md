@@ -3104,8 +3104,8 @@ end 'main'
   `var` field, an element or what a call lends to be changed. The marker on a `let`, a temporary or any other read-only
   place is **E2013**, and on a frozen value **E3197**.
 - A marked arm does not use its subject: reading it, changing it or matching it again there is **E3186**, also where
-  the marked payload is a scalar. A place disjoint from the subject stays usable (`self.other` in a match on
-  `self.link`). The payloads of one case are separate places, so two marked ones can be passed `mutates` to one call.
+  the marked payload is a scalar. A place disjoint from the subject stays usable, to read and to assign (`self.other` in a
+  match on `self.link`). The payloads of one case are separate places, so two marked ones can be passed `mutates` to one call.
 - The subject's place is found once, before the arm is chosen: an arm of a match on
   `try links.get(i) otherwise panic("no link")` that assigns `i` still writes the element that was matched.
 - A marked binding is not moved out (**E3900**); `exchange(name, value: v)` puts `v` in the payload's place and gives
@@ -3964,7 +3964,13 @@ copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone
 
 A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is
 `mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
-[Ownership and Borrowing](#ownership-and-borrowing)).
+[Ownership and Borrowing](#ownership-and-borrowing)). A write to its copy of a scalar that a `mutates` match binding or a
+`for mutates` lends is **E2013** too, since the place it is lent from would never see it.
+
+While a closure lives, what it borrows is not replaced: a `mutates` parameter, a `mutates` match binding, the variable of a
+`for mutates`, or the `self` of a union, which a method of the union may replace, is not assigned, passed `mutates` or
+changed by a method of its own (**E3186**). Its fields may change, and so may the parts of a record's or an array's `self`,
+since the closure reads them when it is called. What a `mutates captures` closure changes is not used at all while it lives.
 
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or

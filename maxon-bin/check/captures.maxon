@@ -62,9 +62,9 @@ end 'captureFrom'
 // names there. The closure reads it from itself each time it runs: a scalar is a value, one that owns its value moves it
 // into the closure, a constant's value is owned by the closure too, moved in or copied as the ownership pass decides, and
 // one that borrows it is borrowed by the closure, which then cannot outlive the borrow. Each is a let borrow in the body. A mutating closure
-// borrows a mutable variable to change it instead: the closure holds its address, and its 'self' the receiver itself,
-// which a method cannot replace. What a mutating closure owns, it changes in place: the value lives in the closure, so
-// each call sees the writes of the one before.
+// borrows a mutable variable to change it instead: the closure holds its address, and its 'self' the receiver itself. What a mutating closure owns, it changes in place: the value lives in the closure, so
+// each call sees the writes of the one before; but a scalar lent to be changed (holdsLentScalar) it only reads, since a write
+// of the copy would never reach the place it is lent from.
 function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, frame Count, outer ast.LocalID, ref ast.NodeID, use ast.NodeID) returns ast.LocalID
 	let source = c.typing.localAt(outer as Count).clone()
 	ast.setNodeType(c.typing, node: ref, ty: source.ty)
@@ -81,7 +81,7 @@ function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, fram
 		if not source.isSelf then inner.captureConv = ast.Convention.convMutates
 	end 'mutable' else if not constant and ast.isManagedType(ms.types, reads: p.types, t: source.ty) and borrowsValue(source) 'borrowed'
 		conv = ast.Convention.convLet
-	end 'borrowed' else if c.closureFrameAt(frame).mutatesCaptures 'owned'
+	end 'borrowed' else if c.closureFrameAt(frame).mutatesCaptures and not holdsLentScalar(c, ms: ms, local: outer) 'owned'
 		inner.conv = ast.Convention.convMutates
 		inner.captureConv = ast.Convention.convConsumes
 	end 'owned'
@@ -95,6 +95,15 @@ function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, fram
 	c.closureFrameAt(frame).capturedInner.push(innerLocal)
 	return innerLocal
 end 'captureLocal'
+
+// holdsLentScalar is whether the scalar in the local is one lent to be changed (ast.lentToChange), or a capture's copy of one.
+function holdsLentScalar(c Checker, ms ast.ModuleState, local ast.LocalID) returns bool
+	var origin = local
+	while c.typing.localAt(origin as Count).isCapture 'captures'
+		origin = capturedFrom(c, inner: origin)
+	end 'captures'
+	return ast.lentToChange(ms.tree(), v: c.typing.localAt(origin as Count))
+end 'holdsLentScalar'
 
 // borrowsValue is whether a local only borrows its value: a match binding, the variable of a loop over a collection, or
 // a parameter that does not own what it is given.
