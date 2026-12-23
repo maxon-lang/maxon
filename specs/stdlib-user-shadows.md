@@ -1654,7 +1654,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-hash-on-a-library-enum-is-a-member-the-compiler-supplies.maxon:3:11: Duplicate method 'hash' in type 'ParseError'
+error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-hash-on-a-library-enum-is-a-member-the-compiler-supplies.maxon:3:11: Duplicate method 'hash': `ParseError.hash` is already a built-in method; give the method a name of its own
 ```
 
 <!-- test: stdlib-user-shadows.error.a-mismatched-hash-on-a-library-enum-is-the-same-refusal-not-e3130 -->
@@ -1672,7 +1672,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-mismatched-hash-on-a-library-enum-is-the-same-refusal-not-e3130.maxon:3:11: Duplicate method 'hash' in type 'ParseError'
+error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-mismatched-hash-on-a-library-enum-is-the-same-refusal-not-e3130.maxon:3:11: Duplicate method 'hash': `ParseError.hash` is already a built-in method; give the method a name of its own
 ```
 
 <!-- test: stdlib-user-shadows.error.a-clone-on-a-library-struct-is-a-member-the-compiler-supplies -->

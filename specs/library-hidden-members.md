@@ -563,7 +563,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/library-hidden-members/error.two-extensions-of-one-name-are-told-of-each-other-and-not-of-the-librarys.maxon:9:11: Duplicate method 'fill' in type 'StreamReader'
+error E3006: specs/library-hidden-members/error.two-extensions-of-one-name-are-told-of-each-other-and-not-of-the-librarys.maxon:9:11: Duplicate method 'fill' in type 'StreamReader', first declared at specs/library-hidden-members/error.two-extensions-of-one-name-are-told-of-each-other-and-not-of-the-librarys.maxon:3:11
 ```
 
 <!-- test: error.a-method-the-library-shows-is-still-taken -->
@@ -579,7 +579,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/library-hidden-members/error.a-method-the-library-shows-is-still-taken.maxon:3:11: Duplicate method 'readLine' in type 'StreamReader'
+error E3006: specs/library-hidden-members/error.a-method-the-library-shows-is-still-taken.maxon:3:11: Duplicate method 'readLine' in type 'StreamReader', first declared at stdlib/system/stream/Stream.maxon
 ```
 
 <!-- test: error.a-call-through-the-librarys-conformance-waits-as-the-librarys-method-does -->

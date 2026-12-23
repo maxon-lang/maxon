@@ -4058,7 +4058,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: specs/top-level-let/error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type.maxon:16:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box`
+error E3061: specs/top-level-let/error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type.maxon:16:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box` at specs/top-level-let/error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type.maxon:7:12
 error E4006: specs/top-level-let/error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type.maxon:25:5: Type 'List' has no method named 'pushh'
 ```
 
@@ -4101,7 +4101,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:24:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box`
+error E3061: <fragment>:24:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box` at main.maxon:4:12
 error E4006: <fragment>:34:12: Type 'Token' has no method named 'nosuch'
 ```
 

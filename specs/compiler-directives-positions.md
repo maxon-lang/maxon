@@ -727,6 +727,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:7:18: 'value' names both a field and a method of type 'Holder'
+error E3006: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:10:13: Duplicate field 'value': `Holder.value` is already a method declared earlier in the body of `Holder` at specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:7:18; give the field a name of its own
 error E2004: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:19:16: Cannot operate on String and int
 ```

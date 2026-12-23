@@ -1900,7 +1900,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: specs/per-instance-typealias/error.two-extensions-declare-different-instances-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
+error E3061: specs/per-instance-typealias/error.two-extensions-declare-different-instances-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon:2:19
 ```
 
 <!-- test: error.two-conditional-extensions-declare-one-member -->
@@ -1987,7 +1987,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:62:12: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
+error E3061: <fragment>:62:12: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon:2:12
 ```
 
 ### Two extensions in two files declare the SAME instance of one member
@@ -2044,7 +2044,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: specs/per-instance-typealias/error.two-extensions-declare-the-same-instance-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
+error E3061: specs/per-instance-typealias/error.two-extensions-declare-the-same-instance-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon:2:19
 ```
 
 ### Two extensions in ONE file declare one member
@@ -2099,7 +2099,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: specs/per-instance-typealias/error.two-extensions-in-one-file-declare-one-member.maxon:32:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in ext.maxon
+error E3061: specs/per-instance-typealias/error.two-extensions-in-one-file-declare-one-member.maxon:32:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in ext.maxon:2:19
 ```
 
 ### One extension body declares a member twice
@@ -2144,7 +2144,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: specs/per-instance-typealias/error.one-extension-body-declares-a-member-twice.maxon:25:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in ext.maxon
+error E3061: specs/per-instance-typealias/error.one-extension-body-declares-a-member-twice.maxon:25:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in ext.maxon:2:19
 ```
 
 ### The refusal covers the ranged, function and tuple forms too
@@ -2189,7 +2189,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:24:19: Duplicate typealias 'Idx': `Holder.Idx` is already declared by an `extension` in a.maxon
+error E3061: <fragment>:24:19: Duplicate typealias 'Idx': `Holder.Idx` is already declared by an `extension` in a.maxon:2:19
 ```
 
 <!-- test: error.two-extensions-declare-a-function-member -->
@@ -2230,7 +2230,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:24:19: Duplicate typealias 'Step': `Holder.Step` is already declared by an `extension` in a.maxon
+error E3061: <fragment>:24:19: Duplicate typealias 'Step': `Holder.Step` is already declared by an `extension` in a.maxon:2:19
 ```
 
 <!-- test: error.two-extensions-declare-a-tuple-member -->
@@ -2272,7 +2272,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:24:19: Duplicate typealias 'Pair': `Holder.Pair` is already declared by an `extension` in a.maxon
+error E3061: <fragment>:24:19: Duplicate typealias 'Pair': `Holder.Pair` is already declared by an `extension` in a.maxon:2:19
 ```
 
 ### What the refusal leaves alone
@@ -2384,7 +2384,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:6:12: Duplicate typealias 'Items': `Box.Items` is already declared earlier in the body of `Box`
+error E3061: <fragment>:6:12: Duplicate typealias 'Items': `Box.Items` is already declared earlier in the body of `Box` at <fragment>:5:12
 ```
 
 <!-- test: error.a-type-body-declares-a-ranged-member-twice -->
@@ -2405,7 +2405,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:4:12: Duplicate typealias 'Idx': `Box.Idx` is already declared earlier in the body of `Box`
+error E3061: <fragment>:4:12: Duplicate typealias 'Idx': `Box.Idx` is already declared earlier in the body of `Box` at <fragment>:3:12
 ```
 
 <!-- test: error.a-type-body-declares-a-function-member-twice -->
@@ -2432,7 +2432,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:6:12: Duplicate typealias 'Op': `Box.Op` is already declared earlier in the body of `Box`
+error E3061: <fragment>:6:12: Duplicate typealias 'Op': `Box.Op` is already declared earlier in the body of `Box` at <fragment>:5:12
 ```
 
 <!-- test: error.a-type-body-declares-a-tuple-member-twice -->
@@ -2460,7 +2460,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:6:12: Duplicate typealias 'Pair': `Box.Pair` is already declared earlier in the body of `Box`
+error E3061: <fragment>:6:12: Duplicate typealias 'Pair': `Box.Pair` is already declared earlier in the body of `Box` at <fragment>:5:12
 ```
 
 <!-- test: error.an-interface-body-declares-a-member-twice -->
@@ -2491,7 +2491,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:6:12: Duplicate typealias 'Items': `Seq.Items` is already declared earlier in the body of `Seq`
+error E3061: <fragment>:6:12: Duplicate typealias 'Items': `Seq.Items` is already declared earlier in the body of `Seq` at <fragment>:5:12
 ```
 
 ### What the refusal leaves alone
@@ -2644,7 +2644,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:14:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box`
+error E3061: <fragment>:14:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box` at <fragment>:5:12
 ```
 
 <!-- test: error.a-type-extension-declares-a-ranged-member-the-types-body-declares -->
@@ -2672,7 +2672,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:12:12: Duplicate typealias 'Idx': `Box.Idx` is already declared in the body of `Box`
+error E3061: <fragment>:12:12: Duplicate typealias 'Idx': `Box.Idx` is already declared in the body of `Box` at <fragment>:3:12
 ```
 
 <!-- test: error.a-type-extension-declares-a-function-member-the-types-body-declares -->
@@ -2702,7 +2702,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:14:12: Duplicate typealias 'Op': `Box.Op` is already declared in the body of `Box`
+error E3061: <fragment>:14:12: Duplicate typealias 'Op': `Box.Op` is already declared in the body of `Box` at <fragment>:5:12
 ```
 
 <!-- test: error.a-type-extension-declares-a-tuple-member-the-types-body-declares -->
@@ -2733,7 +2733,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:14:12: Duplicate typealias 'Pair': `Box.Pair` is already declared in the body of `Box`
+error E3061: <fragment>:14:12: Duplicate typealias 'Pair': `Box.Pair` is already declared in the body of `Box` at <fragment>:5:12
 ```
 
 <!-- test: error.a-type-extension-in-another-file-declares-a-member-the-types-body-declares -->
@@ -2768,7 +2768,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:16:19: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box`
+error E3061: <fragment>:16:19: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box` at box.maxon:4:19
 ```
 
 <!-- test: error.a-program-extension-of-a-library-type-declares-a-member-the-library-types-body-declares -->
@@ -2788,7 +2788,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:3:12: Duplicate typealias 'ElementArray': `List.ElementArray` is already declared in the body of `List`
+error E3061: specs/per-instance-typealias/error.a-program-extension-of-a-library-type-declares-a-member-the-library-types-body-declares.maxon:3:12: Duplicate typealias 'ElementArray': `List.ElementArray` is already declared in the body of `List` at stdlib/collections/list/List.maxon
 ```
 
 ### An interface extension's member is a default the conformer's own declaration overrides

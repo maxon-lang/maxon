@@ -2678,7 +2678,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:15:11: Duplicate method 'put' in type 'Box'
+error E3006: <fragment>:15:11: Duplicate method 'put' in type 'Box', first declared at <fragment>:11:11
 ```
 
 <!-- test: error.a-second-method-without-an-opaque-parameter-is-refused -->
@@ -2710,7 +2710,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:15:11: Duplicate method 'put' in type 'Box'
+error E3006: <fragment>:15:11: Duplicate method 'put' in type 'Box', first declared at <fragment>:11:11
 ```
 
 ### The `Array` half: an element reached through a shared body's `Element` parameter
