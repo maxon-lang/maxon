@@ -8,9 +8,9 @@
 // and says so (a REAPED record), with whether it has a child left. It exits when the program ends, once it has ended the tree, and
 // once it is let go and has no child left.
 //
-// WSL's launcher is the same image as the library's Wsl.maxonRun starts it under WSL, with the marker's
-// second form, which starts the program named after the launch's token and serves it in place of WSL's Relay. Relay, the parent of what
-// wsl.exe runs and the subreaper of its orphans, takes the launched process's exit in a reap round that another child's end
+// WSL's launcher is a program whose code reaches the library's Wsl.serveLaunch, started under WSL by Wsl.maxonRun with the marker's
+// second form, which starts the program named after the launch's token and serves it in place of WSL's Relay. Relay, the parent of
+// what wsl.exe runs and the subreaper of its orphans, takes the launched process's exit in a reap round that another child's end
 // began without reading the output left in its pipes, and so loses the program's last writes. As Relay's one child, and the
 // subreaper of the program's tree, the launcher leaves Relay nothing to reap before the program has written and ended. It passes
 // every signal it is sent but SIGCHLD to the program, and ends once the program has, as it ended: by its exit code, or by its
@@ -31,21 +31,9 @@
 // allocUncounted only.
 
 #if os(Linux) or os(macOS)
-	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own, the
-	// launcher's or a macOS anchor's (runtime/README.md). Wsl.maxonRun writes the launcher's.
-	let reaperMarkByte = 0x01 as Byte
-
-	// isMarker is whether the zero-terminated argument at an address is the marker of a name.
-	function isMarker(argument Count, name String) returns bool
-		if __Raw.loadByte(argument, offset: 0) != reaperMarkByte then return false
-		let length = __Raw.stringLength(name)
-		if not bytesEqual(__Raw.wrappingAdd(argument, right: 1), other: __Raw.stringBytes(name), count: length) then return false
-		return __Raw.loadByte(argument, offset: __Raw.wrappingAdd(length, right: 1)) == terminatorByte
-	end 'isMarker'
-
 	// storedMarker writes the marker of a name and a terminator at an address and gives the address after them.
 	function storedMarker(at Count, name String) returns Count
-		__Raw.storeByte(at, offset: 0, value: reaperMarkByte)
+		__Raw.storeByte(at, offset: 0, value: startMarkByte)
 		return storedText(fieldAt(at, offset: 1), bytes: __Raw.stringBytes(name), length: __Raw.stringLength(name))
 	end 'storedMarker'
 
@@ -78,8 +66,6 @@
 	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay, of the program's pidfd, of
 	// the fds of the child's standard input, output and error and of the thread that traces the child or unset (runTracedOffset), the
 	// child's program, then the child's own vector, which may be empty.
-	let reaperMarkerIndex = 1 as Count
-
 	let reaperRelayIndex = 2 as Count
 
 	let reaperPidfdIndex = 3 as Count
@@ -94,16 +80,6 @@
 
 	// ownStreams is what takeStreams is given for a process whose child has its own standard streams.
 	let ownStreams = 0 as Count
-
-	let reaperName = "maxon-reaper"
-
-	let launcherName = "maxon-launch"
-
-	let endingLauncherName = "maxon-launch-end"
-
-	let deadlineLauncherName = "maxon-launch-deadline"
-
-	let askLauncherName = "maxon-launch-ask"
 
 	// The asker's argument vector: its name, the marker, the token of the launcher it asks, then the verb (routeDumpVerb or
 	// routeEndVerb).
@@ -121,7 +97,7 @@
 
 	let askRefusedMessage = "maxon-launch: the reserved first argument of WSL's launcher asker was given without a token and a verb, or a verb of its own; a program is never started with it\n"
 
-	// askCommandBytes is the room that the asker reads a process's command line into: the program's path, which fits PATH_MAX, the
+	// askCommandBytes is the room that the asker reads a process's command line into: the launcher's path, which fits PATH_MAX, the
 	// marker and the token.
 	let askCommandBytes = 8192 as Count
 
@@ -163,8 +139,6 @@
 	let reaperRefusedMessage = "maxon-reaper: the reserved first argument of a Linux run's reaper was given without the run's two fds; a program is never started with it\n"
 
 	let launcherRefusedMessage = "maxon-launch: the reserved first argument of WSL's launcher was given without a token and the program to start; a program is never started with it\n"
-
-	let reaperRefusedExitCode = 127 as Count
 
 	// What the launcher exits with when its program did not execute, as a shell's exec does: 127 for a path that names nothing, 126
 	// for any other failure.
@@ -230,18 +204,6 @@
 
 	let ownFdsPath = "/proc/self/fd"
 
-	// reaperAtStart serves the run of a process started as a run's reaper, or the program of one started as WSL's launcher, and
-	// never returns; any other process goes on.
-	function reaperAtStart()
-		if startWord(0) <= reaperMarkerIndex then return
-		let marker = startWord(1 + reaperMarkerIndex)
-		if isMarker(marker, name: reaperName) then serveRun()
-		if isMarker(marker, name: launcherName) then serveLaunch(false, deadlined: false)
-		if isMarker(marker, name: endingLauncherName) then serveLaunch(true, deadlined: false)
-		if isMarker(marker, name: deadlineLauncherName) then serveLaunch(true, deadlined: true)
-		if isMarker(marker, name: askLauncherName) then serveLaunchAsk()
-	end 'reaperAtStart'
-
 	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
 	let reaperArgumentsBytes = 64 as Count
 
@@ -265,10 +227,12 @@
 		return fd
 	end 'decimalArgument'
 
-	// serveRun is the reaper's life, which a program that starts no run links as nothing (rt.serveRun): it checks the two fds it
-	// was given, names itself, becomes the subreaper of what it starts, takes the fds of the child's streams, starts the child,
-	// relays START, gives up every fd it inherited from the program but its three, and serves the run (reaperLoop).
+	// serveRun is the reaper's life, which a program that starts no run links as nothing (rt.serveRun), and returns at once in a
+	// process started as no reaper: it checks the two fds it was given, names itself, becomes the subreaper of what it starts, takes
+	// the fds of the child's streams, starts the child, relays START, gives up every fd it inherited from the program but its three,
+	// and serves the run (reaperLoop).
 	function serveRun()
+		if not isMarker(startWord(1 + startMarkerIndex), name: reaperName) then return
 		if startWord(0) < reaperVectorIndex then refuse(reaperRefusedMessage)
 		let relay = decimalArgument(startWord(1 + reaperRelayIndex))
 		let program = decimalArgument(startWord(1 + reaperPidfdIndex))
@@ -291,7 +255,7 @@
 		relayStart(run, relay: relay, pid: child, errno: 0)
 		if environmentValueOf(reaperHoldVariable) != noBox then holdUntilEnded(child)
 		let signals = signalsRead(run, signals: sigchldMaskBit, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
-		if failed(signals) then exitProcess(reaperRefusedExitCode)
+		if failed(signals) then exitProcess(startRefusedExitCode)
 		reaperLoop(run, child: child, relay: relay, program: program, signals: signals)
 	end 'serveRun'
 
@@ -308,12 +272,6 @@
 			end 'answered'
 		end 'wait'
 	end 'holdUntilEnded'
-
-	// refuse ends a binary given a marker without the arguments of its form.
-	function refuse(message String)
-		writeText(standardError(), text: message)
-		exitProcess(reaperRefusedExitCode)
-	end 'refuse'
 
 	// fdOpen is whether an fd is open in this process.
 	function fdOpen(fd Count) returns bool
@@ -572,13 +530,24 @@
 		return not failed(answered) and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == child
 	end 'childEnded'
 
-	// serveLaunch is the launcher's life, in its ending form or not: it names itself, becomes the subreaper of what
+	// serveLaunch is the life of a process started as WSL's launcher or as its asker, which a program that reaches no
+	// Wsl.serveLaunch links as nothing (rt.serveLaunch): it serves the form that the marker names and never returns, and returns at
+	// once in a process started as neither.
+	function serveLaunch()
+		let marker = startWord(1 + startMarkerIndex)
+		if isMarker(marker, name: launcherName) then serveLaunchProgram(false, deadlined: false)
+		if isMarker(marker, name: endingLauncherName) then serveLaunchProgram(true, deadlined: false)
+		if isMarker(marker, name: deadlineLauncherName) then serveLaunchProgram(true, deadlined: true)
+		if isMarker(marker, name: askLauncherName) then serveLaunchAsk()
+	end 'serveLaunch'
+
+	// serveLaunchProgram is the launcher's life, in its ending form or not: it names itself, becomes the subreaper of what
 	// it starts, makes the signalfd of every signal, takes its own streams for the program's, starts the program with every signal
 	// blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and the program's error stream where the
 	// ending form keeps it, and serves the program (launchLoop), until the deadline that the deadline form was given, counted from the
 	// program's start. A program that did not execute ends it as a shell's exec does, with the path named on the error stream it was
 	// given and the errno framed with the token (launchFailed).
-	function serveLaunch(ending bool, deadlined bool)
+	function serveLaunchProgram(ending bool, deadlined bool)
 		let programIndex = deadlineLaunchProgramIndex if deadlined else launchProgramIndex
 		if startWord(0) <= programIndex then refuse(launcherRefusedMessage)
 		var deadlineMs = 0 as Count
@@ -600,7 +569,7 @@
 		let errors = childStream(run, stream: stderrFd) if ending else noFd
 		quietOwnFds(run, relay: signals, program: errors)
 		launchLoop(run, program: program, signals: signals, errors: errors, token: token if ending else noToken, deadline: deadline, graceMs: graceMs)
-	end 'serveLaunch'
+	end 'serveLaunchProgram'
 
 	// boundAfter is the monotonic clock's reading a count of milliseconds after another, or eventNoDeadline for one past the end of the
 	// clock, which never comes.
@@ -641,7 +610,7 @@
 		return cLength(argument) == length and bytesEqual(argument, other: __Raw.stringBytes(name), count: length)
 	end 'isVerb'
 
-	// launcherOfToken is whether a process of /proc is a launcher given a token (its command line is the program's path, then the
+	// launcherOfToken is whether a process of /proc is a launcher given a token (its command line is the launcher's path, then the
 	// marker of a launcher's form, then the token, each ended by a NUL), and stores its id at an address.
 	function launcherOfToken(token Count, pidAddress Count) returns bool
 		let directory = openPath(procDirectory, flags: linuxOpenDirectory, mode: 0)
@@ -676,7 +645,7 @@
 	end 'launcherOfToken'
 
 	// launcherHolds is whether the command line of the process of an id is a launcher's, of any form, given the token of a length: after
-	// the NUL that ends the program's path, the marker of a launcher's form and the token, each ended by a NUL. A process that is gone,
+	// the NUL that ends the launcher's path, the marker of a launcher's form and the token, each ended by a NUL. A process that is gone,
 	// or whose command line does not fit the room, holds none.
 	function launcherHolds(pid Count, command Count, token Count, tokenLength Count) returns bool
 		let length = commandRead(pid, command: command)
@@ -962,13 +931,13 @@
 #endif
 
 #if os(macOS) or os(Windows)
-	// serveRun has nothing to do: only Linux has a run's reaper.
-	function serveRun()
-	end 'serveRun'
+	// serveLaunch has nothing to do: only Linux serves as WSL's launcher.
+	function serveLaunch()
+	end 'serveLaunch'
 #endif
 
 #if os(Windows)
-	// reaperAtStart has nothing to do: Windows starts no process of the program's image under the reserved marker.
-	function reaperAtStart()
-	end 'reaperAtStart'
+	// serveRun has nothing to do: a Windows run's tree is a job object, which no process of the program's image serves.
+	function serveRun()
+	end 'serveRun'
 #endif

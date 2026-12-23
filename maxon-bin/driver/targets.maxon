@@ -37,32 +37,48 @@ end 'hostTarget'
 
 // TargetRunner is how the test runner starts an executable of a target on the system the compiler runs on, as maxon's
 // targets.tsv names a runner for each target: itself when the target is the host's, a Linux executable on Windows
-// through WSL, in its default distribution, as the library's Wsl starts a Maxon program there (an x64 one: no target of
-// another architecture has a runner, since no host starts an executable through an emulator), and a WebAssembly component
-// through the wasmtime at path.
+// through WSL, in its default distribution, as the library's Wsl starts a Maxon program there under the launcher at launcher
+// (an x64 one: no target of another architecture has a runner, since no host starts an executable through an emulator), and a
+// WebAssembly component through the wasmtime at path.
 union TargetRunner
 	native
-	wsl
+	wsl(launcher String)
 	wasmtime(path String)
 end 'TargetRunner'
 
 // RunnerChoice is the runner of a target's executables on the system the compiler runs on, or why there is none: no runner
 // exists here for the target, WSL would run it and its default distribution runs no program (Wsl.readiness), or the tool that
-// runs it is missing (toolMissing, which says how to install it).
+// runs it is missing (toolMissing, which says how to install it). Where WSL runs the target's executables the runner is still to be
+// made, since its launcher is compiled for the run (madeRunner). A compiler that the seed built is unready too: it can start no
+// program through WSL (runnerOnWsl).
 union RunnerChoice
 	runs(runner TargetRunner)
+	throughWsl(target ast.Target)
 	absent
 	wslUnready(problem String)
 	toolMissing(problem String)
 
+	// runner is the runner of a choice that needs nothing made: none where there is none, and none through WSL.
 	function runner() returns Option with TargetRunner
 		return match self 'choice'
 			runs(runner) gives Option.some(runner.clone())
+			throughWsl or
 			absent or
 			wslUnready or
 			toolMissing gives Option.none
 		end 'choice'
 	end 'runner'
+
+	// isRunnable is whether the system the compiler runs on starts the target's executables.
+	function isRunnable() returns bool
+		return match self 'choice'
+			runs or
+			throughWsl gives true
+			absent or
+			wslUnready or
+			toolMissing gives false
+		end 'choice'
+	end 'isRunnable'
 
 	// isElsewhere is whether the refusal is that the executables run on another host, where the run can be only compiled here.
 	function isElsewhere() returns bool
@@ -70,10 +86,39 @@ union RunnerChoice
 			absent or
 			wslUnready gives true
 			runs or
+			throughWsl or
 			toolMissing gives false
 		end 'choice'
 	end 'isElsewhere'
 end 'RunnerChoice'
+
+// wslLauncherName is what the launcher of a run through WSL is built as, in the run's own directory.
+let wslLauncherName = "wsl-launcher"
+
+// What the launcher exits with where it is started as itself, which no run does.
+let unlaunchedExit = 127 as ExitCode
+
+// wslLauncherSource is the program that a run through WSL starts each program under (Wsl.maxonRun). It serves the launch and does
+// nothing else, so one build of it serves every program of the run. The driver ships without the repository's tools, whose program
+// of the launcher the gate and the bench build: a test holds the two texts equal.
+function wslLauncherSource() returns String
+	return "function main() returns ExitCode\n\tWsl.serveLaunch()\n\treturn {unlaunchedExit}\nend 'main'\n"
+end 'wslLauncherSource'
+
+// madeRunner is the runner of a choice for a run whose compiles share shared and whose files go in the directory dir: what a run
+// of a target's executables gets it from where its choice may still have to be made (RunnerChoice.runner answers one that needs
+// nothing made), while a path that only ever runs the host's own names TargetRunner.native itself. Through WSL it first compiles
+// the launcher there, on the run's own runtime and library, so a run makes its runner once, before the first thing it starts, and
+// the launcher goes with dir. Any other runner costs nothing.
+function madeRunner(consumes choice RunnerChoice, shared SharedRuntime, dir String) returns TargetRunner
+	return match consumes choice 'choice'
+		runs(runner) gives runner
+		throughWsl(target) gives TargetRunner.wsl(compileSource(shared, dir: dir, name: wslLauncherName, source: wslLauncherSource(), target: target, what: "WSL's launcher"))
+		absent or
+		wslUnready or
+		toolMissing gives panic("madeRunner: a choice with no runner starts no executable")
+	end 'choice'
+end 'madeRunner'
 
 // runnerFor is the runner of the target's executables on the system the compiler runs on. WSL counts only once its probe has
 // run a program, since wsl.exe without a distribution starts and fails every command; the probe starts a process, so it is
@@ -107,16 +152,23 @@ end 'runnerOnWindows'
 
 function runnerOnWsl(target ast.Target) returns RunnerChoice
 	if target.arch != ast.TargetArch.x64 then return RunnerChoice.absent
-	let problem = Wsl.readiness().problem()
+	#if bootstrap(true)
+		// The seed library's Wsl.maxonRun starts each program as its own launcher, and this compiler's programs are compiled with the
+		// tree's runtime, which gives none of them a launcher's life: each would exit without reaching its main.
+		let problem = Option.some("this compiler was built by the seed, so it cannot start a program under WSL: use the compiler that `gate build` makes, maxon-bin/.maxon/maxon")
+	#else
+		let problem = Wsl.readiness().problem()
+	#endif
 	if problem.isSome() then return RunnerChoice.wslUnready(problem.unwrap())
-	return RunnerChoice.runs(TargetRunner.wsl)
+	return RunnerChoice.throughWsl(target.clone())
 end 'runnerOnWsl'
 
 // noRunnerText is the refusal of a run that would start the target's executables where the choice found no runner.
 function noRunnerText(target ast.Target, choice RunnerChoice) returns String
 	let refused = "no runner on {hostTarget().name()} starts the executables of {target.name()}"
 	return match choice 'choice'
-		runs gives panic("noRunnerText: the host has a runner for {target.name()}")
+		runs or
+		throughWsl gives panic("noRunnerText: the host has a runner for {target.name()}")
 		absent gives refused
 		wslUnready(problem) gives "{refused}: {problem}"
 		toolMissing(problem) gives "{refused}: {problem}"
@@ -181,17 +233,13 @@ end 'withoutModulePath'
 // nothing else of the run's environment reaches it, and the module's path comes after every flag, since what follows it is the
 // component's own arguments.
 function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, forwarded StringArray, token String, deadlineMs Count) returns RunnerLaunch
+	var launcher as String
 	match runner 'runner'
 		native then return RunnerLaunch.make(arguments.clone(), route: Option.none, deadlineMs: deadlineMs)
 		wasmtime then return RunnerLaunch.make(wasmtimeArguments(exe, arguments: arguments, forwarded: forwarded), route: Option.none, deadlineMs: deadlineMs)
-		wsl then break
+		wsl(path) then launcher = path.clone()
 	end 'runner'
-	#if bootstrap(true)
-		let ends = WslLauncherEnds.atExitOrDeadline(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"), dumpGrace: MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs))
-	#else
-		let ends = WslLauncherEnds.atExitOrDeadline(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"), dumpGrace: WaitDeadline.within(dumpGraceMs as WaitDeadlineMs))
-	#endif
-	let run = try Wsl.maxonRun(exe, arguments: arguments, token: token, ends: ends) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
+	let run = wslRun(exe, launcher: launcher, arguments: arguments, token: token, deadlineMs: deadlineMs)
 	// A backstop past the end of the clock is none, which the program's deadline, as far past, stands for.
 	let transportMs = match run.transportDeadline 'transport'
 		none gives deadlineMs
@@ -199,6 +247,18 @@ function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, fo
 	end 'transport'
 	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), deadlineMs: transportMs)
 end 'runnerLaunch'
+
+// wslRun is what wsl.exe is started for to run the program at exe with its arguments under the launcher at launcher, which holds
+// it to deadlineMs and ends what it leaves running.
+function wslRun(exe String, launcher String, arguments StringArray, token String, deadlineMs Count) returns WslRun
+	#if bootstrap(true)
+		let ends = WslLauncherEnds.atExitOrDeadline(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"), dumpGrace: MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs))
+		return try Wsl.maxonRun(exe, arguments: arguments, token: token, ends: ends) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
+	#else
+		let ends = WslLauncherEnds.atExitOrDeadline(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"), dumpGrace: WaitDeadline.within(dumpGraceMs as WaitDeadlineMs))
+		return try Wsl.maxonRun(exe, launcher: launcher, arguments: arguments, token: token, ends: ends) otherwise panic("test: the executable {exe} or its launcher {launcher} has no drive, which WSL would find it on")
+	#endif
+end 'wslRun'
 
 // wasmtimeArguments are the arguments of the wasmtime that runs the component at module with its own arguments.
 function wasmtimeArguments(module String, arguments StringArray, forwarded StringArray) returns StringArray
@@ -228,7 +288,9 @@ end 'executableExtension'
 // extension.
 function stagedExecutable(dir String, name String, target ast.Target) returns String
 	let bin = FilePath.joinedSpelling(dir, name: stagedExecutablesDirName)
-	try Directory.createAll(try FilePath.from(bin) otherwise panic("test: {bin} is not a path")) otherwise panic("test: cannot make {bin}")
+	try project.makeDirectories(bin) otherwise (unmade) 'unmade'
+		panic("test: {unmade.reason()}")
+	end 'unmade'
 	return FilePath.joinedSpelling(bin, name: "{name}{executableExtension(target)}")
 end 'stagedExecutable'
 

@@ -2514,9 +2514,12 @@
   program that makes many runs keeps no process for a run whose tree is gone. A reaper ended from outside before it relayed the
   child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
   such a run reaches only what descends from the child; one ended after it relayed the status leaves the run's answer as it was,
-  and the child, where no wait had reaped it, is reaped by the next subreaper (or init). The reaper is the same executable: the argument its start passes first is
-  reserved (a string that begins with the control byte 0x01; a program started with it and without both of the reaper's descriptors open
-  exits with 127 and a message that names it), the launch needs `/proc` mounted, and a start whose reaper cannot be started fails
+  and the child, where no wait had reaped it, is reaped by the next subreaper (or init). The reaper is the same executable, whose
+  image holds the reaper's life only where the program starts a child. The argument its start passes first is reserved (the control byte 0x01, then `maxon-reaper`; a
+  program started with it that starts no child, or without both of the reaper's descriptors open, exits with 127 and a message that
+  names it), as is, on Linux and macOS, every first argument that begins with the control byte 0x01 then `maxon-` (a program
+  started with one that it does not serve exits with 127 in the same way, and one that begins with the control byte and anything
+  else reaches `main`), the launch needs `/proc` mounted, and a start whose reaper cannot be started fails
   as `spawnFailed` with a reason that names `/proc/self/exe` and the error number, never as a program not found. **On macOS the tree
   is the process groups the run holds, and nothing else**: the run's anchor, started before the child, leads a process group that the child joins (so that at no moment does the child run with no anchor to end its group, and an anchor that cannot start fails the start before the child exists), and the tree is the live
   members of the groups the end holds, the one rule of membership that the end of this process's descendants and the end of an
@@ -2530,8 +2533,9 @@
   a group of its own) is left running by every end and reported by none. **A group's id is used only while it is held**, Go's rule that `os.Process.Signal` sends nothing after
   `Wait` extended from a process to its group: a run's group is signalled (`kill(-g)`) or listed (`kern.proc.pgrp`) only while its
   anchor lives, so no signal reaches a process that took the id. An anchor (`runtime/macos_anchor.maxon`) is the program's image
-  started again with the reserved first argument (the control byte 0x01, then `maxon-anchor`; a binary given it that leads no group of
-  its own or has no start pipe exits with 127 and a message that names it): it runs before the scheduler, leads
+  started again with the reserved first argument (the control byte 0x01, then `maxon-anchor`; a program given it that starts no child,
+  or that leads no group of its own or has no start pipe, exits with 127 and a message that names it): it runs before the
+  scheduler, leads
   the run's group, which the child joins, reads a pipe from the program and writes to the null device, and when the pipe ends (the
   program has ended, however it ended) ends its group by the loop of a run's end and exits; it also exits once the start pipe has
   ended (the program closes it once the child's spawn has returned) and its group has no live member but itself. It is ended with its group, and is answered by no end, as a Linux reaper is not. A run's end watches the child's end through the dump grace without reaping it, then

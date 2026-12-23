@@ -31,7 +31,7 @@ system call conventions (`x64HostArg(system, index:)`), and the read of a thread
 architectures: the arm64 kernel's numbers and layouts that differ are `layout_gen.maxon`'s rows under `#if arch(arm64)`, and
 the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wait`) are made by the one relative to a
 directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
-compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<path under /mnt/>' \"$(printf '\001maxon-launch-deadline')\" '<token>' <deadline ms> <dump grace ms> '<path under /mnt/>' '<argument>'..."`
+compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<launcher under /mnt/>' \"$(printf '\001maxon-launch-deadline')\" '<token>' <deadline ms> <dump grace ms> '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
 the executable, and `exec` leaving no shell in its process tree), as maxon's `targets.tsv` names a runner for each target. WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
 (its executables run only on an arm64 Linux host).
@@ -51,11 +51,16 @@ Wasmtime passes the program none of its own variables. Maxon replaces the module
 `<module>`. `spec-test --target=wasm32-wasi` checks the tests against `specs/passed.wasm32-wasi.txt`, the
 target's own list of unscoped rows, which `--record-passed` writes on any host that runs the target.
 
-Under WSL the executable starts as its runtime's launcher (`runtime/README.md`,
-`linux_reaper.maxon`), which starts it again as the program, passes it every signal, and ends as it ended, by its exit code
-or its signal: WSL's `Relay`, which can lose the last output of a process it reaps among orphans it adopted, then has one
-child, and every orphan of the program's tree is the launcher's, so the program's parent is `maxon-launch` under WSL as it is
-`maxon-reaper` in a run on Linux. The executables' count of workers
+Under WSL each executable starts under a launcher.
+The launcher is a program of the run's own, which does nothing but call `Wsl.serveLaunch()`: a run that starts executables
+through WSL compiles it for x64 Linux in its temporary directory before the first thing it starts there, its probes of the
+host among them, and removes it with that directory. The launcher (`runtime/README.md`, `linux_reaper.maxon`) starts the
+executable, passes it every signal, and ends as it ended, by its exit code or its signal: WSL's `Relay`, which can lose the
+last output of a process it reaps among orphans it adopted, then has one child, and every orphan of the program's tree is the
+launcher's, so the program's parent is `maxon-launch` under WSL as it is `maxon-reaper` in a run on Linux. A start that is
+refused is reported as not started: as a native start says it where the launcher could not execute the program, and naming
+the run's launcher, with the shell's status and message, where WSL's shell could not execute the launcher.
+The executables' count of workers
 reaches WSL through `WSLENV=MAXON_MAX_PROCS`, which the caller sets, and `--verify-ir` has `test` compile every program with
 it. A program that the target cannot run says so with `// unsupported-targets: x64-linux` (maxon's directive of a spec
 test), and a run for that target prints it as `SKIP` and counts it as not supported; `os-io`, `subprocess`,

@@ -673,12 +673,50 @@ function requireInt(p ast.Project, ms ast.ModuleState, t ast.TypeID)
 end 'requireInt'
 
 function visitPanicExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
-	let msg = lowerExpr(l, p: p, ms: ms, e: ast.panicExprMessage(p.moduleAt(l.mi).tree, id: e))
-	let location = strReg(l, value: ast.panicLocation(p.moduleAt(l.mi), offset: p.moduleAt(l.mi).tree.startOf(e)))
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicAt, args: argsOf2(location, b: msg), routine: ast.noFunc)
+	let message = ast.panicExprMessage(p.moduleAt(l.mi).tree, id: e)
+	let location = ast.panicLocation(p.moduleAt(l.mi), offset: p.moduleAt(l.mi).tree.startOf(e))
+	let literal = ast.through(p.moduleAt(l.mi).tree, e: message)
+	let interpolated = p.moduleAt(l.mi).tree.kindOf(literal) == ast.NodeKind.strLit and not p.moduleAt(l.mi).tree.strIsPlain(ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal))
+	if p.moduleAt(l.mi).tier.isRuntimeSource() and interpolated 'byParts'
+		panicByParts(l, p: p, ms: ms, partsRef: ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal), location: location)
+	end 'byParts' else 'whole'
+		let msg = lowerExpr(l, p: p, ms: ms, e: message)
+		let place = strReg(l, value: location)
+		emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicAt, args: argsOf2(place, b: msg), routine: ast.noFunc)
+	end 'whole'
 	seal(l, t: newTrap())
 	return konst(l, value: 0 as Word)
 end 'visitPanicExpr'
+
+// panicByParts is a panic of the runtime's whose message is an interpolated literal, which makes no String: the heap may be
+// what failed. Every part is evaluated before the first write, since a write changes what a part may read, such as the
+// thread's last error.
+function panicByParts(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, partsRef diag.U32, location String)
+	let parts = literalParts(l, p: p, ms: ms, partsRef: partsRef, from: 0 as Count)
+	let place = strReg(l, value: location)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicOpen, args: argsOf1(place), routine: ast.noFunc)
+	for i in 0 upto parts.count() 'parts'
+		let part = parts.get(i)
+		if part.known and part.length == 0 then continue 'parts'
+		match part.owner 'part'
+			textBorrowed or
+			textImmortal then panicWriteText(l, p: p, part: part)
+			textDecimal then panicWriteNumber(l, part: part)
+			textFresh panic("lower: part {i} of the runtime's panic at {location} makes a String, which a panic of the runtime's may not")
+		end 'part'
+	end 'parts'
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicClose, args: RegList.create(0), routine: ast.noFunc)
+end 'panicByParts'
+
+function panicWriteText(mutates l Lowerer, p ast.Project, part TextPart)
+	let text = textOf(l, p: p, part: part)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicText, args: argsOf1(text), routine: ast.noFunc)
+end 'panicWriteText'
+
+function panicWriteNumber(mutates l Lowerer, part TextPart)
+	let unsigned = flag(l, on: part.unsigned)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicNumber, args: argsOf2(part.value, b: unsigned), routine: ast.noFunc)
+end 'panicWriteNumber'
 
 function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let name = nameInfoAt(p, module: l.module, node: e)

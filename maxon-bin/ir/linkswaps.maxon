@@ -204,25 +204,29 @@ export typealias LinkSwapOptionList = Array with LinkSwapOption
 // - the answer that the program tracks its descendants from its start, which is the answer that it tracks them only where a
 //   token asks, until the live code ends its descendants (rt.descendantsEnded, which rt.os.endDescendants and the exit's
 //   rt.os.endDescendantsForExit both reach);
-// - the decision of the tracking before main runs, which does nothing until the live code reads the tracking, by starting a
-//   child or ending its descendants (rt.descendantTracking);
-// - the life of a Linux run's reaper, which an image started as one runs in place of main, and which does nothing until the
-//   live code starts a child (rt.startRequest): only an image that starts a run is ever exec'd as a reaper;
+// - the decision of the tracking before main runs, and the gate that the decision arms for the program's end, which do nothing
+//   until the live code reads the tracking, by starting a child or ending its descendants (rt.descendantTracking);
+// - the life of the process that a run's start makes for the run, a Linux run's reaper or a macOS anchor, which an image started
+//   as one runs in place of main, and which does nothing until the live code starts a child (rt.startRequest): only an image
+//   that starts a run is ever started as one;
+// - the life of WSL's launcher and of its asker, which an image started as one runs in place of main, and which does nothing until
+//   the live code reaches the library's Wsl.serveLaunch (rt.launchServed): a program is a launcher only where it says so;
 // - the wait of an end of a tree that runs on a green thread, which parks the thread and so reaches the scheduler, and which
 //   waits by the thread's own sleep until the live code reaches an end on a green thread (rt.greenWalk): WSL's launcher ends its
-//   program's tree in an image of any program, and a program with no other need of the scheduler is not given it by that; the
+//   program's tree with no scheduler, and a launcher with no other need of one is not given it by that; the
 //   same walk's wake of the waits parked on a process's end, which waits only where a wait is listed (rt.waiterAdd), and its keeping
 //   of the failure of a call and of the records that name one process, which only the handle table holds (rt.handleTable);
 // - the let-go of what a held table holds, which does nothing until the live code puts a thread or a task into one
 //   (rt.profile.heldAdd): on Linux it hands an exited main thread on to the event queue, and so reaches the scheduler, which the
 //   drop of a value of a sampler's type gives no program that holds nothing.
-// The start that serves a reaper or WSL's launcher (rt.reaperAtStart) is no option: every image of a Linux program may be
-// started as WSL's launcher, whatever its live code reaches.
+// The start that dispatches to these lives (rt.reaperAtStart) is no option: it refuses the marker of a life the image does not
+// hold, so that main never runs in its place.
 export function linkOptions() returns LinkSwapOptionList
 	var options = LinkSwapOptionList.create(0)
 	options.push(LinkSwapOption.make(Rt.rtDescendantsEnded, swaps: [LinkSwap.make(Rt.rtDescendantsTrackedAlways, alone: rtSymbol(Rt.rtDescendantsTrackedOnToken))] as LinkSwapList))
-	options.push(LinkSwapOption.make(Rt.rtDescendantTracking, swaps: [LinkSwap.make(Rt.rtDescendantsAtStart, alone: unbracketedSymbol)] as LinkSwapList))
+	options.push(LinkSwapOption.make(Rt.rtDescendantTracking, swaps: [LinkSwap.make(Rt.rtDescendantsAtStart, alone: unbracketedSymbol), LinkSwap.make(Rt.rtDescendantsGateAtExit, alone: unbracketedSymbol)] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtStartRequest, swaps: [LinkSwap.make(Rt.rtServeRun, alone: unbracketedSymbol)] as LinkSwapList))
+	options.push(LinkSwapOption.make(Rt.rtLaunchServed, swaps: [LinkSwap.make(Rt.rtServeLaunch, alone: unbracketedSymbol)] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtGreenWalk, swaps: [LinkSwap.make(Rt.rtDescendantGreenPause, alone: rtSymbol(Rt.rtDescendantThreadPause)), LinkSwap.make(Rt.rtRootParked, alone: rtSymbol(Rt.rtRootLooked))] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtWaiterAdd, swaps: [LinkSwap.make(Rt.rtKickWaiters, alone: unbracketedSymbol)] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtHandleTable, swaps: [LinkSwap.make(Rt.rtSetLastError, alone: unbracketedSymbol), LinkSwap.make(Rt.rtProcessRecordsOfSame, alone: rtSymbol(Rt.rtProcessRecordsNone))] as LinkSwapList))

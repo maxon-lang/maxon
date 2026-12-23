@@ -1,6 +1,6 @@
 // Output and the ways a program ends early: writing to a standard handle, a panic, and the leak report of an executable
-// built to count its allocations. A panic and a leak write a few strings and exit, allocating nothing but the count's
-// digits, so they work when the heap is the thing that failed.
+// built to count its allocations. A panic and a leak write a few strings and numbers and exit, allocating nothing, so they
+// work when the heap is the thing that failed.
 
 let panicPrefix = "panic: "
 
@@ -428,27 +428,49 @@ function panicWith(message String)
 	fatalEnd(noRegisters)
 end 'panicWith'
 
-// panicAt is what the program's own panic runs: the message after the file and line of the call.
-function panicAt(location String, message String)
-	sanitizeText("rt.panicAt", text: message)
+// A panic at a location is written part by part: panicOpen, then panicText and panicNumber for each part of the message,
+// then panicClose. None allocates, as Go's printpanicval prints a number without a string of it (runtime/error.go). The
+// compiler calls them for a panic of the runtime's own whose message is interpolated, which must not join a String, since
+// the heap may be what failed.
+function panicOpen(location String)
 	fatalClaim()
-	writePanicSite(location)
-	writeText(standardError(), text: message)
+	let slot = standardError()
+	writeText(slot, text: panicAtPrefix)
+	writeText(slot, text: location)
+	writeText(slot, text: panicAtSeparator)
+end 'panicOpen'
+
+function panicText(part String)
+	sanitizeText("rt.panicText", text: part)
+	writeText(standardError(), text: part)
+end 'panicText'
+
+function panicNumber(n Count, unsigned bool)
+	writeNumber(standardError(), n: n, unsigned: unsigned)
+end 'panicNumber'
+
+function panicClose()
 	writeText(standardError(), text: panicEnd)
 	fatalEnd(noRegisters)
+end 'panicClose'
+
+// panicAt is what the program's own panic runs: the message after the file and line of the call.
+function panicAt(location String, message String)
+	// Before the door is taken, so that a report of a freed message names this entry.
+	sanitizeText("rt.panicAt", text: message)
+	panicOpen(location)
+	panicText(message)
+	panicClose()
 end 'panicAt'
 
 // panicEmptySlot is the panic of a lent read of an empty slot of an array: the code of each such read calls it, rather
 // than format the message itself, since the read is common and its panic cold.
 function panicEmptySlot(location String, index Count)
-	fatalClaim()
-	writePanicSite(location)
-	let slot = standardError()
-	writeText(slot, text: emptySlotPrefix)
-	writeNumber(slot, n: index, unsigned: true)
-	writeText(slot, text: emptySlotSuffix)
-	writeText(slot, text: panicEnd)
-	fatalEnd(noRegisters)
+	panicOpen(location)
+	panicText(emptySlotPrefix)
+	panicNumber(index, unsigned: true)
+	panicText(emptySlotSuffix)
+	panicClose()
 end 'panicEmptySlot'
 
 // fatalClaim is the fatal door's first act, Go's startpanic_m: the exit claim, before a byte is written.
@@ -468,14 +490,6 @@ function fatalHold(context Count) returns Count
 	endHold(__Raw.loadWord(context, offset: contextGreenOffset) != noGreen, hold: testHoldDoorClaimed)
 	return 0
 end 'fatalHold'
-
-// writePanicSite writes the opening of a panic at a location, up to its message.
-function writePanicSite(location String)
-	let slot = standardError()
-	writeText(slot, text: panicAtPrefix)
-	writeText(slot, text: location)
-	writeText(slot, text: panicAtSeparator)
-end 'writePanicSite'
 
 // fatalEnd is the rest of the fatal door once the message is written, Go's dopanic_m and exit(2): the stack of every green thread,
 // the failing one's from registers (fatalTraceback), and the end of the process. The entry stub calls it at a fault on a thread
@@ -530,6 +544,19 @@ function runtimeFatalNaming(reason String, name String)
 	writeText(slot, text: fatalLineEnd)
 	fatalEnd(noRegisters)
 end 'runtimeFatalNaming'
+
+// runtimeFatalNumbered is runtimeFatal of a reason around a number the runtime reads where the fault is, written from the
+// frame, as such an end may not allocate.
+function runtimeFatalNumbered(before String, n Count, rest String)
+	fatalClaim()
+	let slot = standardError()
+	writeText(slot, text: fatalPrefix)
+	writeText(slot, text: before)
+	writeNumber(slot, n: n, unsigned: true)
+	writeText(slot, text: rest)
+	writeText(slot, text: fatalLineEnd)
+	fatalEnd(noRegisters)
+end 'runtimeFatalNumbered'
 
 // lockFatal is Go's throw from a runtime lock, sleep or note: runtimeFatal without the exit claim and the listing, since the claim is a
 // runtime lock itself, so that a broken lock ends the process without a wait on one.

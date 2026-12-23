@@ -1,0 +1,21 @@
+let ChildStartingCaseDirName = "cli-child-starting-parts"
+
+let ChildStartingSource = "let childDeadlineMs = 60000 as WaitDeadlineMs\n\nfunction main() returns ExitCode\n\tvar arguments = StringArray.create(0)\n\targuments.push(\"said\")\n\t_ = try Subprocess.run(Executable.name(\"echo\"), arguments: arguments, deadline: childDeadlineMs) otherwise return 1\n\treturn 0\nend 'main'\n"
+
+// What a process started for a run lives by: on Linux the reaper's life alone, on macOS the anchor's, which its serving follows.
+function runLifeSymbols(target ImageTarget) returns StringArray
+	if target == ImageTarget.arm64Macos then return ["runtime::serveRun", "runtime::serveAnchor"]
+	return ["runtime::serveRun"]
+end 'runLifeSymbols'
+
+let LauncherLifeSymbolsOfAChildStarting = ["runtime::serveLaunch", "runtime::serveLaunchAsk"]
+
+test 'a program that starts a child links the life of the process that its run starts, and not WSL\'s launcher'
+	let images = linkedImages(ChildStartingCaseDirName, source: ChildStartingSource, targets: [ImageTarget.x64Linux, ImageTarget.arm64Linux, ImageTarget.arm64Macos])
+	var problems = StringArray.create(0)
+	for image in images.images 'images'
+		problems.append(image.symbolProblems(runLifeSymbols(image.target), lacked: LauncherLifeSymbolsOfAChildStarting))
+	end 'images'
+	try expectNoProblems(problems, claim: "a program that starts a child links what it should not, or not what it should")
+	images.discard()
+end 'a program that starts a child links the life of the process that its run starts, and not WSL\'s launcher'

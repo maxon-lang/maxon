@@ -13,47 +13,58 @@ public type Wsl
 		return Executable.name(wslExecutableName)
 	end 'executable'
 
-	/// The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, as the
-	/// arguments of `wsl.exe` and the launcher route that reaches the program's Linux tree (`WslRun`). The program starts as its
-	/// runtime's launcher, which starts it again as the program and ends as it ends: WSL's `Relay`, which can lose what a process
-	/// wrote last when it reaps it among the orphans it adopted, then has the launcher alone as its child, and every orphan of the
-	/// program's tree is the launcher's. `token` names the launch: the route's asker finds the launcher by it, so it names one run
-	/// of the distribution at a time. `ends` says what else the launcher ends (`WslLauncherEnds`): what the program left running
-	/// once it has ended, with a frame of each at the end of the program's standard error, which `Wsl.leftRunning` takes out, and
-	/// with `atExitOrDeadline` the run's whole tree at its deadline. The route, which a `Configuration` takes as its
+	/// The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the
+	/// launcher at `launcher`, a path of the same kind, as the arguments of `wsl.exe` and the launcher route that reaches the
+	/// program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()`: one that does
+	/// nothing else serves any program, and a program that calls it can be given as both paths. It starts first, starts the program
+	/// and ends as it ends: WSL's `Relay`, which can lose what a process wrote last when it reaps it among the orphans it adopted,
+	/// then has the launcher alone as its child, and every orphan of the program's tree is the launcher's. `token` names the launch:
+	/// the route's asker, the launcher too, finds the launcher by it, so it names one run of the distribution at a time. `ends` says
+	/// what else the launcher ends (`WslLauncherEnds`): what the program left running once it has ended, with a frame of each at the
+	/// end of the program's standard error, which `Wsl.leftRunning` takes out, and with `atExitOrDeadline` the run's whole tree at
+	/// its deadline. The route, which a `Configuration` takes as its
 	/// `launcherRoute` and a `StreamingSubprocess` with `setLauncherRoute`, runs a second `wsl.exe` command with the verb `dump` or
 	/// `end` for the deadline of the Windows run and `endTree`: the program is sent SIGQUIT, or the whole tree below the launcher is
 	/// ended and the route's command waits for that end, where the Windows run's own process, `wsl.exe`, reaches neither; a launcher it
 	/// does not find, whose program has exited or has not started, makes the end complete and asks no dump. WSL's hangup
 	/// to the launcher, once `wsl.exe` has ended, ends the tree only as a backstop for a run that dies. A start that the shell or the
 	/// launcher refuses is framed with `token` whatever `ends` says (`WslStartFailure`), which `Wsl.leftRunning` reads. Throws
-	/// `WslError.noDrive` for a path with no drive.
-	public static function maxonRun(program String, arguments StringArray, token String, ends WslLauncherEnds) returns WslRun throws WslError
+	/// `WslError.noDrive` where either path has no drive.
+	public static function maxonRun(program String, launcher String, arguments StringArray, token String, ends WslLauncherEnds) returns WslRun throws WslError
 		let path = wslPosixQuoted(try Wsl.path(program))
+		let launcherPath = wslPosixQuoted(try Wsl.path(launcher))
 		let quotedToken = wslPosixQuoted(token)
 		var words = StringArray.create(0)
-		words.push(path.clone())
+		words.push(launcherPath.clone())
 		let launch = match ends 'ends'
 			atHangup gives "{wslLauncherMarker} {quotedToken}"
 			atExit gives "{wslEndingLauncherMarker} {quotedToken}"
 			atExitOrDeadline(deadlineMs, dumpGrace) gives "{wslDeadlineLauncherMarker} {quotedToken} {deadlineMs} {wslGraceMs(dumpGrace)}"
 		end 'ends'
 		words.push(launch)
-		words.push(path.clone())
+		words.push(path)
 		for argument in arguments 'arguments'
 			words.push(wslPosixQuoted(argument))
 		end 'arguments'
 		var asking = StringArray.create(0)
-		asking.push(path)
+		asking.push(launcherPath)
 		asking.push(wslAskerMarker)
 		asking.push(quotedToken.clone())
 		asking.push(wslVerbParameter)
 		return WslRun.create(wslShellArguments(wslFramedExecCommand(words, quotedToken: quotedToken)), route: LauncherRoute.create(Wsl.executable(), arguments: wslShellArguments(wslExecCommand(asking))), transportDeadline: wslTransportDeadline(ends))
 	end 'maxonRun'
 
+	/// Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a
+	/// launcher serves there before `main` runs and ends there; in every process that reaches this call it returns at once. Only a
+	/// program whose code reaches a call of it holds the launcher's code: any other, started as a launcher, exits 127 with a message
+	/// that names the reserved argument. Only Linux has a launcher.
+	public static function serveLaunch()
+		__Builtins.launchServed()
+	end 'serveLaunch'
+
 	/// The arguments of `wsl.exe` that run a program of the distribution's own (`/bin/sh`, `cat`), found as the distribution's
-	/// shell finds it, with `arguments`. Such a program is no Maxon program, which alone can be its own launcher, so it is
-	/// `Relay`'s child: what it writes last can be lost when an orphan of its tree ends as it does.
+	/// shell finds it, with `arguments`. Such a program runs under no launcher, so it is `Relay`'s child: what it writes last can be
+	/// lost when an orphan of its tree ends as it does.
 	public static function distributionProgram(program String, arguments StringArray) returns StringArray
 		var words = StringArray.create(0)
 		words.push(wslPosixQuoted(program))
@@ -162,10 +173,11 @@ end 'WslLeftRunning'
 
 /// Why a Maxon program that `Wsl.maxonRun` ran did not start, as the frame with the run's token that the refusal wrote says: a
 /// frame is written only by what refused the start, so a program that exits 126 or 127 itself is a program that ran.
-/// - `shellRefused(status)` — the distribution's shell could not execute the program's launcher, and exited with `status`: 127 where
-///   the path names nothing (ENOENT or ENOTDIR), 126 for any other refusal. The shell's message is in the standard error before the
-///   frame; the errno is not known.
-/// - `launcherRefused(errno)` — the launcher could not execute the program, with the `errno` of the system call that refused.
+/// - `shellRefused(status)` — the distribution's shell could not execute the launcher, and exited with `status`: 127 where the
+///   launcher's path names nothing (ENOENT or ENOTDIR), 126 for any other refusal. The shell's message is in the standard error
+///   before the frame; the errno is not known. It says nothing of the program, which was not tried.
+/// - `launcherRefused(errno)` — the launcher could not execute the program, with the `errno` of the system call that refused: the
+///   program's path names nothing, or what it names cannot be executed.
 public union WslStartFailure
 	shellRefused(status ExitInt)
 	launcherRefused(errno process.OsErrorCode)

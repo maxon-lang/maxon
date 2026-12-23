@@ -753,6 +753,9 @@ type CorpusOptions
 	var copies as Count
 	// target is the target the programs are compiled for, whose executables runner starts.
 	var target as ast.Target
+	// choice is what the command found to run the target's executables with, which takeRunner makes runner of; a run that only
+	// compiles or lists asks for none.
+	var choice as RunnerChoice
 	var runner as TargetRunner
 	// verifiesIr compiles every program with --verify-ir.
 	var verifiesIr as bool
@@ -792,8 +795,14 @@ type CorpusOptions
 	var worker as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none}
 	end 'new'
+
+	// takeRunner makes the runner of the run's choice (madeRunner), in the run's own directory dir, on the runtime that the run's
+	// compiles share. A run takes it before the first thing it starts, its probes of the host among them.
+	function takeRunner(mutates self, shared SharedRuntime, dir String)
+		runner = madeRunner(choice.clone(), shared: shared, dir: dir)
+	end 'takeRunner'
 end 'CorpusOptions'
 
 // testCommand is `corpus [path...]` or `spec-test [dir|file.md]`, with [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
@@ -985,15 +994,16 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	// target that nothing here runs.
 	if not corpus.compilesOnly and not options.lists 'runner'
 		let choice = runnerFor(given.target)
-		let found = choice.runner()
-		if not found.isSome() 'noRunner'
+		if not choice.isRunnable() 'noRunner'
 			let advice = ", so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}" if mode == TestMode.specs and choice.isElsewhere() else ""
 			printError("test: {noRunnerText(given.target, choice: choice)}{advice}\n")
 			return refused
 		end 'noRunner'
-		corpus.runner = found.unwrap()
 		// The pins name the tier the target's programs run, which a failure's line repeats to run it again (HashPins.runningOn).
-		corpus.pins = corpus.pins.runningOn(corpus.runner)
+		// A choice that is still to be made is WSL's, on the host's processor, whose tier is the host's as the pins have it.
+		let standing = choice.runner()
+		if standing.isSome() then corpus.pins = corpus.pins.runningOn(standing.unwrap())
+		corpus.choice = choice
 	end 'runner'
 	corpus.sanitizes = given.runtimeSwitches.sanitizes
 	if corpus.sanitizes and corpus.compilesOnly 'compileOnlySanitize'
@@ -1311,11 +1321,15 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	// the library does.
 	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: options.comparesDebugInfo, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
 	var corpus = options.clone()
-	corpus.honours = try probedHonours(options, jobs: selected, shared: shared)
+	let runScratch = try corpusScratch(options)
+	corpus.takeRunner(shared, dir: runScratch.directory)
+	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
 	reportPresent(corpus.honours)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
-	if unready.isSome() then return refusedCorpus(unready.unwrap())
-	let runScratch = try corpusScratch(options)
+	if unready.isSome() 'refused'
+		_ = runScratch.finish()
+		return refusedCorpus(unready.unwrap())
+	end 'refused'
 	// A worker runs from the run's own copy of the compiler, which nothing writes while the run goes on.
 	if holdsBuildCase(selected) then corpus.compiler = Option.some(checkout.runningImage().path.clone())
 	var sanitized = SharedRuntime.none(options.base.scratches)
@@ -1833,7 +1847,9 @@ end 'compileSourceUnlessRefused'
 // compiledSource is compileSource that leaves the errors of the compile in errs.
 function compiledSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, mutates errs diag.ErrorList) returns String
 	let path = FilePath.joinedSpelling(dir, name: "{name}{sourceExtension}")
-	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
+	try ast.writeOutputText(path, content: source) otherwise (refusal) 'unwritten'
+		panic("test: {refusal.message()}")
+	end 'unwritten'
 	let exe = stagedExecutable(dir, name: name, target: target)
 	_ = compileForTest(shared, file: path, output: exe, verifies: false, keepsIr: false, onLibrary: false, errs: errs)
 	return exe

@@ -431,7 +431,8 @@ end 'endHold'
 
 	// descendantsGateAtExit runs the gate of a tracking that a token armed, once: exitProgram runs it too on macOS, after a main that
 	// returned has, and a fatal error inside the gate ends the program through exitProgram again. It calls nothing that can end the
-	// program, so that exitProgram stays out of a cycle of direct calls, whose stack depth the link refuses (wipeStack's).
+	// program, so that exitProgram stays out of a cycle of direct calls, whose stack depth the link refuses (wipeStack's). Only
+	// descendantsAtStart arms a gate, so the link leaves this out where it leaves that out, where nothing reaches descendantTracking.
 	function descendantsGateAtExit(scheduler Count)
 		let tracking = __Raw.loadAcquire(scheduler, offset: schedDescendantsOffset)
 		if tracking == trackOff then return
@@ -450,7 +451,9 @@ end 'endHold'
 		let needed = hostEndDescendants(tracking, report: report, capacity: gateReportBytes, greenThread: false, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended))
 		if verdict == leftUnlisted then runtimeFatal("the descendants could not be listed")
 		if verdict == leftUnfinished then runtimeFatal("the end of the descendants did not finish within its bound")
-		if verdict == leftSurvived then runtimeFatal("descendant {unended} still ran past the bound of the end of the descendants")
+		if verdict == leftSurvived 'survived'
+			runtimeFatalNumbered("descendant ", n: unended, rest: " still ran past the bound of the end of the descendants")
+		end 'survived'
 		if needed > gateReportBytes then runtimeFatal("the report does not fit 64 KiB")
 		writeFramedLines(standardError(), report: report, length: needed, token: __Raw.loadWord(tracking, offset: trackTokenOffset), tokenLength: __Raw.loadWord(tracking, offset: trackTokenLengthOffset))
 		freeUncounted(report)
@@ -1503,8 +1506,8 @@ end 'endHold'
 	end 'descendantPause'
 
 	// descendantGreenPause is the green thread's wait, which parks it and so reaches the scheduler. The link puts descendantThreadPause
-	// in its place where nothing reaches greenWalk: every Linux image holds WSL's launcher, whose end of its program's tree waits on its
-	// own thread, and that must not give a program with no other need of the scheduler one.
+	// in its place where nothing reaches greenWalk: WSL's launcher ends its program's tree waiting on its own thread, and that must
+	// not give a launcher with no other need of the scheduler one.
 	function descendantGreenPause()
 		greenPause(descendantPauseMicros * nanosPerMicro)
 	end 'descendantGreenPause'

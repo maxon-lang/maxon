@@ -100,6 +100,10 @@ entry	Panic	rt.panic	Runtime	call	change	aborts	-	-	-	-	(message String): exits
 entry	PanicAt	rt.panicAt	Runtime	call	change	aborts	-	-	-	-	(location String, message String): exits, saying where the program's panic is
 entry	CheckSimpleBytes	rt.checkSimpleBytes	Runtime	internal	change	other	-	-	-	-	(bytes, length): panics unless every byte is below 0x80 and none is a carriage return, the check of an owned String's ASCII bit that a build counting its allocations makes
 entry	PanicEmptySlot	rt.panicEmptySlot	Runtime	call	change	aborts	-	-	-	-	(location String, index): exits as panicAt does, with maxon's message of a lent read of an empty slot at the index
+entry	PanicOpen	rt.panicOpen	Runtime	call	read	other	-	-	-	-	(location String): takes the fatal door and writes the opening of a panic at a location, for a message written part by part
+entry	PanicText	rt.panicText	Runtime	call	read	other	-	-	-	-	(part String): writes a part of the message of the panic that rt.panicOpen opened
+entry	PanicNumber	rt.panicNumber	Runtime	call	read	other	-	-	-	-	(n, unsigned): writes a number of that message, read as signed unless unsigned says otherwise
+entry	PanicClose	rt.panicClose	Runtime	call	read	aborts	-	-	-	-	(): ends that message and the process, as rt.panicAt does
 entry	SanitizeOutside	rt.sanitizeOutside	Runtime	call	read	aborts	-	-	-	-	(site String, what String, index, count): the report of --sanitize of an access the checker proved inside a collection of count that is not; exits with sanitizerExitCode
 entry	SanitizeEmpty	rt.sanitizeEmpty	Runtime	call	read	aborts	-	-	-	-	(site String, what String, index): the report of --sanitize of a read that takes its slot to be filled and finds it empty; exits with sanitizerExitCode
 entry	SanitizeEmptyAddress	rt.sanitizeEmptyAddress	Runtime	call	read	aborts	-	-	-	-	(site String, what String): the report of --sanitize of a read through the address of an element that takes its slot to be filled and finds it empty, which names no index; exits with sanitizerExitCode
@@ -518,6 +522,7 @@ entry	ShmDrop	rt.shm.drop	Os	internal	change	other	-	-	-	wasi	(box): the drop of
 entry	DescendantsTrackedAlways	rt.descendantsTrackedAlways	Source	internal	change	other	-	-	-	wasi	() -> bool: true, whether the program tracks its descendants whatever its environment says, which the link puts rt.descendantsTrackedOnToken in place of where nothing reaches rt.descendantsEnded (maxon-bin/backend/start.maxon)
 entry	DescendantsTrackedOnToken	rt.descendantsTrackedOnToken	Source	internal	change	other	-	-	-	wasi	() -> bool: false, the form of rt.descendantsTrackedAlways of a program that does not end its descendants, which tracks them only where a token of its environment asks
 entry	DescendantsAtStart	rt.descendantsAtStart	Source	internal	change	other	-	-	-	wasi	(): decides the tracking of the process's descendants before main runs, which the link puts rt.unbracketed in place of where nothing reaches rt.descendantTracking (maxon-bin/backend/start.maxon)
+entry	DescendantsGateAtExit	rt.descendantsGateAtExit	Source	internal	change	other	-	-	-	wasi	(scheduler Count): runs the gate of a tracking that a token of the environment armed, as the program ends, which the link puts rt.unbracketed in place of where nothing reaches rt.descendantTracking, since only the decision that its reach links arms a gate
 entry	DescendantTracking	rt.descendantTracking	Source	internal	change	other	-	-	-	wasi	(scheduler Count) -> Count: the tracking's record, or 0 where the process does not track its descendants: what a child's start and an end of the descendants read, whose reach links the decision at start
 entry	DescendantsEnded	rt.descendantsEnded	Source	internal	change	other	-	-	-	wasi	(tracking Count, buffer ByteArray, capacity) -> Count: the end of every live descendant that rt.os.endDescendants and rt.os.endDescendantsForExit make, whose reach links rt.descendantsTrackedAlways
 entry	GreenWalk	rt.greenWalk	Source	internal	change	other	-	-	-	wasi	() -> bool: true, the greenThread of every end of a tree or walk of children that runs on a green thread, whose reach links rt.descendantGreenPause (runtime/Process.maxon)
@@ -531,8 +536,10 @@ entry	HandleTable	rt.handleTable	Source	internal	change	other	-	-	-	wasi	() -> C
 entry	SetLastError	rt.setLastError	Source	internal	change	other	-	-	-	wasi	(word Count): keeps the failure of the last subprocess call in the handle table, which the link puts rt.unbracketed in place of where nothing reaches rt.handleTable, since nothing reads it
 entry	ProcessRecordsOfSame	rt.processRecordsOfSame	Source	internal	change	other	-	-	-	wasi	(record Count, mark bool) -> bool: whether another open record of the record's process has been marked ended, or marks them, among the handle table's records, which the link puts rt.processRecordsNone in place of where nothing reaches rt.handleTable
 entry	ProcessRecordsNone	rt.processRecordsNone	Source	internal	change	other	-	-	-	wasi	(record Count, mark bool) -> bool: false, the form of rt.processRecordsOfSame of a program that has no handle table, where no other record of a process exists
-entry	ReaperAtStart	rt.reaperAtStart	Source	internal	change	other	-	-	-	-	(): on Linux, the start of a process that a run's launch started as its reaper, or that the WSL runner started as its launcher (runtime/linux_reaper.maxon), which serves the run or the program and exits and never returns; the first call before main of rt.mainRun and rt.aloneAtStart, which every link keeps
-entry	ServeRun	rt.serveRun	Source	internal	change	other	-	-	-	-	(): on Linux, the life of a process that a run's launch started as its reaper, which rt.reaperAtStart calls and which never returns; the link puts rt.unbracketed in place of it where nothing reaches rt.startRequest, since only an image that starts a run is ever exec'd as a reaper
+entry	ReaperAtStart	rt.reaperAtStart	Source	internal	change	other	-	-	-	-	(): the first call before main of rt.mainRun and rt.aloneAtStart, which every link keeps: a process started with a reserved marker serves its role (rt.serveRun, rt.serveLaunch) and never returns, or is refused where the image holds no life of the role (runtime/startroles.maxon)
+entry	ServeRun	rt.serveRun	Source	internal	change	other	-	-	-	-	(): the life of a process that the start of a run made for the run, a Linux run's reaper or a macOS anchor, which rt.reaperAtStart calls: it never returns in one and returns at once in any other; the link puts rt.unbracketed in place of it where nothing reaches rt.startRequest, since only an image that starts a run is ever started as one
+entry	LaunchServed	rt.launchServed	Source	call	change	other	-	-	-	-	(): nothing, which Wsl.serveLaunch calls, whose reach links the launcher's life (rt.serveLaunch)
+entry	ServeLaunch	rt.serveLaunch	Source	internal	change	other	-	-	-	-	(): the life of a process that Wsl.maxonRun started as WSL's launcher or its asker, on Linux, which rt.reaperAtStart calls: it never returns in one and returns at once in any other; the link puts rt.unbracketed in place of it where nothing reaches rt.launchServed
 entry	StartRequest	rt.startRequest	Source	internal	change	other	-	-	-	wasi	(request Count, run Count) -> Count: the start of a child that a request describes, every run's and spawn's, whose reach links the reaper's life (rt.serveRun)
 entry	HashEnvironmentHonoured	rt.hashEnvironmentHonoured	Source	internal	change	other	-	-	-	-	() -> bool: true, whether the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which the link puts rt.hashEnvironmentIgnored in place of where the build was not given --hash-env (maxon-bin/backend/start.maxon)
 entry	HashEnvironmentIgnored	rt.hashEnvironmentIgnored	Source	internal	change	other	-	-	-	-	() -> bool: false, the form of rt.hashEnvironmentHonoured of a program built without --hash-env, which reads neither variable
@@ -733,6 +740,10 @@ function	Write	write(stream Count, text String)
 function	Panic	panicWith(message String)
 function	PanicAt	panicAt(location String, message String)
 function	PanicEmptySlot	panicEmptySlot(location String, index Count)
+function	PanicOpen	panicOpen(location String)
+function	PanicText	panicText(part String)
+function	PanicNumber	panicNumber(n Count, unsigned Bool)
+function	PanicClose	panicClose()
 function	SanitizeOutside	sanitizeOutside(site String, what String, index Count, count Count)
 function	SanitizeEmpty	sanitizeEmpty(site String, what String, index Count)
 function	SanitizeEmptyAddress	sanitizeEmptyAddress(site String, what String)
@@ -1111,6 +1122,7 @@ function	ShmDrop	shmDrop(box Count)
 function	DescendantsTrackedAlways	descendantsTrackedAlways() Bool
 function	DescendantsTrackedOnToken	descendantsTrackedOnToken() Bool
 function	DescendantsAtStart	descendantsAtStart()
+function	DescendantsGateAtExit	descendantsGateAtExit(scheduler Count)
 function	DescendantTracking	descendantTracking(scheduler Count) Count
 function	DescendantsEnded	descendantsEnded(tracking Count, buffer Count, capacity Count) Count
 function	GreenWalk	greenWalk() Bool
@@ -1126,6 +1138,8 @@ function	ProcessRecordsOfSame	processRecordsOfSame(record Count, mark Bool) Bool
 function	ProcessRecordsNone	processRecordsNone(record Count, mark Bool) Bool
 function	ReaperAtStart	reaperAtStart()
 function	ServeRun	serveRun()
+function	LaunchServed	launchServed()
+function	ServeLaunch	serveLaunch()
 function	StartRequest	startRequest(request Count, run Count) Count
 function	HashEnvironmentHonoured	hashEnvironmentHonoured() Bool
 function	HashEnvironmentIgnored	hashEnvironmentIgnored() Bool
@@ -1366,6 +1380,8 @@ interp	DebugStreamPhase	run=Idle
 interp	DebugStreamEvent	run=Idle
 interp	DebugStreamText	run=Idle
 interp	ProfileHeldLetAllGo	run=Idle
+# A program of the interpreter is started as no launcher.
+interp	LaunchServed	run=Idle
 family	Reserve	reserve	none	-
 parameter	kind	Count	array=kindArray bytes=kindBytes
 parameter	elementBytes	Count	byte=byteElementBytes word=ir.wordBytes string=ir.stringValueBytes

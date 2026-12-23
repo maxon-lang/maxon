@@ -12,11 +12,7 @@
 // the anchors ends when the program does, however it ends: the anchor then ends its group and exits.
 
 #if os(macOS)
-	let anchorName = "maxon-anchor"
-
 	// The anchor's argument vector: the program's path, then the marker.
-	let anchorMarkerIndex = 1 as Count
-
 	let anchorArguments = 2 as Count
 
 	// anchorLookMs is how long the anchor waits on the pipe of the anchors between two looks at its group.
@@ -40,29 +36,23 @@
 	// fallback to a normal start.
 	let anchorRefusedMessage = "maxon-anchor: the reserved first argument of a macOS anchor was given to a process that leads no group of its own or has no start pipe; a program is never started with it\n"
 
-	let anchorRefusedExitCode = 127 as Count
-
-	// reaperAtStart serves the group of a process started as an anchor, and never returns; any other process goes on.
-	function reaperAtStart()
-		if startWord(0) <= anchorMarkerIndex then return
-		if not isMarker(startWord(1 + anchorMarkerIndex), name: anchorName) then return
+	// serveRun is the anchor's life, which a program that starts no run links as nothing (rt.serveRun), and returns at once in a
+	// process started as no anchor.
+	function serveRun()
+		if not isMarker(startWord(1 + startMarkerIndex), name: anchorName) then return
 		let own = osProcessId()
 		var group = 0 as Count
 		let started = not failed(checkedInt(__Raw.callImport3("fcntl", arg1: anchorStartInput, arg2: macosFcntlGetFd, arg3: 0)))
-		if not started or not groupOf(own, groupAddress: __Raw.addressOf(group)) or group != own 'refused'
-			_ = __Raw.callImport3("write", arg1: anchorStandardError, arg2: __Raw.stringBytes(anchorRefusedMessage), arg3: __Raw.stringLength(anchorRefusedMessage))
-			__Raw.exitProcess(anchorRefusedExitCode)
-		end 'refused'
+		if not started or not groupOf(own, groupAddress: __Raw.addressOf(group)) or group != own then refuse(anchorRefusedMessage)
 		serveAnchor(own)
-	end 'reaperAtStart'
+	end 'serveRun'
 
 	// serveAnchor holds its group until the program ends, when it ends the group, or, once the start pipe has ended, until the group
 	// has no other member that has not ended, and exits. SIGHUP is ignored: once the program has ended the group is orphaned, and xnu
 	// sends an orphaned group that holds a stopped member SIGHUP, which must not end the anchor before its end of the group.
 	function serveAnchor(own Count)
-		let action = allocUncounted(sigactionBytes)
+		let action = __Raw.frameBuffer(sigactionBytes)
 		_ = signalActionTaken(macosSighup, handler: signalIgnore, flags: 0, action: action, found: noOldAction)
-		freeUncounted(action)
 		let buffer = allocUncounted(anchorReadBytes)
 		awaitStart(buffer)
 		while true 'serve'
@@ -117,7 +107,7 @@
 	// each argument). A process whose arguments the system does not give is none.
 	function anchorOf(pid Count, buffer Count) returns bool
 		let size = procArgsOf(pid, buffer: buffer)
-		if size <= procArgsCountBytes or __Raw.loadWord32(buffer, offset: 0) <= anchorMarkerIndex then return false
+		if size <= procArgsCountBytes or __Raw.loadWord32(buffer, offset: 0) <= startMarkerIndex then return false
 		var at = textEnd(buffer, from: procArgsCountBytes, size: size)
 		while at < size and __Raw.loadByte(buffer, offset: at) == terminatorByte 'padding'
 			at = __Raw.wrappingAdd(at, right: 1)
@@ -259,7 +249,7 @@
 		let words = __Raw.wrappingAdd(anchorArguments, right: 1)
 		var at = 0 as Count
 		let vector = imageBlock(words, textBytes: textBytes, image: path, atAddress: __Raw.addressOf(at))
-		__Raw.storeWord(vector, offset: wordsBytes(anchorMarkerIndex), value: at)
+		__Raw.storeWord(vector, offset: wordsBytes(startMarkerIndex), value: at)
 		_ = storedMarker(at, name: anchorName)
 		__Raw.storeWord(vector, offset: wordsBytes(anchorArguments), value: 0)
 		return vector

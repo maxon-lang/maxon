@@ -396,7 +396,7 @@ the one walk-up from the project's scratch directory to the checkout.
 tree that a `#if os` branch can sit in, each a directory and the command that compiles it for a target and runs nothing: `maxon-bin`
 (`selftest --compile-only --verify-ir`: x64's allocator once panicked on a file of tests that arm64 compiled), `runtime` (`check
 runtime`), `stdlib` (`check stdlib --tests --codegen --verify-ir`, its files of tests with it), the tools by the names the host's steps use (`tools/gate`, `tools/gen`,
-`tools/convert`, `tools/fuzzshards`, `tools/benchrun`), and every project of tests of its own below
+`tools/convert`, `tools/fuzzshards`, `tools/wsllauncher`, `tools/benchrun`), and every project of tests of its own below
 `tests/` (a directory that holds a project file, `tests/servers` among them, outside `tests/modules/`, whose projects are cases of the
 corpus), which is found and never named, so a new one needs no row. A tool or a project of tests is compiled as `test <dir>
 --compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. The full gate's
@@ -444,7 +444,7 @@ missing declaration, at its file and line, and every stale entry, at the referen
 ledger. Run `gate dupes` for that step alone. The compiler being checked runs
 `dupescan --json maxon-bin runtime stdlib tools` in the repository's root, and each group it
 finds goes to an area: `convert` (`tools/convert/`), `scripts` (`tools/scripts/`, `tools/benchrun/`,
-`tools/fuzzshards/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
+`tools/fuzzshards/`, `tools/wsllauncher/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
 `maxon-bin/interp/`), `check` (`maxon-bin/check/`), `maxon-bin` (the rest of `maxon-bin/`), `stdlib`, `gen` (`tools/gen/`),
 `runtime` and `gate` (`tools/gate/`), the first whose directory holds the place (`areaTable` in `tools/gate/dupes/dupes.maxon`). A
 group whose places are all in one area is that area's; one spanning areas of `maxon-bin/` is `cross-maxon-bin`'s, and any other
@@ -586,8 +586,8 @@ seconds in all), which meets a branch that only another target compiles; a path 
 which generates the entry of an executable of tests, adds `stdlib's tests compile` (`test stdlib --compile-only`): the tests of every
 module built as one program and none run, so a cycle that the entry, which calls them all, makes among the modules (`E2012`) is met,
 where no program of one module's tests shows it (CI's `stdlib's tests` builds that program to run it); a path under a tree of the table of trees
-(`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/benchrun/`,
-`tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/` and `tools/scripts/`) adds that tree's `lint <tree>` (`maxon lint`, with
+(`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`,
+`tools/benchrun/`, `tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/` and `tools/scripts/`) adds that tree's `lint <tree>` (`maxon lint`, with
 `--tests` for a tree that holds files of tests, which no check, build or test runs), and a path under `tests/library/` or `tests/support/`
 adds `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the
 support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md); a driver file the repository ships adds
@@ -829,6 +829,10 @@ native, as the `native` and `native-behaviours` lanes of CI's arm64 job, and no 
 claim timings (a ticker's grid, a backpressured sender's deadline) that only the native clock holds: 600 runs of each on arm64 passed. The gate runs the lanes one after another, in this one process: a test with a deadline failed now and then when the lanes ran at once and other work shared the machine (a program of timers run on one
 worker, `async-a-cancelled-coroutine...`), and a gate that fails now and then costs more than the minutes it saves. A program whose interpreter runs would each cost seconds says so
 with `// schedules: N` (the two programs that wait for four children); that keeps the gate from spending a minute and a half on twenty schedules of them.
+
+On Windows the gate starts a Linux program that the compiler under test built, in that `selftest` and for the debug info's fault
+line, under a launcher that the same compiler builds, `tools/wsllauncher/` (into `bin/`): a program that calls
+`Wsl.serveLaunch()` and nothing else, since a program serves as WSL's launcher only where its code reaches that call. A launcher that does not build fails the step.
 
 Every command of `tools/gate/` takes the machine-wide lock for its whole run, `selftime` among them (the landing holds it only while a step runs, and `selftime --follow` only while it measures one commit; `passedrows` and `selftime union`, a merge of text that a landing's rebase runs, `selftime accept`, which writes one row of text, and `settled`, which asks git alone, take none): the lock of
 `minimaxon-heavy.lock` in the directory of temporary files, as the library's `FileLock` takes it (`LockFileEx` of every byte on Windows, `flock` elsewhere; `tools/gate/sys/machinelock.maxon`), so that one gate or build runs on the machine
@@ -1100,7 +1104,9 @@ code segment, by `tools/textsize.ps1`), the best time of its work and of its pro
 runs, and reports a program whose output is not its checksum; it is how a change to the code generator is measured. The
 process is started with `CreateProcessW` from a fresh copy of the program for each run (`tools/freshcopy.ps1`, as `gate selfab`
 and `gate selftime` run a fresh copy of the compiler), its output going to a file, and for `x64-linux` from a copy in WSL's `/tmp` by a
-shell there, so neither PowerShell nor the start of WSL is in the time. `.\tools\gate.ps1 selftime` records the `.text` bytes of the compiler it built in `docs/self-compile-times.md`.
+shell there, so neither PowerShell nor the start of WSL is in the time. There the program starts under a launcher that the script
+builds with the same compiler, a program that calls `Wsl.serveLaunch()`, so the launcher's own start and its start of the program
+are in the process time. `.\tools\gate.ps1 selftime` records the `.text` bytes of the compiler it built in `docs/self-compile-times.md`.
 
 Each program also prints the time of its phases as `<phase> ns <nanoseconds>` lines before its `work ns` line, and has a Go counterpart in `tests/bench/go/<name>/main.go` that does the same work and prints the same lines. `tools/benchrun/`, a Maxon program (`bin\benchrun.exe`, which the gate builds), builds both for any target into a batch that a script runs, on arm64 hardware too, the Go counterparts with the `go` command where Go is installed, and reports minimaxon against Go as Markdown tables (`benchrun report --cpu=<name>` names the CPU of a results file that has none, as a Linux VM on a Mac writes it); `docs/benchmarks.md` has how to run it and the latest tables.
 
@@ -1736,7 +1742,8 @@ without the library. Such a module must compile with the seed, which builds C1 f
 
 `main.maxon`, in the root module, runs `driver.run`. Each module's tests are its own, in its `.maxtest` files (see "Tests"). The generators are a Maxon program of their own, `tools/gen/`, the gate is another, `tools/gate/`, and the converter is a Maxon program of its own, `tools/convert/` (see
 "Use"); so is `tools/fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
-the gate builds in the same way (step `nightly fuzz runner`); and so is `tools/benchrun/`, the comparison with Go (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
+the gate builds in the same way (step `nightly fuzz runner`); so is `tools/wsllauncher/`, WSL's launcher of a Linux program,
+which the gate and `tools/bench.ps1` build (step `WSL launcher`); and so is `tools/benchrun/`, the comparison with Go (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
 
 ### Generated code
 
@@ -7392,6 +7399,22 @@ the run's deadline, at which the child is ended; the run's own green thread park
 has exited, is then waited for, which returns at once. A cancel of the run's own green thread reaches the one that waits for the
 exit, which ends the others and leaves the child to the event queue to reap (`cancelEnd`).
 
+**The parts a link takes only where they are reached** (`ir.linkOptions`). Each has a witness, a function whose code being live
+takes the part; until then a function that does nothing, or a smaller form, stands in its place. The tracking of the process's
+descendants is decided before `main`, and the gate that the decision arms run at the program's end (`rt.descendantsAtStart`,
+`rt.descendantsGateAtExit`), only where live code reads the tracking (`rt.descendantTracking`), and the program tracks from its
+start only where it ends its descendants (`rt.descendantsEnded`). A process started to serve a role in place of its program is told
+by a reserved first argument (`runtime/startroles.maxon`), and an image holds the role's life only where it can need it: a run's
+reaper or a macOS anchor (`rt.serveRun`) where the program starts a child (`rt.startRequest`), and WSL's launcher and its asker
+(`rt.serveLaunch`) where it calls `Wsl.serveLaunch()` (`rt.launchServed`). A first argument that begins with the control byte
+0x01 then `maxon-` is reserved: one that no role of the image serves is refused with 127 before `main`. WSL's launcher ends its program's tree by the walk of a tree's end, which waits on its own
+thread and keeps no record in the handle table: the walk's parked forms (`rt.descendantGreenPause`, `rt.rootParked`, the waiters'
+wake `rt.kickWaiters`, and the handle table's `rt.setLastError` and `rt.processRecordsOfSame`) stand in their single-thread forms
+until live code reaches `rt.greenWalk`, `rt.waiterAdd` or `rt.handleTable`, so that a launcher with no other need of the scheduler
+is not given one. The let-go of what a sampler's or a debugger's held table holds (`rt.profile.heldLetAllGo`) does nothing until
+live code reaches `rt.profile.heldAdd`, which alone fills a table: on Linux it may leave a process to the event queue, which only
+the scheduler has.
+
 **Main with or without the scheduler** (`maxon-bin/backend/start.maxon`). The link decides by reachability, with no flag,
 whether a program runs the scheduler (`SchedulerChoice`): it marks the live code from the entry as for a program of one
 thread, with each of the scheduler's routines that code outside it names linked to its single-thread form, and the
@@ -7406,13 +7429,7 @@ processor or stop one, `Process.setExitCode`, which keeps its code in the stub's
 rather than in the scheduler's record, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
 one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is; `exitBlocking` may switch to the scheduler, so without its substitute every program
 that prints would reach the witness. The link chooses the routine rather than the runtime testing a mode on each call: the
-bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. WSL's launcher is in every Linux
-image and ends its program's tree there by the walk of a tree's end, which waits on its own thread and keeps no record in the handle table:
-the walk's parked forms (`rt.descendantGreenPause`, `rt.rootParked`, the waiters' wake `rt.kickWaiters`, and the handle table's `rt.setLastError`
-and `rt.processRecordsOfSame`) stand in their single-thread forms until live code reaches `rt.greenWalk`, `rt.waiterAdd` or `rt.handleTable`
-(`ir.linkOptions`), so that the launcher does not give a program that has no other need of the scheduler one. By the same list the let-go
-of what a sampler's or a debugger's held table holds (`rt.profile.heldLetAllGo`) does nothing until live code reaches `rt.profile.heldAdd`,
-which alone fills a table: on Linux it may leave a process to the event queue, which only the scheduler has. The entry calls
+bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. The entry calls
 `rt.runMain` either way:
 
 - **Without the scheduler** it is `rt.mainAlone`, which calls `main` (or each test of an executable of tests) by
@@ -7577,11 +7594,13 @@ within 64 KB of the guard of a stack the thread knows, its own (`contextStackGua
 write) or the running green thread's (its pooled stack's low end), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
 calls only kernel32 and allocates nothing up to the end of its line, so the line is written when the heap or the stack is what
 failed. An exception that is not the program's, outside its code, goes on to the system's handlers. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
-<message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call), and
-then the stack of every green thread, as a fault does; a panic of an operation the runtime refuses (an index past the end) writes `panic: <message>`.
+<message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call; an interpolated
+message of the runtime's source is written part by part by `rt.panicOpen`, `rt.panicText`, `rt.panicNumber` and `rt.panicClose`,
+with the same bytes and no allocation), and then the stack of every green thread, as a fault does; a panic of an operation the runtime refuses (an index past the end) writes `panic: <message>`.
 
 **What runtime source may do.** It is ordinary Maxon apart from the intrinsics: integers, `bool`, loops, `panic` with a
-literal (which calls the runtime's own `panicAt`, which allocates nothing), and `String` values, borrowed as a
+literal (which calls the runtime's own `panicAt`) or with an interpolation of Strings and integers, neither of which allocates (a
+part that would make a String is a compiler panic), and `String` values, borrowed as a
 parameter or owned once `stringOf` makes one. A dropped `String` goes through the compiler-emitted drop routine, which
 calls `free`, so no free comes back into the code that started it. It uses none of the primitives (`Array`, `Map`, ...),
 which the runtime implements, and throws nothing. Runtime collections are not generic: an array entry takes a

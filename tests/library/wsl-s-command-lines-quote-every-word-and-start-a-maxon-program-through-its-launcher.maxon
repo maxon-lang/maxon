@@ -1,6 +1,6 @@
 // Wsl's command lines: each argument is one single-quoted word of the shell, whatever bytes it holds; a Maxon program is started
-// through its runtime's launcher, whose token follows its marker in each of its forms, the deadline form's with the deadline and the
-// dump grace after it, after an EXIT trap that frames the shell's refusal of that exec with the token, and a program of the
+// through a launcher, a path of its own, whose token follows its marker in each of its forms, the deadline form's with the deadline
+// and the dump grace after it, after an EXIT trap that frames the shell's refusal of that exec with the token, and a program of the
 // distribution's own is not; the launch comes with the route that asks the launcher for
 // its dump and ends its tree, the same line with the asker's marker and the verb as the shell's `$0`, and with the deadline of
 // wsl.exe's run, a backstop past the launcher's deadline and grace where it holds one; a Windows path is read the same on every host.
@@ -8,11 +8,11 @@
 // deadline's among them, and leaves every other byte.
 //> --exec /bin/sh -c exec 'p' '' 'a b' 'it'\''s' ''\''' '$HOME `id` $(id)' 'a\b\' 'two
 //> lines "q"'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-end')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 250 '/mnt/c/Dev/out dir/prog' 'x'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 0 '/mnt/c/Dev/out dir/prog' 'x'
-//> wsl.exe --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-ask')" 'tok'\''1' "$0"
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-end')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 250 '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 0 '/mnt/c/Dev/out dir/prog' 'x'
+//> wsl.exe --exec /bin/sh -c exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-ask')" 'tok'\''1' "$0"
 //> backstops: none none 61750 61500
 //> --exec /bin/sh -c exec 'cat' '/tmp/a b'
 //> [out\nmid-line @@maxon-spec@@!9 other\tnot-tok\nlast], timed out false
@@ -25,6 +25,8 @@
 //> no drive: dir\file
 //> no drive: 1:\x
 //> no drive:
+//> refused: program with a drive false, launcher with a drive true
+//> refused: program with a drive true, launcher with a drive false
 //> wsl.exe
 
 function quotingCases() returns StringArray
@@ -51,8 +53,16 @@ end 'showPath'
 function launched(ends WslLauncherEnds) returns WslRun
 	var one = StringArray.create(0)
 	one.push("x")
-	return try Wsl.maxonRun("C:\\Dev\\out dir/prog", arguments: one, token: "tok'1", ends: ends) otherwise panic("a path with a drive was refused")
+	return try Wsl.maxonRun("C:\\Dev\\out dir/prog", launcher: "D:\\tools\\wsl launcher", arguments: one, token: "tok'1", ends: ends) otherwise panic("a path with a drive was refused")
 end 'launched'
+
+function showRefused(program String, launcher String)
+	_ = try Wsl.maxonRun(program, launcher: launcher, arguments: StringArray.create(0), token: "tok", ends: WslLauncherEnds.atHangup) otherwise 'refused'
+		print("refused: program with a drive {program.startsWith("C:")}, launcher with a drive {launcher.startsWith("C:")}\n")
+		return
+	end 'refused'
+	print("taken: {program} under {launcher}\n")
+end 'showRefused'
 
 function backstop(run WslRun) returns String
 	return match run.transportDeadline 'deadline'
@@ -97,6 +107,8 @@ function main() returns ExitCode
 	showPath("dir\\file")
 	showPath("1:\\x")
 	showPath("")
+	showRefused("\\\\server\\prog", launcher: "C:\\launcher")
+	showRefused("C:\\prog", launcher: "launcher")
 	print("{Wsl.executable().displayName()}\n")
 	return 0
 end 'main'

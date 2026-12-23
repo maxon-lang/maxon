@@ -1,0 +1,89 @@
+let HelloPartsCaseDirName = "cli-hello-parts"
+
+let HelloPartsGreeting = "hi"
+
+let HelloPartsSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\treturn 0\nend 'main'\n"
+
+// The parts of a hello world on every target, then on the targets whose processes are started with an argument vector that a
+// reserved marker can head, then on each system alone. A part that is linked and not listed here is code that every program
+// pays for, so it is listed only where every program of the target has to hold it.
+let EveryHelloParts = ["aes.maxon", "bytes.maxon", "export::main", "output.maxon", "rt.entry", "rt.fault", "rt.interruptHandler", "rt.mainAlone", "rt.mainGreen", "rt.unbracketed", "strand.maxon", "strings.maxon"]
+
+let PosixHelloParts = ["environment.maxon", "interrupts.maxon", "posix.maxon", "rt.dumpHandler", "rt.sigreturn", "startroles.maxon"]
+
+let LinuxHelloParts = ["linux.maxon"]
+
+let MacosHelloParts = ["macos.maxon"]
+
+let WindowsHelloParts = ["os.maxon", "rt.copyBytes", "rt.lastFault", "text.maxon"]
+
+function listedHelloParts(target ImageTarget) returns StringArray
+	var listed = StringArray.create(0)
+	for part in EveryHelloParts 'every'
+		listed.push(part.clone())
+	end 'every'
+	let ofSystem = match target 'system'
+		x64Windows gives WindowsHelloParts.clone()
+		x64Linux or
+		arm64Linux gives LinuxHelloParts.clone()
+		arm64Macos gives MacosHelloParts.clone()
+	end 'system'
+	for part in ofSystem 'own'
+		listed.push(part.clone())
+	end 'own'
+	if target == ImageTarget.x64Windows then return listed
+	for part in PosixHelloParts 'posix'
+		listed.push(part.clone())
+	end 'posix'
+	return listed
+end 'listedHelloParts'
+
+#if os(Linux) or os(macOS)
+	// What follows the control byte 0x01 in arguments that a hello world refuses: the name of each role, which it does not serve, and
+	// names that no role has, among them the start of a role's name and a role's name that goes on.
+	let ReservedNames = ["maxon-reaper", "maxon-anchor", "maxon-launch", "maxon-launch-end", "maxon-launch-deadline", "maxon-launch-ask", "maxon-unknown", "maxon-laun", "maxon-launcher"]
+
+	// Arguments that begin with the control byte and are not reserved: the byte alone, the prefix cut short, and another name.
+	let UnreservedArguments = ["\x01", "\x01maxon", "\x01other-reaper"]
+
+	let UnservedStartExitCode = 127 as ExitInt
+
+	function startedWith(image LinkedImage, argument String, dir FilePath) returns MxCollectedOutput
+		return harness.spawnIn(Executable.path(image.executable.clone()), arguments: [argument.clone()], staged: dir, what: "the hello world of {image.target.spelled()}")
+	end 'startedWith'
+
+	function startProblems(image LinkedImage, argument String, shown String, dir FilePath, exitCode ExitInt, stdout String, stderr String) returns StringArray
+		let ran = startedWith(image, argument: argument, dir: dir)
+		var problems = StringArray.create(0)
+		if ran.exitCode() == exitCode and ran.stdout == stdout and ran.stderr == stderr then return problems
+		problems.push("{image.target.spelled()}: started with {shown} it exited {ran.exitCode()} where {exitCode} was expected, wrote `{ran.stdout}` to stdout and `{ran.stderr}` to stderr")
+		return problems
+	end 'startProblems'
+
+	// markerProblems is what the host's hello world does wrong with a first argument that begins with the control byte: a reserved
+	// one is refused by name before main runs, and any other reaches main.
+	function markerProblems(image LinkedImage, dir FilePath) returns StringArray
+		var problems = StringArray.create(0)
+		for name in ReservedNames 'reserved'
+			let refusal = "maxon: the reserved first argument {name} asks for a start that this program does not serve; a program is never started with it\n"
+			problems.append(startProblems(image, argument: "\x01{name}", shown: "the marker {name}", dir: dir, exitCode: UnservedStartExitCode, stdout: "", stderr: refusal))
+		end 'reserved'
+		for (at, argument) in UnreservedArguments.enumerated() 'unreserved'
+			problems.append(startProblems(image, argument: argument, shown: "the unreserved argument {at}", dir: dir, exitCode: 0, stdout: "{HelloPartsGreeting}\n", stderr: ""))
+		end 'unreserved'
+		return problems
+	end 'markerProblems'
+#endif
+
+test 'a hello world links only the listed parts of the runtime on each target, and the one of the host refuses a reserved first argument'
+	let hello = linkedImages(HelloPartsCaseDirName, source: HelloPartsSource, targets: [ImageTarget.x64Windows, ImageTarget.x64Linux, ImageTarget.arm64Linux, ImageTarget.arm64Macos])
+	var problems = StringArray.create(0)
+	for image in hello.images 'images'
+		problems.append(partDifferences(image, listed: listedHelloParts(image.target)))
+		#if os(Linux) or os(macOS)
+			if image.target.spelled() == harness.hostTarget() then problems.append(markerProblems(image, dir: hello.root))
+		#endif
+	end 'images'
+	try expectNoProblems(problems, claim: "a hello world links or does what it should not")
+	hello.discard()
+end 'a hello world links only the listed parts of the runtime on each target, and the one of the host refuses a reserved first argument'

@@ -1,0 +1,30 @@
+// A panic of the runtime's with a number takes no heap. The page heap's lock is held, and the thread's heap has no freed
+// slot and no room left in its chunk, so any allocation of a box has to wait for the lock, and that wait ends the process
+// in a program that has made no scheduler.
+// expect-exit: 2
+// expect-stderr: panic at output.maxon:
+// expect-stderr: : standardSlot: no standard stream 7
+//> no box can be allocated
+
+function main() returns ExitCode
+	write(standardOutputStream, text: "no box can be allocated\n")
+	// The thread has a heap once it has allocated.
+	freeUncounted(allocUncounted(wordBytes))
+	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
+	var bytes = classStepBytes
+	while bytes <= linearLimitBytes 'classes'
+		drainClass(heap, key: linearKey(bytes))
+		bytes = bytes + classStepBytes
+	end 'classes'
+	__Raw.storeWord(heap, offset: heapNextOffset, value: __Raw.loadWord(heap, offset: heapEndOffset))
+	lock(heapPages(heap), offset: pagesLockOffset)
+	_ = standardSlot(7)
+	return 0
+end 'main'
+
+function drainClass(heap Count, key Count)
+	var taken = popSlot(heap, key: key)
+	while taken != noBox 'freed'
+		taken = popSlot(heap, key: key)
+	end 'freed'
+end 'drainClass'

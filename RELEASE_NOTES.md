@@ -636,6 +636,14 @@ it, so its first build with this release reports none of the changes below. `max
   the program's own `runDetached()` outlives it. On Windows a program that runs a child needs Windows 10 or later, or a
   Wine that implements `NtCreateWaitCompletionPacket` and its two sibling calls.
   Fix: start a child that must outlive the program with `runDetached()`.
+- On Windows, `Wsl.maxonRun` takes the launcher's path, `launcher:`, and the launcher is a program of its own: a program
+  built for x64 Linux whose code calls `Wsl.serveLaunch()`. A Maxon program that does not call it and is started as a
+  launcher exits 127 with a message that names the reserved argument.
+  Fix: build `function main() returns ExitCode`, `Wsl.serveLaunch()`, `return 127` with `maxon build --target=x64-linux`
+  and pass its path as `launcher:`, or call `Wsl.serveLaunch()` in the program's `main` and pass its own path there.
+- On Linux and macOS, a first argument that begins with the byte 0x01 then `maxon-` is reserved: a program started with one
+  that it does not serve exits 127 before `main`, with a message that names it.
+  Fix: pass such a value as a later argument.
 - On Linux, a deadline and `StreamingSubprocess.endTree()` end every process of the run's tree, one whose parent has ended
   and one a member started with `runDetached()` included. To hold the tree, the child's parent is a process of the runtime
   named `maxon-reaper`, so its `getppid` and its `parent` in `Process.list()` are no longer the program's id, and a start

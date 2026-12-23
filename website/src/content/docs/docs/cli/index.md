@@ -783,7 +783,7 @@ program's process id in decimal), which the program makes as its scheduler start
 monitor writes the dump, the same lines, as SIGQUIT's handler does on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
 `maxon test`, `maxon corpus` and `maxon spec-test` ask a program for its dump when it outlives its deadline, and its `timed out`
 report carries the dump in the program's standard error. For an x64 Linux program that a Windows host runs through WSL the
-program's launcher holds the deadline, counted from the program's start inside Linux, and sends the program SIGQUIT itself
+run's launcher holds the deadline, counted from the program's start inside Linux, and sends the program SIGQUIT itself
 (`Wsl.maxonRun` with `WslLauncherEnds.atExitOrDeadline`), since the process the Windows run holds is `wsl.exe`; the run of
 `wsl.exe` has a backstop 60 s past the deadline and the dump grace, for WSL's own start and end of its session, and a run that
 reaches it fails as a transport that did not end, never as the program's time out. The library's `Configuration.dumpGrace` asks

@@ -1,9 +1,10 @@
 // The programs of the repository written in Maxon that the gate builds and runs: tools/convert/, the converter of maxon's library and
-// spec tests (docs/COMPILER.md, "The standard library"), tools/gen/, the generators (tools/gen/README.md), and tools/fuzzshards/,
-// the nightly fuzz's. Each is built by the compiler of the sources as they are (tools/fuzzshards/ by the compiler of the run that asks
-// for it), into bin/ under its directory's name, and kept there with a stamp of what it was built from, so that a run whose inputs
-// are as they were runs the program it kept and builds nothing, and a landing that rebases between its checks builds the program
-// again from what the rebase left, never running one made before it.
+// spec tests (docs/COMPILER.md, "The standard library"), tools/gen/, the generators (tools/gen/README.md), tools/fuzzshards/,
+// the nightly fuzz's, and tools/wsllauncher/, WSL's launcher (wslLauncher). Each is built by the compiler of the sources as they are
+// (tools/fuzzshards/ and tools/wsllauncher/ by the compiler of the run that asks for it), into bin/ under its directory's name, and
+// kept there with a stamp of what it was built from, so that a run whose inputs are as they were runs the program it kept and builds
+// nothing, and a landing that rebases between its checks builds the program again from what the rebase left, never running one made
+// before it.
 
 // converterSource is the converter's program.
 export let converterSource = "tools/convert"
@@ -22,6 +23,12 @@ export let gateSource = "tools/gate"
 
 let stampSuffix = ".stamp"
 
+// wslLauncherSource is WSL's launcher. It does nothing of its own, so one serves every program, and its main is reached only by a
+// start that is no launch.
+export let wslLauncherSource = "tools/wsllauncher"
+
+let wslLauncherTargetFlag = "--target=x64-linux"
+
 // binaryName is the name in bin/ of the program of the source directory: the directory's own name.
 export function binaryName(source String) returns String
 	let names = source.split("/")
@@ -29,9 +36,9 @@ export function binaryName(source String) returns String
 	return names.get(names.count() - 1).clone()
 end 'binaryName'
 
-// inputs are what a build of the program of the source directory of the repository at root by the compiler reads: the compiler, the
-// program's own source, and the runtime and the library that the compiler compiles every program with. The compiler is absolute or
-// from root.
+// inputs are what a build by the compiler of the program of a source, a directory or a file of the repository at root, reads: the
+// compiler, the program's own source, and the runtime and the library that the compiler compiles every program with. The compiler
+// is absolute or from root.
 function inputs(root String, compiler String, source String) returns StringArray throws sys.Failure
 	var all = StringArray.create(0)
 	all.push(compiler.clone())
@@ -57,11 +64,11 @@ function libraryOf(root String, compiler String, name String) returns String thr
 	panic("libraryOf: the walk up ends only by returning or throwing")
 end 'libraryOf'
 
-// key is what a built program of the source directory of the repository at root stands for: the compiler and the source by name, and
-// the content of every input of the build.
-function key(root String, compiler String, source String) returns String throws sys.Failure
+// key is what a built program of a source of the repository at root stands for: the compiler and the source by name, the flags of
+// the build, and the content of every input of it.
+function key(root String, compiler String, source String, flags StringArray) returns String throws sys.Failure
 	let digest = try stamp.pathsDigest(root, paths: try inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
-	return "{compiler}\n{source}\n{digest}"
+	return "{compiler}\n{source}\n{flags.joined(separator: " ")}\n{digest}"
 end 'key'
 
 // program is the program of the source directory of the repository at root built by a compiler of the tree, in bin/ beside it under the
@@ -75,13 +82,20 @@ function seedProgram(root String, seed String, source String) returns String thr
 	return try builtProgram(root, compiler: seed, source: source, name: binaryName(source), env: compilers.cacheOffEnvironment(), flags: [compilers.bootstrapFlag])
 end 'seedProgram'
 
-// builtProgram is the program of the source directory built by the compiler with the flags, in env, under the name in bin/. A build
-// whose inputs changed while it ran leaves no stamp. The build runs in root, so the program is an absolute path.
+// wslLauncher is WSL's launcher, built for x64 Linux by a compiler of the tree: the program under which the gate starts, on
+// Windows, a Linux program that such a compiler built. A program serves a launch only where its code reaches Wsl.serveLaunch, so
+// the programs the gate runs are not their own launchers.
+export function wslLauncher(root String, compiler String) returns String throws sys.Failure
+	return try builtProgram(root, compiler: compiler, source: wslLauncherSource, name: binaryName(wslLauncherSource), env: sys.noEnvironment(), flags: [wslLauncherTargetFlag])
+end 'wslLauncher'
+
+// builtProgram is the program of the source, a directory or a file, built by the compiler with the flags, in env, under the name in
+// bin/. A build whose inputs changed while it ran leaves no stamp. The build runs in root, so the program is an absolute path.
 function builtProgram(root String, compiler String, source String, name String, env EnvMap, flags StringArray) returns String throws sys.Failure
 	try sys.makeDirectories(sys.inRoot(root, path: compilers.binDirectory))
 	let exe = try sys.absolute(root, path: compilers.named(name))
 	let stampPath = FilePath.joinedSpelling(compilers.binDirectory, name: "{name}{stampSuffix}")
-	let before = try key(root, compiler: compiler, source: source)
+	let before = try key(root, compiler: compiler, source: source, flags: flags)
 	if File.exists(try sys.pathOf(exe)) and stamp.stampHolds(root, file: stampPath, stamp: before) then return exe
 	sys.remove(sys.inRoot(root, path: stampPath))
 	var sourceArgs = StringArray.create(0)
@@ -92,7 +106,7 @@ function builtProgram(root String, compiler String, source String, name String, 
 	let args = try compilers.buildArgs(root, compiler: compilerExe, path: exe, args: sourceArgs)
 	let out = try sys.ran(root, env: env, name: compilerExe, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compilerExe, args: args)}: {out.ending}")
-	let after = try key(root, compiler: compiler, source: source)
+	let after = try key(root, compiler: compiler, source: source, flags: flags)
 	if after == before then try sys.writeText(sys.inRoot(root, path: stampPath), text: before)
 	return exe
 end 'builtProgram'

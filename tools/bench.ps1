@@ -8,9 +8,9 @@
 # The process is timed by a launcher that adds next to nothing to it: on Windows CreateProcess of a fresh copy of the program
 # (Copy-Fresh, made before the clock starts), with the output going to a file, and the wait for the process to end; for
 # x64-linux a shell in WSL's default distribution, which runs a copy of the program from the distribution's own /tmp, so
-# neither the start of WSL nor its view of the Windows drives is timed. There the program starts as its runtime's launcher, as
-# every Maxon program under WSL does (the library's Wsl.maxonRun), so the launcher's own exec is in the process time, the
-# same for every compiler compared.
+# neither the start of WSL nor its view of the Windows drives is timed. There the program starts under a launcher, as a Maxon
+# program under WSL does (the library's Wsl.maxonRun): tools/wsllauncher/, which the script builds with the same compiler, so the
+# launcher's own start and its start of the program are in the process time.
 #
 #   .\tools\bench.ps1
 #   .\tools\bench.ps1 -Compiler bin\c1.exe -Target x64-linux -Runs 11
@@ -131,16 +131,32 @@ function Invoke-WindowsRuns([string]$exe) {
 	}
 }
 
-# Invoke-LinuxRuns copies exe into the distribution's /tmp and runs it there Runs times, giving each run's output lines and
-# process time. Each run's output is framed by a line that starts it and the line of its exit code and its time.
-function Invoke-LinuxRuns([string]$exe) {
+# Build-Launcher builds WSL's launcher for x64-linux with the compiler, giving its path. It does nothing of its own, so one
+# serves every program.
+function Build-Launcher {
+	$source = Join-Path $repoRoot 'tools\wsllauncher'
+	$exe = Join-Path $work 'wsl-launcher'
+	$output = & $compilerExe build $source "--target=x64-linux" --no-debug-info --output=$exe 2>&1
+	if ($LASTEXITCODE -ne 0) { throw "WSL's launcher does not compile:`n$($output -join "`n")" }
+	return $exe
+}
+
+# Get-LinuxPath is the path in WSL's default distribution of a Windows path.
+function Get-LinuxPath([string]$path) {
+	return (wsl.exe --exec wslpath -a ($path -replace '\\', '/')).Trim()
+}
+
+# Invoke-LinuxRuns copies exe and the launcher into the distribution's /tmp and runs exe there, under the launcher, Runs times,
+# giving each run's output lines and process time. Each run's output is framed by a line that starts it and the line of its exit
+# code and its time.
+function Invoke-LinuxRuns([string]$exe, [string]$launcher) {
 	$name = Split-Path -Leaf $exe
-	$from = (wsl.exe --exec wslpath -a ($exe -replace '\\', '/')).Trim()
 	$dir = "/tmp/minimaxon-bench-$PID"
-	$script = 'set -e; mkdir -p "$1"; cp "$2" "$1/$3"; chmod +x "$1/$3"; cd "$1"; m=$(printf ''\001maxon-launch''); set +e; ' +
-		'for i in $(seq "$4"); do echo "@run"; s=$EPOCHREALTIME; "./$3" "$m" bench "./$3" > out 2>&1; c=$?; e=$EPOCHREALTIME; cat out; ' +
+	$script = 'set -e; mkdir -p "$1"; cp "$2" "$1/$3"; cp "$5" "$1/.launcher"; chmod +x "$1/$3" "$1/.launcher"; cd "$1"; ' +
+		'm=$(printf ''\001maxon-launch''); set +e; ' +
+		'for i in $(seq "$4"); do echo "@run"; s=$EPOCHREALTIME; ./.launcher "$m" bench "./$3" > out 2>&1; c=$?; e=$EPOCHREALTIME; cat out; ' +
 		'echo "@end $c $(( ${e/[.,]/} - ${s/[.,]/} ))"; done; rm -rf "$1"'
-	$lines = @(wsl.exe --exec bash -c $script bench $dir $from $name $Runs)
+	$lines = @(wsl.exe --exec bash -c $script bench $dir (Get-LinuxPath $exe) $name $Runs (Get-LinuxPath $launcher))
 	$current = $null
 	foreach ($line in $lines) {
 		if ($line -eq '@run') { $current = @(); continue }
@@ -156,6 +172,7 @@ $extension = if ($Target -eq 'x64-linux') { '' } else { '.exe' }
 New-Item -ItemType Directory -Force $work | Out-Null
 $rows = @()
 try {
+	$launcher = if ($Target -eq 'x64-linux') { Build-Launcher }
 	foreach ($source in Get-ChildItem (Join-Path $repoRoot 'tests\bench') -Filter *.maxon | Sort-Object Name) {
 		$exe = Join-Path $work ($source.BaseName + $extension)
 		& $compilerExe build $source.FullName "--target=$Target" --no-debug-info --output=$exe 2>&1 | Out-Null
@@ -164,7 +181,7 @@ try {
 		if ($directives.Count -eq 0) { throw "$($source.Name) has no `//>` line that gives its result" }
 		$expected = ($directives | ForEach-Object { $_.Groups[1].Value }) -join "`n"
 		# One run is one hashtable, which an if statement would hand on bare: the array is made around the statement.
-		$runsOf = @(if ($Target -eq 'x64-linux') { Invoke-LinuxRuns $exe } else { Invoke-WindowsRuns $exe })
+		$runsOf = @(if ($Target -eq 'x64-linux') { Invoke-LinuxRuns $exe $launcher } else { Invoke-WindowsRuns $exe })
 		$wrong = $runsOf.Count -ne $Runs
 		$workTimes = @()
 		$processTimes = @()

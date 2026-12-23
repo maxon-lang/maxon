@@ -1,0 +1,275 @@
+// What a `maxon build` for a target links of the runtime, read from the image's symbol map and the runtime's source. A part is
+// the file of runtime/ whose code a `runtime::` symbol is, for the image's target, and any other symbol of the map by its own
+// name, so that a function renamed or added inside a file changes no part.
+
+// ImageTarget is a target that an image is built for.
+public enum ImageTarget
+	x64Windows
+	x64Linux
+	arm64Linux
+	arm64Macos
+
+	// spelled is the target as the command line names it.
+	public function spelled() returns String
+		return match self 'spelling'
+			x64Windows gives "x64-windows"
+			x64Linux gives "x64-linux"
+			arm64Linux gives "arm64-linux"
+			arm64Macos gives "arm64-macos"
+		end 'spelling'
+	end 'spelled'
+
+	// The atoms of an `#if` that hold for the target.
+	function atoms() returns StringArray
+		return match self 'holding'
+			x64Windows gives ["os(Windows)", "arch(x64)"]
+			x64Linux gives ["os(Linux)", "arch(x64)"]
+			arm64Linux gives ["os(Linux)", "arch(arm64)"]
+			arm64Macos gives ["os(macOS)", "arch(arm64)"]
+		end 'holding'
+	end 'atoms'
+end 'ImageTarget'
+
+public typealias ImageTargetArray = Array with ImageTarget
+
+let RuntimeSymbolPrefix = "runtime::"
+
+let RuntimeSourceSuffix = ".maxon"
+
+let TargetOptionStart = "--target="
+
+// The columns a line of a symbol map holds before its symbol: the RVA and the size, each with the space after it.
+let SymbolColumn = 18 as Count
+
+typealias NamesByName = Map with (String, StringArray)
+
+typealias ImagePromises = Array with Promise with LinkedImage
+
+// LinkedImage is a program built for a target, with the symbols its map lists.
+public type LinkedImage
+	public let target as ImageTarget
+	public let executable as FilePath
+	public let symbols as StringArray
+
+	static function built(source FilePath, dir FilePath, target ImageTarget) returns Self
+		let name = target.spelled()
+		let suffix = harness.WindowsExecutableSuffix if target == ImageTarget.x64Windows else ""
+		let output = harness.stagingDir("{dir.join(name).path}").join("program{suffix}")
+		let build = harness.spawnBuild(source, staged: dir, output: output, label: name, extraArguments: ["{TargetOptionStart}{name}", NoDebugInfoFlag, EmitMapFlag])
+		harness.requireBuiltOrPanic(build, output: output, what: "`maxon build {TargetOptionStart}{name}` of {source.path}")
+		var symbols = StringArray.create(0)
+		for line in harness.outputLines(harness.fileText(symbolMapBeside(output))) 'lines'
+			if not line.isEmpty() then symbols.push(line.sliceBytes(SymbolColumn, endPos: line.byteLength()).clone())
+		end 'lines'
+		return Self{target: target, executable: output.clone(), symbols: symbols.clone()}
+	end 'built'
+
+	// symbolProblems says which of held the map does not list, and which of lacked it does.
+	public function symbolProblems(held StringArray, lacked StringArray) returns StringArray
+		var problems = StringArray.create(0)
+		for symbol in held 'held'
+			if not self.symbols.contains(symbol) then problems.push("{self.target.spelled()}: does not link {symbol}")
+		end 'held'
+		for symbol in lacked 'lacked'
+			if self.symbols.contains(symbol) then problems.push("{self.target.spelled()}: links {symbol}")
+		end 'lacked'
+		return problems
+	end 'symbolProblems'
+end 'LinkedImage'
+
+// linkedImages is source built for each of the targets, all at once, in their order.
+public function linkedImages(caseDirName String, source String, targets ImageTargetArray) returns LinkedImages
+	let root = harness.freshOutsideCheckoutDir(caseDirName)
+	let program = root.join(harness.StagedProgramFileName)
+	harness.writeStagedFile(program, content: source)
+	var builds = ImagePromises.create(0)
+	for target in targets 'targets'
+		builds.push(async LinkedImage.built(program.clone(), dir: root.clone(), target: target))
+	end 'targets'
+	var images = LinkedImageArray.create(0)
+	while builds.count() > 0 'builds'
+		let build = builds.remove(0)
+		images.push(await build)
+	end 'builds'
+	return LinkedImages.of(root, images: images)
+end 'linkedImages'
+
+public typealias LinkedImageArray = Array with LinkedImage
+
+// LinkedImages is one program built for several targets, and the case's directory that holds the builds.
+public type LinkedImages
+	public let root as FilePath
+	public let images as LinkedImageArray
+
+	static function of(root FilePath, consumes images LinkedImageArray) returns Self
+		return Self{root: root.clone(), images: images}
+	end 'of'
+
+	public function discard()
+		harness.discardStagedDir(self.root)
+	end 'discard'
+end 'LinkedImages'
+
+// expectNoProblems fails the case where a claim about its images has anything against it, naming each.
+public function expectNoProblems(problems StringArray, claim String) throws TestFailure
+	try Expect.isTrue(problems.isEmpty(), message: "{claim}:\n{harness.joined(problems, separator: "\n")}")
+end 'expectNoProblems'
+
+// Branch is an `#if` that the lines being read are inside: whether the code around it is compiled, whether its arm here is,
+// and whether any arm of it so far held.
+type Branch
+	var around as bool
+	var live as bool
+	var held as bool
+
+	static function of(around bool, holds bool) returns Self
+		return Self{around: around, live: around and holds, held: holds}
+	end 'of'
+
+	function nextArm(mutates self, holds bool)
+		live = around and holds and not held
+		held = held or holds
+	end 'nextArm'
+end 'Branch'
+
+typealias BranchArray = Array with Branch
+
+let IfDirective = "#if "
+
+let ElseIfDirective = "#elseif "
+
+let ElseDirective = "#else"
+
+let EndIfDirective = "#endif"
+
+function isCompiled(branches BranchArray) returns bool
+	let inner = try branches.last() otherwise return true
+	return inner.live
+end 'isCompiled'
+
+// runtimeDefinitions are the functions of the runtime's own, not a type's, that are compiled for a target, each with the files
+// that declare it in an arm compiled for it: in the layout `fmt` holds, such a declaration is indented as deep as the `#if`s
+// around it.
+function runtimeDefinitions(target ImageTarget) returns NamesByName
+	var definitions = NamesByName.create()
+	let dir = harness.runtimeTierIn(harness.checkoutRoot())
+	for file in harness.filesUnderEndingWith(dir, suffix: RuntimeSourceSuffix) 'files'
+		var branches = BranchArray.create(0)
+		for line in harness.outputLines(harness.fileText(file)) 'lines'
+			var code = line.clone()
+			var depth = 0 as Count
+			while code.startsWith(harness.Tab) 'indent'
+				code = (try code.cutPrefix(harness.Tab) otherwise panic("a line that starts with a tab has none")).clone()
+				depth = try depth + 1 otherwise panic("a line is indented deeper than it can be")
+			end 'indent'
+			if code.startsWith(IfDirective) 'opened'
+				let holds = conditionHolds(try code.cutPrefix(IfDirective) otherwise panic("a line of an `#if` has none"), target: target)
+				branches.push(Branch.of(isCompiled(branches), holds: holds))
+			end 'opened' else if code.startsWith(ElseIfDirective) or code == ElseDirective 'arm'
+				var branch = try branches.pop() otherwise panic("the gate could not run — the runtime's source has `{code}` with no `#if`")
+				var holds = true
+				if code != ElseDirective then holds = conditionHolds(try code.cutPrefix(ElseIfDirective) otherwise panic("a line of an `#elseif` has none"), target: target)
+				branch.nextArm(holds)
+				branches.push(branch)
+			end 'arm' else if code == EndIfDirective 'closed'
+				_ = try branches.pop() otherwise panic("the gate could not run — the runtime's source has `{EndIfDirective}` with no `#if`")
+			end 'closed' else if depth == branches.count() and isCompiled(branches) 'declared'
+				let name = try declaredName(code) otherwise continue 'lines'
+				appendName(definitions, key: name, name: file.filename())
+			end 'declared'
+		end 'lines'
+	end 'files'
+	return definitions
+end 'runtimeDefinitions'
+
+// appendName adds a name to those kept under a key.
+function appendName(mutates kept NamesByName, key String, name String)
+	var names = StringArray.create(0)
+	if kept.contains(key) then names = (try kept.get(key) otherwise panic("a kept key has no names")).clone()
+	names.push(name.clone())
+	kept.upsert(key.clone(), value: names)
+end 'appendName'
+
+enum DeclarationError implements Error
+	notADeclaration
+end 'DeclarationError'
+
+let DeclarationModifiers = ["export ", "public ", "static "]
+
+let FunctionKeyword = "function "
+
+function declaredName(code String) returns String throws DeclarationError
+	var rest = code.clone()
+	for modifier in DeclarationModifiers 'modifiers'
+		rest = (try rest.cutPrefix(modifier) otherwise rest).clone()
+	end 'modifiers'
+	let declaration = try rest.cutPrefix(FunctionKeyword) otherwise throw DeclarationError.notADeclaration
+	return firstPiece(firstPiece(declaration.clone(), delimiter: "("), delimiter: harness.Space)
+end 'declaredName'
+
+function firstPiece(text String, delimiter String) returns String
+	let pieces = text.split(delimiter)
+	return (try pieces.first() otherwise panic("a split gave no piece")).clone()
+end 'firstPiece'
+
+let OrSeparator = " or "
+
+let AndSeparator = " and "
+
+let NegationStart = "not "
+
+// conditionHolds is whether the condition of an `#if` of the runtime's source holds for a target. It reads what the runtime
+// writes, `os(…)` and `arch(…)` joined by `not`, `and` and `or`, and fails the case on anything else.
+function conditionHolds(condition String, target ImageTarget) returns bool
+	var any = false
+	for term in condition.split(OrSeparator) 'terms'
+		var all = true
+		for factor in term.split(AndSeparator) 'factors'
+			var atom = factor.clone()
+			let negated = atom.startsWith(NegationStart)
+			if negated then atom = (try atom.cutPrefix(NegationStart) otherwise panic("a negation has no `not`")).clone()
+			let holds = atomHolds(atom, target: target) != negated
+			all = all and holds
+		end 'factors'
+		any = any or all
+	end 'terms'
+	return any
+end 'conditionHolds'
+
+let KnownAtoms = ["os(Windows)", "os(Linux)", "os(macOS)", "os(Wasi)", "arch(x64)", "arch(arm64)"]
+
+function atomHolds(atom String, target ImageTarget) returns bool
+	if not KnownAtoms.contains(atom) then panic("the gate could not run — the runtime's source has a condition with `{atom}`, which this reading of it does not know")
+	return target.atoms().contains(atom)
+end 'atomHolds'
+
+// partDifferences says how the parts of an image differ from a list of them: nothing where they are the same. A `runtime::` name
+// that no one file defines for the image's target is no part, and fails the case.
+public function partDifferences(image LinkedImage, listed StringArray) returns StringArray
+	let definitions = runtimeDefinitions(image.target)
+	var linked = StringArray.create(0)
+	var symbolsOf = NamesByName.create()
+	for symbol in image.symbols 'symbols'
+		var part = symbol.clone()
+		if symbol.startsWith(RuntimeSymbolPrefix) 'runtime'
+			let name = (try symbol.cutPrefix(RuntimeSymbolPrefix) otherwise panic("a symbol with the prefix has none")).clone()
+			var files = StringArray.create(0)
+			if definitions.contains(name) then files = (try definitions.get(name) otherwise panic("a defined name has no file")).clone()
+			if files.count() != 1 then panic("the gate could not run — `{symbol}` of the {image.target.spelled()} image is defined by {files.count()} files of the runtime ({harness.joined(files, separator: ", ")}), so its part cannot be told")
+			part = files.get(0).clone()
+		end 'runtime'
+		if not linked.contains(part) then linked.push(part.clone())
+		appendName(symbolsOf, key: part, name: symbol)
+	end 'symbols'
+	linked.sort()
+	var differences = StringArray.create(0)
+	for part in linked 'linked'
+		if listed.contains(part) then continue 'linked'
+		let symbols = try symbolsOf.get(part) otherwise panic("a linked part has no symbols")
+		differences.push("{image.target.spelled()}: links {part}, which the list does not hold, for {harness.joined(symbols, separator: ", ")}")
+	end 'linked'
+	for part in listed 'listed'
+		if not linked.contains(part) then differences.push("{image.target.spelled()}: does not link {part}, which the list holds")
+	end 'listed'
+	return differences
+end 'partDifferences'

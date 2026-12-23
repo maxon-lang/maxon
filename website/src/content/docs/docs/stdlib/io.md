@@ -1288,19 +1288,31 @@ names, and starts in the Windows working directory as WSL translates it.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Wsl.executable()` | `Executable` | `wsl.exe`, by name. |
-| `Wsl.maxonRun(program, arguments:, token:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with `token` whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` for a path with no drive. |
+| `Wsl.maxonRun(program, launcher:, arguments:, token:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the launcher at `launcher`, a path of the same kind: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()` (below): one that does nothing else serves any program, and a program that calls it can be given as both paths. The launcher starts first, starts the program and ends as it ends (`runtime/README.md`, `linux_reaper.maxon`). WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with `token` whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` where either path has no drive. |
+| `Wsl.serveLaunch()` | — | Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a launcher serves there before `main` runs and ends there; in every process that reaches this call it returns at once. Only a program whose code reaches a call of it holds the launcher's code: any other, started as a launcher, exits 127 with a message that names the reserved argument. Only Linux has a launcher. |
 | `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | The standard error of a program that `maxonRun` ran with `token`, split: `stderr` is every byte the program wrote, `left` (a `DescendantProcessArray`) each process the launcher ended once the program had ended (`WslLauncherEnds.atExit` or `atExitOrDeadline`), its id and its name, `timedOut` whether the launcher ended the program's tree at the deadline it holds, which it frames as `deadline`, and `startFailure` why the program did not start (`WslStartFailure`), which a run of any `ends` reports. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token, and may follow output the program wrote on that line; a frame with another token, or none, is the program's own output and stays. |
-| `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Only a Maxon program can be its own launcher, so this program is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
+| `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Such a program runs under no launcher, so it is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
 | `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 60 s for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges the exit code with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
 | `Wsl.readinessOf(exitCode)` | `WslReadiness` | What a probe's exit code says: `ready` for 0, and `noDistribution(exitCode)` for any other, as `wsl.exe` exits on a host with no distribution installed. |
 | `WslReadiness.problem()` | `Option with String` | Why WSL runs no program, with the fix (`wsl --install`, or `wsl --install -d Ubuntu` and starting it once), or none for `ready`. |
 | `Wsl.path(windowsPath)` | `String` | The path in WSL of a Windows path with a drive: `C:\dir\file` becomes `/mnt/c/dir/file`, with the drive letter in lower case and each `\` a `/`. Throws `WslError.noDrive` when the path does not start with a drive letter and a colon. |
 
+A launcher of any program is this one, built with `maxon build --target=x64-linux`:
+
+```maxon
+function main() returns ExitCode
+	Wsl.serveLaunch()
+	return 127
+end 'main'
+```
+
+A Windows program that runs `C:\out\app`, a program built for x64 Linux, under that launcher at `C:\out\launcher`:
+
 ```maxon
 function main() returns ExitCode
 	var args = StringArray.create(0)
 	args.push("--version")
-	let run = try Wsl.maxonRun("C:\\out\\app", arguments: args, token: "app-run", ends: WslLauncherEnds.atHangup) otherwise return 1
+	let run = try Wsl.maxonRun("C:\\out\\app", launcher: "C:\\out\\launcher", arguments: args, token: "app-run", ends: WslLauncherEnds.atHangup) otherwise return 1
 	var config = Configuration.create(Wsl.executable(), deadline: 60000)
 	config.arguments = run.arguments.clone()
 	config.launcherRoute = Option.some(run.route.clone())
@@ -1376,9 +1388,10 @@ end 'WslStartFailure'
 ```
 
 Why a Maxon program that `Wsl.maxonRun` ran did not start. `shellRefused(status)`: the distribution's shell could not execute the
-program's launcher and exited with `status`, 127 where the path names nothing and 126 for any other refusal; the shell's message is in
-the standard error before the frame, and the errno is not known to it. `launcherRefused(errno)`: the launcher could not execute the
-program, with the `errno` of the refusal. Each is a frame with the run's token written by the one that refused, so a program that
+launcher and exited with `status`, 127 where the launcher's path names nothing and 126 for any other refusal; the shell's message is
+in the standard error before the frame, and the errno is not known to it. It says nothing of the program, which was not tried.
+`launcherRefused(errno)`: the launcher could not execute the program, with the `errno` of the refusal: the program's path names
+nothing, or what it names cannot be executed. Each is a frame with the run's token written by the one that refused, so a program that
 exits 126 or 127 itself is a program that ran.
 
 ### WslReadiness
@@ -1710,9 +1723,12 @@ holds, and is outside the tree).
   watches this program through its pidfd: when this program ends, however it ends, the reaper ends the run's tree as an
   end does, then exits. It also exits once the run is released and nothing of its tree is left. A run's reaper is the program's own executable started
   again through `/proc/self/exe`, so a start throws `spawnFailed` where `/proc` is not mounted or that link cannot be
-  executed, its reason naming `/proc/self/exe` and the error number, never `executableNotFound`; its first argument, a
-  string that begins with the control byte 0x01, is reserved for the reaper, and a program started with such an
-  argument and without both of the reaper's descriptors open exits with 127 and a message that names the reserved argument.
+  executed, its reason naming `/proc/self/exe` and the error number, never `executableNotFound`; its first argument, the
+  control byte 0x01 then `maxon-reaper`, is reserved: a program started with it that starts no child, or without both of the
+  reaper's descriptors open, exits with 127 before `main`, with a message that names the reserved argument. On Linux and
+  macOS every first argument that begins with the control byte 0x01 then `maxon-` is reserved: a program started with one
+  that it does not serve exits with 127 in the same way, and one that begins with the control byte and anything else
+  reaches `main`.
 - **macOS:** each attached run has an anchor, which this program starts before the child: the anchor leads the run's
   process group, the child joins that group, so that the child never runs with no anchor to end its group, and a run's
   end reaches it. The tree is the live members of the process
@@ -1724,8 +1740,9 @@ holds, and is outside the tree).
   executable started again, a process a run costs: its standard input is a pipe from the program and its output the
   null device, and it holds none of a run's pipes. It is ended with its group, and no end answers an anchor, this
   program's or another's (`Process.endDescendants`, the frames of a test's exit gate). Its first argument is reserved as
-  the reaper's is on Linux (the control byte 0x01, then `maxon-anchor`), and a program started with it that leads no group of
-  its own or has no start pipe exits with 127 and a message that names the reserved argument. An end opens each live member of the held group
+  the reaper's is on Linux (the control byte 0x01, then `maxon-anchor`), and a program started with it that starts no child,
+  or that leads no group of its own or has no start pipe, exits with 127 and a message that names the reserved argument. An end
+  opens each live member of the held group
   by its unique id, then stops, kills and waits for each by that identity, newest first, lists the group again and
   repeats until it lists no live member but its holders, within the bound of `Process.endDescendants()`, and reaps the child after the end. The
   look again is what reaches a child that a stopped member was forking: it is in neither a listing nor the group's kill
