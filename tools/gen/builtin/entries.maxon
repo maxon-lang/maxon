@@ -15,7 +15,12 @@ enum EntryRowKind
 	family = tsv.Shape.of(5)
 	parameter = tsv.Shape.of(4)
 	interp = tsv.Shape.of(3)
+	wipes = tsv.Shape.of(3)
+	unwiped = tsv.Shape.of(3)
 end 'EntryRowKind'
+
+// stackWipeEntry is the entry that the wipe of a wipes row is, whose missing column says which systems have no code for it.
+let stackWipeEntry = "StackWipe"
 
 let callRole = "call"
 
@@ -84,6 +89,15 @@ function callEffectsText(runtime RuntimeTable) returns String
 	end 'entries'
 	return "{sb}\tpanic(\"ir: rtNone is no entry\")\nend 'rtEffects'\n"
 end 'callEffectsText'
+
+// keyMaterialText is ir's RtKeyMaterial and rtKeyMaterial, the wipes and unwiped rows of the table.
+function keyMaterialText(runtime RuntimeTable) returns String
+	var sb = "\n// RtKeyMaterial is what the table says of the keys an entry handles: that it wipes what it leaves of them (a wipes row), why\n// it does not (an unwiped row), or nothing.\nenum RtKeyMaterial\n\twipes\n\tunwiped\n\tunsaid\nend 'RtKeyMaterial'\n\n// rtKeyMaterial is what the table says of the keys of the entry symbol.\nfunction rtKeyMaterial(symbol Rt) returns RtKeyMaterial\n"
+	for r in runtime.keyRows 'rows'
+		sb = "{sb}\tif symbol == Rt.rt{r.entry} then return RtKeyMaterial.{r.kind.name}\n"
+	end 'rows'
+	return "{sb}\treturn RtKeyMaterial.unsaid\nend 'rtKeyMaterial'\n"
+end 'keyMaterialText'
 
 // entryMissingText is ir's entryMissingOn, whether the runtime of a system has no implementation of an entry, the missing column of
 // every entry, with a function of each system that some entry is missing on.
@@ -394,6 +408,19 @@ end 'InterpRow'
 
 typealias InterpRows = Array with InterpRow
 
+// KeyRow is a wipes or an unwiped row: the entry, and what it holds of keys or why it does not wipe.
+type KeyRow
+	export var kind as EntryRowKind
+	export var entry as String
+	export var says as String
+
+	static function fromRow(row tsv.Row, kind EntryRowKind) returns KeyRow
+		return KeyRow{kind: kind, entry: row.column(1), says: row.column(2)}
+	end 'fromRow'
+end 'KeyRow'
+
+typealias KeyRows = Array with KeyRow
+
 // RunBy is how the interpreter runs an entry that no function of its own runs: by the handler of a family, given the
 // expressions of the family's parameters, or none for a family whose entries do nothing, or by the halt of the family's reason;
 // or as another entry runs.
@@ -428,9 +455,10 @@ type RuntimeTable
 	export var families as Families
 	export var runs as FamilyRuns
 	export var interps as InterpRows
+	export var keyRows as KeyRows
 
 	static function empty() returns RuntimeTable
-		return RuntimeTable{units: Units.create(0), entries: Entries.create(0), functions: RuntimeFunctions.create(0), readables: StringArray.create(0), fixed: StringArray.create(0), hostStarts: StringArray.create(0), reasons: HaltReasonRows.create(0), families: Families.create(0), runs: FamilyRuns.create(0), interps: InterpRows.create(0)}
+		return RuntimeTable{units: Units.create(0), entries: Entries.create(0), functions: RuntimeFunctions.create(0), readables: StringArray.create(0), fixed: StringArray.create(0), hostStarts: StringArray.create(0), reasons: HaltReasonRows.create(0), families: Families.create(0), runs: FamilyRuns.create(0), interps: InterpRows.create(0), keyRows: KeyRows.create(0)}
 	end 'empty'
 
 	// familyRun is the handler and the result of the family of the name, which the caller knows the table declares.
@@ -525,6 +553,12 @@ export union EntriesError implements Error
 	missing(entry String, cell String)
 	missingSystem(entry String, system String)
 	missingGlobal(entry String)
+	keyNoEntry(kind String, entry String)
+	keyNoFunction(kind String, entry String)
+	keyTwice(entry String)
+	keySaysNothing(kind String, entry String)
+	wipeNoStackWipe(entry String)
+	wipeNotMissing(entry String, system String)
 
 	export function text() returns String
 		return match self 'error'
@@ -568,6 +602,12 @@ export union EntriesError implements Error
 			missing(entry, cell) gives "entry {entry} says {output.quoted(cell)} of the systems it is missing on, which is not - or systems apart by commas, each once"
 			missingSystem(entry, system) gives "entry {entry} is missing on {system}, which is no system of the target table"
 			missingGlobal(entry) gives "entry {entry} is a global, which no system lacks: a global is read, never called"
+			keyNoEntry(kind, entry) gives "the {kind} row names {entry}, which the table does not have"
+			keyNoFunction(kind, entry) gives "the {kind} row names {entry}, which no function row defines: the wipe is held in the code of an entry's function"
+			keyTwice(entry) gives "entry {entry} has two rows of the wipes and unwiped kinds: it has at most one, which says whether it wipes"
+			keySaysNothing(kind, entry) gives "the {kind} row of {entry} says nothing: say what of a key the entry holds, or why it does not wipe"
+			wipeNoStackWipe(entry) gives "the wipes row of {entry} needs the entry {stackWipeEntry}, whose missing column names the systems with no code for the wipe, and the table has none"
+			wipeNotMissing(entry, system) gives "entry {entry} wipes, and {system} has no code for the wipe ({stackWipeEntry} is missing on it): name {system} in the missing column of {entry} too"
 			familyUnused(family) gives "the family {family} runs no entry"
 			reasonTwice(name) gives "the reason {name} is declared twice"
 			reasonUnknown(family, reason) gives "the family {family} says the reason {reason}, which no reason row declares"
@@ -596,6 +636,8 @@ function parseEntries(src String) returns RuntimeTable throws EntriesError
 			family or
 			parameter then try addRunFamilyRow(t, row: row, isFamily: kind == EntryRowKind.family)
 			interp then t.interps.push(try InterpRow.fromRow(row))
+			wipes or
+			unwiped then t.keyRows.push(KeyRow.fromRow(row, kind: kind))
 		end 'kind'
 	end 'rows'
 	return t
@@ -616,8 +658,8 @@ end 'addRunFamilyRow'
 function interpRuns(t RuntimeTable, funcs RtFuncs) returns InterpRuns throws EntriesError
 	var out = InterpRuns.create(0)
 	for row in t.interps 'rows'
-		let named = callEntryNamed(t, name: row.entry)
-		if not named.isSome() then throw EntriesError.interpEntry(row.entry.clone())
+		let named = entryFound(t, name: row.entry)
+		if not isCallEntryFound(named) then throw EntriesError.interpEntry(row.entry.clone())
 		let entry = named.unwrap()
 		if out.containsWhere(function(r InterpRun) gives r.entry == row.entry) then throw EntriesError.interpTwice(row.entry.clone())
 		let args = try familyArgs(t.families, key: "entry {row.entry}", naming: runFact, named: row.run, facts: row.facts) otherwise (error) 'family'
@@ -625,9 +667,9 @@ function interpRuns(t RuntimeTable, funcs RtFuncs) returns InterpRuns throws Ent
 		end 'family'
 		if row.same.isSome() 'alias'
 			let same = row.same.clone().unwrap()
-			let target = callEntryNamed(t, name: same)
+			let target = entryFound(t, name: same)
 			let sameName = same.clone()
-			if not target.isSome() or t.interps.containsWhere(function(r InterpRow) gives r.entry == sameName) then throw EntriesError.sameEntry(row.entry.clone(), same: same.clone())
+			if not isCallEntryFound(target) or t.interps.containsWhere(function(r InterpRow) gives r.entry == sameName) then throw EntriesError.sameEntry(row.entry.clone(), same: same.clone())
 			if not tsv.sameText(resultOf(funcs, entry: entry.name), b: resultOf(funcs, entry: same)) then throw EntriesError.sameResult(row.entry.clone(), same: same.clone())
 			out.push(InterpRun.make(entry, by: RunBy.same(same)))
 			continue 'rows'
@@ -666,13 +708,21 @@ function checkReasons(t RuntimeTable) throws EntriesError
 	end 'families'
 end 'checkReasons'
 
-// callEntryNamed is the entry of the name that the IR calls, none where the table has no such entry.
-function callEntryNamed(t RuntimeTable, name String) returns Option with Entry
+// entryFound is the entry of the name, none where the table has no such entry.
+function entryFound(t RuntimeTable, name String) returns Option with Entry
 	for e in t.entries 'entries'
-		if e.name == name and e.role == callRole then return Option.some(e.clone())
+		if e.name == name then return Option.some(e.clone())
 	end 'entries'
 	return Option.none
-end 'callEntryNamed'
+end 'entryFound'
+
+// isCallEntryFound is whether an entry was found that the IR calls.
+function isCallEntryFound(found Option with Entry) returns bool
+	return match found 'found'
+		some(e) gives e.role == callRole
+		none gives false
+	end 'found'
+end 'isCallEntryFound'
 
 // resultOf is the result of the runtime function of the entry, none for an entry that no runtime function defines.
 function resultOf(funcs RtFuncs, entry String) returns Option with String
@@ -732,8 +782,34 @@ function checkEntries(types Types, t RuntimeTable) returns RtFuncs throws Entrie
 	for name in t.hostStarts 'starts'
 		if not hasEntry(t, name: name, role: callRole) and not hasEntry(t, name: name, role: internalRole) then throw EntriesError.hostStart(name.clone())
 	end 'starts'
+	try checkKeyRows(t, funcs: funcs)
 	return funcs
 end 'checkEntries'
+
+// checkKeyRows holds each wipes and unwiped row to an entry that a function row defines and no other such row names, with
+// words of what it holds or why, and each wipes entry to being missing on every system that the wipe is missing on.
+function checkKeyRows(t RuntimeTable, funcs RtFuncs) throws EntriesError
+	var named = NameSet.create()
+	for r in t.keyRows 'rows'
+		let kind = r.kind.name
+		let found = entryFound(t, name: r.entry)
+		if not found.isSome() then throw EntriesError.keyNoEntry(kind, entry: r.entry.clone())
+		if not resultOf(funcs, entry: r.entry).isSome() then throw EntriesError.keyNoFunction(kind, entry: r.entry.clone())
+		if named.contains(r.entry) then throw EntriesError.keyTwice(r.entry.clone())
+		named.insert(r.entry.clone())
+		if r.says == "" or r.says == tsv.noneCell then throw EntriesError.keySaysNothing(kind, entry: r.entry.clone())
+		if r.kind == EntryRowKind.wipes then try checkWipeMissing(t, entry: found.unwrap())
+	end 'rows'
+end 'checkKeyRows'
+
+// checkWipeMissing holds a wipes entry to being missing wherever StackWipe is.
+function checkWipeMissing(t RuntimeTable, entry Entry) throws EntriesError
+	let found = entryFound(t, name: stackWipeEntry)
+	if not found.isSome() then throw EntriesError.wipeNoStackWipe(entry.name.clone())
+	for system in found.unwrap().missing 'systems'
+		if not entry.missing.contains(system) then throw EntriesError.wipeNotMissing(entry.name.clone(), system: system.clone())
+	end 'systems'
+end 'checkWipeMissing'
 
 // runtimeFunctions are the runtime functions read, in the order of the entries they define: an entry has at most one, a
 // global none, and each names an entry of the table.

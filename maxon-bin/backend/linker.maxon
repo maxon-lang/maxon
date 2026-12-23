@@ -987,6 +987,19 @@ enum StackDepthKind
 	returningChains
 end 'StackDepthKind'
 
+// StackChainLink is a section whose callees a stack depth is being found under, and the symbol it was reached by.
+type StackChainLink
+	var unit as Count
+	var section as Count
+	var symbol as String
+
+	static function make(unit Count, section Count, consumes symbol String) returns StackChainLink
+		return StackChainLink{unit: unit, section: section, symbol: symbol}
+	end 'make'
+end 'StackChainLink'
+
+typealias StackChain = Array with StackChainLink
+
 // StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
 // below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
 // of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A fixup's symbol of data counts
@@ -997,6 +1010,8 @@ type StackDepths
 	// its depth.
 	var state as CountLists
 	var depth as CountLists
+	// chain is the sections being looked at, the one asked of first, each calling the one after it.
+	var chain as StackChain
 
 	static function of(links LinkUnitList, kind StackDepthKind) returns StackDepths
 		var state = CountLists.create(0)
@@ -1005,7 +1020,7 @@ type StackDepths
 			state.push(zeros(links.get(i).liveCode.count()))
 			depth.push(zeros(links.get(i).liveCode.count()))
 		end 'units'
-		return StackDepths{kind: kind, state: state, depth: depth}
+		return StackDepths{kind: kind, state: state, depth: depth, chain: StackChain.create(0)}
 	end 'of'
 
 	// counts is whether a call of the code of section is on a chain of the kind.
@@ -1017,12 +1032,13 @@ type StackDepths
 	end 'counts'
 
 	// below is the most of the stack the calls of the section's code may take below its stack pointer at a call, which is
-	// under what it pushed for it (CodeSection.pushedBytes).
-	function below(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, unit Count, section Count) returns Count
+	// under what it pushed for it (CodeSection.pushedBytes). symbol names the section in a refusal.
+	function below(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, unit Count, section Count, symbol String) returns Count
 		let seen = (try state.get(unit).get(section) otherwise panic("StackDepths: an index past the end"))
 		if seen == stackDepthFound then return (try depth.get(unit).get(section) otherwise panic("StackDepths: an index past the end"))
-		if seen == stackDepthLooking then panic("link: a stack depth through a call that recurses, which has no bound")
+		if seen == stackDepthLooking then panic("{self.recursion(unit, section: section, symbol: symbol)}")
 		try state.get(unit).set(section, value: stackDepthLooking) otherwise panic("StackDepths: an index past the end")
+		chain.push(StackChainLink.make(unit, section: section, symbol: symbol.clone()))
 		let u = units.at(unit)
 		let first = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section).symbolFixups
 		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(table.successor(section)).symbolFixups
@@ -1035,13 +1051,26 @@ type StackDepths
 			if not callee.stackKnown 'unknown'
 				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
 			end 'unknown'
-			let total = try callee.stackBytes + self.below(links, units: units, defined: defined, unit: target.unit, section: target.part) otherwise panic("link: a stack depth past memory")
+			let total = try callee.stackBytes + self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: u.asm.symbolFixupAt(j).symbol) otherwise panic("link: a stack depth past memory")
 			most = maxOf(most, b: total)
 		end 'fixups'
+		_ = try chain.pop() otherwise panic("StackDepths: a section off an empty chain")
 		try state.get(unit).set(section, value: stackDepthFound) otherwise panic("StackDepths: an index past the end")
 		try depth.get(unit).set(section, value: most) otherwise panic("StackDepths: an index past the end")
 		return most
 	end 'below'
+
+	// recursion is the refusal of a call of symbol that reaches a section already on the chain: the cycle, and the function
+	// whose depth was asked for.
+	function recursion(unit Count, section Count, symbol String) returns String
+		var cycle = ast.StringList.create(0)
+		for link in chain 'chain'
+			if cycle.count() > 0 or (link.unit == unit and link.section == section) then cycle.push(link.symbol.clone())
+		end 'chain'
+		cycle.push(symbol.clone())
+		let asked = try chain.get(0) otherwise panic("StackDepths: a recursion on an empty chain")
+		return "link: a stack depth through a call that recurses, which has no bound: {cycle.joined(separator: " -> ")}, under {asked.symbol}, whose stack depth is asked for"
+	end 'recursion'
 end 'StackDepths'
 
 typealias CountLists = Array with project.CountList
@@ -1065,7 +1094,7 @@ function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols Sy
 	end 'parked'
 	let frames = try sectionStack(links, at: stubAt) + sectionStack(links, at: parked) otherwise panic("link: a stack depth past memory")
 	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain)
-	let taken = try frames + depths.below(links, units: units, defined: defined, unit: parked.unit, section: parked.part) otherwise panic("link: a stack depth past memory")
+	let taken = try frames + depths.below(links, units: units, defined: defined, unit: parked.unit, section: parked.part, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) otherwise panic("link: a stack depth past memory")
 	if taken > asyncPreemptStackBytes then panic("link: a stop of a green thread takes {taken} bytes of its stack, past asyncPreemptStackBytes, which must grow")
 end 'requireAsyncPreemptRoom'
 
@@ -1173,7 +1202,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 			panic("link: the stack depth of {u.data.depths.get(d).symbol}, which is not code")
 		end 'notCode'
 		let pushed = (try links.get(destination.unit) otherwise panic("links: index out of range")).sectionAt(destination.part).pushedBytes
-		let bytes = try pushed + depths.below(links, units: units, defined: defined, unit: destination.unit, section: destination.part) otherwise panic("link: a stack depth past memory")
+		let bytes = try pushed + depths.below(links, units: units, defined: defined, unit: destination.unit, section: destination.part, symbol: u.data.depths.get(d).symbol) otherwise panic("link: a stack depth past memory")
 		target.writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: bytes)
 	end 'depths'
 	for s in 0 upto l.liveCode.count() 'sections'

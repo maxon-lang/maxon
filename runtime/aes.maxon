@@ -134,9 +134,6 @@ let aesBitsPerByteShift = 3 as Count
 
 let aesFieldReduction = 0x11B as CryptoBits
 
-// The groups of blocks aesCtrXor takes.
-let aesCtrGroups = 8 as Count
-
 // GCM's key block: 256 bytes of the powers of the shifted hash subkey, H^8 first and H^1 last, each beside its Karatsuba
 // half (the exclusive or of its two lanes, in both), then the round keys; GCM's nonce, its tag, its first counter, the
 // one J0 has as a word of the reflected block, and its longest message, 2^32 - 2 blocks.
@@ -274,6 +271,13 @@ function cryptoSpanData(array Count, at Count, bytes Count) returns Count
 	return collectionPlace(array, index: at, elementBytes: byteBytes)
 end 'cryptoSpanData'
 
+// cryptoBlocksData is cryptoSpanData of blocks whole blocks of 1 shl blockShift bytes, whose count of bytes need fit no word.
+function cryptoBlocksData(array Count, at Count, blocks Count, blockShift Count) returns Count
+	let length = collectionLength(array)
+	if at > length or blocks > (length - at) shr blockShift then runtimeFatal(cryptoWrongSize)
+	return collectionPlace(array, index: at, elementBytes: byteBytes)
+end 'cryptoBlocksData'
+
 // aesBlocksBytes is the bytes of a count of blocks, aesWordsBytes of 32-bit words, and aesBitsOf the bits of a count of bytes: counts of what lies in
 // memory, so neither wraps.
 function aesBlocksBytes(blocks Count) returns Count
@@ -341,10 +345,16 @@ function aesExpandKey(schedule Count, key Count)
 		runtimeFatal(cryptoWrongSize)
 	end 'keySize'
 	if collectionLength(schedule) != (rounds + 1) * aesRoundKeyPairBytes then runtimeFatal(cryptoWrongSize)
-	let encryption = collectionData(schedule)
-	aesExpandWords(encryption, key: collectionData(key), keyWords: keyWords, words: (rounds + 1) * aesWordBytes)
-	aesInverseKeys(encryption, rounds: rounds)
+	aesExpandSchedule(collectionData(schedule), key: collectionData(key), keyWords: keyWords, rounds: rounds)
+	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())
 end 'aesExpandKey'
+
+// aesExpandSchedule writes the schedule of the key words at key, in frames under aesExpandKey's, whose wipe reaches no
+// frame of its own.
+function aesExpandSchedule(encryption Count, key Count, keyWords AesKeyWords, rounds AesRounds)
+	aesExpandWords(encryption, key: key, keyWords: keyWords, words: (rounds + 1) * aesWordBytes)
+	aesInverseKeys(encryption, rounds: rounds)
+end 'aesExpandSchedule'
 
 // aesExpandWords is FIPS 197's KeyExpansion of the words of a key, each little-endian: RotWord a rotation by a byte,
 // SubWord the S-box of each byte, and the round constant in the first byte.
@@ -391,11 +401,13 @@ end 'aesInverseKeys'
 // aesEncryptBlock is __Builtins.aesEncryptBlock: the 16 bytes at inputAt of input encrypted into output at outputAt.
 function aesEncryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)
 	aesCryptBlock(output, outputAt: outputAt, schedule: schedule, input: input, inputAt: inputAt, decrypting: false)
+	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())
 end 'aesEncryptBlock'
 
 // aesDecryptBlock is __Builtins.aesDecryptBlock, the inverse cipher of the same shape.
 function aesDecryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)
 	aesCryptBlock(output, outputAt: outputAt, schedule: schedule, input: input, inputAt: inputAt, decrypting: true)
+	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())
 end 'aesDecryptBlock'
 
 function aesCryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count, decrypting bool)
@@ -475,22 +487,39 @@ end 'aesCryptBlock'
 	end 'aesDecryptWords'
 #endif
 
-// aesCtrXor is __Builtins.aesCtrXor: the key stream of a group of 1, 2, 4 or 8 counter blocks XORed into the buffer in
+// aesCtrXor is __Builtins.aesCtrXor: the key stream of blocks counter blocks, a whole stream's, XORed into the buffer in
 // place, the counter the big-endian last word of the counter block plus counterOffset and one more for each block, wrapping
 // in its 32 bits.
 function aesCtrXor(buffer Count, bufferAt Count, schedule Count, counterBlock Count, counterOffset Count, blocks Count)
 	let rounds = aesRoundsOf(collectionLength(schedule), keyBytes: aesRoundKeyPairBytes)
 	if collectionLength(counterBlock) != aesBlockBytes then runtimeFatal(cryptoWrongSize)
-	if blocks != 1 and blocks != 2 and blocks != 4 and blocks != aesCtrGroups then runtimeFatal(cryptoWrongSize)
-	cryptoRequireSpan(buffer, at: bufferAt, bytes: aesBlocksBytes(blocks))
-	let counterData = collectionData(counterBlock)
-	let tail = __Raw.loadWord(counterData, offset: aesHalfBlockBytes)
-	let counter = __Raw.wrappingAdd(swapBytes32(tail shr 32), right: counterOffset) and aesWordMask
-	let at = collectionPlace(buffer, index: bufferAt, elementBytes: byteBytes)
-	var streamLow = 0 as Count
-	var streamHigh = 0 as Count
-	aesCtrPart(collectionData(schedule), rounds: rounds, nonceLow: __Raw.loadWord(counterData, offset: 0), nonceHigh: tail and aesWordMask, counter: counter, source: at, target: at, bytes: aesBlocksBytes(blocks), streamLow: streamLow, streamHigh: streamHigh)
+	let at = cryptoBlocksData(buffer, at: bufferAt, blocks: blocks, blockShift: aesBlockShift)
+	aesCtrStream(collectionData(schedule), rounds: rounds, counterData: collectionData(counterBlock), counterOffset: counterOffset, at: at, bytes: aesBlocksBytes(blocks))
+	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())
 end 'aesCtrXor'
+
+// aesCtrStream XORs the bytes at at, whole blocks of them, with the key stream: the octets by aesCtr with no GHASH, then
+// the blocks after them by aesCtrPart.
+function aesCtrStream(keys Count, rounds AesRounds, counterData Count, counterOffset Count, at Count, bytes Count)
+	let tail = __Raw.loadWord(counterData, offset: aesHalfBlockBytes)
+	let nonceLow = __Raw.loadWord(counterData, offset: 0)
+	let nonceHigh = tail and aesWordMask
+	let counter = __Raw.wrappingAdd(swapBytes32(tail shr 32), right: counterOffset) and aesWordMask
+	let partBytes = bytes and aesOctetMask
+	let octets = __Raw.wrappingSub(bytes, right: partBytes)
+	if octets > 0 'octets'
+		var accLow = 0 as Count
+		var accHigh = 0 as Count
+		aesCtr(keys, rounds: rounds, nonceLow: nonceLow, nonceHigh: nonceHigh, counter: counter, source: at, target: at, octetBytes: octets, table: 0, mode: aesHashNone, accLow: accLow, accHigh: accHigh)
+	end 'octets'
+	if partBytes > 0 'part'
+		var streamLow = 0 as Count
+		var streamHigh = 0 as Count
+		let partAt = __Raw.wrappingAdd(at, right: octets)
+		let partCounter = __Raw.wrappingAdd(counter, right: octets shr aesBlockShift) and aesWordMask
+		aesCtrPart(keys, rounds: rounds, nonceLow: nonceLow, nonceHigh: nonceHigh, counter: partCounter, source: partAt, target: partAt, bytes: partBytes, streamLow: streamLow, streamHigh: streamHigh)
+	end 'part'
+end 'aesCtrStream'
 
 // aesOctetRound is round round of the cipher on an octet's eight blocks side by side, by the round keys at keys: x64's
 // aesenc with key round, arm64's aese and aesmc with the key before it, as aesEncryptWords takes them.
@@ -751,8 +780,16 @@ function aesGcmInitSpans(keyBlock Count, schedule Count, scheduleAt Count, sched
 	let keyBytes = (rounds + 1) * aesBlockBytes
 	if collectionLength(keyBlock) != aesGcmTableBytes + keyBytes then runtimeFatal(cryptoWrongSize)
 	let table = collectionData(keyBlock)
-	let keys = __Raw.wrappingAdd(table, right: aesGcmTableBytes)
 	let scheduled = cryptoSpanData(schedule, at: scheduleAt, bytes: scheduleCount)
+	aesGcmKeyBlock(table, scheduled: scheduled, rounds: rounds)
+	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())
+end 'aesGcmInitSpans'
+
+// aesGcmKeyBlock writes the key block at table from the encryption round keys at scheduled; the hash subkey lies in its
+// frame.
+function aesGcmKeyBlock(table Count, scheduled Count, rounds AesRounds)
+	let keys = __Raw.wrappingAdd(table, right: aesGcmTableBytes)
+	let keyBytes = (rounds + 1) * aesBlockBytes
 	var at = 0 as Count
 	while at < keyBytes 'copy'
 		__Raw.storeWord(keys, offset: at, value: __Raw.loadWord(scheduled, offset: at))
@@ -762,7 +799,7 @@ function aesGcmInitSpans(keyBlock Count, schedule Count, scheduleAt Count, sched
 	var high = 0 as Count
 	aesEncryptWords(keys, rounds: rounds, low: low, high: high)
 	aesGhashPowers(table, low: low, high: high)
-end 'aesGcmInitSpans'
+end 'aesGcmKeyBlock'
 
 // aesGhashPowers writes the table of the powers of the hash subkey of the two words, reflected and shifted up a bit, H^1
 // to H^8 from the last entry back, each a product of the one after it and H.

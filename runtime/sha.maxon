@@ -38,9 +38,7 @@ end 'cpuHasSha'
 // stateBytes long and the blocks of 1 shl blockShift bytes from dataAt all lie in the data, and gives the address of the first.
 function shaBlocksSource(state Count, stateBytes Count, data Count, dataAt Count, blocks Count, blockShift Count) returns Count
 	if collectionLength(state) != stateBytes then runtimeFatal(cryptoWrongSize)
-	let length = collectionLength(data)
-	if dataAt > length or blocks > (length - dataAt) shr blockShift then runtimeFatal(cryptoWrongSize)
-	return collectionPlace(data, index: dataAt, elementBytes: byteBytes)
+	return cryptoBlocksData(data, at: dataAt, blocks: blocks, blockShift: blockShift)
 end 'shaBlocksSource'
 
 // sha256Blocks is __Builtins.sha256Blocks: the blocks from dataAt of the data compressed into the 32-byte state, which ends
@@ -50,6 +48,13 @@ function sha256Blocks(state Count, data Count, dataAt Count, blocks Count)
 	if blocks == 0 then return
 	shaCompressBest(collectionData(state), source: source, blocks: blocks)
 end 'sha256Blocks'
+
+// sha256KeyedBlocks is __Builtins.sha256KeyedBlocks: sha256Blocks of input that holds a secret, or what is made of one, which
+// wipes what the compression leaves of it.
+function sha256KeyedBlocks(state Count, data Count, dataAt Count, blocks Count)
+	sha256Blocks(state, data: data, dataAt: dataAt, blocks: blocks)
+	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())
+end 'sha256KeyedBlocks'
 
 #if arch(x64)
 	// shaCompressBest is the one place that picks the tier: the SHA-256 instructions where the processor has them, the
@@ -153,11 +158,12 @@ end 'sha256Blocks'
 
 	// shaCompressSse is the tier of a processor with SSSE3 and SSE4.1 and no SHA instructions: each block's schedule, W[t] =
 	// s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16], four words to a vector, added to the round constants and stored to the
-	// scratch, then the 64 rounds in scalar registers reading the sums from it. A vector's lanes 2 and 3 are the words of the
+	// scratch, an area of its frame that the wipe of sha256KeyedBlocks reaches, then the 64 rounds in scalar registers reading
+	// the sums from it. A vector's lanes 2 and 3 are the words of the
 	// pair (W[t-2], W[t-1]) of the newest vector, whose small sigma 1 gives lanes 0 and 1 of the next, and lanes 0 and 1 of that
 	// give lanes 2 and 3; the schedule is not woven into the rounds (the AVX2 tier is to replace this one).
 	function shaCompressSse(state Count, source Count, blocks Count)
-		let scratch = allocUncounted(shaScratchBytes)
+		let scratch = __Raw.frameBuffer(shaScratchBytes)
 		shaStoreConstants(scratch)
 		let swap = __Raw.vectorOfWords(shaLaneSwapLow, high: shaLaneSwapHigh)
 		var sa = __Raw.loadWord32(state, offset: 0) as ShaWord
@@ -234,9 +240,6 @@ end 'sha256Blocks'
 		__Raw.storeWord32(state, offset: shaWordBytes * 5, value: sf as Count)
 		__Raw.storeWord32(state, offset: shaWordBytes * 6, value: sg as Count)
 		__Raw.storeWord32(state, offset: shaWordBytes * 7, value: sh as Count)
-		// The sums are words of the message, and of the key under HMAC: the next allocation must not be handed them.
-		fillBytes(scratch, count: shaConstantsAt, value: 0)
-		freeUncounted(scratch)
 	end 'shaCompressSse'
 
 	// shaGroup is a group of four rounds, two sha256rnds2 on the message's words with the round constants low and high added.

@@ -42,7 +42,7 @@ end 'main'
 | [Collections](#array) | Array, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
-| [Data](#json) | Json, Base64, Hex, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
+| [Data](#json) | Json, Base64, Hex, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
 | [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
 | [Testing](#testing) | Testing |
 | [Build](#build) | Build |
@@ -7012,6 +7012,25 @@ end 'main'
 ```
 
 Output: `05 false` and `negativeInteger`.
+
+## Key material
+
+Where the CPU has the instructions they need, `Aes`, `AesGcm`, `ChaCha20`, `ChaCha20Poly1305`'s encryption, `Hmac`, `Hkdf`
+and Ed25519's hashes of the private key and of its nonce's input do their work on a key in routines of the runtime that clear
+what they used. Once such a routine has returned, it leaves nothing of a key on the thread's stack, on its signal stack or in
+the registers a call may change.
+
+The promise ends there. None of the following is cleared:
+
+- **Memory the program owns.** Key arrays, the key schedules and other values a cipher holds, and arrays derived from a key
+  keep their bytes when they are dropped.
+- **What `sha256`, `sha384`, `sha512`, `sha1` and a `Digest` hash.** They take data that is no key: a secret hashed by
+  them directly is not cleared. `hmac` and `hkdf` take a key and clear what the CPU's instructions used of it.
+- **The library's portable code**, whose stack frames keep what it computed with: the bitsliced AES and GHASH, the portable
+  ChaCha20 and SHA rounds (which run where the CPU lacks the instructions), Poly1305, the elliptic curves, RSA, DER and PEM
+  reading, and TLS's key schedule and PRF.
+- **A program run by `maxon interp` or built for `wasm32-wasi`**, which run the portable code alone.
+- **A process that a panic ends**, which stops before anything is cleared.
 
 ## Sha2
 

@@ -1,0 +1,87 @@
+// The check of the runtime's code against what the table of the runtime's entries says of keys (checkRuntimeWipes), on tests
+// of the runtime whose functions bear entries' names. Only the refusals located in the test's own file are read.
+
+let wipeLine = "\t__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())\n"
+
+let mainText = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// workText is the functions the sources call: one that works on a key with no vector and one that runs AES rounds on it,
+// each with a loop and a call, so that neither is a leaf the optimizer copies into its caller.
+let workText = "function addedKey(sum Count, at Count) returns Count\n\treturn __Raw.wrappingAdd(sum, right: __Raw.loadWord(at, offset: 0))\nend 'addedKey'\n\nfunction keyWork(at Count) returns Count\n\tvar sum = 0 as Count\n\tfor i in 0 upto at 'each'\n\t\tsum = addedKey(sum, at: i)\n\tend 'each'\n\treturn sum\nend 'keyWork'\n\nfunction keyRounds(at Count)\n\tfor i in 0 upto keyWork(at) 'each'\n\t\tlet state = __Raw.vectorAesEncrypt(__Raw.vectorLoad(at, offset: i), key: __Raw.vectorLoad(at, offset: 16))\n\t\t__Raw.vectorStore(at, offset: 0, value: state)\n\tend 'each'\nend 'keyRounds'\n\n"
+
+// requireRefusals compiles source, a test of the runtime named name, and panics unless the refusals in its own file are one
+// for each of starts, in their order.
+function requireRefusals(name String, source String, starts StringArray)
+	var made = TestDirectory.make("runtime-wipes", of: name)
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	writeSource(file, text: source)
+	let options = testOptions(made.process.options(project.findHome()))
+	var errs = diag.ErrorList.create(0)
+	_ = compileRuntimeTest(file, output: stagedExecutable(made.path, name: name, target: hostTarget()), options: options, errs: errs)
+	made.ended()
+	var found = ast.StringList.create(0)
+	for e in errs 'errors'
+		if e.file.endsWith("{name}{sourceExtension}") then found.push("{e.code}: {e.message}")
+	end 'errors'
+	let all = found.joined(separator: "\n")
+	if found.count() != starts.count() then panic("{found.count()} refusals, where {starts.count()} are wanted:\n{all}")
+	for (i, start) in starts.enumerated() 'each'
+		let line = try found.get(i as Count) otherwise panic("a refusal past the list")
+		if not line.startsWith("{diag.errEntryLeavesKey}: {start}") then panic("refusal {i} does not start {Strconv.quote(start)}:\n{all}")
+	end 'each'
+end 'requireRefusals'
+
+// wipesText is how a refusal of the function name, the entry of the symbol, starts where the table says the entry wipes.
+function wipesText(name String, symbol String) returns String
+	return "'{name}' handles key material ({symbol} has a wipes row in maxon-bin/ir/runtime_entries.tsv)"
+end 'wipesText'
+
+test 'a wipes entry is refused where a way back to its caller does not end with the wipe of its own depth and floor'
+	let early = "function aesExpandKey(schedule Count, key Count)\n\tif schedule == 0 then return\n\tkeyRounds(key)\n{wipeLine}end 'aesExpandKey'\n\n"
+	let after = "function aesEncryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)\n{wipeLine}\tkeyRounds(__Raw.wrappingAdd(schedule, right: __Raw.wrappingAdd(input, right: __Raw.wrappingAdd(inputAt, right: __Raw.wrappingAdd(output, right: outputAt)))))\nend 'aesEncryptBlock'\n\n"
+	let another = "function otherDepth() returns Count\n\treturn __Raw.calleeStackDepth()\nend 'otherDepth'\n\nfunction aesDecryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)\n\tkeyRounds(__Raw.wrappingAdd(schedule, right: __Raw.wrappingAdd(input, right: __Raw.wrappingAdd(inputAt, right: __Raw.wrappingAdd(output, right: outputAt)))))\n\t__Raw.wipeStack(otherDepth(), floor: stackFloor())\nend 'aesDecryptBlock'\n\n"
+	let constant = "function chacha20XorSpans(state Count, data Count, dataAt Count, blocks Count)\n\tkeyRounds(__Raw.wrappingAdd(state, right: __Raw.wrappingAdd(data, right: __Raw.wrappingAdd(dataAt, right: blocks))))\n\t__Raw.wipeStack(4096, floor: stackFloor())\nend 'chacha20XorSpans'\n\n"
+	let floored = "function chacha20XorRangeSpans(state Count, data Count, dataAt Count, blocks Count)\n\tkeyRounds(__Raw.wrappingAdd(state, right: __Raw.wrappingAdd(data, right: __Raw.wrappingAdd(dataAt, right: blocks))))\n\t__Raw.wipeStack(__Raw.calleeStackDepth(), floor: 0)\nend 'chacha20XorRangeSpans'\n\n"
+	let unwiped = ", and a way back to its caller does not end with the stack wipe"
+	requireRefusals("unwiped", source: "{workText}{early}{after}{another}{constant}{floored}{mainText}", starts: ["{wipesText("aesExpandKey", symbol: "rt.aes.expandKey")}{unwiped}", "{wipesText("aesEncryptBlock", symbol: "rt.aes.encryptBlock")}{unwiped}", "{wipesText("aesDecryptBlock", symbol: "rt.aes.decryptBlock")}{unwiped}", "{wipesText("chacha20XorSpans", symbol: "rt.chacha.xorSpans")}{unwiped}", "{wipesText("chacha20XorRangeSpans", symbol: "rt.chacha.xorRangeSpans")}{unwiped}"])
+end 'a wipes entry is refused where a way back to its caller does not end with the wipe of its own depth and floor'
+
+test 'a wipes entry is refused where it holds a vector of its own'
+	let held = "function aesGcmInitSpans(keyBlock Count, schedule Count, scheduleAt Count, scheduleCount Count)\n\t_ = keyWork(__Raw.vectorWord(__Raw.vectorShuffleDwords(__Raw.vectorOfWords(scheduleAt, high: scheduleCount), order: 0x4E), lane: 0))\n{wipeLine}end 'aesGcmInitSpans'\n\n"
+	requireRefusals("vector", source: "{workText}{held}{mainText}", starts: ["{wipesText("aesGcmInitSpans", symbol: "rt.aes.gcmInitSpans")} and holds a vector"])
+end 'a wipes entry is refused where it holds a vector of its own'
+
+test 'a wipes entry is refused where it hands a slot or a frame buffer of its own to the function that works on the key'
+	let taken = "function keyTaken(from Count, mutates low Count)\n\tfor i in 0 upto from 'each'\n\t\tlow = __Raw.loadWord(from, offset: i)\n\tend 'each'\nend 'keyTaken'\n\n"
+	let slot = "function aesEncryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)\n\tvar low = 0 as Count\n\tkeyTaken(__Raw.wrappingAdd(schedule, right: __Raw.wrappingAdd(input, right: inputAt)), low: low)\n\tkeyRounds(__Raw.wrappingAdd(output, right: __Raw.wrappingAdd(outputAt, right: low)))\n{wipeLine}end 'aesEncryptBlock'\n\n"
+	let buffer = "function aesDecryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)\n\tkeyRounds(__Raw.frameBuffer(64))\n{wipeLine}end 'aesDecryptBlock'\n\n"
+	let worked = ", and its own code does more than compute in registers, call functions and wipe"
+	requireRefusals("frame", source: "{workText}{taken}{slot}{buffer}{mainText}", starts: ["{wipesText("aesEncryptBlock", symbol: "rt.aes.encryptBlock")}{worked}", "{wipesText("aesDecryptBlock", symbol: "rt.aes.decryptBlock")}{worked}"])
+end 'a wipes entry is refused where it hands a slot or a frame buffer of its own to the function that works on the key'
+
+test 'a wipes entry is refused where it loads memory after the wipe'
+	let loaded = "function aesGcmOpenSpans(keyBlock Count) returns bool\n\tkeyRounds(keyBlock)\n{wipeLine}\treturn __Raw.loadWord(keyBlock, offset: 0) == 0\nend 'aesGcmOpenSpans'\n\n"
+	let wipes = wipesText("aesGcmOpenSpans", symbol: "rt.aes.gcmOpenSpans")
+	requireRefusals("loaded", source: "{workText}{loaded}{mainText}", starts: ["{wipes}, and a way back to its caller does not end with the stack wipe", "{wipes}, and its own code does more than compute in registers, call functions and wipe"])
+end 'a wipes entry is refused where it loads memory after the wipe'
+
+test 'an entry that reaches a cipher instruction through the runtime calls and has no row is refused'
+	let unsaid = "function cpuHasAes() returns bool\n\tkeyRounds(__Raw.cpuFeaturesAddress())\n\treturn true\nend 'cpuHasAes'\n\n"
+	requireRefusals("unsaid", source: "{workText}{unsaid}{mainText}", starts: ["'cpuHasAes' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do (cpuHasAes -> keyRounds), and maxon-bin/ir/runtime_entries.tsv has neither a wipes nor an unwiped row of rt.aes.cpuHas"])
+end 'an entry that reaches a cipher instruction through the runtime calls and has no row is refused'
+
+test 'an entry that reaches the size refusal of the crypto routines and has no row is refused'
+	let through = "function cpuHasAes() returns bool\n\tcryptoRequireSpan(__Raw.cpuFeaturesAddress(), at: 0, bytes: 8)\n\treturn true\nend 'cpuHasAes'\n\n"
+	let itself = "function cpuHasSha() returns bool\n\tif __Raw.cpuFeaturesAddress() == 0 then runtimeFatal(cryptoWrongSize)\n\treturn true\nend 'cpuHasSha'\n\n"
+	let refuses = "runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do"
+	requireRefusals("sized", source: "{through}{itself}{mainText}", starts: ["'cpuHasAes' {refuses} (cpuHasAes -> cryptoRequireSpan), and", "'cpuHasSha' {refuses} (cpuHasSha), and"])
+end 'an entry that reaches the size refusal of the crypto routines and has no row is refused'
+
+test 'a wrapper that wipes on every way back, an unwiped entry that reaches a cipher instruction and an entry that reaches none are accepted'
+	let early = "function aesCtrXor(buffer Count, bufferAt Count, schedule Count, counterBlock Count, counterOffset Count, blocks Count)\n\tif blocks == 0 'none'\n\t{wipeLine}\t\treturn\n\tend 'none'\n\tkeyRounds(__Raw.wrappingAdd(buffer, right: __Raw.wrappingAdd(bufferAt, right: __Raw.wrappingAdd(schedule, right: __Raw.wrappingAdd(counterBlock, right: counterOffset)))))\n{wipeLine}end 'aesCtrXor'\n\n"
+	let answering = "function aesGcmInitSpans(keyBlock Count, schedule Count, scheduleAt Count, scheduleCount Count)\n\tif scheduleCount == 0 then runtimeFatal(cryptoWrongSize)\n\tkeyRounds(__Raw.wrappingAdd(keyBlock, right: __Raw.wrappingAdd(schedule, right: scheduleAt)))\n{wipeLine}end 'aesGcmInitSpans'\n\n"
+	let verdict = "function aesGcmOpenSpans(keyBlock Count) returns bool\n\tlet right = keyWork(keyBlock) == 0\n{wipeLine}\treturn right\nend 'aesGcmOpenSpans'\n\n"
+	let exempt = "function hashBytes(array Count, at Count, count Count, seed Count) returns Count\n\tkeyRounds(__Raw.wrappingAdd(array, right: __Raw.wrappingAdd(at, right: count)))\n\treturn seed\nend 'hashBytes'\n\n"
+	let apart = "function cpuHasAes() returns bool\n\treturn keyWork(__Raw.cpuFeaturesAddress()) != 0\nend 'cpuHasAes'\n\n"
+	requireRefusals("accepted", source: "{workText}{early}{answering}{verdict}{exempt}{apart}{mainText}", starts: StringArray.create(0))
+end 'a wrapper that wipes on every way back, an unwiped entry that reaches a cipher instruction and an entry that reaches none are accepted'

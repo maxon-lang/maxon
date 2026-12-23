@@ -398,6 +398,25 @@ end 'main'
 
 Output: `05 false` and `negativeInteger`.
 
+## Key material
+
+Where the CPU has the instructions they need, `Aes`, `AesGcm`, `ChaCha20`, `ChaCha20Poly1305`'s encryption, `Hmac`, `Hkdf`
+and Ed25519's hashes of the private key and of its nonce's input do their work on a key in routines of the runtime that clear
+what they used. Once such a routine has returned, it leaves nothing of a key on the thread's stack, on its signal stack or in
+the registers a call may change.
+
+The promise ends there. None of the following is cleared:
+
+- **Memory the program owns.** Key arrays, the key schedules and other values a cipher holds, and arrays derived from a key
+  keep their bytes when they are dropped.
+- **What `sha256`, `sha384`, `sha512`, `sha1` and a `Digest` hash.** They take data that is no key: a secret hashed by
+  them directly is not cleared. `hmac` and `hkdf` take a key and clear what the CPU's instructions used of it.
+- **The library's portable code**, whose stack frames keep what it computed with: the bitsliced AES and GHASH, the portable
+  ChaCha20 and SHA rounds (which run where the CPU lacks the instructions), Poly1305, the elliptic curves, RSA, DER and PEM
+  reading, and TLS's key schedule and PRF.
+- **A program run by `maxon interp` or built for `wasm32-wasi`**, which run the portable code alone.
+- **A process that a panic ends**, which stops before anything is cleared.
+
 ## Sha2
 
 The SHA-2 hash functions of FIPS 180-4. `sha256`, `sha384` and `sha512` hash a whole `ByteArray`; a

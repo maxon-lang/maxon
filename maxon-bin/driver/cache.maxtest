@@ -760,16 +760,34 @@ end 'cachedOptions'
 
 let cacheFixtureExitCode = 1 as ExitCode
 
+// cacheFixtureWipes is what the check of a runtime's wipes reads of it beside its entries (checkRuntimeWipes).
+function cacheFixtureWipes() returns String
+	return "let {sizeRefusalName} = \"no crypto\"\n\nfunction {stackFloorName}() returns Count\n\treturn 0\nend '{stackFloorName}'\n\n"
+end 'cacheFixtureWipes'
+
+// cacheFixtureBody is the body of an entry of the runtime that a build of linkOnlyOptions links: it ends the process, but for an
+// entry that must end with the wipe of its stack.
+function cacheFixtureBody(p ast.Project, entry ir.RtFunction) returns String
+	if ir.rtKeyMaterial(entry.entry) != ir.RtKeyMaterial.wipes then return "\t__Raw.exitProcess({cacheFixtureExitCode})\n"
+	var given = ""
+	if entry.result == p.builtins.boolTy 'verdict'
+		given = "\treturn false\n"
+	end 'verdict' else if entry.result != p.builtins.voidTy 'other'
+		panic("the cache test runtime has no result for {entry.name}, which wipes its stack")
+	end 'other'
+	return "\t{wipeCall.replace("`", with: "")}\n{given}"
+end 'cacheFixtureBody'
+
 // Builds that only inspect their artifacts can exercise the runtime ABI and cache without linking the checkout's runtime.
 function linkOnlyOptions(made TestDirectory, name String) returns Options
 	var options = cachedOptions(made, name: name)
 	let runtime = made.root.join(project.runtimeDirName)
 	table.madeDirectory(runtime)
 	let p = ast.Project.new("", home: ast.Home.none(), target: options.target.clone())
-	var source = ByteArray.create(0)
+	var source = cacheFixtureWipes().toByteArray()
 	for entry in ir.rtFunctions(p.builtins) 'entries'
 		let signature = runtimeSignature(p, want: entry)
-		source.append("{signature}\n\t__Raw.exitProcess({cacheFixtureExitCode})\nend '{entry.name}'\n\n".toByteArray())
+		source.append("{signature}\n{cacheFixtureBody(p, entry: entry)}end '{entry.name}'\n\n".toByteArray())
 	end 'entries'
 	try File.writeText(runtime.join("cache.maxon"), content: String.from(source)) otherwise panic("the cache test runtime cannot be written")
 	options.home.runtime = Option.some(runtime.path.clone())

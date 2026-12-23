@@ -1,0 +1,90 @@
+// The runtime's ChaCha20 entries leave nothing of a key behind: once one returns, neither the stack its calls took below its
+// caller's nor the vector registers that the internal convention lets a call change hold a 32-bit word of the key or of the
+// key stream. The stream's routine, called without the wipe, leaves some, which the scan finds.
+// with: runtime/residue
+// model-gap: residue
+//> chachaStream unwiped, words found 1
+//> chacha20XorSpans left 0
+//> chacha20XorRangeSpans left 0
+
+// The bytes each entry XORs: whole groups of either back end and a part of fewer than 16 bytes.
+let testDataBytes = 300 as Count
+
+// The key stream the test looks for, from the counter the entries start at: all the blocks of the groups they make.
+let testStreamBytes = 512 as Count
+
+let testCounter = 1 as Count
+
+// What the context holds after the entry's word, a word each.
+let testKeyOffset = 8 as Count
+
+let testNonceOffset = 16 as Count
+
+let testDataOffset = 24 as Count
+
+let testOutputOffset = 32 as Count
+
+let testRangeOffset = 40 as Count
+
+let testContextBytes = 48 as Count
+
+// The key's words and the key stream's.
+let testKeyWords = 4 as Count
+
+let testStreamWords = 64 as Count
+
+// The entries testEnter calls: the work function, unwiped, and the entries.
+let testStreamWork = 0 as Count
+
+let testXor = 1 as Count
+
+let testXorRange = 2 as Count
+
+function main() returns ExitCode
+	let context = alloc(testContextBytes)
+	let key = residueHeld(context, offset: testKeyOffset, box: residueKey(chachaKeyBytes))
+	let nonce = residueHeld(context, offset: testNonceOffset, box: residueBox(chachaNonceBytes, seed: 7))
+	_ = residueHeld(context, offset: testDataOffset, box: residueBox(testDataBytes, seed: 0))
+	_ = residueHeld(context, offset: testOutputOffset, box: residueBox(testDataBytes, seed: 0))
+	_ = residueHeld(context, offset: testRangeOffset, box: residueBox(testDataBytes, seed: 0))
+	let zeros = residueBox(testStreamBytes, seed: 0)
+	let stream = residueBox(testStreamBytes, seed: 0)
+	chacha20XorSpans(stream, outputAt: 0, key: key, keyAt: 0, keyCount: chachaKeyBytes, nonce: nonce, nonceAt: 0, nonceCount: chachaNonceBytes, counter: testCounter, data: zeros, dataAt: 0, dataCount: testStreamBytes)
+	let secretWords = testKeyWords + testStreamWords
+	let secrets = alloc(secretWords * wordBytes)
+	copyForward(collectionData(key), target: secrets, count: testKeyWords * wordBytes)
+	copyForward(collectionData(stream), target: __Raw.wrappingAdd(secrets, right: testKeyWords * wordBytes), count: testStreamWords * wordBytes)
+	let scan = ResidueScan.make(__Raw.codeAddress("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
+	scan.control("chachaStream", which: testStreamWork)
+	scan.report("chacha20XorSpans", which: testXor)
+	scan.report("chacha20XorRangeSpans", which: testXorRange)
+	scan.dropped()
+	free(secrets)
+	free(stream)
+	free(zeros)
+	for offset in 1 upto testContextBytes / wordBytes 'boxes'
+		free(__Raw.loadWord(context, offset: offset * wordBytes))
+	end 'boxes'
+	free(context)
+	return 0
+end 'main'
+
+function testEnter(context Count) returns Count
+	let which = __Raw.loadWord(context, offset: residueWhichOffset)
+	let key = __Raw.loadWord(context, offset: testKeyOffset)
+	let nonce = __Raw.loadWord(context, offset: testNonceOffset)
+	let data = __Raw.loadWord(context, offset: testDataOffset)
+	let output = __Raw.loadWord(context, offset: testOutputOffset)
+	if which == testStreamWork 'streamWork'
+		chachaStream(collectionData(output), source: collectionData(data), bytes: testDataBytes, key: collectionData(key), nonce: collectionData(nonce), counter: testCounter)
+	end 'streamWork' else if which == testXor 'xor'
+		chacha20XorSpans(output, outputAt: 0, key: key, keyAt: 0, keyCount: chachaKeyBytes, nonce: nonce, nonceAt: 0, nonceCount: chachaNonceBytes, counter: testCounter, data: data, dataAt: 0, dataCount: testDataBytes)
+	end 'xor' else if which == testXorRange 'range'
+		chacha20XorRangeSpans(__Raw.loadWord(context, offset: testRangeOffset), from: 0, until: testDataBytes, key: key, keyAt: 0, keyCount: chachaKeyBytes, nonce: nonce, nonceAt: 0, nonceCount: chachaNonceBytes, counter: testCounter)
+	end 'range' else 'unknown'
+		runtimeFatal("testEnter: no such entry")
+	end 'unknown'
+	return 0
+end 'testEnter'
+
+// unsupported-targets: wasm32-wasi

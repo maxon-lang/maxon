@@ -279,6 +279,14 @@ function sha1HardwareAvailable() returns bool
 	#endif
 end 'sha1HardwareAvailable'
 
+// HashInput is what a hash takes in: data, which is no key, or keyed input, which holds a secret or what is made of one.
+// The processor's rounds compress keyed input in the runtime's entries that wipe what they leave of it; the portable
+// rounds leave frames of either.
+export enum HashInput
+	data
+	keyed
+end 'HashInput'
+
 /// A SHA-2 function, as `Digest`, `hmac` and the HKDF functions take it.
 public enum HashAlgorithm
 	sha256
@@ -386,15 +394,14 @@ end 'BlockHash'
 let oneShotBlocks = 4
 
 // hashBlocks compresses blocks blocks of padded from blockOff into state, on the processor's rounds where hardware says so.
-function hashBlocks(hash BlockHash, hardware bool, mutates state ByteArray, padded ArrayView with Byte, blockOff ElementIndex, blocks Count)
+function hashBlocks(hash BlockHash, hardware bool, input HashInput, mutates state ByteArray, padded ArrayView with Byte, blockOff ElementIndex, blocks Count)
 	#if arch(x64) or arch(arm64)
 		if hardware 'hardware'
-			match hash 'instructions'
-				sha1 then __Builtins.sha1Blocks(state, padded.source(), try padded.start() + blockOff otherwise panic("Sha2: a block past memory"), blocks)
-				sha256 then __Builtins.sha256Blocks(state, padded.source(), try padded.start() + blockOff otherwise panic("Sha2: a block past memory"), blocks)
-				sha384 or
-				sha512 then __Builtins.sha512Blocks(state, padded.source(), try padded.start() + blockOff otherwise panic("Sha2: a block past memory"), blocks)
-			end 'instructions'
+			let at = try padded.start() + blockOff otherwise panic("Sha2: a block past memory")
+			match input 'entries'
+				data then compressData(hash, state: state, source: padded.source(), at: at, blocks: blocks)
+				keyed then compressKeyed(hash, state: state, source: padded.source(), at: at, blocks: blocks)
+			end 'entries'
 			return
 		end 'hardware'
 	#endif
@@ -431,6 +438,27 @@ function hashBlocks(hash BlockHash, hardware bool, mutates state ByteArray, padd
 		end 'width'
 	end 'store'
 end 'hashBlocks'
+
+#if arch(x64) or arch(arm64)
+	// compressData is hashBlocks of data on the processor's rounds, and compressKeyed of keyed input.
+	function compressData(hash BlockHash, mutates state ByteArray, source ByteArray, at ElementIndex, blocks Count)
+		match hash 'instructions'
+			sha1 then __Builtins.sha1Blocks(state, source, at, blocks)
+			sha256 then __Builtins.sha256Blocks(state, source, at, blocks)
+			sha384 or
+			sha512 then __Builtins.sha512Blocks(state, source, at, blocks)
+		end 'instructions'
+	end 'compressData'
+
+	function compressKeyed(hash BlockHash, mutates state ByteArray, source ByteArray, at ElementIndex, blocks Count)
+		match hash 'instructions'
+			sha1 then panic("Sha2: SHA-1 takes no keyed input, as HMAC is over SHA-2 alone")
+			sha256 then __Builtins.sha256KeyedBlocks(state, source, at, blocks)
+			sha384 or
+			sha512 then __Builtins.sha512KeyedBlocks(state, source, at, blocks)
+		end 'instructions'
+	end 'compressKeyed'
+#endif
 
 // sha256LoadWords sets the first count words to those of a state of 32-bit words, SHA-1's and SHA-256's, and
 // sha512LoadWords the eight words of a state of 64-bit words.
@@ -481,35 +509,41 @@ public type Digest
 	export var hash as BlockHash
 	export var state as ByteArray
 	var hardware as bool
+	var input as HashInput
 	export var pending as ByteArray
 	export var consumed as DigestByteTally
 	export var finished as bool
 
 	/// A new hash of the empty message, sharing nothing with any other `Digest`.
 	public static function create(algorithm HashAlgorithm) returns Digest
-		return Self.ofHash(algorithm.blockHash(), software: false)
+		return Self.ofHash(algorithm.blockHash(), software: false, input: HashInput.data)
 	end 'create'
 
 	/// A new SHA-1 hash of the empty message. SHA-1 is broken, and here only to work with what names things by it (git,
 	/// old protocols): see `sha1`.
 	public static function createSha1() returns Digest
-		return Self.ofHash(BlockHash.sha1, software: false)
+		return Self.ofHash(BlockHash.sha1, software: false, input: HashInput.data)
 	end 'createSha1'
 
+	// keyed is create of a hash that takes keyed input.
+	export static function keyed(algorithm HashAlgorithm) returns Digest
+		return Self.ofHash(algorithm.blockHash(), software: false, input: HashInput.keyed)
+	end 'keyed'
+
 	export static function build(algorithm HashAlgorithm, software bool) returns Digest
-		return Self.ofHash(algorithm.blockHash(), software: software)
+		return Self.ofHash(algorithm.blockHash(), software: software, input: HashInput.data)
 	end 'build'
 
-	export static function ofHash(hash BlockHash, software bool) returns Digest
+	export static function ofHash(hash BlockHash, software bool, input HashInput) returns Digest
 		let hardware = not software and hash.hardwareAvailable()
 		let pending = ByteArray.create((hash.blockBytes() * pendingCapacityBlocks) as ElementIndex, zeroed: false)
-		return Digest{hash: hash, state: hash.initialBytes(), hardware: hardware, pending: pending, consumed: 0, finished: false}
+		return Digest{hash: hash, state: hash.initialBytes(), hardware: hardware, input: input, pending: pending, consumed: 0, finished: false}
 	end 'ofHash'
 
 	// copied is a Digest that holds what this one has taken in and goes on apart from it: a running hash's digest so far is
 	// its copy's finalize.
 	export function copied() returns Digest
-		return Digest{hash: hash, state: state.clone(), hardware: hardware, pending: pending.clone(), consumed: consumed, finished: finished}
+		return Digest{hash: hash, state: state.clone(), hardware: hardware, input: input, pending: pending.clone(), consumed: consumed, finished: finished}
 	end 'copied'
 
 	/// Whether this digest uses the processor's SHA instructions for compression.
@@ -529,12 +563,12 @@ public type Digest
 			buffer(data, firstIndex: 0, limit: taken)
 			offset = taken
 			if pending.count() == blockBytes 'filled'
-				hashBlocks(hash, hardware: hardware, state: state, padded: pending, blockOff: 0, blocks: 1)
+				hashBlocks(hash, hardware: hardware, input: input, state: state, padded: pending, blockOff: 0, blocks: 1)
 				pending.clear()
 			end 'filled'
 		end 'topUp'
 		let wholeBlocks = try ((data.count() - offset) / blockBytes) as Count otherwise panic("out of range")
-		hashBlocks(hash, hardware: hardware, state: state, padded: data, blockOff: offset, blocks: wholeBlocks)
+		hashBlocks(hash, hardware: hardware, input: input, state: state, padded: data, blockOff: offset, blocks: wholeBlocks)
 		offset = offset + wholeBlocks * blockBytes
 		buffer(data, firstIndex: offset, limit: data.count())
 	end 'update'
@@ -552,7 +586,7 @@ public type Digest
 		let paddedBytes = try ((filled + blockBytes - 1) / blockBytes) * blockBytes otherwise panic("out of range")
 		pending.growFilled(try (paddedBytes - messageLengthBytes) as ElementIndex otherwise panic("out of range"), value: paddingFillByte)
 		pending.appendWord64((try (consumed * bitsPerByte) as Word64 otherwise panic("out of range")).byteSwapped())
-		hashBlocks(hash, hardware: hardware, state: state, padded: pending, blockOff: 0, blocks: pending.count() / blockBytes)
+		hashBlocks(hash, hardware: hardware, input: input, state: state, padded: pending, blockOff: 0, blocks: pending.count() / blockBytes)
 		return digestOf(hash, state: state)
 	end 'finalize'
 
@@ -566,15 +600,16 @@ public type Digest
 	end 'buffer'
 end 'Digest'
 
-// sha2Once is the digest of data by a SHA-2 function, as blockHashOnce gives it.
-export function sha2Once(algorithm HashAlgorithm, data ArrayView with Byte) returns ByteArray
-	return blockHashOnce(algorithm.blockHash(), data: data)
+// sha2Once is the digest of data by a SHA-2 function, as blockHashOnce gives it. Every caller says whether its data
+// holds a secret.
+export function sha2Once(algorithm HashAlgorithm, data ArrayView with Byte, input HashInput) returns ByteArray
+	return blockHashOnce(algorithm.blockHash(), data: data, input: input)
 end 'sha2Once'
 
 // blockHashOnce is the digest of data: a short message in one shot (hashFrom), any other by a Digest.
-function blockHashOnce(hash BlockHash, data ArrayView with Byte) returns ByteArray
-	if data.count() <= hash.oneShotBytes() then return hashFrom(hash, start: hash.initialBytes(), consumed: 0, data: data)
-	var digest = Digest.ofHash(hash, software: false)
+function blockHashOnce(hash BlockHash, data ArrayView with Byte, input HashInput) returns ByteArray
+	if data.count() <= hash.oneShotBytes() then return hashFrom(hash, start: hash.initialBytes(), consumed: 0, data: data, input: input)
+	var digest = Digest.ofHash(hash, software: false, input: input)
 	digest.update(data)
 	return digest.finalize()
 end 'blockHashOnce'
@@ -589,7 +624,7 @@ end 'sha2OfMessages'
 
 // sha2From is hashFrom of a SHA-2 function, which an HMAC continues from a key's state.
 function sha2From(algorithm HashAlgorithm, consumes start ByteArray, consumed Count, data ArrayView with Byte) returns ByteArray
-	return hashFrom(algorithm.blockHash(), start: start, consumed: consumed, data: data)
+	return hashFrom(algorithm.blockHash(), start: start, consumed: consumed, data: data, input: HashInput.keyed)
 end 'sha2From'
 
 // hashFrom is the digest of a message whose first consumed bytes, whole blocks, left the state start, and whose rest is data,
@@ -597,7 +632,7 @@ end 'sha2From'
 // zeros grown in one step, the length in bits of the whole message), the blocks compressed into start by one call, on the
 // processor's rounds where it has them, and the digest read out of it. A Digest's fixed cost is what this leaves out: the
 // Digest and its pending bytes made, and the message buffered before its compression.
-function hashFrom(hash BlockHash, consumes start ByteArray, consumed Count, data ArrayView with Byte) returns ByteArray
+function hashFrom(hash BlockHash, consumes start ByteArray, consumed Count, data ArrayView with Byte, input HashInput) returns ByteArray
 	let blockBytes = hash.blockBytes()
 	let total = try consumed + data.count() otherwise panic("sha2From: a message past memory")
 	let blocks = (data.count() + hash.lengthFieldBytes() + blockBytes) / blockBytes
@@ -608,7 +643,7 @@ function hashFrom(hash BlockHash, consumes start ByteArray, consumed Count, data
 	padded.growFilled(try (paddedBytes - messageLengthBytes) as ElementIndex otherwise panic("out of range"), value: paddingFillByte)
 	padded.appendWord64((try (total * bitsPerByte) as Word64 otherwise panic("out of range")).byteSwapped())
 	var state = start
-	hashBlocks(hash, hardware: hash.hardwareAvailable(), state: state, padded: padded, blockOff: 0, blocks: blocks)
+	hashBlocks(hash, hardware: hash.hardwareAvailable(), input: input, state: state, padded: padded, blockOff: 0, blocks: blocks)
 	return digestOf(hash, state: state)
 end 'hashFrom'
 
@@ -616,21 +651,21 @@ end 'hashFrom'
 function sha2AfterBlock(algorithm HashAlgorithm, block ByteArray) returns ByteArray
 	let hash = algorithm.blockHash()
 	var state = hash.initialBytes()
-	hashBlocks(hash, hardware: hash.hardwareAvailable(), state: state, padded: block, blockOff: 0, blocks: 1)
+	hashBlocks(hash, hardware: hash.hardwareAvailable(), input: HashInput.keyed, state: state, padded: block, blockOff: 0, blocks: 1)
 	return state
 end 'sha2AfterBlock'
 
 /// The 32-byte SHA-256 digest of `data`.
 public function sha256(data ArrayView with Byte) returns ByteArray
-	return sha2Once(HashAlgorithm.sha256, data: data)
+	return sha2Once(HashAlgorithm.sha256, data: data, input: HashInput.data)
 end 'sha256'
 
 /// The 48-byte SHA-384 digest of `data`.
 public function sha384(data ArrayView with Byte) returns ByteArray
-	return sha2Once(HashAlgorithm.sha384, data: data)
+	return sha2Once(HashAlgorithm.sha384, data: data, input: HashInput.data)
 end 'sha384'
 
 /// The 64-byte SHA-512 digest of `data`.
 public function sha512(data ArrayView with Byte) returns ByteArray
-	return sha2Once(HashAlgorithm.sha512, data: data)
+	return sha2Once(HashAlgorithm.sha512, data: data, input: HashInput.data)
 end 'sha512'

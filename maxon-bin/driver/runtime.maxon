@@ -8,18 +8,19 @@ function checkRuntimeFunctions(p ast.Project, compiled ast.CompiledSet, system a
 	for m in 0 upto p.moduleCount() 'modules'
 		if compiled.compiles(m) and p.moduleAt(m).tier.isRuntimeSource() 'runtime'
 			let wants = ir.rtFunctions(p.builtins)
+			let ms = ast.ModuleState.ofProject()
 			for i in 0 upto wants.count() 'each'
 				if ir.entryMissingOn(wants.get(i).entry, system: system) then continue 'each'
-				checkRuntimeFunction(p, module: m, want: wants.get(i), errs: errs)
+				checkRuntimeFunction(p, ms: ms, module: m, want: wants.get(i), errs: errs)
 			end 'each'
 		end 'runtime'
 	end 'modules'
 end 'checkRuntimeFunctions'
 
-function checkRuntimeFunction(p ast.Project, module Count, want ir.RtFunction, mutates errs diag.ErrorList)
+function checkRuntimeFunction(p ast.Project, ms ast.ModuleState, module Count, want ir.RtFunction, mutates errs diag.ErrorList)
 	let m = p.moduleAt(module).id
 	let ord = p.moduleAt(module).names.getOr(want.name, fallback: noDeclaration)
-	let fid = runtimeFunctionID(p, module: m, ord: ord)
+	let fid = runtimeFunctionID(p, ms: ms, module: m, ord: ord)
 	if fid == ast.noFunc 'missing'
 		diag.pushLocatedError(errs, code: diag.errUnknownFunction, message: "the runtime declares no function '{want.name}', which the compiler calls for {ir.rtText(want.entry)}; declare it as '{runtimeSignature(p, want: want)}'", file: p.moduleAt(module).dir.clone(), line: 1, col: 1)
 		return
@@ -29,18 +30,318 @@ function checkRuntimeFunction(p ast.Project, module Count, want ir.RtFunction, m
 		panic("driver: the runtime's '{want.name}' links as {symbol}, where the compiler calls {ir.rtSymbol(want.entry)}")
 	end 'linked'
 	if not matchesSignature(p, fid: fid, want: want) 'differs'
-		let off = p.moduleAt(module).declAt(ord as Count).offset(p.moduleAt(module).tree)
-		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the compiler calls '{want.name}' for {ir.rtText(want.entry)} as '{runtimeSignature(p, want: want)}', which throws nothing; declare it with that signature", module: m, offset: off)
+		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the compiler calls '{want.name}' for {ir.rtText(want.entry)} as '{runtimeSignature(p, want: want)}', which throws nothing; declare it with that signature", module: m, offset: declOffset(p, module: module, ord: ord))
 	end 'differs'
 end 'checkRuntimeFunction'
+
+// declOffset is where the module declares what the declaration at ord is.
+function declOffset(p ast.Project, module Count, ord ast.DeclOrdinal) returns diag.U32
+	return p.moduleAt(module).declAt(ord as Count).offset(p.moduleAt(module).tree)
+end 'declOffset'
+
+// TierFunction is a function of the runtime's tier that a compile made the code of: the slot of its module's code and its
+// place there.
+type TierFunction
+	var slot as Count
+	var at as Count
+
+	static function make(slot Count, at Count) returns TierFunction
+		return TierFunction{slot: slot, at: at}
+	end 'make'
+end 'TierFunction'
+
+typealias TierFunctions = Array with TierFunction
+
+// TierCode are the modules of the runtime's tier that a compile made the code of, their functions, and the place of each
+// function among them by the declaration it is the code of. A module restored from the build cache is none of them, and was
+// held when it was made.
+type TierCode
+	var modules as project.CountList
+	var functions as TierFunctions
+	var byDecl as table.IntMap with Count
+
+	static function of(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists) returns TierCode
+		var code = TierCode{modules: project.CountList.create(0), functions: TierFunctions.create(0), byDecl: table.IntMap.new()}
+		for m in 0 upto p.moduleCount() 'modules'
+			if not compiled.compiles(m) or not p.moduleAt(m).tier.isRuntime then continue 'modules'
+			let slot = compiled.slotOf(m)
+			let count = (try lowered.get(slot) otherwise panic("driver: a module with no code list")).count()
+			if count > 0 then code.modules.push(m)
+			for i in 0 upto count 'each'
+				let place = TierFunction.make(slot, at: i)
+				code.byDecl.insert(tierCodeAt(lowered, place: place).decl as Count, value: code.functions.count())
+				code.functions.push(place)
+			end 'each'
+		end 'modules'
+		return code
+	end 'of'
+end 'TierCode'
+
+// HeldEntry is an entry's function among the runtime's tier's code: the entry, its declaration and its place in the code.
+type HeldEntry
+	var want as ir.RtFunction
+	var module as Count
+	var ord as ast.DeclOrdinal
+	var node as Count
+
+	static function make(consumes want ir.RtFunction, module Count, ord ast.DeclOrdinal, node Count) returns HeldEntry
+		return HeldEntry{want: want, module: module, ord: ord, node: node}
+	end 'make'
+end 'HeldEntry'
+
+typealias HeldEntries = Array with HeldEntry
+
+// checkRuntimeWipes holds the code of the runtime's tier, as it is after every pass, to what the entries' table says of the
+// keys an entry handles (ir.rtKeyMaterial). The function of an entry's name is the entry's, in the runtime and in a test of
+// it that declares one. A wipes entry's function ends every way back to its caller with the stack wipe of its own depth and
+// floor, and keeps nothing in its own frame, which the wipe does not reach: it holds no vector, and its own code computes in
+// registers, calls functions and wipes. An entry's function that reaches one of the processor's cipher or hash instructions,
+// or the crypto routines' refusal of a wrong size, has a row of one of the two kinds. lowered is by slot of compiled.
+function checkRuntimeWipes(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists, system ast.TargetSystem, mutates errs diag.ErrorList)
+	let code = TierCode.of(p, compiled: compiled, lowered: lowered)
+	if code.functions.count() == 0 then return
+	let ms = ast.ModuleState.ofProject()
+	let floor = ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: stackFloorName)
+	if floor == ast.noFunc then panic("driver: the runtime declares no function '{stackFloorName}', which the check of its wipes reads")
+	let refusal = sizeRefusalText(p, ms: ms)
+	// runtimeNodes are, by the ordinal of an entry, the node of the runtime's function that a call of the entry runs.
+	var runtimeNodes = table.IntMap.new() as table.IntMap with Count
+	var held = HeldEntries.create(0)
+	let wants = ir.rtFunctions(p.builtins)
+	for m in code.modules 'modules'
+		for i in 0 upto wants.count() 'each'
+			if ir.entryMissingOn(wants.get(i).entry, system: system) then continue 'each'
+			let ord = p.moduleAt(m).names.getOr(wants.get(i).name, fallback: noDeclaration)
+			let fid = runtimeFunctionID(p, ms: ms, module: p.moduleAt(m).id, ord: ord)
+			if fid == ast.noFunc then continue 'each'
+			var node as Count
+			if not code.byDecl.find(fid as Count, slot: node) 'uncoded'
+				panic("driver: the runtime's code holds no function '{wants.get(i).name}', which the check of its wipe reads")
+			end 'uncoded'
+			let at = code.byDecl.valueAt(node)
+			if p.moduleAt(m).tier.isRuntimeSource() then runtimeNodes.insert(wants.get(i).entry.ordinal, value: at)
+			held.push(HeldEntry.make(wants.get(i).clone(), module: m, ord: ord, node: at))
+		end 'each'
+	end 'modules'
+	let toward = keyPaths(code, lowered: lowered, runtimeNodes: runtimeNodes, refusal: refusal)
+	for entry in held 'entries'
+		let at = declOffset(p, module: entry.module, ord: entry.ord)
+		let module = p.moduleAt(entry.module).id
+		match ir.rtKeyMaterial(entry.want.entry) 'says'
+			wipes then holdWipe(entry, f: tierFunction(code, lowered: lowered, node: entry.node), floor: floor, module: module, at: at, errs: errs)
+			unsaid then holdRow(p, entry: entry, code: code, lowered: lowered, toward: toward, module: module, at: at, errs: errs)
+			unwiped then continue 'entries'
+		end 'says'
+	end 'entries'
+end 'checkRuntimeWipes'
+
+// entriesTable and wipeCall are how a refusal of checkRuntimeWipes names the table and the call that wipes.
+let entriesTable = "maxon-bin/ir/runtime_entries.tsv"
+
+let wipeCall = "`__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())`"
+
+// stackFloorName is the runtime's function whose result is the floor of a wipe.
+let stackFloorName = "stackFloor"
+
+// sizeRefusalName is the runtime's constant that its crypto routines end the program with where one is handed a span or a
+// schedule of the wrong size.
+let sizeRefusalName = "cryptoWrongSize"
+
+function sizeRefusalText(p ast.Project, ms ast.ModuleState) returns String
+	let runtime = ast.runtimeSourceModule(p)
+	let module = p.moduleAt(ast.modIndex(runtime))
+	var slot as Count
+	if not module.names.find(sizeRefusalName, slot: slot) then panic("driver: the runtime declares no constant '{sizeRefusalName}', which the check of its wipes reads")
+	return match consumes ast.declConst(p, ms: ms, ref: ast.DeclRef.make(runtime, ordinal: module.names.valueAt(slot))) 'declared'
+		some(value) gives value.folded.text.clone()
+		none panic("driver: the runtime's '{sizeRefusalName}' is no constant")
+	end 'declared'
+end 'sizeRefusalText'
+
+// holdWipe holds f, the code of a wipes entry's function, to ending every way back with the wipe and to holding no vector.
+function holdWipe(entry HeldEntry, f ir.IrFunction, floor ast.FuncID, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
+	let handles = "'{entry.want.name}' handles key material ({ir.rtText(entry.want.entry)} has a wipes row in {entriesTable})"
+	if leavesUnwiped(f, floor: floor) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles}, and a way back to its caller does not end with the stack wipe of its own depth and floor: end every `return`, and the end of the body, with {wipeCall}, with no call, load, store or branch after it", module: module, offset: at)
+	if worksInFrame(f) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles}, and its own code does more than compute in registers, call functions and wipe: what a load, a store, a slot, a frame area, a frame buffer or a call of a runtime entry holds can lie in its frame, where its stack wipe does not reach. Do it in a function it calls", module: module, offset: at)
+	if holdsVector(f) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles} and holds a vector, which lies in its own frame where its stack wipe does not reach: move every vector operation into a function it calls", module: module, offset: at)
+end 'holdWipe'
+
+// holdRow refuses an entry that the table says nothing of where its function reaches what handles a key (keyPaths).
+function holdRow(p ast.Project, entry HeldEntry, code TierCode, lowered opt.LoweredLists, toward table.IntMap with Count, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
+	if not toward.has(entry.node) then return
+	diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "'{entry.want.name}' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do ({pathText(p, code: code, lowered: lowered, toward: toward, from: entry.node)}), and {entriesTable} has neither a wipes nor an unwiped row of {ir.rtText(entry.want.entry)}: add a wipes row and end it with {wipeCall}, or an unwiped row that says why it does not wipe", module: module, offset: at)
+end 'holdRow'
+
+// tierFunction is the code of the function at node of code.
+function tierFunction(code TierCode, lowered opt.LoweredLists, node Count) returns borrowed ir.IrFunction
+	return tierCodeAt(lowered, place: try code.functions.get(node) otherwise panic("driver: a node past the runtime's code"))
+end 'tierFunction'
+
+function tierCodeAt(lowered opt.LoweredLists, place TierFunction) returns borrowed ir.IrFunction
+	return try (try lowered.get(place.slot) otherwise panic("driver: a module with no code list")).get(place.at) otherwise panic("driver: a function past its module's")
+end 'tierCodeAt'
+
+// leavesUnwiped is whether f has a way back to its caller that does not end with the wipe of its own depth: a block that
+// returns or throws where the last instruction that reaches past its registers (ir.opReach) is not rt.stackWipe, given a
+// calleestackdepth of f as its count of bytes and what a call that f makes of floor, the runtime's stackFloor, gave as its
+// floor.
+function leavesUnwiped(f ir.IrFunction, floor ast.FuncID) returns bool
+	var depths = ir.RegList.create(0)
+	var floors = ir.RegList.create(0)
+	for k in 0 upto f.instrs.count() 'given'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCalleeStackDepth then depths.push(x.dst)
+		if x.op == ir.Opcode.opCall and ir.callCallee(f, x: x) == floor then floors.push(x.dst)
+	end 'given'
+	for b in 0 upto f.blocks.count() 'blocks'
+		let kind = f.blockAt(b).term.kind
+		if (kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow) and not endsWiped(f, b: b, depths: depths, floors: floors) then return true
+	end 'blocks'
+	return false
+end 'leavesUnwiped'
+
+function endsWiped(f ir.IrFunction, b Count, depths ir.RegList, floors ir.RegList) returns bool
+	var k = f.blockAt(b).endAt
+	while k > f.blockAt(b).first 'back'
+		k = k - 1
+		let x = f.instrAt(k)
+		match ir.opReach(x.op) 'reach'
+			registers or
+			cipher then continue 'back'
+			runtime then return isWipeOf(f, x: x, depths: depths, floors: floors)
+			call or
+			memory then return false
+		end 'reach'
+	end 'back'
+	return false
+end 'endsWiped'
+
+// worksInFrame is whether f's own code does more than compute in registers, call functions and wipe (ir.opReach).
+function worksInFrame(f ir.IrFunction) returns bool
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			let beyond = match ir.opReach(x.op) 'reach'
+				registers or
+				cipher or
+				call gives false
+				runtime gives ir.callRuntimeSymbol(x) != ir.Rt.rtStackWipe
+				memory gives true
+			end 'reach'
+			if beyond then return true
+		end 'instrs'
+	end 'blocks'
+	return false
+end 'worksInFrame'
+
+// isWipeOf is whether x, a call of a runtime entry of f, is the wipe of one of depths down to one of floors.
+function isWipeOf(f ir.IrFunction, x ir.Instr, depths ir.RegList, floors ir.RegList) returns bool
+	if ir.callRuntimeSymbol(x) != ir.Rt.rtStackWipe then return false
+	let args = ir.callRuntimeArgsStart(x)
+	return depths.contains(f.argAt(args)) and floors.contains(f.argAt(try args + 1 otherwise panic("driver: a wipe without a floor")))
+end 'isWipeOf'
+
+// holdsVector is whether a register of f itself, a block's parameter or an instruction's result, is a vector.
+function holdsVector(f ir.IrFunction) returns bool
+	for b in 0 upto f.blocks.count() 'blocks'
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			if ir.isVectorKind(f.regAt(ir.regIndex(f.blockParam(b, i: i)))) then return true
+		end 'params'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let dst = f.instrAt(k).dst
+			if dst != ir.noReg and ir.isVectorKind(f.regAt(ir.regIndex(dst))) then return true
+		end 'instrs'
+	end 'blocks'
+	return false
+end 'holdsVector'
+
+// keyPaths are, for each node of code that reaches what handles a key through the runtime's calls, the next node on its
+// way there, which is the node itself for one that does: one that runs a cipher or hash instruction of the processor, or
+// that holds the text refusal, which the crypto routines end the program with.
+function keyPaths(code TierCode, lowered opt.LoweredLists, runtimeNodes table.IntMap with Count, refusal String) returns table.IntMap with Count
+	var toward = table.IntMap.new() as table.IntMap with Count
+	var callers as Array with project.CountList
+	callers = Array.create(0)
+	for _ in 0 upto code.functions.count() 'none'
+		callers.push(project.CountList.create(0))
+	end 'none'
+	var reached = project.CountList.create(0)
+	for node in 0 upto code.functions.count() 'nodes'
+		var called = project.CountList.create(0)
+		if noteCalls(tierFunction(code, lowered: lowered, node: node), code: code, runtimeNodes: runtimeNodes, refusal: refusal, called: called) 'handles'
+			toward.insert(node, value: node)
+			reached.push(node)
+		end 'handles'
+		for callee in called 'callees'
+			(try callers.get(callee) otherwise panic("driver: a callee past the runtime's code")).push(node)
+		end 'callees'
+	end 'nodes'
+	var at = 0 as Count
+	while at < reached.count() 'walk'
+		let callee = reached.get(at)
+		for caller in try callers.get(callee) otherwise panic("driver: a node past the runtime's callers") 'callers'
+			if toward.has(caller) then continue 'callers'
+			toward.insert(caller, value: callee)
+			reached.push(caller)
+		end 'callers'
+		at = at + 1
+	end 'walk'
+	return toward
+end 'keyPaths'
+
+// noteCalls adds to called the node of each function that f or one of its bodies names, by a call, a value or a witness
+// table, or by a call of a runtime entry that the runtime's source defines, and gives whether one of them handles a key
+// itself (keyPaths).
+function noteCalls(f ir.IrFunction, code TierCode, runtimeNodes table.IntMap with Count, refusal String, mutates called project.CountList) returns bool
+	var handles = false
+	for callee in f.callees 'callees'
+		noteCallee(callee, code: code, called: called)
+	end 'callees'
+	for t in 0 upto f.tables.count() 'tables'
+		for method in f.tables.get(t).methods 'methods'
+			noteCallee(method, code: code, called: called)
+		end 'methods'
+	end 'tables'
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if ir.opReach(x.op) == ir.OpReach.cipher or (x.op == ir.Opcode.opStr and ir.strText(f, x: x) == refusal) then handles = true
+		if x.op != ir.Opcode.opCallRuntime then continue 'instrs'
+		var slot as Count
+		if runtimeNodes.find(ir.callRuntimeSymbol(x).ordinal, slot: slot) then called.push(runtimeNodes.valueAt(slot))
+	end 'instrs'
+	for b in 0 upto f.bodies.count() 'bodies'
+		if noteCalls(f.bodies.get(b), code: code, runtimeNodes: runtimeNodes, refusal: refusal, called: called) then handles = true
+	end 'bodies'
+	return handles
+end 'noteCalls'
+
+function noteCallee(callee ast.FuncID, code TierCode, mutates called project.CountList)
+	var slot as Count
+	if code.byDecl.find(callee as Count, slot: slot) then called.push(code.byDecl.valueAt(slot))
+end 'noteCallee'
+
+// pathText is the functions on the way from the node from to the one that handles a key (keyPaths).
+function pathText(p ast.Project, code TierCode, lowered opt.LoweredLists, toward table.IntMap with Count, from Count) returns String
+	var names = ast.StringList.create(0)
+	var node = from
+	while true 'walk'
+		names.push(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: tierFunction(code, lowered: lowered, node: node).decl).name.clone())
+		var slot as Count
+		if not toward.find(node, slot: slot) then panic("driver: a node on no way to what handles a key")
+		let next = toward.valueAt(slot)
+		if next == node then break 'walk'
+		node = next
+	end 'walk'
+	return names.joined(separator: " -> ")
+end 'pathText'
 
 // noDeclaration stands for a name that the runtime module does not declare, which no declaration's ordinal is.
 let noDeclaration = 65535 as ast.DeclOrdinal
 
 // runtimeFunctionID is the function that the declaration at ord is, or noFunc when there is none or it is not a function.
-function runtimeFunctionID(p ast.Project, module diag.ModuleID, ord ast.DeclOrdinal) returns ast.FuncID
+function runtimeFunctionID(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ord ast.DeclOrdinal) returns ast.FuncID
 	if ord == noDeclaration then return ast.noFunc
-	return ast.declaredFunction(p, ms: ast.ModuleState.ofProject(), module: module, ord: ord)
+	return ast.declaredFunction(p, ms: ms, module: module, ord: ord)
 end 'runtimeFunctionID'
 
 function matchesSignature(p ast.Project, fid ast.FuncID, want ir.RtFunction) returns bool

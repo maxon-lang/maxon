@@ -10,8 +10,6 @@
 
 	let aesHardwareCounterBytes = 4
 
-	let aesHardwareWidestGroup = 8
-
 	let aesHardwareMaskLead = 1
 
 	// `__Builtins.aesExpandKey` ends the program unless the array holds exactly the encryption keys and
@@ -64,18 +62,6 @@
 		return block
 	end 'aesHardwareCounterBlock'
 
-	function aesHardwareCtrWalk(mutates buffer ByteArray, at Count, schedule AesSchedule, counterBlock ByteArray, firstBlock Count, blocks Count)
-		var done = 0 as Count
-		var group = aesHardwareWidestGroup as Count
-		while group > 0 'eachGroupSize'
-			while (try done + group otherwise panic("out of range")) <= blocks 'eachGroup'
-				__Builtins.aesCtrXor(buffer, try at + (done shl aesBlockShift) otherwise panic("out of range"), schedule, counterBlock, try firstBlock + done otherwise panic("out of range"), group)
-				done = try done + group otherwise panic("out of range")
-			end 'eachGroup'
-			group = group shr 1
-		end 'eachGroupSize'
-	end 'aesHardwareCtrWalk'
-
 	// `aesCtrXor` takes whole blocks, so the data is appended zero-padded to a block boundary, XORed in
 	// place and cut back to its length: the padding bytes never reach the caller.
 	function aesHardwareXorAppend(mutates output ByteArray, schedule AesSchedule, counterBlock ByteArray, firstBlock Count, data ByteArray, blocks Count)
@@ -84,7 +70,7 @@
 		output.reserve(paddedEnd)
 		output.append(data.clone())
 		output.resize(paddedEnd)
-		aesHardwareCtrWalk(output, at: start, schedule: schedule, counterBlock: counterBlock, firstBlock: firstBlock, blocks: blocks)
+		__Builtins.aesCtrXor(output, start, schedule, counterBlock, firstBlock, blocks)
 		output.truncate(start + data.count())
 	end 'aesHardwareXorAppend'
 
@@ -104,7 +90,7 @@
 		let blocks = (data.count() + aesBlockBytes - 1) shr aesBlockShift
 		let counterBlock = try aesHardwareCounterBlock(nonce, firstCounter: counter, streamBlocks: blocks + aesHardwareMaskLead)
 		var mask = ByteArray.create(aesBlockBytes)
-		aesHardwareCtrWalk(mask, at: 0, schedule: schedule, counterBlock: counterBlock, firstBlock: 0, blocks: aesHardwareMaskLead)
+		__Builtins.aesCtrXor(mask, 0, schedule, counterBlock, 0, aesHardwareMaskLead)
 		aesHardwareXorAppend(output, schedule: schedule, counterBlock: counterBlock, firstBlock: aesHardwareMaskLead, data: data, blocks: blocks)
 		// Little-endian, which is how the bitsliced cipher's lanes read a block; `AesGcm` consumes both alike.
 		let first = _helpers.readLittleEndianWithin(mask, at: aesHardwareFirstByte, width: aesLaneBytes) as AesWord

@@ -1,6 +1,7 @@
 // AES-GCM's seal leaves nothing of its scratch behind: once it returns, the stack its calls took below its caller's is
 // zero and so are the vector registers that the internal convention lets a call change, where the pass it makes, called
 // without the wipe, leaves words in both.
+// with: runtime/residue
 // model-gap: residue
 //> stack wiped 1
 //> registers wiped 1
@@ -28,15 +29,15 @@ let testTagBytes = 16 as Count
 let testVectorRegistersBytes = 512 as Count
 
 function main() returns ExitCode
-	let key = testBox(testKeyBytes, seed: 1)
-	let schedule = testBox(testScheduleBytes, seed: 0)
+	let key = residueBox(testKeyBytes, seed: 1)
+	let schedule = residueBox(testScheduleBytes, seed: 0)
 	aesExpandKey(schedule, key: key)
-	let keyBlock = testBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0)
+	let keyBlock = residueBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0)
 	aesGcmInitSpans(keyBlock, schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
-	let nonce = testBox(aesGcmNonceBytes, seed: 7)
-	let additional = testBox(testAdditionalBytes, seed: 11)
-	let text = testBox(testTextBytes, seed: 3)
-	let output = testBox(testTextBytes + testTagBytes, seed: 0)
+	let nonce = residueBox(aesGcmNonceBytes, seed: 7)
+	let additional = residueBox(testAdditionalBytes, seed: 11)
+	let text = residueBox(testTextBytes, seed: 3)
+	let output = residueBox(testTextBytes + testTagBytes, seed: 0)
 	let registers = alloc(testVectorRegistersBytes + wordBytes)
 	let wiped = testSeal(output, keyBlock: keyBlock, nonce: nonce, additional: additional, text: text, registers: registers, wiping: true)
 	report("stack wiped", ok: wiped == 0)
@@ -93,21 +94,6 @@ function testNonzeroRegisters(registers Count, count Count) returns Count
 	end 'registers'
 	return nonzero
 end 'testNonzeroRegisters'
-
-// testBox is a byte array's box of a length, whose bytes count up from seed (all zero for seed 0).
-function testBox(bytes Count, seed Count) returns Count
-	let box = alloc(__Raw.wrappingAdd(arrayDataOffset + wordBytes, right: bytes))
-	__Raw.storeWord(box, offset: arrayLengthOffset, value: bytes)
-	__Raw.storeWord(box, offset: arrayCapacityOffset, value: bytes)
-	let data = __Raw.wrappingAdd(box, right: arrayDataOffset + wordBytes)
-	__Raw.storeWord(box, offset: arrayDataOffset, value: data)
-	for i in 0 upto bytes 'bytes'
-		var value = 0 as Count
-		if seed != 0 then value = __Raw.wrappingAdd(seed, right: i) and 0xFF
-		__Raw.storeByte(data, offset: i, value: value as Byte)
-	end 'bytes'
-	return box
-end 'testBox'
 
 function report(name String, ok bool)
 	if ok 'ok'

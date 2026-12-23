@@ -1,0 +1,210 @@
+// The runtime's AES entries leave nothing of a key behind: once one returns, neither the stack its calls took below its
+// caller's nor the vector registers that the internal convention lets a call change hold a 32-bit word of the schedule, of
+// the hash subkey and its table, or of the key stream. Each work function, called without the wipe, leaves some, which the
+// scan finds.
+// with: runtime/residue
+// model-gap: residue
+//> aesExpandSchedule unwiped, words found 1
+//> aesCryptBlock unwiped, words found 1
+//> aesCtrStream unwiped, words found 1
+//> aesGcmKeyBlock unwiped, words found 1
+//> aesGcmCore unwiped, words found 1
+//> aesExpandKey left 0
+//> aesEncryptBlock left 0
+//> aesDecryptBlock left 0
+//> aesCtrXor left 0
+//> aesGcmInitSpans left 0
+//> aesGcmSealSpans left 0
+//> aesGcmOpenSpans left 0
+//> aesGcmSealRangeSpans left 0
+//> aesGcmOpenRangeSpans left 0
+
+let testKeyBytes = 16 as Count
+
+let testScheduleBytes = 352 as Count
+
+let testTextBytes = 200 as Count
+
+let testAdditionalBytes = 20 as Count
+
+// The key stream the test looks for, from the first counter of a GCM nonce: what the longest stream below takes, whole.
+let testStreamBytes = 512 as Count
+
+// The blocks of the stream's CTR call: whole octets and a rest.
+let testStreamBlocks = 27 as Count
+
+let testGroupBlocks = 8 as Count
+
+// What the context holds after the entry's word, a word each.
+let testScheduleOffset = 8 as Count
+
+let testKeyOffset = 16 as Count
+
+let testNewScheduleOffset = 24 as Count
+
+let testKeyBlockOffset = 32 as Count
+
+let testNewKeyBlockOffset = 40 as Count
+
+let testBlockOffset = 48 as Count
+
+let testOutputOffset = 56 as Count
+
+let testCounterBlockOffset = 64 as Count
+
+let testDataOffset = 72 as Count
+
+let testNonceOffset = 80 as Count
+
+let testAdditionalOffset = 88 as Count
+
+let testTextOffset = 96 as Count
+
+let testSealedOffset = 104 as Count
+
+let testContextBytes = 112 as Count
+
+// The schedule's words, the table's, the hash subkey's and the key stream's.
+let testScheduleWords = 44 as Count
+
+let testTableWords = 32 as Count
+
+let testSubkeyWords = 2 as Count
+
+let testStreamWords = 64 as Count
+
+// The entries testEnter calls: the work functions, unwiped, and the entries.
+let testExpandWork = 0 as Count
+
+let testCryptWork = 1 as Count
+
+let testStreamWork = 2 as Count
+
+let testKeyBlockWork = 3 as Count
+
+let testGcmWork = 4 as Count
+
+let testExpand = 5 as Count
+
+let testEncrypt = 6 as Count
+
+let testDecrypt = 7 as Count
+
+let testStream = 8 as Count
+
+let testInit = 9 as Count
+
+let testSeal = 10 as Count
+
+let testOpen = 11 as Count
+
+let testSealRange = 12 as Count
+
+let testOpenRange = 13 as Count
+
+function main() returns ExitCode
+	let context = alloc(testContextBytes)
+	let key = residueHeld(context, offset: testKeyOffset, box: residueKey(testKeyBytes))
+	let schedule = residueHeld(context, offset: testScheduleOffset, box: residueBox(testScheduleBytes, seed: 0))
+	aesExpandKey(schedule, key: key)
+	_ = residueHeld(context, offset: testNewScheduleOffset, box: residueBox(testScheduleBytes, seed: 0))
+	let keyBlock = residueHeld(context, offset: testKeyBlockOffset, box: residueBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0))
+	aesGcmInitSpans(keyBlock, schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
+	_ = residueHeld(context, offset: testNewKeyBlockOffset, box: residueBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0))
+	let block = residueHeld(context, offset: testBlockOffset, box: residueBox(aesBlockBytes, seed: 0))
+	_ = residueHeld(context, offset: testOutputOffset, box: residueBox(testTextBytes + aesGcmTagBytes, seed: 0))
+	let nonce = residueHeld(context, offset: testNonceOffset, box: residueBox(aesGcmNonceBytes, seed: 7))
+	let counterBlock = residueHeld(context, offset: testCounterBlockOffset, box: residueBox(aesBlockBytes, seed: 0))
+	copyForward(collectionData(nonce), target: collectionData(counterBlock), count: aesGcmNonceBytes)
+	__Raw.storeByte(collectionData(counterBlock), offset: aesBlockBytes - 1, value: 1)
+	_ = residueHeld(context, offset: testDataOffset, box: residueBox(testStreamBytes, seed: 0))
+	let additional = residueHeld(context, offset: testAdditionalOffset, box: residueBox(testAdditionalBytes, seed: 11))
+	let text = residueHeld(context, offset: testTextOffset, box: residueBox(testTextBytes, seed: 0))
+	let sealed = residueHeld(context, offset: testSealedOffset, box: residueBox(testTextBytes + aesGcmTagBytes, seed: 0))
+	aesGcmSealSpans(sealed, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
+	let secretWords = testScheduleWords + testTableWords + testSubkeyWords + testStreamWords
+	let secrets = alloc(secretWords * wordBytes)
+	copyForward(collectionData(schedule), target: secrets, count: testScheduleWords * wordBytes)
+	var at = __Raw.wrappingAdd(secrets, right: testScheduleWords * wordBytes)
+	copyForward(collectionData(keyBlock), target: at, count: testTableWords * wordBytes)
+	at = __Raw.wrappingAdd(at, right: testTableWords * wordBytes)
+	let subkey = residueBox(aesBlockBytes, seed: 0)
+	aesEncryptBlock(subkey, outputAt: 0, schedule: schedule, input: block, inputAt: 0)
+	copyForward(collectionData(subkey), target: at, count: testSubkeyWords * wordBytes)
+	at = __Raw.wrappingAdd(at, right: testSubkeyWords * wordBytes)
+	let stream = residueBox(testStreamBytes, seed: 0)
+	aesCtrXor(stream, bufferAt: 0, schedule: schedule, counterBlock: counterBlock, counterOffset: 0, blocks: testStreamBytes / aesBlockBytes)
+	copyForward(collectionData(stream), target: at, count: testStreamWords * wordBytes)
+	let scan = ResidueScan.make(__Raw.codeAddress("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
+	scan.control("aesExpandSchedule", which: testExpandWork)
+	scan.control("aesCryptBlock", which: testCryptWork)
+	scan.control("aesCtrStream", which: testStreamWork)
+	scan.control("aesGcmKeyBlock", which: testKeyBlockWork)
+	scan.control("aesGcmCore", which: testGcmWork)
+	scan.report("aesExpandKey", which: testExpand)
+	scan.report("aesEncryptBlock", which: testEncrypt)
+	scan.report("aesDecryptBlock", which: testDecrypt)
+	scan.report("aesCtrXor", which: testStream)
+	scan.report("aesGcmInitSpans", which: testInit)
+	scan.report("aesGcmSealSpans", which: testSeal)
+	scan.report("aesGcmOpenSpans", which: testOpen)
+	scan.report("aesGcmSealRangeSpans", which: testSealRange)
+	scan.report("aesGcmOpenRangeSpans", which: testOpenRange)
+	scan.dropped()
+	free(stream)
+	free(subkey)
+	free(secrets)
+	for offset in 1 upto testContextBytes / wordBytes 'boxes'
+		free(__Raw.loadWord(context, offset: offset * wordBytes))
+	end 'boxes'
+	free(context)
+	return 0
+end 'main'
+
+function testEnter(context Count) returns Count
+	let which = __Raw.loadWord(context, offset: residueWhichOffset)
+	let schedule = __Raw.loadWord(context, offset: testScheduleOffset)
+	let keyBlock = __Raw.loadWord(context, offset: testKeyBlockOffset)
+	let block = __Raw.loadWord(context, offset: testBlockOffset)
+	let output = __Raw.loadWord(context, offset: testOutputOffset)
+	let counterBlock = __Raw.loadWord(context, offset: testCounterBlockOffset)
+	let data = __Raw.loadWord(context, offset: testDataOffset)
+	let nonce = __Raw.loadWord(context, offset: testNonceOffset)
+	let additional = __Raw.loadWord(context, offset: testAdditionalOffset)
+	let text = __Raw.loadWord(context, offset: testTextOffset)
+	let sealed = __Raw.loadWord(context, offset: testSealedOffset)
+	if which == testExpandWork 'expandWork'
+		aesExpandSchedule(collectionData(__Raw.loadWord(context, offset: testNewScheduleOffset)), key: collectionData(__Raw.loadWord(context, offset: testKeyOffset)), keyWords: aesShortKeyWords, rounds: aesShortRounds)
+	end 'expandWork' else if which == testCryptWork 'cryptWork'
+		aesCryptBlock(output, outputAt: 0, schedule: schedule, input: block, inputAt: 0, decrypting: false)
+	end 'cryptWork' else if which == testStreamWork 'streamWork'
+		aesCtrStream(collectionData(schedule), rounds: aesShortRounds, counterData: collectionData(counterBlock), counterOffset: 0, at: collectionData(data), bytes: testStreamBlocks * aesBlockBytes)
+	end 'streamWork' else if which == testKeyBlockWork 'keyBlockWork'
+		aesGcmKeyBlock(collectionData(__Raw.loadWord(context, offset: testNewKeyBlockOffset)), scheduled: collectionData(schedule), rounds: aesShortRounds)
+	end 'keyBlockWork' else if which == testGcmWork 'gcmWork'
+		_ = aesGcmCore(collectionData(output), source: collectionData(text), length: testTextBytes, keyBlock: keyBlock, nonce: collectionData(nonce), nonceBytes: aesGcmNonceBytes, additionalData: collectionData(additional), additionalBytes: testAdditionalBytes, opening: false)
+	end 'gcmWork' else if which == testExpand 'expand'
+		aesExpandKey(__Raw.loadWord(context, offset: testNewScheduleOffset), key: __Raw.loadWord(context, offset: testKeyOffset))
+	end 'expand' else if which == testEncrypt 'encrypt'
+		aesEncryptBlock(output, outputAt: 0, schedule: schedule, input: block, inputAt: 0)
+	end 'encrypt' else if which == testDecrypt 'decrypt'
+		aesDecryptBlock(output, outputAt: 0, schedule: schedule, input: sealed, inputAt: 0)
+	end 'decrypt' else if which == testStream 'stream'
+		aesCtrXor(data, bufferAt: 0, schedule: schedule, counterBlock: counterBlock, counterOffset: 0, blocks: testStreamBlocks)
+	end 'stream' else if which == testInit 'init'
+		aesGcmInitSpans(__Raw.loadWord(context, offset: testNewKeyBlockOffset), schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
+	end 'init' else if which == testSeal 'seal'
+		aesGcmSealSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
+	end 'seal' else if which == testOpen 'open'
+		_ = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, sealed: sealed, sealedAt: 0, sealedCount: testTextBytes + aesGcmTagBytes)
+	end 'open' else if which == testSealRange 'sealRange'
+		aesGcmSealRangeSpans(data, from: 0, until: testTextBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
+	end 'sealRange' else if which == testOpenRange 'openRange'
+		_ = aesGcmOpenRangeSpans(sealed, from: 0, until: testTextBytes + aesGcmTagBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
+	end 'openRange' else 'unknown'
+		runtimeFatal("testEnter: no such entry")
+	end 'unknown'
+	return 0
+end 'testEnter'
+
+// unsupported-targets: wasm32-wasi

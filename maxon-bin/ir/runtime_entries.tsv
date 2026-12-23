@@ -54,6 +54,16 @@
 #   an entry of code whose call starts a process of the host, and how: every start of one is a call of these. An executable whose
 #   link reaches one is linked with the fact (backend.Linked's startsHostProcess), which gives its run under a test runner the
 #   longer deadline of a run that starts a host process (the driver's runDeadlineMs), since such a start on a loaded machine is slow.
+# wipes	entry	what it holds
+#   an entry that handles key material, and what of it: every way back to its caller ends with
+#   `__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())`, and its own code only computes in registers, calls
+#   functions and wipes, so that once it has returned it leaves nothing of the key on the stack or in a register that a call may
+#   change. The driver holds the runtime's code to it (checkRuntimeWipes). StackWipe's missing column names the systems that have no code for the
+#   wipe, which each such entry's names too.
+# unwiped	entry	why
+#   an entry that could be taken for one that owes the wipe, and why it does not. An entry whose function reaches one of the
+#   processor's cipher or hash instructions, or the crypto routines' refusal of a wrong size, has a row of one of these two
+#   kinds, which the driver holds too. An entry has at most one of the two rows, and a function row.
 # reason	name	text
 #   why the interpreter halts a run at a use of what the native runtime does and it has no model of: its name, which is the word
 #   a program marked `// native-only: name` says and the raw value of a case of the interpreter's HaltReason, and its text, the
@@ -199,7 +209,7 @@ entry	FatalBegun	g.fatalBegun	Runtime	global	change	other	-	-	-	-	1 once the pro
 entry	ThreadStart	rt.threadStart	Runtime	internal	change	other	-	-	-	-	(context) by Win64: the start of a thread the runtime makes, which keeps stack for the fault handler, stores the context in the thread-local slot and calls workerMain
 entry	StackSwitch	rt.stackSwitch	Runtime	internal	change	other	-	-	-	-	(pair) -> the record it left: saves the registers of the running stack into the switch record at the pair's first word and goes on the stack of the record at its second, by the internal convention (docs/COMPILER.md, "Green threads")
 entry	CopyBytes	rt.copyBytes	Runtime	internal	change	other	-	-	-	-	(source, target, count) by the internal convention: copies count bytes, count above 0, between places that do not overlap, with the copy routines' copy (__Raw.copyBytes)
-entry	StackWipe	rt.stackWipe	Runtime	internal	change	other	-	-	-	-	(bytes, floor): zeroes the vector registers the internal convention lets a call change, then the bytes below the caller's stack pointer down to the higher of floor and that pointer less bytes, from the top down, then the thread's signal stack where a signal came since the last wipe
+entry	StackWipe	rt.stackWipe	Runtime	internal	change	other	-	-	-	wasi	(bytes, floor): zeroes the vector registers the internal convention lets a call change, then the bytes below the caller's stack pointer down to the higher of floor and that pointer less bytes, from the top down, then the thread's signal stack where a signal came since the last wipe; it returns with every general register that a call may change zeroed
 entry	VectorRegistersStore	rt.vectorRegistersStore	Runtime	internal	change	other	-	-	-	-	(at) -> count: stores the vector registers the internal convention lets a call change at the address, sixteen bytes each in the order of their numbers
 entry	GreenStart	rt.greenStart	Runtime	internal	change	other	-	-	-	-	the code a green thread's stack starts at, which a switch onto a stack that has not run returns to: it calls the code in r12 with the word in rbx
 entry	AsyncPreempt	rt.asyncPreempt	Runtime	internal	change	other	-	-	-	-	the code the monitor makes a green thread it stops return into, at the address it stopped at: it saves every register and the flags, calls the code at contextPreemptCodeOffset of the thread's context with the context, and gives them back
@@ -283,7 +293,7 @@ entry	CpuHasAes	rt.aes.cpuHas	Source	call	change	pure	-	-	-	-	() -> bool: whethe
 entry	AesExpandKey	rt.aes.expandKey	Source	call	change	first	-	-	-	wasi	(schedule ByteArray, key ByteArray): the encryption and then the decryption round keys of a 16-, 24- or 32-byte key
 entry	AesEncryptBlock	rt.aes.encryptBlock	Source	call	change	first	-	-	-	wasi	(output ByteArray, at, schedule, input ByteArray, at): one block encrypted
 entry	AesDecryptBlock	rt.aes.decryptBlock	Source	call	change	first	-	-	-	wasi	(output ByteArray, at, schedule, input ByteArray, at): one block decrypted
-entry	AesCtrXor	rt.aes.ctrXor	Source	call	change	first	-	-	-	wasi	(buffer ByteArray, at, schedule, counter block, counter offset, blocks): a group of counter-mode blocks XORed in place
+entry	AesCtrXor	rt.aes.ctrXor	Source	call	change	first	-	-	-	wasi	(buffer ByteArray, at, schedule, counter block, counter offset, blocks): any number of whole counter-mode blocks, a whole stream, XORed in place
 entry	AesGcmInitSpans	rt.aes.gcmInitSpans	Source	call	write	first	-	-	-	wasi	(key block ByteArray, schedule span): the powers of the hash subkey and the round keys
 entry	AesGcmSealSpans	rt.aes.gcmSealSpans	Source	call	change	first	-	-	-	wasi	(output ByteArray, at, key block, nonce span, additional data span, plain text span): the cipher text and its tag
 entry	AesGcmOpenSpans	rt.aes.gcmOpenSpans	Source	call	change	first	-	-	-	wasi	(output ByteArray, at, key block, nonce span, additional data span, sealed span) -> bool: the plain text, and whether the tag is right
@@ -291,8 +301,10 @@ entry	AesGcmSealRangeSpans	rt.aes.gcmSealRangeSpans	Source	call	write	first	-	-	
 entry	AesGcmOpenRangeSpans	rt.aes.gcmOpenRangeSpans	Source	call	write	first	-	-	-	wasi	(buffer ByteArray, from, until, key block, nonce span, additional data span) -> bool: whether the tag is right, and only then the cipher text opened in place
 entry	CpuHasSha	rt.sha.cpuHas	Source	call	change	pure	-	-	-	-	() -> bool: whether rt.sha.blocks256 has a tier on the processor, the SHA-256 instructions or on x64 the vector schedule of SSSE3 and SSE4.1, which the process's start probed
 entry	Sha256Blocks	rt.sha.blocks256	Source	call	write	first	-	-	-	wasi	(state ByteArray, data ByteArray, at, blocks): the blocks of the data from at compressed into the state
+entry	Sha256KeyedBlocks	rt.sha.blocks256Keyed	Source	call	write	first	-	-	-	wasi	(state ByteArray, data ByteArray, at, blocks): rt.sha.blocks256 of input that holds a secret, what the compression leaves of it wiped
 entry	CpuHasSha512	rt.sha.cpuHas512	Source	call	change	pure	-	-	-	-	() -> bool: whether the processor has the SHA-512 instructions, which the process's start probed
 entry	Sha512Blocks	rt.sha.blocks512	Source	call	write	first	-	-	-	wasi	(state ByteArray, data ByteArray, at, blocks): the 128-byte blocks of the data from at compressed into the 64-byte state
+entry	Sha512KeyedBlocks	rt.sha.blocks512Keyed	Source	call	write	first	-	-	-	wasi	(state ByteArray, data ByteArray, at, blocks): rt.sha.blocks512 of input that holds a secret, what the compression leaves of it wiped
 entry	CpuHasSha1	rt.sha.cpuHas1	Source	call	change	pure	-	-	-	-	() -> bool: whether the processor has the SHA-1 instructions, which the process's start probed
 entry	Sha1Blocks	rt.sha.blocks1	Source	call	write	first	-	-	-	wasi	(state ByteArray, data ByteArray, at, blocks): the 64-byte blocks of the data from at compressed into the 20-byte state
 entry	CpuHasChaCha	rt.chacha.cpuHas	Source	call	change	pure	-	-	-	-	() -> bool: whether the processor has the vector instructions of the ChaCha20 routine, which the process's start probed
@@ -908,8 +920,10 @@ function	AesGcmSealRangeSpans	aesGcmSealRangeSpans(buffer Count, from Count, unt
 function	AesGcmOpenRangeSpans	aesGcmOpenRangeSpans(buffer Count, from Count, until Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count) Bool
 function	CpuHasSha	cpuHasSha() Bool
 function	Sha256Blocks	sha256Blocks(state Count, data Count, dataAt Count, blocks Count)
+function	Sha256KeyedBlocks	sha256KeyedBlocks(state Count, data Count, dataAt Count, blocks Count)
 function	CpuHasSha512	cpuHasSha512() Bool
 function	Sha512Blocks	sha512Blocks(state Count, data Count, dataAt Count, blocks Count)
+function	Sha512KeyedBlocks	sha512KeyedBlocks(state Count, data Count, dataAt Count, blocks Count)
 function	CpuHasSha1	cpuHasSha1() Bool
 function	Sha1Blocks	sha1Blocks(state Count, data Count, dataAt Count, blocks Count)
 function	CpuHasChaCha	cpuHasChaCha() Bool
@@ -1356,6 +1370,41 @@ fixed	HashState	rt.hashAtStart alone writes the seed, in both starts (runMainGre
 starts	StartRequest	starts the child of every run and spawn, on each system as its startChild does
 starts	DebugLaunch	creates the debuggee itself, with the Win32 debug flags no run's start takes
 
+# The entries that handle key material, which wipe what they leave of it. The library hands the keyed hash entries every
+# block that holds a secret or is made of one, HMAC's and HKDF's among them.
+wipes	AesExpandKey	the key and the round keys
+wipes	AesEncryptBlock	the round keys and the state of the block
+wipes	AesDecryptBlock	the round keys and the state of the block
+wipes	AesCtrXor	the round keys and the key stream
+wipes	AesGcmInitSpans	the round keys and the hash subkey
+wipes	AesGcmSealSpans	the round keys, the hash subkey's powers, the key stream and the tag's mask
+wipes	AesGcmOpenSpans	the round keys, the hash subkey's powers, the key stream and the tag's mask
+wipes	AesGcmSealRangeSpans	the round keys, the hash subkey's powers, the key stream and the tag's mask
+wipes	AesGcmOpenRangeSpans	the round keys, the hash subkey's powers, the key stream and the tag's mask
+wipes	ChaCha20XorSpans	the key and the key stream
+wipes	ChaCha20XorRangeSpans	the key and the key stream
+wipes	Sha256KeyedBlocks	the secret's blocks and the state made of them
+wipes	Sha512KeyedBlocks	the secret's blocks and the state made of them
+unwiped	Sha256Blocks	hashes data that is no key; a caller with a secret calls Sha256KeyedBlocks
+unwiped	Sha512Blocks	hashes data that is no key; a caller with a secret calls Sha512KeyedBlocks
+unwiped	Sha1Blocks	hashes data that is no key: the library keys no SHA-1
+unwiped	RandomFill	the system writes straight into the caller's buffer, and what its own code leaves on the stack is the system's
+unwiped	HashBytes	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	HashWords	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	HashWidenedBytes	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	HashStringBytes	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	HashText	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	CharHash	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	HashSeedDraw	the hash seed is against collisions alone and lives in memory for the life of the process
+unwiped	HashAtStart	makes the hash seed, which is against collisions alone and lives in memory for the life of the process
+unwiped	AloneAtStart	makes the hash seed, which is against collisions alone and lives in memory for the life of the process
+unwiped	MainRun	makes the hash seed, which is against collisions alone and lives in memory for the life of the process
+unwiped	MainRunCounted	makes the hash seed, which is against collisions alone and lives in memory for the life of the process
+unwiped	SystemRootsStatus	certificates and trust roots are public data
+unwiped	SystemRootsLoad	certificates and trust roots are public data
+unwiped	SystemRootsFind	certificates and trust roots are public data
+unwiped	PlatformVerifyChain	certificates and trust roots are public data
+
 # How the interpreter runs the entries that no function of its own does, a family of each shape: the answers it gives, the
 # entries it runs as another, and the halts at an entry it has no model of, each naming the entry's symbol.
 
@@ -1575,7 +1624,9 @@ interp	AesGcmOpenSpans	run=Instructions
 interp	AesGcmSealRangeSpans	run=Instructions
 interp	AesGcmOpenRangeSpans	run=Instructions
 interp	Sha256Blocks	run=Instructions
+interp	Sha256KeyedBlocks	run=Instructions
 interp	Sha512Blocks	run=Instructions
+interp	Sha512KeyedBlocks	run=Instructions
 interp	Sha1Blocks	run=Instructions
 interp	ChaCha20XorSpans	run=Instructions
 interp	ChaCha20XorRangeSpans	run=Instructions

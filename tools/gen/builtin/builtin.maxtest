@@ -241,7 +241,7 @@ test 'the runtime entries are read with their functions in the order of the entr
 end 'the runtime entries are read with their functions in the order of the entries'
 
 test 'a runtime entry or function the table cannot hold is refused'
-	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, fixed, starts, reason, family, parameter or interp")
+	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, fixed, starts, reason, family, parameter, interp, wipes or unwiped")
 	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 12 tab-separated columns, found 11")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
@@ -264,6 +264,37 @@ function expectNamesOnly(kind String, accepted String, refused String, reason St
 	expectEntriesProblem("function\tAlloc", new: "{kind}\t{accepted}\ta word\n{kind}\t{refused}\ta word\nfunction\tAlloc", want: "the {kind} row names {refused}, which is {reason}")
 	expectEntriesProblem("function\tAlloc", new: "{kind}\tTables\tno entry\nfunction\tAlloc", want: "the {kind} row names Tables, which is {reason}")
 end 'expectNamesOnly'
+
+// wipeEntry is a row of the entry StackWipe, missing on wasi.
+let wipeEntry = "entry\tStackWipe\trt.stackWipe\tRuntime\tinternal\tchange\tother\t-\t-\t-\twasi\tthe wipe\n"
+
+// keyed is smallEntries with rows after it and Write missing on the systems of missing.
+function keyed(rows String, missing String = "wasi") returns String
+	return "{missingOf(missing)}{rows}"
+end 'keyed'
+
+function expectKeyProblem(rows String, want String, missing String = "wasi")
+	let got = entriesProblem(keyed(rows, missing: missing))
+	if got != want then panic("{output.quoted(rows)}: problem {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectKeyProblem'
+
+test 'the wipes and unwiped rows are read and become the query of what the table says of the keys of an entry'
+	let read = acceptedEntries(keyed("{wipeEntry}wipes\tWrite\ta key\nunwiped\tAlloc\tpublic data\n"), what: "a wipes and an unwiped row")
+	Expect.contains(keyMaterialText(read.table), needle: "\tif symbol == Rt.rtWrite then return RtKeyMaterial.wipes\n\tif symbol == Rt.rtAlloc then return RtKeyMaterial.unwiped\n\treturn RtKeyMaterial.unsaid\n", message: "the query")
+	Expect.contains(keyMaterialText(acceptedEntries(smallEntries, what: "no row of keys").table), needle: "returns RtKeyMaterial\n\treturn RtKeyMaterial.unsaid\n", message: "a table of no such row")
+end 'the wipes and unwiped rows are read and become the query of what the table says of the keys of an entry'
+
+test 'a wipes or unwiped row that the table cannot hold is refused'
+	expectKeyProblem("unwiped\tWritten\tpublic data\n", want: "the unwiped row names Written, which the table does not have")
+	expectKeyProblem("{wipeEntry}wipes\tWritten\ta key\n", want: "the wipes row names Written, which the table does not have")
+	expectKeyProblem("unwiped\tTable\tpublic data\n", want: "the unwiped row names Table, which no function row defines: the wipe is held in the code of an entry's function")
+	expectKeyProblem("{wipeEntry}wipes\tStackWipe\ta key\n", want: "the wipes row names StackWipe, which no function row defines: the wipe is held in the code of an entry's function")
+	expectKeyProblem("unwiped\tWrite\tpublic data\nunwiped\tWrite\tpublic data\n", want: "entry Write has two rows of the wipes and unwiped kinds: it has at most one, which says whether it wipes")
+	expectKeyProblem("{wipeEntry}wipes\tWrite\ta key\nunwiped\tWrite\tpublic data\n", want: "entry Write has two rows of the wipes and unwiped kinds: it has at most one, which says whether it wipes")
+	expectKeyProblem("unwiped\tWrite\t-\n", want: "the unwiped row of Write says nothing: say what of a key the entry holds, or why it does not wipe")
+	expectKeyProblem("{wipeEntry}wipes\tWrite\ta key\n", missing: "-", want: "entry Write wipes, and wasi has no code for the wipe (StackWipe is missing on it): name wasi in the missing column of Write too")
+	expectKeyProblem("wipes\tWrite\ta key\n", want: "the wipes row of Write needs the entry StackWipe, whose missing column names the systems with no code for the wipe, and the table has none")
+end 'a wipes or unwiped row that the table cannot hold is refused'
 
 test 'a readable row names a global entry'
 	expectNamesOnly("readable", accepted: "Table", refused: "Write", reason: "no global entry: a debugger reads only a global's word")

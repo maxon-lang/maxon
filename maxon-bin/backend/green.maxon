@@ -176,12 +176,14 @@ let wipeZero = target.X64Register.r8
 export let wipeBlockBytes = 64 as Count
 
 // emitStackWipe writes rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes
-// the xmm registers the internal convention lets a call change, then the words below the stack pointer from the top down
-// to the higher of the floor and the stack pointer less the bytes, the return address's word among them, and returns.
+// the xmm and general registers the internal convention lets a call change, then the words below the stack pointer from the
+// top down to the higher of the floor and the stack pointer less the bytes, the return address's word among them, and
+// returns with the general registers it used itself zeroed too. Every system needs the general registers zeroed, since an
+// exception on Windows writes them onto the thread's stack as a signal writes them onto the signal stack.
 //
-// Where the system has signals it zeroes the general registers a call may change too, and then, if a signal's handler has run on
-// the thread since the last wipe (contextSignalledOffset), the thread's signal stack, where the system saved the registers of the
-// code the signal stopped. The word is read only once no register and no word of the stack holds what the calls left, so a
+// Where the system has signals it then zeroes, if a signal's handler has run on the thread since the last wipe
+// (contextSignalledOffset), the thread's signal stack, where the system saved the registers of the code the signal stopped.
+// The word is read only once no register and no word of the stack holds what the calls left, so a
 // signal that comes after the read saves none of it, and one that came before it has set the word. The word is cleared before the
 // stack is zeroed, so a signal that comes meanwhile sets it again and the stack is zeroed once more. The whole signal
 // stack is zeroed: how far down it was used is the size of the system's frame, which the processor's state decides, with the
@@ -198,13 +200,11 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	for n in changed 'vectors'
 		encodePxorRegReg(u.asm.code, dest: target.x64RegisterOf(n), src: target.x64RegisterOf(n))
 	end 'vectors'
-	if hasSignals(system) 'signals'
-		for n in changedGenerals(ast.TargetArch.x64) 'generals'
-			let r = target.x64RegisterOf(n)
-			if r == argWord() or r == floorWord or r == wipeReturn or r == wipeLow or r == wipeCursor or r == wipeZero then continue 'generals'
-			u.asm.bitXor(r, src: r)
-		end 'generals'
-	end 'signals'
+	for n in changedGenerals(ast.TargetArch.x64) 'generals'
+		let r = target.x64RegisterOf(n)
+		if r == argWord() or r == floorWord or r == wipeReturn or r == wipeLow or r == wipeCursor or r == wipeZero then continue 'generals'
+		u.asm.bitXor(r, src: r)
+	end 'generals'
 	let zeroed = target.x64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
 	let floorReady = u.asm.newLabel()
 	let blocks = u.asm.newLabel()
@@ -249,6 +249,11 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 		u.asm.bind(clean)
 	end 'signalled'
 	u.asm.push(wipeReturn)
+	// After the push, since wipeReturn is one of these.
+	for n in changedGenerals(ast.TargetArch.x64) 'used'
+		let r = target.x64RegisterOf(n)
+		u.asm.bitXor(r, src: r)
+	end 'used'
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackWipe'

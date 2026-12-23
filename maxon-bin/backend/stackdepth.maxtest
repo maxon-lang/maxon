@@ -64,7 +64,7 @@ type DepthLink
 	// rootDepth is the depth of the calls of the unit's first function, counting the chains of kind.
 	function rootDepth(kind StackDepthKind) returns Count
 		var depths = StackDepths.of(links, kind: kind)
-		return depths.below(links, units: units, defined: defined, unit: 0, section: 0)
+		return depths.below(links, units: units, defined: defined, unit: 0, section: 0, symbol: depthRoot)
 	end 'rootDepth'
 
 	function requireRoomOfAStop()
@@ -82,6 +82,26 @@ test 'a chain that never comes back counts among every chain and not among those
 	expectDepths(depthGraph(), label: "a unit made now")
 	expectDepths(keptUnit(depthGraph()), label: "a kept unit")
 end 'a chain that never comes back counts among every chain and not among those that come back'
+
+// recursesOption has the test below, in a second process of this executable, ask the depth of calls that recurse, which ends
+// that process.
+let recursesOption = "stops-at-a-recursion"
+
+function linkRecursing()
+	var u = CodeUnit.new()
+	addSection(u, symbol: depthRoot, stack: 0, returns: true, calls: [depthReturns])
+	addSection(u, symbol: depthReturns, stack: 0, returns: true, calls: [depthUnder])
+	addSection(u, symbol: depthUnder, stack: 0, returns: true, calls: [depthReturns])
+	_ = DepthLink.of(u).rootDepth(StackDepthKind.returningChains)
+end 'linkRecursing'
+
+test 'a stack depth through a call that recurses is refused, naming the cycle and the function asked of'
+	if startedWith(recursesOption) 'child'
+		linkRecursing()
+		return
+	end 'child'
+	expectPanicOfSecondRun(recursesOption, expected: "a call that recurses, which has no bound: {depthReturns} -> {depthUnder} -> {depthReturns}, under {depthRoot}, whose stack depth is asked for")
+end 'a stack depth through a call that recurses is refused, naming the cycle and the function asked of'
 
 // stopsPastRoomOption has the test below, in a second process of this executable, hold a stop whose fatal chain is past
 // its room to the link's bound, which ends that process.
@@ -105,3 +125,36 @@ test 'the room of a stop of a green thread counts the chains that never come bac
 	end 'child'
 	expectPanicOfSecondRun(stopsPastRoomOption, expected: "a stop of a green thread takes {table.successor(asyncPreemptStackBytes as Count)} bytes of its stack")
 end 'the room of a stop of a green thread counts the chains that never come back'
+
+// clearedReturn is every general register that a call of the internal convention may change zeroed, and the return.
+function clearedReturn(arch ast.TargetArch) returns ByteArray
+	var tail = Asm.new()
+	for n in changedGenerals(arch) 'generals'
+		match arch 'zero'
+			x64 then tail.bitXor(target.x64RegisterOf(n), src: target.x64RegisterOf(n))
+			arm64 then tail.arm64MovImm(target.arm64RegisterOf(n), value: 0)
+			wasm32 then panic("wasm32 has no rt.stackWipe")
+		end 'zero'
+	end 'generals'
+	match arch 'return'
+		x64 then tail.ret()
+		arm64 then tail.arm64Ret()
+		wasm32 then panic("wasm32 has no rt.stackWipe")
+	end 'return'
+	return tail.code.clone()
+end 'clearedReturn'
+
+test 'rt.stackWipe returns with every general register that a call may change zeroed'
+	for machine in nativeTargets 'targets'
+		var u = CodeUnit.new()
+		match machine.arch 'arch'
+			x64 then emitStackWipe(u, system: machine.system)
+			arm64 then emitArm64StackWipe(u, system: machine.system)
+			wasm32 then panic("wasm32 has no rt.stackWipe")
+		end 'arch'
+		let tail = clearedReturn(machine.arch)
+		let from = try u.asm.code.count() - tail.count() otherwise panic("{machine.name()}: rt.stackWipe is shorter than the zeroing of the registers")
+		let last = try u.asm.code.slice(from, endIndex: u.asm.code.count()) otherwise panic("{machine.name()}: rt.stackWipe's end is past its code")
+		if last.toArray() != tail then panic("{machine.name()}: rt.stackWipe returns with a general register that a call may change not zeroed")
+	end 'targets'
+end 'rt.stackWipe returns with every general register that a call may change zeroed'

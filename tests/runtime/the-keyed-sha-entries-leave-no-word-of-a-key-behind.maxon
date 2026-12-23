@@ -1,0 +1,193 @@
+// The runtime's keyed SHA entries leave nothing of a key behind: once one has compressed an HMAC's key block, neither the
+// stack its calls took below its caller's nor the vector registers that the internal convention lets a call change hold a
+// 32-bit word of the key in the block, as it lies or as the rounds read it, or of the state it gives. Each plain entry, the
+// work of a keyed one, which wipes nothing, leaves some, which the scan finds. SHA-256 is run on the tier the processor
+// picks and, on x64, on the schedule tier too, by the word of the processor's features with the SHA instructions' bit
+// cleared. A processor without the SHA-512 instructions, x64's among them, is not asked to run them: standard error says so
+// and the lines are passed over.
+// with: runtime/residue
+// model-gap: residue
+//> sha256Blocks unwiped, words found 1
+//> sha256KeyedBlocks left 0
+//> sha256Blocks on the schedule tier unwiped, words found 1
+//> sha256KeyedBlocks on the schedule tier left 0
+//> sha512Blocks unwiped, words found 1
+//> sha512KeyedBlocks left 0
+
+let testKeyBytes = 32 as Count
+
+let testInnerPad = 0x36 as Byte
+
+// The words of the key in its block, whose rest, the pad alone, is no secret.
+let testKeyWords = 4 as Count
+
+let testSha256BlockBytes = 64 as Count
+
+let testSha256StateBytes = 32 as Count
+
+let testSha512BlockBytes = 128 as Count
+
+let testSha512StateBytes = 64 as Count
+
+// SHA-256's first eight round constants, a vector's two words for each group of four rounds.
+let testFirstConstantsLow = 0x71374491428A2F98 as Count
+
+let testFirstConstantsHigh = 0xE9B5DBA5B5C0FBCF as Count
+
+let testSecondConstantsLow = 0x59F111F13956C25B as Count
+
+let testSecondConstantsHigh = 0xAB1C5ED5923F82A4 as Count
+
+// What the context holds after the entry's word, a word each.
+let testBlockOffset = 8 as Count
+
+let testStateOffset = 16 as Count
+
+let testInitialOffset = 24 as Count
+
+let testContextBytes = 32 as Count
+
+let testVectorBytes = 16 as Count
+
+// The entries testEnter calls.
+let testPlain256 = 0 as Count
+
+let testKeyed256 = 1 as Count
+
+let testPlain512 = 2 as Count
+
+let testKeyed512 = 3 as Count
+
+function main() returns ExitCode
+	test256()
+	#if arch(arm64)
+		if cpuHasSha512() 'instructions'
+			test512()
+			return 0
+		end 'instructions'
+	#endif
+	write(standardErrorStream, text: "the processor has no SHA-512 instructions: their lines are passed over\n")
+	write(standardOutputStream, text: "sha512Blocks unwiped, words found 1\nsha512KeyedBlocks left 0\n")
+	return 0
+end 'main'
+
+// test256 looks for the key in the block, its lanes in the order the rounds read them, the sums of its first two groups of
+// rounds with their constants, and the state.
+function test256()
+	let context = testContext(testSha256BlockBytes, stateBytes: testSha256StateBytes)
+	let block = __Raw.loadWord(context, offset: testBlockOffset)
+	let initial = __Raw.loadWord(context, offset: testInitialOffset)
+	let state = __Raw.loadWord(context, offset: testStateOffset)
+	__Raw.storeWord32(collectionData(initial), offset: 0, value: 0x6A09E667)
+	__Raw.storeWord32(collectionData(initial), offset: 4, value: 0xBB67AE85)
+	__Raw.storeWord32(collectionData(initial), offset: 8, value: 0x3C6EF372)
+	__Raw.storeWord32(collectionData(initial), offset: 12, value: 0xA54FF53A)
+	__Raw.storeWord32(collectionData(initial), offset: 16, value: 0x510E527F)
+	__Raw.storeWord32(collectionData(initial), offset: 20, value: 0x9B05688C)
+	__Raw.storeWord32(collectionData(initial), offset: 24, value: 0x1F83D9AB)
+	__Raw.storeWord32(collectionData(initial), offset: 28, value: 0x5BE0CD19)
+	let secretWords = testKeyWords * 3 + testSha256StateBytes / wordBytes
+	let secrets = alloc(secretWords * wordBytes)
+	let data = collectionData(block)
+	copyForward(data, target: secrets, count: testKeyBytes)
+	let swap = __Raw.vectorOfWords(shaLaneSwapLow, high: shaLaneSwapHigh)
+	let first = __Raw.vectorShuffleBytes(__Raw.vectorLoad(data, offset: 0), picks: swap)
+	let second = __Raw.vectorShuffleBytes(__Raw.vectorLoad(data, offset: testVectorBytes), picks: swap)
+	__Raw.vectorStore(secrets, offset: testKeyBytes, value: first)
+	__Raw.vectorStore(secrets, offset: testKeyBytes + testVectorBytes, value: second)
+	__Raw.vectorStore(secrets, offset: testKeyBytes * 2, value: __Raw.vectorAddLanes32(first, right: __Raw.vectorOfWords(testFirstConstantsLow, high: testFirstConstantsHigh)))
+	__Raw.vectorStore(secrets, offset: testKeyBytes * 2 + testVectorBytes, value: __Raw.vectorAddLanes32(second, right: __Raw.vectorOfWords(testSecondConstantsLow, high: testSecondConstantsHigh)))
+	copyForward(collectionData(initial), target: collectionData(state), count: testSha256StateBytes)
+	sha256Blocks(state, data: block, dataAt: 0, blocks: 1)
+	copyForward(collectionData(state), target: __Raw.wrappingAdd(secrets, right: testKeyBytes * 3), count: testSha256StateBytes)
+	let scan = ResidueScan.make(__Raw.codeAddress("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
+	scan.control("sha256Blocks", which: testPlain256)
+	scan.report("sha256KeyedBlocks", which: testKeyed256)
+	let features = cpuFeatures()
+	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: features xor (features and featureSha))
+	scan.control("sha256Blocks on the schedule tier", which: testPlain256)
+	scan.report("sha256KeyedBlocks on the schedule tier", which: testKeyed256)
+	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: features)
+	scan.dropped()
+	free(secrets)
+	testContextDropped(context)
+end 'test256'
+
+#if arch(arm64)
+	// test512 looks for the key in the block, its lanes in the order the rounds read them, and the state.
+	function test512()
+		let context = testContext(testSha512BlockBytes, stateBytes: testSha512StateBytes)
+		let block = __Raw.loadWord(context, offset: testBlockOffset)
+		let initial = __Raw.loadWord(context, offset: testInitialOffset)
+		let state = __Raw.loadWord(context, offset: testStateOffset)
+		let words = collectionData(initial)
+		__Raw.storeWord(words, offset: 0, value: 0x6A09E667F3BCC908)
+		__Raw.storeWord(words, offset: 8, value: 0xBB67AE8584CAA73B)
+		__Raw.storeWord(words, offset: 16, value: 0x3C6EF372FE94F82B)
+		__Raw.storeWord(words, offset: 24, value: 0xA54FF53A5F1D36F1)
+		__Raw.storeWord(words, offset: 32, value: 0x510E527FADE682D1)
+		__Raw.storeWord(words, offset: 40, value: 0x9B05688C2B3E6C1F)
+		__Raw.storeWord(words, offset: 48, value: 0x1F83D9ABFB41BD6B)
+		__Raw.storeWord(words, offset: 56, value: 0x5BE0CD19137E2179)
+		let secretWords = testKeyWords * 2 + testSha512StateBytes / wordBytes
+		let secrets = alloc(secretWords * wordBytes)
+		let data = collectionData(block)
+		copyForward(data, target: secrets, count: testKeyBytes)
+		let swap = __Raw.vectorOfWords(sha512LaneReverseLow, high: sha512LaneReverseHigh)
+		__Raw.vectorStore(secrets, offset: testKeyBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(data, offset: 0), picks: swap))
+		__Raw.vectorStore(secrets, offset: testKeyBytes + testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(data, offset: testVectorBytes), picks: swap))
+		copyForward(words, target: collectionData(state), count: testSha512StateBytes)
+		sha512Blocks(state, data: block, dataAt: 0, blocks: 1)
+		copyForward(collectionData(state), target: __Raw.wrappingAdd(secrets, right: testKeyBytes * 2), count: testSha512StateBytes)
+		let scan = ResidueScan.make(__Raw.codeAddress("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
+		scan.control("sha512Blocks", which: testPlain512)
+		scan.report("sha512KeyedBlocks", which: testKeyed512)
+		scan.dropped()
+		free(secrets)
+		testContextDropped(context)
+	end 'test512'
+#endif
+
+// testContext is a context with an HMAC's inner key block of blockBytes and two states.
+function testContext(blockBytes Count, stateBytes Count) returns Count
+	let context = alloc(testContextBytes)
+	let block = residueHeld(context, offset: testBlockOffset, box: residueBox(blockBytes, seed: 0))
+	let data = collectionData(block)
+	for i in 0 upto blockBytes 'bytes'
+		var key = 0 as Byte
+		if i < testKeyBytes then key = residueKeyByte(i)
+		__Raw.storeByte(data, offset: i, value: key xor testInnerPad)
+	end 'bytes'
+	_ = residueHeld(context, offset: testStateOffset, box: residueBox(stateBytes, seed: 0))
+	_ = residueHeld(context, offset: testInitialOffset, box: residueBox(stateBytes, seed: 0))
+	return context
+end 'testContext'
+
+function testContextDropped(context Count)
+	for offset in 1 upto testContextBytes / wordBytes 'boxes'
+		free(__Raw.loadWord(context, offset: offset * wordBytes))
+	end 'boxes'
+	free(context)
+end 'testContextDropped'
+
+function testEnter(context Count) returns Count
+	let which = __Raw.loadWord(context, offset: residueWhichOffset)
+	let block = __Raw.loadWord(context, offset: testBlockOffset)
+	let state = __Raw.loadWord(context, offset: testStateOffset)
+	let initial = __Raw.loadWord(context, offset: testInitialOffset)
+	copyForward(collectionData(initial), target: collectionData(state), count: collectionLength(state))
+	if which == testPlain256 'plain256'
+		sha256Blocks(state, data: block, dataAt: 0, blocks: 1)
+	end 'plain256' else if which == testKeyed256 'keyed256'
+		sha256KeyedBlocks(state, data: block, dataAt: 0, blocks: 1)
+	end 'keyed256' else if which == testPlain512 'plain512'
+		sha512Blocks(state, data: block, dataAt: 0, blocks: 1)
+	end 'plain512' else if which == testKeyed512 'keyed512'
+		sha512KeyedBlocks(state, data: block, dataAt: 0, blocks: 1)
+	end 'keyed512' else 'unknown'
+		runtimeFatal("testEnter: no such entry")
+	end 'unknown'
+	return 0
+end 'testEnter'
+
+// unsupported-targets: wasm32-wasi

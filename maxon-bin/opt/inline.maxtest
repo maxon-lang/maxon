@@ -35,24 +35,36 @@ test 'isCalledFromLoop walks each caller of a module once a level however long i
 	if large > bound * 2 then panic("isCalledFromLoop took {large} steps for a chain of {chainFunctions * 2} functions")
 end 'isCalledFromLoop walks each caller of a module once a level however long its chains'
 
+// startGiven starts the function of handle decl in b and gives its entry block, which sets given to a constant.
+function startGiven(mutates b ir.Builder, decl ast.FuncID, consumes name String, sets given ir.Reg) returns ir.BlockID
+	b.start(decl, name: name, paramCount: 0)
+	let entry = b.newBlock()
+	given = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(entry, i: ir.newConst(given, value: 1))
+	return entry
+end 'startGiven'
+
+// emitCalls has block call each of callees with given.
+function emitCalls(mutates b ir.Builder, block ir.BlockID, callees ast.FuncIDList, given ir.Reg)
+	for callee in callees 'calls'
+		let call = b.call(ir.noReg, target: callee, args: [given] as ir.RegList, area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+		b.emit(block, i: call)
+	end 'calls'
+end 'emitCalls'
+
 // branchingCaller is the function of handle decl whose branch leads to a block that calls each of callees and then, where
 // loops says so, goes back to the branch, a loop, and otherwise ends in a trap, as the exit door calls its hooks before the
 // end of the process.
 function branchingCaller(decl ast.FuncID, callees ast.FuncIDList, loops bool) returns ir.IrFunction
 	var b = ir.Builder.new()
-	b.start(decl, name: "f{decl}", paramCount: 0)
-	let entry = b.newBlock()
+	var c as ir.Reg
+	let entry = startGiven(b, decl: decl, name: "f{decl}", given: c)
 	let header = b.newBlock()
 	let body = b.newBlock()
 	let exit = b.newBlock()
-	let c = b.f.newReg(ir.IrKind.kindScalar)
-	b.emit(entry, i: ir.newConst(c, value: 1))
 	b.terminate(entry, t: ir.newJump(header))
 	b.terminate(header, t: ir.newBranch(c, ifTrue: body, ifFalse: exit))
-	for callee in callees 'calls'
-		let call = b.call(ir.noReg, target: callee, args: [c] as ir.RegList, area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
-		b.emit(body, i: call)
-	end 'calls'
+	emitCalls(b, block: body, callees: callees, given: c)
 	if loops 'loops'
 		b.terminate(body, t: ir.newJump(header))
 	end 'loops' else 'traps'
@@ -123,6 +135,17 @@ function emptyLeaf(decl ast.FuncID) returns ir.IrFunction
 	return b.f
 end 'emptyLeaf'
 
+// plansCopies is whether the plan that o makes for caller in a first round copies any of callees, each of the kind kind.
+function plansCopies(mutates o Optimizer, caller ir.IrFunction, callees ir.IrFunctionList, kind InlineKind, bodies bool) returns bool
+	var own = Leaves.of(0)
+	for i in 0 upto callees.count() 'callees'
+		own.classify(callees.get(i), place: i, kind: kind)
+	end 'callees'
+	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+	var copied = 0 as Count
+	return planInlining(o, f: caller, own: own, ownFns: callees, named: named, bodies: bodies, round: 0, copied: copied)
+end 'plansCopies'
+
 // A call of a leaf that does nothing is erased wherever it is, in a block that ends in a trap too, where a call of a leaf
 // that does something stays a call.
 test 'a leaf that does nothing is copied into a cold block and one that does something is not'
@@ -131,15 +154,9 @@ test 'a leaf that does nothing is copied into a cold block and one that does som
 	var fns = ir.IrFunctionList.create(0)
 	fns.push(frameLeaf(ir.Opcode.opThreadContext))
 	fns.push(emptyLeaf(empty))
-	fns.push(branchingCaller(3 as ast.FuncID, callees: [busy, empty] as ast.FuncIDList, loops: false))
-	var own = Leaves.of(0)
-	own.classify(fns.get(0), place: 0, kind: InlineKind.leaf)
-	own.classify(fns.get(1), place: 1, kind: InlineKind.leaf)
-	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+	let caller = branchingCaller(3 as ast.FuncID, callees: [busy, empty] as ast.FuncIDList, loops: false)
 	var o = Optimizer.new(false)
-	var copied = 0 as Count
-	let caller = fns.get(2).clone()
-	if not planInlining(o, f: caller, own: own, ownFns: fns, named: named, bodies: false, round: 0, copied: copied) then panic("nothing is copied into the cold block")
+	if not plansCopies(o, caller: caller, callees: fns, kind: InlineKind.leaf, bodies: false) then panic("nothing is copied into the cold block")
 	var calls = 0 as Count
 	for k in 0 upto caller.instrs.count() 'instrs'
 		if caller.instrAt(k).op != ir.Opcode.opCall then continue 'instrs'
@@ -151,3 +168,37 @@ test 'a leaf that does nothing is copied into a cold block and one that does som
 	end 'instrs'
 	if calls != 2 then panic("the cold block holds {calls} calls, not 2")
 end 'a leaf that does nothing is copied into a cold block and one that does something is not'
+
+// depthReader is a function of handle decl that calls each of callees and then reads the depth of the stack its calls take
+// where readsDepth says so, as an entry of the runtime that wipes what its calls left does, and the thread's context otherwise.
+function depthReader(decl ast.FuncID, callees ast.FuncIDList, readsDepth bool) returns ir.IrFunction
+	var b = ir.Builder.new()
+	var given as ir.Reg
+	let entry = startGiven(b, decl: decl, name: "reader", given: given)
+	emitCalls(b, block: entry, callees: callees, given: given)
+	let value = b.f.newReg(ir.IrKind.kindScalar)
+	if readsDepth 'depth'
+		b.emit(entry, i: ir.newCalleeStackDepth(value))
+	end 'depth' else 'context'
+		b.emit(entry, i: ir.newThreadContext(value))
+	end 'context'
+	b.terminate(entry, t: ir.newRet(value))
+	return b.finish()
+end 'depthReader'
+
+// copiesInto is whether a plan of the first round copies a leaf or a body into depthReader(readsDepth).
+function copiesInto(readsDepth bool, kind InlineKind) returns bool
+	var fns = ir.IrFunctionList.create(0)
+	fns.push(emptyLeaf(1 as ast.FuncID))
+	var o = Optimizer.new(false)
+	return plansCopies(o, caller: depthReader(2 as ast.FuncID, callees: [1 as ast.FuncID] as ast.FuncIDList, readsDepth: readsDepth), callees: fns, kind: kind, bodies: true)
+end 'copiesInto'
+
+// A copy into a function that reads its calls' stack depth would keep what the callee held in that function's own frame,
+// which its wipe does not reach.
+test 'nothing is copied into a function that reads its calls stack depth'
+	for kind in [InlineKind.leaf, InlineKind.body] 'kinds'
+		if copiesInto(true, kind: kind) then panic("a function is copied into one that reads its calls' stack depth")
+		if not copiesInto(false, kind: kind) then panic("a function is not copied into one that reads the thread's context")
+	end 'kinds'
+end 'nothing is copied into a function that reads its calls stack depth'

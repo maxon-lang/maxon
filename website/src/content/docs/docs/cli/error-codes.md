@@ -1672,6 +1672,10 @@ A member written as a position, `x.0`, is read of a value that is not a tuple wi
 
 A type that is no service implements `Ends`, or an interface that extends it, in its declaration or through an extension: `finish` is called once a service has stopped, and by nothing else, so the conformance would never run it. Declare a `service` where the value is the state of one. Where a value of a `type` or a `union` has something to end, remove the conformance and declare a destructor, a method with `destructs self`, one of which has to be called on each value, since nothing runs when a value dies. A generic bound `T implements Ends`, which a service's state meets, and an interface that extends `Ends` are no conformance of a type and stay.
 
+### E3999 — `entryLeavesKey`
+
+A runtime entry can leave key material behind: the function of an entry that maxon-bin/ir/runtime\_entries.tsv says wipes has a way back to its caller that does not end with the stack wipe of its own depth and floor, or keeps something in its own frame (a vector, a slot, a frame area or buffer, a load or a store); or the function of an entry reaches one of the processor's cipher or hash instructions, or the crypto routines' refusal of a wrong size, and the table has neither a wipes nor an unwiped row of it. Only the runtime's source, or a test of the runtime, meets it: end every return, and the end of the body, with \_\_Raw.wipeStack(\_\_Raw.calleeStackDepth(), floor: stackFloor()), let the entry only compute in registers, call functions and wipe, or give the entry its row.
+
 ## IR (E4xxx)
 
 ### E4006 — `invalidFieldAccess`

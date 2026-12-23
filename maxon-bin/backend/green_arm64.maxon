@@ -85,11 +85,11 @@ let arm64WipeStep = target.Arm64Register.x11
 
 let arm64WipeContext = target.Arm64Register.x12
 
-// emitArm64StackWipe writes rt.stackWipe: given a count of bytes and a floor, it zeroes the vector registers the internal
-// convention lets a call change, then the words below the stack pointer from the top down to the higher of the floor and
-// the stack pointer less the bytes. It takes no stack of its own, so what it zeroes is all below its caller's. It then zeroes the
-// thread's signal stack where a signal came, as x64's does and in its order, once the general registers are zero, the encoder's
-// scratch registers among them.
+// emitArm64StackWipe writes rt.stackWipe: given a count of bytes and a floor, it zeroes the vector and general registers the
+// internal convention lets a call change, then the words below the stack pointer from the top down to the higher of the floor
+// and the stack pointer less the bytes. It takes no stack of its own, so what it zeroes is all below its caller's. It then
+// zeroes the thread's signal stack where a signal came, as x64's does and in its order, once the general registers are zero,
+// the encoder's scratch registers among them, and returns with the general registers it used itself zeroed too.
 function emitArm64StackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
@@ -144,6 +144,9 @@ function emitArm64StackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64AddImm(arm64WipeCursor, src: arm64WipeLow, value: faultStackGuarantee)
 	u.asm.arm64Jump(blocks)
 	u.asm.bind(clean)
+	for n in changedGenerals(ast.TargetArch.arm64) 'used'
+		u.asm.arm64MovImm(target.arm64RegisterOf(n), value: 0)
+	end 'used'
 	u.asm.arm64Ret()
 	u.setSectionStack(0)
 end 'emitArm64StackWipe'

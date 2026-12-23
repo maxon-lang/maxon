@@ -18,7 +18,7 @@ inside the emitted routine, so the language needs no 128-bit value type.
 | `__Builtins.aesExpandKey(schedule, key)` | writes the key schedule of `key` (16, 24 or 32 bytes) into `schedule` |
 | `__Builtins.aesEncryptBlock(output, outputAt, schedule, input, inputAt)` | encrypts the 16 bytes at `inputAt` of `input` into the 16 bytes at `outputAt` of `output` |
 | `__Builtins.aesDecryptBlock(output, outputAt, schedule, input, inputAt)` | the inverse cipher of the same shape |
-| `__Builtins.aesCtrXor(buffer, bufferAt, schedule, counterBlock, counterOffset, blocks)` | XORs `blocks` (1, 2, 4 or 8) blocks of `buffer` from `bufferAt` with the counter-mode key stream, in place |
+| `__Builtins.aesCtrXor(buffer, bufferAt, schedule, counterBlock, counterOffset, blocks)` | XORs `blocks` whole blocks of `buffer` from `bufferAt` with the counter-mode key stream, in place |
 | `__Builtins.aesGcmInit(keyBlock, schedule)` | writes the encryption round keys of `schedule` and the table of powers of the hash subkey into `keyBlock` |
 | `__Builtins.aesGcmSeal(output, outputAt, keyBlock, nonce, additionalData, plaintext)` | writes the cipher text of `plaintext` and then the 16-byte tag over it and `additionalData` into `output` from `outputAt` |
 | `__Builtins.aesGcmOpen(output, outputAt, keyBlock, nonce, additionalData, sealed)` | writes the plain text of `sealed`, a cipher text followed by its tag, into `output` from `outputAt` and answers whether the tag is the one `additionalData` and the cipher text produce |
@@ -39,8 +39,8 @@ for a mismatch with the plain text already written, which the caller discards.
 `aesCtrXor` encrypts the counter blocks `counterBlock` with its last four bytes, read as a big-endian 32-bit counter,
 increased by `counterOffset`, `counterOffset + 1`, and so on, and XORs each result into the next 16 bytes of the
 buffer. `counterBlock` is a `ByteArray` of exactly 16 bytes: a 12-byte nonce, then the counter. Only that 32-bit word
-counts: it wraps at 2^32 and never carries into the nonce, so a caller that must refuse a wrap checks it first. A
-group is 1, 2, 4 or 8 blocks; a longer message is walked in groups, the widest first.
+counts: it wraps at 2^32 and never carries into the nonce, so a caller that must refuse a wrap checks it first.
+`blocks` is any count, none included: a whole stream goes in one call.
 
 `schedule` is a `ByteArray` or a `FixedArray with Byte` of exactly `32 * (rounds + 1)` bytes, `rounds` being 10, 12 or 14 for a 16-, 24- or
 32-byte key: the first half is the encryption round keys, the second half the decryption round keys of the
@@ -670,7 +670,7 @@ end 'main'
 
 <!-- test: aes-hardware.xor-key-stream-matches-the-bitsliced-cipher -->
 <!-- tier: stdlib -->
-Every length from 0 to 300 bytes covers each group size and the partial last block. Under 128-, 192- and
+Every length from 0 to 300 bytes covers whole octets, the blocks after them and the partial last block. Under 128-, 192- and
 256-bit keys, from counter zero and from the last counter the length allows, `Aes.xorKeyStream` and
 `Aes.xorKeyStreamPastFirstBlock` (with an existing prefix in the output) answer what the bitsliced cipher answers, and a
 counter one past that refuses.
@@ -843,34 +843,79 @@ true true
 0
 ```
 
-<!-- test: aes-hardware.a-group-of-three-blocks-ends-the-program -->
+<!-- test: aes-hardware.a-stream-of-any-count-of-blocks-is-one-call -->
 <!-- tier: stdlib -->
-A group is 1, 2, 4 or 8 blocks.
+One call takes any count of blocks, none, part of an octet, whole octets or both, and answers block for block what the
+bitsliced cipher answers, across a wrap of the counter.
 ```maxon
-function main() returns ExitCode
-	var key = ByteArray.create(0)
+function bytesFor(seed Count, count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for index in 0 upto count 'eachByte'
+		let mixed = try ((index + seed * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("out of range")
+		bytes.push(((mixed shr 11) and 0xFF) as Byte)
+	end 'eachByte'
+	return bytes
+end 'bytesFor'
+
+function toHex(bytes ByteArray) returns String
+	var text = ""
+	for byte in bytes 'eachByte'
+		text = "{text}{byte:02x}"
+	end 'eachByte'
+	return text
+end 'toHex'
+
+function counterBlock(nonce ByteArray, counter Count) returns ByteArray
+	var block = ByteArray.create(0)
+	block.append(nonce.clone())
+	block.push(((counter shr 24) and 0xFF) as Byte)
+	block.push(((counter shr 16) and 0xFF) as Byte)
+	block.push(((counter shr 8) and 0xFF) as Byte)
+	block.push((counter and 0xFF) as Byte)
+	return block
+end 'counterBlock'
+
+function mismatches(keyBytes Count) returns Count
+	var wrong = 0 as Count
+	let key = bytesFor(keyBytes, count: keyBytes)
+	let software = try AesBitsliced.create(key) otherwise panic("the key is valid")
 	var schedule = ByteArray.create(0)
-	var buffer = ByteArray.create(0)
-	var counterBlock = ByteArray.create(0)
-	key.resize(16)
-	schedule.resize(352)
-	buffer.resize(64)
-	counterBlock.resize(16)
+	schedule.resize(try (keyBytes + 28) * 8 otherwise panic("out of range"))
 	__Builtins.aesExpandKey(schedule, key)
-	__Builtins.aesCtrXor(buffer, 0, schedule, counterBlock, 0, 2)
-	print("two blocks fit\n")
-	__Builtins.aesCtrXor(buffer, 0, schedule, counterBlock, 0, 3)
+	let nonce = bytesFor(try keyBytes + 7 otherwise panic("out of range"), count: 12)
+	let counts = [0, 1, 3, 7, 8, 9, 16, 27, 40]
+	for blocks in counts 'eachCount'
+		let counter = 4294967296 - 5
+		let region = bytesFor(try keyBytes + blocks otherwise panic("out of range"), count: blocks * 16)
+		var buffer = ByteArray.create(0)
+		buffer.append(b"abcde")
+		buffer.append(region.clone())
+		buffer.append(b"xyz")
+		__Builtins.aesCtrXor(buffer, 5, schedule, counterBlock(nonce, counter: counter as Count), 2, blocks as Count)
+		var expected = ByteArray.create(0)
+		for block in 0 upto blocks 'eachBlock'
+			let word = ((counter + 2 + block) mod 4294967296) as AesCounter
+			let plain = try region.slice(block * 16, endIndex: block * 16 + 16).toArray() otherwise panic("the block lies inside the region")
+			let single = try software.xorKeyStream(nonce, counter: word, data: plain) otherwise panic("the counter fits")
+			expected.append(single)
+		end 'eachBlock'
+		if toHex(buffer) != "6162636465{toHex(expected)}78797a" 'differs'
+			wrong = try wrong + 1 otherwise panic("out of range")
+		end 'differs'
+	end 'eachCount'
+	return wrong
+end 'mismatches'
+
+function main() returns ExitCode
+	print("{mismatches(16)} {mismatches(24)} {mismatches(32)}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-two blocks fit
+0 0 0
 ```
 ```exitcode
-2
-```
-```stderr
-fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
+0
 ```
 
 <!-- test: aes-hardware.a-group-past-the-end-ends-the-program -->
