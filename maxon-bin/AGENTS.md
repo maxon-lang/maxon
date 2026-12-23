@@ -115,10 +115,10 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross`, `--part=specs`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
   The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). The row with `cross-built-compiler` has no seed: on every push its lanes
   (`./tools/gate.sh suites <compiler> --part=<part>`, as `main` and one job for each item of its `gate-parts` cell, at once) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
-- **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
-  a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, then a
-  fast-forward push: origin refuses it when main moved (that refusal is what makes agents on several machines land one at a
-  time), and the next round, at most `--rounds` (default 5), rebases over the new main. Never push to `main` around it.
+- **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): a rebase onto main, the focused gate
+  on the rebased branch, then a fast-forward push: origin refuses it when main moved (that refusal is what makes agents on
+  several machines land one at a time), and the next round, at most `--rounds` (default 5), rebases over the new main and, when
+  main gained more than rows of the self compile times, runs the focused gate again. Never push to `main` around it.
 - **Before a landing, the focused gate passes, through `gate land`.** It runs the tests the change touches: the compiler through C1,
   the layout and single-line ifs of the changed files, the change's own cases (the tests and spec files it adds or changes, and the files
   of tests of each changed source's own directory) and the steps whose subject changed, the chain among them for a change of the compiler,

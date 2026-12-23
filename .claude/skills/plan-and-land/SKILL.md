@@ -55,17 +55,18 @@ program**, never as something you ran.
 Two briefs; three when the change spans unrelated subsystems. ⚠ **Agents run in the background by
 default — pass `run_in_background: false`**: the plan cannot be written without their answers.
 
-**A — SOURCE** (`Explore`). FACTS, not a recommendation: which passes and files own the behaviour, with
+**A — SOURCE** (`general-purpose`). FACTS, not a recommendation: which passes and files own the behaviour, with
 `file:line`; the call sites; what each existing mechanism already does; which targets have an arm;
 whether this lands in `runtime/`, `stdlib/` or plain compiler source, **and which of the obligations in
 `maxon-bin/AGENTS.md` and the `write-self` skill that triggers**.
 
-**B — SPEC SURFACE** (`Explore`): which `specs` files own this behaviour; every existing case that
+**B — SPEC SURFACE** (`general-purpose`): which `specs` files own this behaviour; every existing case that
 touches it with file + line and **the verbatim text** of any that already pins it; what the neighbouring
 cases look like; which cases a target, a host or a flag holds out of a run today and for what reason.
 
 Both: read-only · write nothing into the checkout · run nothing · `file:line` for every claim. Each
-writes its report as a file in the scratchpad and returns its summary and path; the plan cites the paths.
+writes its report as a file in the scratchpad and returns only its conclusion, in a few lines, and the path;
+the plan cites the paths.
 
 ⚠ **An issue, residual or TODO saying something is open is a claim about the past, and nothing re-checks
 it.** Before planning around one, build the compiler and run its own minimal reproduction; correct a stale

@@ -69,10 +69,10 @@ arm build from them.
 ## Landing a change — `gate land`
 
 Every commit reaches `main` through `.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS), run in the worktree of the
-branch with its work committed; the `land` skill (`.claude/skills/land`) is the procedure. It runs the focused gate on the
-branch, rebases onto `origin/main` and, when `main` gained more than rows of the self compile times, runs the focused gate again
-on the rebased tip and pushes fast-forward only: origin refuses the push when `main` moved, so that agents on several
-machines land one at a time, and the next round rebases over the new `main`. Nothing
+branch with its work committed; the `land` skill (`.claude/skills/land`) is the procedure. It rebases onto `origin/main`,
+runs the focused gate on the rebased branch and pushes fast-forward only: origin refuses the push when `main` moved, so that
+agents on several machines land one at a time, and the next round rebases over the new `main` and, when it gained more than
+rows of the self compile times, runs the focused gate again. Nothing
 pushes to `main` around it. There is no landing workflow, no landing App and no bootstrap chain: a tree the pinned seed
 cannot build waits for a renewed seed, as above.
 

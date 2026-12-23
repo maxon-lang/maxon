@@ -47,8 +47,9 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 3. **Rebase onto `origin/main`** and resolve your own conflicts. A generated file in conflict is regenerated, never
    merged by hand. Never cherry-pick a fix that has not landed into a branch that needs it: land the fix, or rebase
    once after it lands, since a carried copy conflicts again at every rebase.
-4. **Run the focused gate on the rebased tip** (below; `gate land` runs it on the branch as it is, and again on the rebased
-   tip, over what the rebase calls for, when main gained more than rows of the self compile times). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
+4. **Run the focused gate on the rebased tip** (below; `gate land` rebases first and runs it once, over the whole branch, on the
+   rebased tip, and runs it again, over what a round's rebase calls for, when main gains more than rows of the self compile times
+   while it lands). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
    main; run it yourself only for what CI cannot see.
 5. **Push fast-forward.** A refused push means main moved: rebase, run the focused gate again, push.
 6. **Report** (below), and go on with your work: never wait for, watch or poll your commit's CI run. The coordinating
@@ -65,7 +66,13 @@ Run it in the worktree of the branch to land, with the work committed (a changed
 nothing there: a rebase, `git am`, a merge, a cherry-pick or a revert (between its commits too), a bisect or unmerged paths stops it at
 once, before it fetches, checks or takes the machine's lock, naming which and the command that ends it. It runs, in order:
 
-1. the focused gate on the branch as it is. `--gated` leaves it out only when a passing focused gate
+1. without `--gated`, a fetch, `--squash` if asked, and where the branch lacks a part of `origin/main` a rebase onto it, as in
+   2.1: a conflict that no tool merges stops the landing before any step, naming the files, with the checkout as it was, and the
+   generated files are written again (`gate generate`) and amended into your commit when the rebase calls for it (a tool resolved a
+   conflict, or either side changed a generator, a file one reads or a `*_gen.*` file). Then one focused gate over the whole
+   branch, on that tip. The files that the gate writes again (a generator's `*_gen.*`, the rows its spec step records in
+   `specs/passed.txt`) are amended into your commit and printed; any other tracked file it changes stops the landing.
+   **`--gated`** takes the tip as it stands, leaving out this rebase and this gate, and only when a passing focused gate
    is recorded for the tip's exact tree and its merge base with `origin/main`: `check --focused` writes that record when it
    passes on a working tree with no uncommitted change and no untracked file, and leaves it so (in `maxon-gate/` of the
    checkout's own git directory, never a tracked file), and a failing one takes it away. Without such a record the landing
@@ -74,14 +81,9 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    left `install-extension` to CI (below) stands only while the VS Code still cannot be had: the landing asks again, and refuses the
    record, naming why, once it can. Every push of any
    round holds the tip to the same rule: gated by this landing, rebased over rows of the self compile times alone, or
-   recorded. A branch cut before the last change to `tools/gate/` runs its own,
-   older `tools/gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
-   `--gated` after its own `check --focused`, and the rebased tip is gated by the new `tools/gate/`. The files that this gate
-   writes again (a generator's `*_gen.*`, the rows its spec step records in `specs/passed.txt`) are amended into your commit and
-   printed, as after a rebase; any other tracked file it changes stops the landing. Then, once and before the first round, it compares
-   the self compile time (below);
+   recorded. Then, once and before the first round, the landing compares the self compile time (below);
 2. at most `--rounds` rounds (default 5). A round:
-   1. fetches and rebases onto `origin/main`. A rebase that stops on no conflict (a file that another program holds) is put
+   1. fetches, and where the branch lacks a part of `origin/main` rebases onto it. A rebase that leaves the branch no commit that main lacks, main holding its changes already, stops the landing. A rebase that stops on no conflict (a file that another program holds) is put
       back and tried again, up to five times; an abort that fails is said as none, with what the checkout is left as. A conflict
       in a file that no tool merges aborts the rebase and exits 1, naming the files. It prints the **tier** and why: **none** when main has not moved since the tip
       was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip is
@@ -109,8 +111,14 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       is still in the tip's history (main unmoved): the refusal (a hook, a protected branch, a rejected ref) exits 1 at once,
       naming it. A refusal for another reason that coincides with a move of main takes another round, within `--rounds`;
 3. when the rounds run out, nothing is pushed and it exits 1 with `landing stopped: main moved before the push in each of <n> rounds:
-   land again`, followed by ` with --gated` exactly when the tip's pass is recorded (so the next landing does not repeat the
-   first gate). Land again, with `--rounds` raised if main is busy.
+   land again`, followed by ` with --gated` exactly when the tip's pass is recorded (so the next landing runs no gate but what its
+   rounds call for). Land again, with `--rounds` raised if main is busy.
+
+**A rebase that moves what the gate is built from** (`tools/gate/` or the seed pin), the one before the gate or a round's, stops the
+landing right after it, before any step: the running gate was built from the sources before it. The branch is left rebased, nothing
+is pushed, and the message says to land again without `--gated`, so that the gate built from the new sources gates the rebased tip.
+A branch cut before a change of `tools/gate/` is therefore landed plainly: the first landing stops seconds after its rebase, and
+the second lands it.
 
 Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t>; <pushed | dry run | main moved before the push, another
 round | stopped>`, where `<x>` is `none`, `rebased (disjoint)` or `rebased (overlap: <paths>)` (`a generator change: <paths>` after the
@@ -134,7 +142,8 @@ ran `driver tasks`, of those the landing stands on (its own, a `--gated` record 
 `Landed:` line follows `Landing time:` at once.
 
 **The self compile time is compared by the landing itself** (docs/COMPILER.md, "The self compile time"), once, after the branch's gate and
-before the first round, and only for a change whose focused gate runs `compiler reproduces itself`. It prints the figure of the base and
+before the first round, and only for a change whose focused gate runs `compiler reproduces itself`. The base is main as the branch was
+rebased onto it (with `--gated`, the recorded tip's merge base with main). It prints the figure of the base and
 of the tip, or that there is none to compare, and goes on. A rise over 20% is measured again on both sides, and one that holds stops the
 landing before the push, a `--dry-run` too: find the cause. Land with `--accept-rise=<reason>` only when the rise is what the change has
 to cost; the landing then adds `Self-compile-rise: <base ms> -> <tip ms> (+<percent>%): <reason>` to the tip's commit message, the tree
@@ -248,7 +257,7 @@ of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/
 `build` does. It needs `node` on `PATH` for the extension's tasks, and fails naming it on a host without. Where the extension's VS Code
 cannot be had it leaves `install-extension` to CI (above).
 
-**On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
+**In a round that rebased** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
 **Left to CI**, named in one line: `selftest` and `gate's tests` (a changed source runs the files of tests of its own directory), the
