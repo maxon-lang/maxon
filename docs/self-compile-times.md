@@ -1342,6 +1342,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 08:31:42 | fc632155 | The script by which a release reads CI's verdict is executable | 370844 | 6699 | 7404 | 7153 | 16845796 | 1526.6 | 1593.1 | eric-pc x64-windows | C2 +9.5% since a255eb91, Cached +24.8% since c1b215c0, Peak MB +3.7% since 9fc50c13, Lint +6.8% since 110dad17 | 4732 | 90334 | 0.8 | 0.6 | 0.7 | 17165 | — |
 | 2026-12-23 08:51:25 | 5d226668 | fuzz makes programs that run out of registers, and names the seed of a worker that hangs | 372145 | 6230 | 7190 | 7134 | 16921444 | 1521.9 | 1587.3 | eric-pc x64-windows | C2 +8.9% since a255eb91, Cached +25.2% since c1b215c0, Peak MB +3.1% since 9fc50c13, Lint +7.0% since 110dad17 | 4763 | 90334 | 0.3 | 0.6 | 0.2 | 17248 | — |
 | 2026-12-23 09:15:06 | 98d45e50 | The machine model holds the frames of a stack as one compact stack of words | 372507 | 6283 | 7239 | 7120 | 16913636 | 1532.7 | 1600.2 | eric-pc x64-windows | C2 +8.6% since a255eb91, Cached +25.1% since c1b215c0, Peak MB +3.7% since 9fc50c13, Lint +6.8% since 110dad17 | 4761 | 90336 | 0.9 | 1.2 | 2.3 | 17223 | — |
+| 2026-12-23 09:27:41 | 3b7691a0 | Pass the target into focused package assertions on seeded and seedless hosts | 372507 | 6388 | 7264 | 7178 | 16913636 | 1514.9 | 1578.4 | eric-pc x64-windows | C2 +9.5% since a255eb91, Cached +25.5% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +9.4% since 110dad17 | 4778 | 90336 | 1.5 | 1.1 | 0.4 | 17650 | — |
 
 ## Accepted rises
 
@@ -1855,6 +1856,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 08:31:42 | fc632155 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13156 | 1205.7 | 2.022 | 2.12 | 1.85 | — | 59887548 | 2.027 |
 | 2026-12-23 08:51:25 | 5d226668 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13062 | 1205.7 | 2.022 | 2.07 | 1.81 | — | 59887548 | 2.027 |
 | 2026-12-23 09:15:06 | 98d45e50 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13375 | 1205.7 | 2.022 | 2.22 | 1.86 | — | 59887548 | 2.027 |
+| 2026-12-23 09:27:41 | 3b7691a0 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13156 | 1205.7 | 2.022 | 2.09 | 1.83 | — | 59887548 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
