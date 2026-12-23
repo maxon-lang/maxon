@@ -231,7 +231,7 @@ function expectCodes(path String, errs diag.ErrorList, codes String)
 	table.assertEqStr(found.joined(separator: " "), expected: codes, label: "{path}: the codes of the errors")
 end 'expectCodes'
 
-// expectLintCodes is expectCodes of what a lint of the program finds, which lowers its sound bodies past a failure.
+// expectLintCodes holds the lint of a refused program to the errors of its check.
 function expectLintCodes(path String, codes String)
 	var process = TestProcess.start()
 	var options = process.options(checkoutHome())
@@ -240,6 +240,34 @@ function expectLintCodes(path String, codes String)
 	process.ended()
 	expectCodes(path, errs: linted.errs, codes: codes)
 end 'expectLintCodes'
+
+test 'lint reports a refusal at each stage of the check'
+	expectLintCodes("../../tests/modules/a-default-that-reaches-a-syntax-error-is-not-followed", codes: "E2010")
+	expectLintCodes("../../tests/errors/end-label-mismatch.maxon", codes: "E2008")
+	expectLintCodes("../../tests/modules/cycle", codes: "E2012")
+	expectLintCodes("../../tests/errors/typealias-names-itself.maxon", codes: "E2012")
+	expectLintCodes("../../tests/errors/main-returns-nothing.maxon", codes: "E3002")
+	expectLintCodes("../../tests/errors/a-constant-that-heads-its-own-conversion-is-a-cycle.maxon", codes: "E2012")
+	expectLintCodes("../../tests/errors/a-character-raw-value-is-not-repeated.maxon", codes: "E3031")
+	expectLintCodes("../../tests/errors/a-destructured-call-nothing-declares-is-refused-once.maxon", codes: "E3004")
+	expectLintCodes("../../tests/errors/a-string-view-is-not-returned.maxon", codes: "E3900")
+	var made = TestDirectory.make("lint", of: "entry")
+	writeTestFile(made.root.join("main.maxon").path, text: "let value = 1\n")
+	expectLintCodes(made.path, codes: "E3001")
+	made.ended()
+end 'lint reports a refusal at each stage of the check'
+
+test 'lint reports a refusal of a policy bound where its service names it'
+	var made = TestDirectory.make("lint", of: "policy")
+	copyTree("../../tests/modules/a-generic-policys-bound-is-met-where-its-service-names-it", into: made.path)
+	let file = made.root.join("svc").join("svc.maxon")
+	let source = withoutCarriageReturns(readText(file.path), loneToo: false)
+	let conformance = "extension shapes.Meter implements names.Namer\n\tfunction name() returns String\n\t\treturn \"meter\"\n\tend 'name'\nend 'Meter'\n\n"
+	writeTestFile(file.path, text: source.replace(conformance, with: ""))
+	expectOnlyCheckError(made.path, code: "E3017", line: 16, col: 10)
+	expectLintCodes(made.path, codes: "E3017")
+	made.ended()
+end 'lint reports a refusal of a policy bound where its service names it'
 
 function expectFirstErrorAt(path String, errs diag.ErrorList, code String, line Count, col Count)
 	let first = try errs.get(0) otherwise panic("{path}: expected {code}, got none")

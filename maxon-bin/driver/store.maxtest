@@ -93,6 +93,10 @@ type EditSequence
 		self.putAt(editPath(module, file: file), text: text)
 	end 'put'
 
+	function putCountFunction(mutates self, module String, name String, value String)
+		self.put(module, file: "{module}.maxon", text: fn(name, header: "() returns Count", body: "\treturn {value}\n", exported: true))
+	end 'putCountFunction'
+
 	function putAt(mutates self, path String, text String)
 		for i in 0 upto files.count() 'files'
 			if files.get(i).path == path 'held'
@@ -314,32 +318,35 @@ test 'the store checks again exactly the edited modules and those that reach the
 	s.ended()
 end 'the store checks again exactly the edited modules and those that reach them, as a fresh check reports'
 
-// judgedText discards the result of a call that does nothing, and holds a 'try' that covers nothing.
-let judgedText = "function doubled(n Count) returns Count\n\treturn try n * 2 otherwise n\nend 'doubled'\n\nexport function easy(n Count) returns Count\n\tdoubled(n)\n\treturn try 1 + 1 otherwise 0\nend 'easy'\n"
+// The discarded call is checked in a module independent of the unnecessary try, which fails verification.
+let judgedText = "function doubled(n Count) returns Count\n\treturn try n * 2 otherwise n\nend 'doubled'\n\nexport function easy(n Count) returns Count\n\tdoubled(n)\n\treturn doubled(n)\nend 'easy'\n"
 
-let needlessTry = "E3944: <edits>/k/judged.maxon:7:9: "
+let needlessTry = "E3944: <edits>/extra/extra.maxon:2:9: "
+
+let judgedModules = ",extra,k,low,mid,side,top"
 
 let discardedPure = "E3064: <edits>/k/judged.maxon:6:2: "
 
 let brokenBody = "E2004: <edits>/side/side.maxon:2:12: "
 
-// judgedSequence is a sequence whose module k, which `side` is no part of, holds the two findings of judgedText.
+// Neither k nor extra reaches side. Each retains its own finding when side breaks.
 function judgedSequence() returns EditSequence
 	var s = EditSequence.start()
 	s.put("k", file: "judged.maxon", text: judgedText)
-	s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\tprint(\"\{top.run(2)\} \{side.side(1)\} \{k.easy(1)\} \{k.add(1, b: 2)\} \{k.bit()\}\")\n\treturn 0\nend 'main'\n")
+	s.putCountFunction("extra", name: "value", value: "try 1 + 1 otherwise 0")
+	s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\tprint(\"\{top.run(2)\} \{side.side(1)\} \{k.easy(1)\} \{k.add(1, b: 2)\} \{k.bit()\} \{extra.value()\}\")\n\treturn 0\nend 'main'\n")
 	return s
 end 'judgedSequence'
 
 test 'while a module does not parse the store reports the needless try and the discarded results of one that does not reach it, and keeps it across the break and the fix'
 	var s = judgedSequence()
 	s.replace("side", file: "side.maxon", was: "\treturn n\n", now: "\treturn n +\n")
-	s.step("the first check, of a broken module", rechecked: everyModule.split(commaText))
+	s.step("the first check, of a broken module", rechecked: judgedModules.split(commaText))
 	s.reported("the first check, of a broken module", places: [brokenBody, needlessTry, discardedPure])
 	s.edited("side", file: "side.maxon", was: "\treturn n +\n", now: "\treturn n\n", what: "the broken module fixed", rechecked: ",side".split(commaText))
 	s.sideEdited("\treturn n\n", now: "\treturn n +\n", what: "the module broken again", places: [brokenBody, needlessTry, discardedPure])
-	s.edited("k", file: "judged.maxon", was: "\tdoubled(n)\n", now: "", what: "an edit of the unrelated module beside the broken one, which is kept", rechecked: ",k".split(commaText))
-	s.editedTo("k", file: "judged.maxon", was: "try 1 + 1 otherwise 0", now: "doubled(n)", what: "the unrelated module mended beside the broken one", rechecked: ",k".split(commaText), places: [brokenBody])
+	s.edited("k", file: "judged.maxon", was: "\tdoubled(n)\n", now: "", what: "an edit of the unrelated module beside the broken one, which is kept", rechecked: ["k"])
+	s.editedTo("extra", file: "extra.maxon", was: "try 1 + 1 otherwise 0", now: "1 + 1", what: "the unnecessary try removed beside the broken module", rechecked: ",extra".split(commaText), places: [brokenBody])
 	s.ended()
 end 'while a module does not parse the store reports the needless try and the discarded results of one that does not reach it, and keeps it across the break and the fix'
 
@@ -349,7 +356,7 @@ let unclosedComment = "E1007: <edits>/side/side.maxon:1:1: "
 
 test 'a lexical error reaches the module it is in and those that name it, across the break and the mend'
 	var s = judgedSequence()
-	s.step("the first check", rechecked: everyModule.split(commaText))
+	s.step("the first check", rechecked: judgedModules.split(commaText))
 	s.reported("the first check", places: [needlessTry, discardedPure])
 	s.sideEdited("\treturn n\n", now: "\tlet t = \"never closed\n\treturn n\n", what: "an unterminated string", places: [unclosedString, needlessTry, discardedPure])
 	s.sideEdited("\tlet t = \"never closed\n", now: "", what: "the string mended", places: [needlessTry, discardedPure])
@@ -365,7 +372,7 @@ let halfTypedInRoot = "E2073: <edits>/main.maxon:2:28: "
 
 test 'a half-typed qualified name checks again the modules that reach its module, keeps the findings beside it, and is mended there or in the module it names'
 	var s = judgedSequence()
-	s.step("the first check", rechecked: everyModule.split(commaText))
+	s.step("the first check", rechecked: judgedModules.split(commaText))
 	s.editedTo("top", file: "top.maxon", was: "try mid.twice(n)", now: "try side.sid(n)", what: "a half-typed name in a module that the root reaches", rechecked: ",top".split(commaText), places: [needlessTry, discardedPure, halfTypedInTop])
 	s.editedTo("top", file: "top.maxon", was: "try side.sid(n)", now: "try mid.twice(n)", what: "the name mended where it is written", rechecked: ",top".split(commaText), places: [needlessTry, discardedPure])
 	s.editedTo("", file: "main.maxon", was: "side.side(1)", now: "side.sid(1)", what: "the root's one name of side half typed", rechecked: [""], places: [needlessTry, discardedPure, halfTypedInRoot])

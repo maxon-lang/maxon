@@ -296,8 +296,10 @@ type ModuleWork
 	end 'holdFacts'
 
 	// product is what the module's stages made, up to the first segments, which a task that waits on the last of them reads.
+	// A module checked again for a later target counts as moved until settledLower proves otherwise. Where the check
+	// failed, the verify's product stands and modules that name it must check again too.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: false, remade: remade))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade))
 	end 'product'
 end 'ModuleWork'
 
@@ -632,12 +634,14 @@ type Outcome
 	// names, and in a compile that judges discarded results (judges) so do the stages up to the program (runsPastFailure), in a
 	// compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes that follow values find in
 	// sound bodies beside the earliest error, as the compile reports it. An error that a parse or a resolve went on past stops
-	// the stages that cover the program, but for those verdicts. The lower of a module that such an error reaches (refused,
-	// Task.refused) has no sound body to lower: it runs nothing, which is no skip, so the tasks after it judge the other modules.
+	// the stages that cover the program, but for those verdicts. Where a module or one it names failed the check or the
+	// order marked it refused, its lower runs nothing. This leaves the verify's product for the next settle and lets the
+	// program judge the discards of the modules that checked clean.
 	function opens(mutates self, stage Stage, refused bool, stopped bool, judges bool) returns bool
+		if stage == Stage.lower and not stopped and refusedEarlier(stage, refused: refused) then return false
 		let skips = stopped or skipped or (recovered and coversProgram(stage) and not (judges and judgesProgram(stage))) or (failedEarlier(stage) and not runsPastFailure(stage, failedPhase: failedPhase, judges: judges))
 		if skips then skipped = true
-		return not skips and not (refused and (stage == Stage.lower or stage == Stage.inline))
+		return not skips and not (stage == Stage.inline and refusedEarlier(stage, refused: refused))
 	end 'opens'
 
 	// failedEarlier is whether a task of stage follows a failure in an earlier phase than stage's. A failure of the same stage
@@ -807,8 +811,8 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		verify gives Option.some(checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, reader: reader, timing: timing, errs: errs))
 		entry panic("driver: entry is a stage of the project")
 		endCheck panic("driver: endCheck is a stage of the project")
-		lower gives Option.some(lowerModule(c, work: work, known: known, reader: reader, failedBefore: failedBefore, timing: timing, errs: errs))
-		inline gives Option.some(inlineTask(c, work: work, m: m, known: known, reader: reader, failedBefore: failedBefore, timing: timing))
+		lower gives Option.some(lowerModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs))
+		inline gives Option.some(inlineTask(c, work: work, m: m, known: known, reader: reader, timing: timing))
 		program panic("driver: program is a stage of the project")
 		emit gives emitModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs)
 		link panic("driver: link is a stage of the project")
@@ -1434,6 +1438,13 @@ function digestsFacts(c Compile, work ModuleWork, tree ast.Tree) returns bool
 	return not tree.conditionalOtherwise.isEmpty() or work.home.targetReads().any() or work.checkState.checker.reads.any()
 end 'digestsFacts'
 
+// Both passes charge the lower clock from the moment the module's tables are available.
+function beginLowering(c Compile, mutates work ModuleWork, stage Stage, known Known, reader String, sets view ast.Project, mutates timing TaskTiming) returns ast.ModuleState
+	let ms = lendTask(c, work: work, stage: stage, lent: ast.Lent.tables, known: known, reader: reader, view: view)
+	timing.lower.restart()
+	return ms
+end 'beginLowering'
+
 // lowerModule finds the instances of generic functions that the module needs and, for a compile that lowers, lowers the
 // module's functions and those instances; for a compile that makes code, the passes of the optimizer that read only the
 // module's own functions then run on them while they are fresh (opt.optimizeModule), and its inline goes on with them. It
@@ -1441,13 +1452,11 @@ end 'digestsFacts'
 // interpreter runs the IR as lowered (kept), with its primitives expanded as codegen's are (opt.expandModule): it tracks
 // borrows by the loads of slots, which SSA form has none of, and reports a drop of a register that holds nothing, which a
 // parameter that a moved value reaches may be. A lint's rules read the facts taken of the IR as lowered and nothing of the IR
-// (readsLoweredIr), so its lower ends there. Past a failure of the check (failedBefore), which only a lint's lower runs past
-// (runsPastFailure), it lowers what is sound to lower alone (ir.lowerModule's soundOnly), for its facts, and nothing more.
-function lowerModule(c Compile, mutates work ModuleWork, known Known, reader String, failedBefore bool, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+// (readsLoweredIr), so its lower ends there.
+function lowerModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	var found = diag.ErrorList.create(0)
 	var view as ast.Project
-	var ms = lendTask(c, work: work, stage: Stage.lower, lent: ast.Lent.tables, known: known, reader: reader, view: view)
-	timing.lower.restart()
+	var ms = beginLowering(c, work: work, stage: Stage.lower, known: known, reader: reader, view: view, timing: timing)
 	dropUsesOnly(view, ms: ms, functions: work.checked.functions)
 	dropUsesOnly(view, ms: ms, functions: work.checked.callers)
 	if not lowersBodies(c.goal) 'instances'
@@ -1460,14 +1469,14 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 	var calls = ir.CallRecord.new()
 	timing.lowered = true
 	timing.lines = work.lines
-	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, soundOnly: failedBefore, recordsCalls: lints, marksLets: runsLowered(c.goal) or c.options.keepsLowered, calls: calls, copies: copies, errs: found)
-	if c.cache.enabled() and found.count() == 0 and not failedBefore then holdToSurfaces(view, ms: ms, fns: lowered)
+	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, recordsCalls: lints, marksLets: runsLowered(c.goal) or c.options.keepsLowered, calls: calls, copies: copies, errs: found)
+	if c.cache.enabled() and found.count() == 0 then holdToSurfaces(view, ms: ms, fns: lowered)
 	// The facts are of the functions as lowered, before any expansion or pass changed them.
 	if lints and found.count() == 0 'facts'
 		work.effects = freeze(opt.moduleEffects(view, ms: ms, fns: lowered, calls: calls, discards: view.typingAt(ast.modIndex(work.home.module)).discards, errorSites: work.checkState.checker.errorSites))
 		work.references = freeze(check.moduleReferences(view, ms: ms))
 	end 'facts'
-	if failedBefore or not readsLoweredIr(c.goal) 'unread'
+	if not readsLoweredIr(c.goal) 'unread'
 		appendErrors(errs, found: found)
 		return giveTask(work, ms: ms, stage: Stage.lower)
 	end 'unread'
@@ -1514,13 +1523,10 @@ end 'dropUsesOnly'
 
 // inlineTask runs the passes of the optimizer from leaf inlining on (inlineModule) on the functions the module's lower left,
 // which then are the module's inline source and its code (ModuleWork), so --emit-ir and --verify-ir see what codegen gets, and
-// makes the module's summary for the build cache, which reads the summaries of the modules it names. Past a failure of the
-// check (failedBefore), in a lint (runsPastFailure), there is no code: it passes on what the lower made.
-function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String, failedBefore bool, mutates timing TaskTiming) returns frozen with Product
+// makes the module's summary for the build cache, which reads the summaries of the modules it names.
+function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String, mutates timing TaskTiming) returns frozen with Product
 	var view as ast.Project
-	var ms = lendTask(c, work: work, stage: Stage.inline, lent: ast.Lent.tables, known: known, reader: reader, view: view)
-	if failedBefore then return giveTask(work, ms: ms, stage: Stage.inline)
-	timing.lower.restart()
+	var ms = beginLowering(c, work: work, stage: Stage.inline, known: known, reader: reader, view: view, timing: timing)
 	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
 	var optimizer = opt.Optimizer.new(c.options.verifyIr)
 	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())

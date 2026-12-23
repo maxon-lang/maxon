@@ -38,9 +38,6 @@ export type InstanceSet
 	// marksLets is whether the lowering marks the registers that select a let field (IrFunction.markLetField), as it does for IR
 	// that the interpreter runs.
 	export var marksLets as bool
-	// soundOnly is whether the search refuses a body the check did not find clean (hasSoundBody), as it does past a failure of
-	// the check, where such a body may have no type recorded (findSoundInstances).
-	export var soundOnly as bool
 	// discarding are the statements of the module, by node, that take none of a call's result (recordsStatement), each with the
 	// slot of the first local it declares (ast.DiscardSite.firstLocal).
 	export var discarding as table.IntMap with Count
@@ -72,7 +69,7 @@ export type InstanceSet
 	export var reads as ast.TargetReads
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, reading: Option.none, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, reading: Option.none, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
 	end 'new'
 
 	// hasExpanded is whether the module found the expanded function f.
@@ -172,21 +169,6 @@ export type InstanceSet
 		end 'unasked'
 		around = outer
 	end 'leaveStored'
-
-	// rollBack forgets the instances found from the one at toListed on, the expanded functions from the one at toExpanded on, and what
-	// the search that found them refused and was following.
-	function rollBack(mutates self, toListed Count, toExpanded Count)
-		while list.count() > toListed 'instances'
-			let instance = list.pop()
-			_ = found.remove(instance as Count)
-		end 'instances'
-		while expanded.count() > toExpanded 'expanded'
-			_ = expanded.pop()
-		end 'expanded'
-		asks = ast.FuncIDList.create(0)
-		readings = ReadingList.create(0)
-		refusals = Refusals.new(false)
-	end 'rollBack'
 end 'InstanceSet'
 
 // resolveCall is the function a call runs once the type parameters of the code it is in are bound: the target itself, or
@@ -1349,7 +1331,7 @@ function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		return
 	end 'stub'
 	if ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded and (not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) or found.has(target)) then return
-	if not readsSound(p, ms: ms, found: found, target: target) or not requireFinite(p, ms: ms, module: module, site: site, origin: origin, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs, errs: errs) 'refused'
+	if not requireFinite(p, ms: ms, module: module, site: site, origin: origin, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs, errs: errs) 'refused'
 		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
 		return
 	end 'refused'
@@ -1521,30 +1503,6 @@ function refuseCopy(p ast.Project, ms ast.ModuleState, target ast.FuncID, expans
 	found.refusals.over = true
 end 'refuseCopy'
 
-// findSoundInstances is findInstances for a lint past a failure of the check, which lowers bodies for their facts alone: it
-// searches from one of callers at a time, and leaves out a caller whose search fails or reaches a body the check did not find
-// clean, with what that search found and the errors it made, which are consequences of an error the check reported. lowers
-// gets those of functions that are sound to lower: each whose body the check found clean (hasSoundBody), but a caller left out.
-function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, sets lowers ast.FuncIDList) returns InstanceSet
-	var found = InstanceSet.new()
-	found.soundOnly = true
-	var left = ast.FuncFlagMap.new()
-	for fn in callers 'callers'
-		if not ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) or not hasSoundBody(p, ms: ms, f: fn, walk: found.stored) then continue 'callers'
-		let listed = found.list.count()
-		let expanded = found.expanded.count()
-		searchRoot(p, ms: ms, root: fn, at: noStep, found: found)
-		if not found.refusals.refused then continue 'callers'
-		found.rollBack(listed, toExpanded: expanded)
-		left.insert(fn as Count, value: true)
-	end 'callers'
-	lowers = ast.FuncIDList.create(0)
-	for f in functions 'functions'
-		if hasSoundBody(p, ms: ms, f: f, walk: found.stored) and not left.has(f as Count) then lowers.push(f)
-	end 'functions'
-	return found
-end 'findSoundInstances'
-
 // visitPlain follows the uses in the body of fn, a function that is not generic, in the module that declares it.
 function visitPlain(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let unbound = ast.TypeIDList.create(0)
@@ -1555,176 +1513,12 @@ function visitPlain(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mu
 	found.around = around
 end 'visitPlain'
 
-// hasSoundBody is whether the check found the body of f clean, or that of the generic f is an instance of: no error stands in
-// it, of its own or of what it reaches (ast.Typing.unsoundBodies), and it reaches no declaration an error refused
-// (reachesRefused). It is the one place that keeps a lint past a failure from lowering code that depends on a refusal, so no
-// rule files a consequence at a use only to keep its body from being lowered. A built-in has no body that the check read.
-function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates walk ast.StoredWalk) returns bool
-	let body = checkedBody(p, ms: ms, f: f)
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
-	if owner == diag.stdlibID then return true
-	return not holdsError(p, ms: ms, body: body) and not reachesRefused(p, ms: ms, module: owner, f: body, walk: walk)
-end 'hasSoundBody'
-
 // checkedBody is the function whose text the check read for f: the generic f is an instance of, or f.
 function checkedBody(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
 	if origin == ast.noFunc then return f
 	return origin
 end 'checkedBody'
-
-// holdsError is whether an error stands in the text of the function body, its defaults' among it, or in what it reaches
-// (ast.Typing.unsoundBodies).
-function holdsError(p ast.Project, ms ast.ModuleState, body ast.FuncID) returns bool
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
-	return owner != diag.stdlibID and p.typingAt(ast.modIndex(owner)).unsoundBodies.has(body as Count)
-end 'holdsError'
-
-// reachesRefused is whether the body of f, of module, reaches a declaration whose entry may lack what its lowering needs, as an
-// error refused it: a type of its signature, or what a node it holds reaches (nodeReachesRefused). The check of every module
-// the body reaches ended before its module's lower, so the marks are final. walk is the walk into the stored code of the
-// nodes (storedReachesRefused).
-function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, f ast.FuncID, mutates walk ast.StoredWalk) returns bool
-	if typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy) then return true
-	for t in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypes 'params'
-		if typeReachesRefused(p, ms: ms, module: module, t: t) then return true
-	end 'params'
-	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).declNode()
-	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).declEnd()
-	if last == 0 then return false
-	for n in (first as Count) upto (last as Count) + 1 'nodes'
-		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID, walk: walk) then return true
-	end 'nodes'
-	return false
-end 'reachesRefused'
-
-// nodeReachesRefused is whether the node of module has a type that reaches a refused declaration (typeReachesRefused), makes a
-// call that does (nodeCallsRefused), or runs stored code that does (storedReachesRefused).
-function nodeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates walk ast.StoredWalk) returns bool
-	if typeReachesRefused(p, ms: ms, module: module, t: ast.nodeType(p.typingAt(ast.modIndex(module)), node: node)) then return true
-	return nodeCallsRefused(p, ms: ms, module: module, node: node) or storedReachesRefused(p, ms: ms, module: module, node: node, walk: walk)
-end 'nodeReachesRefused'
-
-// exprReachesRefused is whether a node of the expression e of module, e or one inside it, reaches a refused declaration
-// (nodeReachesRefused): stored code, which its reader lowers, lies outside the reader's nodes.
-function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates walk ast.StoredWalk) returns bool
-	ast.enterExpr(p, module: module, node: e)
-	if nodeReachesRefused(p, ms: ms, module: module, node: e, walk: walk) then return true
-	var children = ast.ChildList.create(0)
-	ast.childrenOf(p.moduleAt(ast.modIndex(module)).tree, id: e, out: children)
-	for child in children 'children'
-		let reaches = match child 'child'
-			node(n) gives exprReachesRefused(p, ms: ms, module: module, e: n, walk: walk)
-			statements(block) gives listReachesRefused(p, ms: ms, module: module, ref: block, walk: walk)
-			nodes(list) gives listReachesRefused(p, ms: ms, module: module, ref: list, walk: walk)
-		end 'child'
-		if reaches then return true
-	end 'children'
-	return false
-end 'exprReachesRefused'
-
-// listReachesRefused is exprReachesRefused for each node of the tree's list ref, of module.
-function listReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ref diag.U32, mutates walk ast.StoredWalk) returns bool
-	for i in 0 upto p.moduleAt(ast.modIndex(module)).tree.listLen(ref) 'each'
-		if exprReachesRefused(p, ms: ms, module: module, e: p.moduleAt(ast.modIndex(module)).tree.listAt(ref, index: i) as ast.NodeID, walk: walk) then return true
-	end 'each'
-	return false
-end 'listReachesRefused'
-
-// storedReachesRefused is whether stored code that the node of module runs (ast.storedCodeAt), which the reader lowers where the
-// code is, holds an error or reaches a refused declaration (exprReachesRefused). The check records an error in a parameter's
-// default with the function whose text holds it (holdsError); one in a field's default or a constant's value stands in the
-// declaration, which refuses the type the literal makes or the constant the read names.
-function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates walk ast.StoredWalk) returns bool
-	let from = walk.read.count()
-	ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(ast.modIndex(module)).tree, typing: p.typingAt(ast.modIndex(module)), site: node, out: walk.read)
-	var reaches = false
-	for k in from upto walk.read.count() 'each'
-		let code = (try walk.read.get(k) otherwise panic("stored code past what the check read")).clone()
-		// Code the walk is already in is judged by the visit around this one, and code it has followed reached nothing.
-		if walk.placeOf(code).isSome() or walk.noteOf(code, witnesses: ast.WitnessList.create(0)).isSome() then continue 'each'
-		walk.inside.push(code.clone())
-		let declaredBy = code.declaredBy
-		let codeModule = code.module
-		let codeNode = code.node
-		reaches = (declaredBy != ast.noFunc and holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: declaredBy))) or isUnsoundValue(p, module: codeModule, node: codeNode) or exprReachesRefused(p, ms: ms, module: codeModule, e: codeNode, walk: walk)
-		_ = try walk.inside.pop() otherwise panic("ir: the walk left stored code it had not entered")
-		if reaches then break 'each'
-		walk.follow(code, witnesses: ast.WitnessList.create(0), note: noFrame)
-	end 'each'
-	walk.read.truncate(from)
-	return reaches
-end 'storedReachesRefused'
-
-// isUnsoundValue is whether the check of the field's default or the constant's value at node, of module, reached what an error
-// refused (ast.Typing.unsoundValues).
-function isUnsoundValue(p ast.Project, module diag.ModuleID, node ast.NodeID) returns bool
-	return module != diag.stdlibID and p.typingAt(ast.modIndex(module)).unsoundValues.has(node as Count)
-end 'isUnsoundValue'
-
-// nodeCallsRefused is whether a call that node makes, as a call, a part of an interpolation or a loop, reaches a refused
-// declaration (callReachesRefused).
-function nodeCallsRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns bool
-	if p.typingAt(ast.modIndex(module)).calls.has(node as Count) and callReachesRefused(p, ms: ms, module: module, info: callInfoAt(p, module: module, node: node)) then return true
-	if p.typingAt(ast.modIndex(module)).hooks.has(node as Count) and callReachesRefused(p, ms: ms, module: module, info: hookInfoAt(p, module: module, node: node)) then return true
-	if not p.typingAt(ast.modIndex(module)).iterations.has(node as Count) then return false
-	for info in iterationInfoAt(p, module: module, node: node).calls() 'calls'
-		if callReachesRefused(p, ms: ms, module: module, info: info) then return true
-	end 'calls'
-	return false
-end 'nodeCallsRefused'
-
-// callReachesRefused is whether the function a call runs, a message, a factory or any other, is one whose declaration an error
-// refused (ast.FuncEntry.refused) or names an overload policy of a refused type, whose methods its send runs.
-function callReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo) returns bool
-	let fn = info.signature()
-	if fn == ast.noFunc then return false
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).refused or typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).policy)
-end 'callReachesRefused'
-
-// typeReachesRefused is whether the type t, in code of module, is, or has among its type arguments at any depth, a type whose
-// declaration an error stands in outside its methods (refusedFrom), or of the family of numbers whose extension one stands in
-// (ast.extensionKey): a service's handle and owner reach the state they are of.
-function typeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, t ast.TypeID) returns bool
-	if t == ast.noType then return false
-	let origin = ast.originOf(ms.types, reads: p.types, t: t)
-	if refusedFrom(p, ms: ms, module: module, origin: origin) then return true
-	let key = ast.extensionKey(p, ms: ms, t: t)
-	if key.isSome() and not key.holds(origin) and refusedFrom(p, ms: ms, module: module, origin: key.unwrap()) then return true
-	if ast.forks(ms.types, reads: p.types, t: t) 'forked'
-		for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
-			if part != ast.noType and refusedFrom(p, ms: ms, module: module, origin: ast.originOf(ms.types, reads: p.types, t: part)) then return true
-		end 'parts'
-		return false
-	end 'forked'
-	for arg in ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs 'args'
-		if typeReachesRefused(p, ms: ms, module: module, t: arg) then return true
-	end 'args'
-	return false
-end 'typeReachesRefused'
-
-// refusedFrom is whether code of module sees the type origin refused (ast.Typing.refusedTypes): by its declaration, which its
-// declaring module records, or by an extension of it, which the module that writes the extension records, and which code sees
-// in its own module and in the modules it names.
-function refusedFrom(p ast.Project, ms ast.ModuleState, module diag.ModuleID, origin ast.TypeID) returns bool
-	if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and refusedIn(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin) then return true
-	if refusedIn(p, module: module, origin: origin) then return true
-	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
-		if refusedIn(p, module: ast.namedModule(p, ms: ms, module: module, index: i), origin: origin) then return true
-	end 'named'
-	return false
-end 'refusedFrom'
-
-function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns bool
-	return module != diag.stdlibID and p.typingAt(ast.modIndex(module)).refusedTypes.has(origin as Count)
-end 'refusedIn'
-
-// readsSound is whether the search may read the body of target: any, but where it refuses one the check did not find clean.
-function readsSound(p ast.Project, ms ast.ModuleState, found InstanceSet, target ast.FuncID) returns bool
-	if not found.soundOnly then return true
-	var walk = ast.StoredWalk.new()
-	return hasSoundBody(p, ms: ms, f: target, walk: walk)
-end 'readsSound'
 
 // visitInstanceUses follows the uses in the body of the generic that the instance is made from, with its type parameters
 // bound to the instance's arguments and witnesses, in the module that declares the generic.
