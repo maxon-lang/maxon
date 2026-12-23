@@ -762,6 +762,7 @@ function emitMaxonRegisters(mutates w String, t Table)
 	emitMaxonRenames(w, t: t)
 	emitMaxonPools(w, t: t)
 	emitMaxonRelocations(w, t: t)
+	emitMaxonPlaces(w, t: t)
 end 'emitMaxonRegisters'
 
 // emitMaxonRelocations writes what a pass that copies an operation into another function asks of each one: every
@@ -833,6 +834,73 @@ function relocated(o Op, x Operand, v String) returns String
 	end 'kind'
 end 'relocated'
 
+// emitMaxonPlaces writes what a pass that drops what a function's lists hold for no operation asks of each one: every
+// register, slot, range of args and index into a pool that grows with each copy that it holds asked of the places of that list.
+function emitMaxonPlaces(mutates w String, t Table)
+	for term in [false, true] 'records'
+		let fn = "placeTerm" if term else "placeInstr"
+		let v = "t" if term else "x"
+		let rec = "Term" if term else "Instr"
+		let what = "a block has no terminator" if term else "an instruction has no opcode"
+		let doc = "// placeTerm is placeInstr of a terminator, whose cases' arguments the function's cases hold.\n" if term else "// placeInstr has each list of the function say where what the instruction holds of it is (BodyPlaces): the registers it\n// reads and writes, the slot it names, and what it names of the pools that grow with each copy.\n"
+		w = "{w}{doc}function {fn}(mutates {v} {rec}, mutates at BodyPlaces)\n"
+		emitDispatch(w, t: t, sel: "{v}.{selectorOf(term)}", list: opsOf(t, term: term), arm: Arm.places(v.clone()))
+		w = "{w}\tpanic(\"ir: {what}\")\nend '{fn}'\n\n"
+	end 'records'
+end 'emitMaxonPlaces'
+
+// placesArm is the arm of an operation in placeInstr or placeTerm.
+function placesArm(o Op, v String) returns String
+	var body = ""
+	if o.result.isSome() then body = placed("{v}.dst", field: "dst", list: "regs", count: "1")
+	for x in o.operands 'operands'
+		body = "{body}{placedOperand(o, x: x, v: v)}"
+	end 'operands'
+	if body == "" then return "\tif {v}.{recordSelector(o)} == {maxonConst(o)} then return\n"
+	return "\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n{body}\t\treturn\n\tend '{maxonCase(o)}'\n"
+end 'placesArm'
+
+// placed is the statement that asks the places of a list where the count elements from the one that the field fld holds are.
+function placed(fld String, field String, list String, count String) returns String
+	return "\t\t{fld} = placed{fieldType(field)}(at.{list}, v: {fld}, count: {count})\n"
+end 'placed'
+
+function placedOperand(o Op, x Operand, v String) returns String
+	if pooled(x) then return ""
+	let field = x.required(OperandCell.field)
+	let fld = "{v}.{field}"
+	return match x.kind 'kind'
+		reg gives placed(fld, field: field, list: "regs", count: "1")
+		errorReg gives present(o, x: x, body: placed(fld, field: field, list: "regs", count: "1"))
+		regs or
+		edgeArgs gives placed(fld, field: field, list: "args", count: runsCount(runsOf(o), v: v, start: "{maxonGetter(o, x: x)}Start({v})"))
+		cases gives placed(fld, field: field, list: "cases", count: "{maxonGetter(o, x: x)}Count({v})")
+		slot gives placed(fld, field: field, list: "slots", count: "1")
+		text gives placed(fld, field: field, list: "strings", count: "1")
+		type gives placed(fld, field: field, list: "types", count: "1")
+		callee gives placed(fld, field: field, list: "callees", count: "1")
+		routine gives present(o, x: x, body: placed(fld, field: field, list: "callees", count: "1"))
+		// The first range's count covers the ranges after it. The datums and the tables, which a function holds once however many
+		// copies name them, and the bodies all stay, and the frame boxes have a pass of their own.
+		datum or
+		table or
+		moreRegs or
+		moreEdgeArgs or
+		body or
+		frameBox or
+		block or
+		fail or
+		int or
+		word or
+		symbol or
+		enum or
+		flag or
+		floats or
+		ownership or
+		failure gives ""
+	end 'kind'
+end 'placedOperand'
+
 // present is body, run only when an optional operand is there.
 function present(o Op, x Operand, body String) returns String
 	if not optional(x) then return body.clone()
@@ -846,26 +914,31 @@ function emitMaxonPools(mutates w String, t Table)
 	w = "{w}// instrPool sets start and count to the range of args that x reads registers from, and gives whether it reads any\n// there. An operation's ranges follow one another in args, so they are one range.\nfunction instrPool(x Instr, sets start Count, sets count Count) returns bool\n\tstart = 0\n\tcount = 0\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
-		var listed = StringArray.create(0)
-		for x in o.operands 'operands'
-			let inPool = match regClass(x) 'class'
-				none or
-				one gives false
-				run gives true
-				cases gives panic("ir: operand {x.name} of {o.name} is cases, which instrPool does not give")
-			end 'class'
-			if inPool then listed.push(maxonGetter(o, x: x))
-		end 'operands'
+		let listed = runsOf(o)
 		if listed.count() == 0 then continue 'ops'
-		let first = listed.get(0).clone()
-		let last = listed.last().clone()
-		var count = "{first}Count(x)"
-		if last != first then count = "try {last}Start(x) + {last}Count(x) - start otherwise panic(\"ir: a range of args past memory\")"
-		w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tstart = {first}Start(x)\n\t\tcount = {count}\n\t\treturn true\n\tend '{maxonCase(o)}'\n"
+		w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tstart = {listed.get(0)}Start(x)\n\t\tcount = {runsCount(listed, v: "x", start: "start")}\n\t\treturn true\n\tend '{maxonCase(o)}'\n"
 	end 'ops'
 	w = "{w}\treturn false\nend 'instrPool'\n\n"
 	emitMaxonPoolMoves(w, t: t)
 end 'emitMaxonPools'
+
+// runsOf are the getters of the operands of o that are ranges of args, in their order.
+function runsOf(o Op) returns StringArray
+	var listed = StringArray.create(0)
+	for x in o.operands 'operands'
+		if regClass(x) == RegClass.run then listed.push(maxonGetter(o, x: x))
+	end 'operands'
+	return listed
+end 'runsOf'
+
+// runsCount is how many places of args the ranges of listed (runsOf) of the record v take together, from start on, where the
+// first of them starts.
+function runsCount(listed StringArray, v String, start String) returns String
+	if listed.count() == 0 then panic("ir: the ranges of an operation with none")
+	let last = listed.last()
+	if listed.count() == 1 then return "{last}Count({v})"
+	return "try {last}Start({v}) + {last}Count({v}) - {start} otherwise panic(\"ir: a range of args past memory\")"
+end 'runsCount'
 
 // emitMaxonPoolMoves writes movePool, which points an instruction's fields at a copy of its range of args placed by
 // places further on: a copy of an instruction in its own function reads a range of its own, so renaming the copy's reads

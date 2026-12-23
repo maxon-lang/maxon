@@ -1,0 +1,76 @@
+// The records of a function that inlining folds: what its code no longer uses goes before its callers copy it, so a chain of
+// functions that each read the one before twice grows by a constant a link and not twofold. They are counted in the bodies that
+// callers copy, in a build with debug info.
+
+// The chains of the program, each a function made of a letter and a link's number: words, records, functions with locals, with a
+// branch that panics, and with a helper of another module between the links, one that keeps an array in a slot on a path that
+// every link folds away.
+let chainLetters = ["w", "r", "l", "p", "h"]
+
+let chainLinks = 12 as Count
+
+let shortChain = 6 as Count
+
+let chainLibrary = "export typealias Num = int(0 to 1000)\n\nexport type Info\n\texport var a as Num\n\texport var b as Num\n\n\texport static function of(a Num, b Num) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Info'\n\nfunction grow(mutates out ByteArray, times Num)\n\tif times == 0 then return\n\tprint(\"\{out.count()\}\\n\")\n\tout.push(1)\n\tgrow(out, times: times / 2)\n\tgrow(out, times: times - 1)\nend 'grow'\n\nexport function pick(a Num, b Num) returns Num\n\tif a > 900 'far'\n\t\tvar out = ByteArray.create(0)\n\t\tgrow(out, times: 3)\n\t\tpanic(\"far\")\n\tend 'far'\n\treturn b\nend 'pick'\n"
+
+// chainLink is the link n of the chain of letter, whose body reads the link before it, or is where the chain starts.
+function chainLink(letter String, n Count) returns String
+	let info = letter == "r" or letter == "l"
+	let returned = "lib.Info" if info else "lib.Num"
+	let first = "return lib.Info.of(3, b: 1)" if info else "return 7"
+	let before = "{letter}{table.predecessor(n)}()" if n > 0 else ""
+	var body = first.clone()
+	if n > 0 and letter == "w" then body = "return {before} if {before} > 5 else {before}"
+	if n > 0 and letter == "r" then body = "return lib.Info.of({before}.a, b: {before}.b)"
+	if n > 0 and letter == "l" then body = "let left = {before}\n\tlet right = {before}\n\treturn lib.Info.of(left.a, b: right.b)"
+	if n > 0 and letter == "p" then body = "if {before} < 5 then panic(\"link {n} is \{{before}\}\")\n\treturn {before}"
+	if n > 0 and letter == "h" then body = "return lib.pick({before}, b: {before})"
+	return "function {letter}{n}() returns {returned}\n\t{body}\nend '{letter}{n}'\n\n"
+end 'chainLink'
+
+function chainProgram() returns String
+	var source = ""
+	var read = ""
+	for letter in chainLetters 'chains'
+		for n in 0 to chainLinks 'links'
+			source = "{source}{chainLink(letter, n: n)}"
+		end 'links'
+		read = "{read}\tprint(\"\{{letter}{chainLinks}(){".a" if letter == "r" or letter == "l" else ""}\}\\n\")\n"
+	end 'chains'
+	return "{source}function main() returns ExitCode\n{read}\treturn 0\nend 'main'\n"
+end 'chainProgram'
+
+// recordNames name the counts of recordCounts, in their order.
+let recordNames = ["registers", "slots", "arguments", "strings", "types", "callees", "removed constants", "origins", "inline sites", "locals", "entries of the debug list"]
+
+function recordCounts(f ir.IrFunction) returns project.CountList
+	var locals = 0 as Count
+	for entry in f.debug 'locals'
+		if entry.kind == ir.DebugKind.debugLocal then locals = table.successor(locals)
+	end 'locals'
+	return [f.regs.count(), f.slots.count(), f.args.count(), f.strings.count(), f.types.count(), f.callees.count(), f.removedConstants.count(), f.origins.count(), f.inlineSites, locals, f.debug.count()]
+end 'recordCounts'
+
+test 'the records of a function that folds copies of the one before it grow by a constant a link'
+	var made = TestDirectory.make("inlined-records", of: "chains")
+	var options = testBuildOptions(made.process.options(project.findHome()))
+	options.debugInfo = true
+	let staged = stagedProgram(compiledRuntime(options), made: made, name: "chains", caller: chainProgram(), callee: chainLibrary)
+	made.ended()
+	var wrong = ast.StringList.create(0)
+	for letter in chainLetters 'chains'
+		let work = workOf(staged, name: "{letter}{chainLinks}")
+		let long = functionIn(staged, fns: work.inlineSource, name: "{letter}{chainLinks}")
+		if long.instrs.count() > 8 then panic("the chain {letter} no longer folds: its link {chainLinks} is {long.instrs.count()} instructions")
+		let longest = recordCounts(long)
+		let short = recordCounts(functionIn(staged, fns: work.inlineSource, name: "{letter}{shortChain}"))
+		let shorter = recordCounts(functionIn(staged, fns: work.inlineSource, name: "{letter}{table.predecessor(shortChain)}"))
+		for i in 0 upto recordNames.count() 'records'
+			let atShort = table.itemAt(short, at: i)
+			let perLink = try atShort - table.itemAt(shorter, at: i) otherwise 0
+			let expected = atShort + perLink * (chainLinks - shortChain)
+			if table.itemAt(longest, at: i) != expected then wrong.push("{letter}: {table.itemAt(longest, at: i)} {recordNames.get(i)} at {chainLinks} links and {atShort} at {shortChain}, not {expected}")
+		end 'records'
+	end 'chains'
+	if wrong.count() > 0 then panic("a chain's records grow by more than a constant a link:\n  {wrong.joined(separator: "\n  ")}")
+end 'the records of a function that folds copies of the one before it grow by a constant a link'

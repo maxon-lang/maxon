@@ -1,0 +1,323 @@
+// What a body's code no longer uses, dropped before callers copy the body. A copy appends all that its callee holds to its caller
+// (relocationInto, inlineInto, carryLocals), and the passes that fold the copy take instructions out of the blocks alone:
+// untrimmed, a function that calls two copies of one like it would hold the registers, pools and debug records of both, however
+// little code they fold to.
+//
+// The debug list keeps the locals of the function's own body and of the inline sites that the span of an instruction or a
+// terminator is in, with the sites around those. A local of any other site is shown nowhere: a row of the code has the span of an
+// instruction, and the link leaves the sites that no row names out of the sidecar with their locals (describeUnit). All that stays
+// keeps its order, by which the passes and the backend break their ties.
+
+// BodyPlaces are the places of what a function's code names by number.
+type BodyPlaces
+	var regs as table.KeptPlaces
+	var slots as table.KeptPlaces
+	var args as table.KeptPlaces
+	var cases as table.KeptPlaces
+	var strings as table.KeptPlaces
+	var types as table.KeptPlaces
+	var callees as table.KeptPlaces
+
+	static function new() returns BodyPlaces
+		return BodyPlaces{regs: table.KeptPlaces.new(), slots: table.KeptPlaces.new(), args: table.KeptPlaces.new(), cases: table.KeptPlaces.new(), strings: table.KeptPlaces.new(), types: table.KeptPlaces.new(), callees: table.KeptPlaces.new()}
+	end 'new'
+
+	function begin(mutates self, f IrFunction)
+		regs.begin(f.regs.count())
+		slots.begin(f.slots.count())
+		args.begin(f.args.count())
+		cases.begin(f.cases.count())
+		strings.begin(f.strings.count())
+		types.begin(f.types.count())
+		callees.begin(f.callees.count())
+	end 'begin'
+
+	function settle(mutates self)
+		regs.settle()
+		slots.settle()
+		args.settle()
+		cases.settle()
+		strings.settle()
+		types.settle()
+		callees.settle()
+	end 'settle'
+
+	function keepIn(mutates f IrFunction)
+		regs.keepIn(f.regs)
+		slots.keepIn(f.slots)
+		args.keepIn(f.args)
+		cases.keepIn(f.cases)
+		strings.keepIn(f.strings)
+		types.keepIn(f.types)
+		callees.keepIn(f.callees)
+	end 'keepIn'
+end 'BodyPlaces'
+
+// BodyTrim drops from a function what its code no longer uses. It is kept from one function to the next so that its lists keep
+// their capacity.
+export type BodyTrim
+	var places as BodyPlaces
+	var sites as table.KeptPlaces
+	var origins as table.KeptPlaces
+	var debug as table.KeptPlaces
+	var constants as table.KeptPlaces
+	// calls are the calls of the function's inline sites.
+	var calls as SpanList
+
+	export static function new() returns BodyTrim
+		return BodyTrim{places: BodyPlaces.new(), sites: table.KeptPlaces.new(), origins: table.KeptPlaces.new(), debug: table.KeptPlaces.new(), constants: table.KeptPlaces.new(), calls: SpanList.create(0)}
+	end 'new'
+
+	// trim drops what the code of f no longer uses. The bodies of its closures and behaviours, which no caller copies, stay as
+	// they are.
+	export function trim(mutates self, mutates f IrFunction)
+		if f.lazyRegions.count() > 0 then panic("ir: {panicName(f)} is trimmed before its lazy arguments are expanded")
+		places.begin(f)
+		sites.begin(f.inlineSites)
+		origins.begin(f.origins.count())
+		debug.begin(f.debug.count())
+		constants.begin(f.removedConstants.count())
+		self.findSites(f)
+		self.findEntries(f)
+		self.findConstants(f)
+		self.place(f)
+		self.findFailures(f)
+		places.settle()
+		sites.settle()
+		origins.settle()
+		debug.settle()
+		constants.settle()
+		self.place(f)
+		self.dropRest(f)
+	end 'trim'
+
+	// findSites keeps the inline sites that the code of f is in.
+	function findSites(mutates self, f IrFunction)
+		if f.inlineSites == 0 then return
+		calls.clear()
+		for i in 0 upto f.debug.count() 'calls'
+			if f.debugAt(i).kind == DebugKind.debugSite then calls.push(f.debugAt(i).call)
+		end 'calls'
+		for span in f.spans 'instrs'
+			self.keepSitesUp(f, span: span)
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'terms'
+			self.keepSitesUp(f, span: f.blockAt(b).term.span)
+		end 'terms'
+	end 'findSites'
+
+	// keepSitesUp keeps the site that span is in and those its call is in. The sites around one that stays stay already.
+	function keepSitesUp(mutates self, f IrFunction, span Word)
+		var at = span
+		while at != noSpan 'up'
+			let site = spanSite(f.origins, s: at)
+			if site == ownBody then return
+			let s = table.predecessor(site)
+			if sites.holds(s) then return
+			_ = sites.place(s, count: 1)
+			at = table.itemAt(calls, at: s)
+		end 'up'
+	end 'keepSitesUp'
+
+	// findEntries keeps the entries of f's debug list that are of a body that stays, and the words of the program held out of
+	// memory (debugHeld) in any block that stays, which are of no body.
+	function findEntries(mutates self, f IrFunction)
+		var site = 0 as Count
+		for i in 0 upto f.debug.count() 'names'
+			match f.debugAt(i).kind 'kind'
+				debugSite then site = self.keepSite(i, site: site)
+				debugLocal or
+				debugHeldElsewhere then self.keepEntryOf(i, body: f.debugAt(i).body)
+				debugValue or
+				debugEnd then self.keepHeld(f, i: i)
+				debugHeld then continue 'names'
+			end 'kind'
+		end 'names'
+		for i in 0 upto f.debug.count() 'anchored'
+			if not f.debugAt(i).anchored() then continue 'anchored'
+			if f.debugAt(i).endsScopes() 'scopes'
+				self.keepEntryOf(i, body: f.debugAt(i).body)
+			end 'scopes' else 'binding'
+				if debug.holds(f.debugAt(i).binding) then self.keepEntry(i)
+			end 'binding'
+		end 'anchored'
+	end 'findEntries'
+
+	// keepSite keeps the entry i, of the site numbered site, where the site stays, and gives the number of the site after it.
+	function keepSite(mutates self, i Count, site Count) returns Count
+		if sites.holds(site) then self.keepEntry(i)
+		return table.successor(site)
+	end 'keepSite'
+
+	function keepEntry(mutates self, i Count)
+		_ = debug.place(i, count: 1)
+	end 'keepEntry'
+
+	function keepEntryOf(mutates self, i Count, body Count)
+		if body == ownBody or sites.holds(table.predecessor(body)) then self.keepEntry(i)
+	end 'keepEntryOf'
+
+	// keepHeld keeps the held word that the anchored entry i defines or releases in a block that stays, and the buffer that the
+	// word is an element of.
+	function keepHeld(mutates self, f IrFunction, i Count)
+		if f.debugAt(i).endsScopes() or f.debugAt(i).block == noAnchor then return
+		let word = f.debugAt(i).binding
+		if f.debugAt(word).kind != DebugKind.debugHeld then return
+		self.keepEntry(word)
+		if f.debugAt(word).binding != noBinding then self.keepEntry(f.debugAt(word).binding)
+	end 'keepHeld'
+
+	// findConstants keeps the constants removed from the blocks of f that a definition which stays names, and the payload of each
+	// tagged word among them.
+	function findConstants(mutates self, f IrFunction)
+		if f.removedConstants.count() == 0 then return
+		for i in 0 upto f.debug.count() 'definitions'
+			if debug.holds(i) then _ = placedReg(places.regs, v: f.debugAt(i).reg, count: 1)
+		end 'definitions'
+		for i in 0 upto f.removedConstants.count() 'words'
+			let x = f.constantAt(i)
+			if x.op == Opcode.opTagWord and places.regs.holds(regIndex(x.dst)) then _ = placedReg(places.regs, v: tagWordPayload(x), count: 1)
+		end 'words'
+		for i in 0 upto f.removedConstants.count() 'constants'
+			if places.regs.holds(regIndex(f.constantAt(i).dst)) then _ = constants.place(i, count: 1)
+		end 'constants'
+	end 'findConstants'
+
+	// findFailures keeps the strings of the failures of the entries that stay: the site, and the message after it.
+	function findFailures(mutates self, f IrFunction)
+		for i in 0 upto f.failStarts.count() 'failures'
+			if places.args.holds(table.itemAt(f.failStarts, at: i)) then _ = placedIndex(places.strings, v: table.itemAt(f.failTexts, at: i), count: failureStrings)
+		end 'failures'
+	end 'findFailures'
+
+	// place has the places say where all that the code of f and the entries of its debug list that stay name is. Run before they
+	// are settled it finds what stays, and changes nothing; run after, it renumbers it.
+	function place(mutates self, mutates f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			placeInstr(f.instrAt(k), at: places)
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'terms'
+			placeTerm(f.blockAt(b).term, at: places)
+			f.blockAt(b).term.span = self.placedSpan(f.blockAt(b).term.span)
+		end 'terms'
+		for i in 0 upto f.cases.count() 'cases'
+			if places.cases.holds(i) then f.caseAt(i).args = placedIndex(places.args, v: f.caseAt(i).args, count: f.caseAt(i).argsCount())
+		end 'cases'
+		for i in 0 upto f.removedConstants.count() 'constants'
+			if constants.holds(i) then placeInstr(f.constantAt(i), at: places)
+		end 'constants'
+		placeRegs(f.blockParams, regs: places.regs)
+		for i in 0 upto f.args.count() 'args'
+			if places.args.holds(i) then f.args.set(i, value: placedReg(places.regs, v: f.args.get(i), count: 1))
+		end 'args'
+		for k in 0 upto f.spans.count() 'spans'
+			f.spans.set(k, value: self.placedSpan(f.spans.get(k)))
+		end 'spans'
+		for i in 0 upto f.debug.count() 'entries'
+			if not debug.holds(i) then continue 'entries'
+			f.debug.get(i).reg = placedReg(places.regs, v: f.debug.get(i).reg, count: 1)
+			f.debug.get(i).body = self.placedBody(f.debug.get(i).body)
+			f.debug.get(i).call = self.placedSpan(f.debug.get(i).call)
+			let slot = f.debug.get(i).slot
+			if f.debug.get(i).isBinding() and slot != noBinding then f.debug.get(i).slot = places.slots.place(slot, count: 1)
+			let binding = f.debug.get(i).binding
+			if binding == noBinding then continue 'entries'
+			if not debug.holds(binding) then panic("ir: entry {i} of the debug list of {panicName(f)} names one that goes")
+			f.debug.get(i).binding = debug.place(binding, count: 1)
+		end 'entries'
+		for o in 0 upto f.origins.count() 'origins'
+			if origins.holds(o) then f.origins.get(o).site = self.placedBody(f.origins.get(o).site)
+		end 'origins'
+	end 'place'
+
+	// placedSpan is where the source of span is, by the place of its origin.
+	function placedSpan(mutates self, span Word) returns Word
+		if span == noSpan then return noSpan
+		return atOriginOf(span, origin: origins.place(spanOrigin(span), count: 1))
+	end 'placedSpan'
+
+	// placedBody is body, ownBody or s + 1 for the inline site s, by the place of its site.
+	function placedBody(mutates self, body Count) returns Count
+		if body == ownBody then return ownBody
+		return table.successor(sites.place(table.predecessor(body), count: 1))
+	end 'placedBody'
+
+	// dropRest drops what does not stay from the lists of f, whose code names the places of what does.
+	function dropRest(mutates self, mutates f IrFunction)
+		self.keepCallPools(f)
+		self.keepMarks(f)
+		places.keepIn(f)
+		origins.keepIn(f.origins)
+		constants.keepIn(f.removedConstants)
+		debug.keepIn(f.debug)
+		listEdgeEntries(f)
+		f.inlineSites = sites.count()
+	end 'dropRest'
+
+	// keepCallPools keeps, of what the pools hold by where the arguments of a call or an entry start, that of the ones that stay,
+	// and of the words of wide sets those of the sets that do.
+	function keepCallPools(mutates self, mutates f IrFunction)
+		let wide = exchange(f.wideArgs, value: table.WideArgs.none)
+		f.floatParams = table.copiedArgs(f.floatParams, from: wide, into: f.wideArgs)
+		f.stringParams = table.copiedArgs(f.stringParams, from: wide, into: f.wideArgs)
+		f.ownedParams = table.copiedArgs(f.ownedParams, from: wide, into: f.wideArgs)
+		let starts = exchange(f.callStarts, value: Array.create(0) as Array with Count)
+		let masks = exchange(f.callMasks, value: Array.create(0) as Array with table.ArgSet)
+		for i in 0 upto starts.count() 'calls'
+			let start = table.itemAt(starts, at: i)
+			if not places.args.holds(start) then continue 'calls'
+			let floats = table.copiedArgs(table.itemAt(masks, at: i * masksPerCall + floatMaskPlace), from: wide, into: f.wideArgs)
+			let owns = table.copiedArgs(table.itemAt(masks, at: i * masksPerCall + ownershipMaskPlace), from: wide, into: f.wideArgs)
+			f.keepCallMasks(places.args.place(start, count: 1), floats: floats, owns: owns)
+		end 'calls'
+		let failing = exchange(f.failStarts, value: Array.create(0) as Array with Count)
+		let texts = exchange(f.failTexts, value: Array.create(0) as Array with Index)
+		for i in 0 upto failing.count() 'failures'
+			let start = table.itemAt(failing, at: i)
+			if places.args.holds(start) then f.keepFailure(places.args.place(start, count: 1), text: placedIndex(places.strings, v: table.itemAt(texts, at: i), count: failureStrings))
+		end 'failures'
+	end 'keepCallPools'
+
+	// keepMarks gives each register that stays, by its place, the marks that f has of it by number.
+	function keepMarks(mutates self, mutates f IrFunction)
+		let lengthened = exchange(f.lengthened, value: Array.create(0) as Array with bool)
+		for r in 0 upto lengthened.count() 'lengthened'
+			if lengthened.get(r) and places.regs.holds(r) then f.lengthen(regOf(places.regs.place(r, count: 1)))
+		end 'lengthened'
+		if f.letReads.count() == 0 then return
+		var fields = Array.create(0) as Array with Option with LetField
+		for r in 0 upto f.letReads.count() 'reads'
+			fields.push(f.letFieldAt(r))
+		end 'reads'
+		f.letReads.clear()
+		f.letFields.clear()
+		for r in 0 upto fields.count() 'marks'
+			if places.regs.holds(r) then f.takeLetMark(regOf(places.regs.place(r, count: 1)), mark: fields.get(r).clone())
+		end 'marks'
+	end 'keepMarks'
+end 'BodyTrim'
+
+// failureStrings is how many strings a failure is: its site and its message.
+let failureStrings = 2 as Count
+
+// placeRegs places each register of list.
+function placeRegs(mutates list RegList, mutates regs table.KeptPlaces)
+	for i in 0 upto list.count() 'regs'
+		list.set(i, value: placedReg(regs, v: list.get(i), count: 1))
+	end 'regs'
+end 'placeRegs'
+
+// placedReg, placedIndex and placedWord are the place, among the places of a list, of the run of count elements that a field of
+// an instruction holds the first of.
+function placedReg(mutates places table.KeptPlaces, v Reg, count Count) returns Reg
+	if v == noReg then return noReg
+	return regOf(places.place(regIndex(v), count: count))
+end 'placedReg'
+
+function placedIndex(mutates places table.KeptPlaces, v Index, count Count) returns Index
+	return indexOf(places.place(try v as Count otherwise panic("ir: a pool index is out of range"), count: count))
+end 'placedIndex'
+
+function placedWord(mutates places table.KeptPlaces, v Word, count Count) returns Word
+	return try places.place(try v as Count otherwise panic("ir: a number in a word is out of range"), count: count) as Word otherwise panic("ir: a place past the word")
+end 'placedWord'

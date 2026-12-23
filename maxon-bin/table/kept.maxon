@@ -1,0 +1,62 @@
+// KeptPlaces is which elements of a list a pass keeps and where each is once the others are gone. The pass places every element
+// it keeps (place), which marks it and gives its place as it is; settle ends the marks; the same calls then give the new
+// places, so that one walk of what names the elements, run twice, finds them and renames them. Those kept stay in order.
+export type KeptPlaces
+	// at is, by element, 1 for one that is kept, and once settled how many kept ones are before it, with their count last.
+	var at as Array with Count
+	var settled as bool
+
+	export static function new() returns KeptPlaces
+		return KeptPlaces{at: Array.create(0), settled: false}
+	end 'new'
+
+	// begin starts the places of a list of n elements, none kept yet.
+	export function begin(mutates self, n Count)
+		resetCounts(at, n: n)
+		settled = false
+	end 'begin'
+
+	// place is where the run of count elements from from on is, all of which are kept. A run of none may start past the last
+	// element.
+	export function place(mutates self, from Count, count Count) returns Count
+		if settled then return itemAt(at, at: from)
+		for i in from upto try from + count otherwise panic("table: a run past memory") 'run'
+			setItemAt(at, at: i, value: 1)
+		end 'run'
+		return from
+	end 'place'
+
+	// holds is whether the element i is kept.
+	export function holds(i Count) returns bool
+		if settled then return itemAt(at, at: i) != itemAt(at, at: successor(i))
+		return itemAt(at, at: i) != 0
+	end 'holds'
+
+	// settle ends the marks.
+	export function settle(mutates self)
+		var kept = 0 as Count
+		for i in 0 upto at.count() 'places'
+			let own = itemAt(at, at: i)
+			setItemAt(at, at: i, value: kept)
+			kept = try kept + own otherwise panic("table: places past memory")
+		end 'places'
+		at.push(kept)
+		settled = true
+	end 'settle'
+
+	// count is how many elements are kept, once the marks have ended.
+	export function count() returns Count
+		return itemAt(at, at: predecessor(at.count()))
+	end 'count'
+
+	// keepIn drops the elements of xs, the list, that are not kept, once the marks have ended.
+	export function keepIn(mutates xs Array with T) uses T where T implements Droppable
+		var kept = 0 as Count
+		for i in 0 upto xs.count() 'elements'
+			if not self.holds(i) then continue 'elements'
+			if kept != i then try xs.managed.swap(kept, j: i) otherwise panic("table: a kept element past the end of its list")
+			kept = successor(kept)
+		end 'elements'
+		xs.truncate(kept)
+	end 'keepIn'
+end 'KeptPlaces'
