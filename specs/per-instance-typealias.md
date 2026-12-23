@@ -1498,6 +1498,61 @@ ended 3
 back 1 1 1
 ```
 
+### A message takes its service's own typealias under a name the module declares too
+
+The names of a message's signature are the service's in its message union as in the message: `Items` and `T` are those of
+`Box`, not the typealiases of the module that share their names.
+
+<!-- test: a-message-takes-its-service-s-typealias-over-the-module-s-of-the-name -->
+<!-- unsupported-targets: wasm32-wasi -->
+```maxon
+typealias Items = int(0 to 9)
+
+typealias T = int(0 to 99)
+
+typealias Names = Array with String
+
+service Box uses T where T implements sendable
+	export typealias Items = Array with T
+	typealias Kept = Array with Items
+
+	var kept as Kept
+	var held as Items
+
+	static function create(like T) returns Self
+		return Self{kept: Kept.create(0), held: Items.create(0)}
+	end 'create'
+
+	export function take(mutates self, consumes values Items)
+		self.kept.push(values)
+	end 'take'
+
+	export function add(mutates self, consumes value T)
+		self.held.push(value)
+	end 'add'
+
+	export function count() returns Count
+		return self.kept.count() + self.held.count()
+	end 'count'
+end 'Box'
+
+function main() returns ExitCode
+	let h = spawn Box.create("a")
+	try h.take(Names from ["b", "c"]) otherwise panic("take is refused")
+	try h.add("d") otherwise panic("add is refused")
+	print("count {try await h.count() otherwise 0}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+count 2
+```
+
 <!-- test: error.a-generic-instance-member-through-the-bare-generic-name-is-unsupported -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)

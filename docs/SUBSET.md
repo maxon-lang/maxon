@@ -3880,7 +3880,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   nothing to the executable. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
   `T.request.unionCases` are declared by nothing: the compiler makes them. The union is a type of the service's own module, made with the
   service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestTy`) and given its cases once the module's
-  messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; the defaults of the module's fields are typed after
+  messages are declared (`check.declareMessageCases`), so every module that names it has the one type; the defaults of the module's fields are typed after
   that (`check.declareDefaults`), so one may name the union, its `unionCases` or an error of a message whichever is declared first; its `unionCases` is
   that of any union the compiler makes (above, **`unionCases`**), the text of a string makes none, and a service whose body
   declares a member `request` has neither, while an `extension` that adds one to a service that has them is `E3006`. A message may take the request union of its own service, or of one whose messages take

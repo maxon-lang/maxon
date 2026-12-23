@@ -1330,6 +1330,47 @@ end 'main'
 7
 ```
 
+<!-- test: an-export-message-of-a-public-service-may-take-an-exported-type -->
+A message is held to the narrower of its own modifier and its service's, and its service's message union asks no more of it:
+`run` is `export`, so it may take the `export` type `Report`, though `Worker` is `public`.
+```maxon
+// --- file: api/lib.maxon
+export typealias Tally = int(0 to 100)
+
+export type Report
+	export let n as Tally
+
+	export static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Report'
+
+public service Worker
+	var seed as Tally
+
+	export static function create() returns Self
+		return Self{seed: 0}
+	end 'create'
+
+	export function run(mutates self, consumes report Report) returns Tally
+		self.seed = report.n
+		return self.seed
+	end 'run'
+end 'Worker'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	let h = spawn api.Worker.create()
+	let n = try await h.run(api.Report.create(7)) otherwise 0
+	h.handle.shutdown()
+	h.wait()
+	return n as ExitCode
+end 'main'
+```
+```exitcode
+7
+```
+
 <!-- test: error.a-contested-function-alias-is-named-as-written -->
 Two directories declare an unmarked `Op` over two shapes, so each declaration is held under a name of its
 own inside the compiler. The refusal still names `Op`, which is what the author wrote.

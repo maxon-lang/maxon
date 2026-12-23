@@ -592,6 +592,15 @@ function enterTypeParams(mutates r Resolver, p ast.Project, owner String, s ast.
 	return outer
 end 'enterTypeParams'
 
+// enterTypeBody goes into the body of the type or union owner, whose end it checks, with its type parameters in scope, and
+// gives the parameters that were in scope before.
+function enterTypeBody(mutates r Resolver, p ast.Project, owner String, closer ast.NodeID, endNode ast.NodeID, s ast.DeclSurface, params ast.TypeParamList, constraints ast.ConstraintList, mutates errs diag.ErrorList) returns TypeParamMap
+	checkEnd(r, label: owner, closer: closer, endNode: endNode, errs: errs)
+	let outer = enterTypeParams(r, p: p, owner: owner, s: s, params: params, constraints: constraints, errs: errs)
+	r.inTypeBody = true
+	return outer
+end 'enterTypeBody'
+
 // enterConstraints binds each constraint of a 'where' to the type parameter in scope that it names, and resolves its
 // bounds. A parameter that several constraints name has the bounds of each, as maxon's. An extension declares no
 // parameters of its own, so one that names another is the refusal maxon gives.
@@ -1654,9 +1663,7 @@ function resolveStandaloneExpr(mutates r Resolver, p ast.Project, ms ast.ModuleS
 end 'resolveStandaloneExpr'
 
 function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
-	checkEnd(r, label: td.name, closer: td.closer, endNode: td.endRef, errs: errs)
-	let outer = enterTypeParams(r, p: p, owner: td.name, s: s, params: td.typeParams, constraints: td.whereList, errs: errs)
-	r.inTypeBody = true
+	let outer = enterTypeBody(r, p: p, owner: td.name, closer: td.closer, endNode: td.endRef, s: s, params: td.typeParams, constraints: td.whereList, errs: errs)
 	// A bare name in the body may mean a typealias that an extension of the module declares for the type, as in maxon, but for
 	// one that takes the type's own name, which does not shadow it (resolveNestedAliases).
 	ast.nestedMembers(p, declaring: r.modID, from: r.modID, owner: td.name, out: r.members)
@@ -1779,10 +1786,12 @@ let equatableName = "Equatable"
 
 let hashValueName = "HashValue"
 
+// resolveUnionDecl resolves a union that the source writes. The payloads of a service's message union are the type references
+// of its messages, which are resolved with the service (resolveTypeDecl): read here, outside its scope, a name would bind again
+// to what it means at the top of the module.
 function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ud ast.UnionDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
-	if not ast.isMessageUnion(ud.name) then checkEnd(r, label: ud.name, closer: ud.closer, endNode: ud.endRef, errs: errs)
-	let outer = enterTypeParams(r, p: p, owner: ud.name, s: s, params: ud.typeParams, constraints: ud.whereList, errs: errs)
-	r.inTypeBody = true
+	if ast.isMessageUnion(ud.name) then return
+	let outer = enterTypeBody(r, p: p, owner: ud.name, closer: ud.closer, endNode: ud.endRef, s: s, params: ud.typeParams, constraints: ud.whereList, errs: errs)
 	resolveConforms(r, p: p, s: s, conforms: ud.conforms, errs: errs)
 	for i in 0 upto ud.cases.count() 'cs'
 		refuseParamDefaults(r, params: ud.cases.get(i).fields, noun: "union case", errs: errs)
