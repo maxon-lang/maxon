@@ -1301,6 +1301,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 23:59:44 | f07847f5 | Region bounds judged alike at every call, hidden library names, and messages of generic services at their instance | 360300 | 6705 | 8013 | 7574 | 16326756 | 1487.9 | 1553.8 | eric-pc x64-windows | busy machine | 4630 | 90245 | 83.6 | 1.3 | 3.0 | 17634 | — |
 | 2026-12-23 00:07:59 | 2be3e93a | Verify only surviving debug addresses and check jump copies at the loop header | 360307 | 6339 | 7168 | 7109 | 16326948 | 1474.2 | 1537.2 | eric-pc x64-windows | busy machine | 4748 | 90245 | 0.6 | 1.4 | 1.3 | 22629 | — |
 | 2026-12-23 00:12:19 | b3c35823 | Every local bound to a lent tuple holds its words in an area of its own, and a tuple inside it lies with the caller | 360532 | 7751 | 7517 | 7265 | 16342628 | 1460.5 | 1523.9 | eric-pc x64-windows | busy machine | 7776 | 90245 | 5.6 | 72.5 | 2.0 | 29051 | — |
+| 2026-12-23 00:16:19 | 110dad17 | The debug information of straight-line code took time quadratic in the values and the inlined calls of a block | 360636 | 6304 | 7242 | 7110 | 16349092 | 1471.6 | 1534.8 | eric-pc x64-windows | C2 +11.3% since a255eb91, Cached +24.5% since a255eb91, Lint +11.5% | 4616 | 90245 | 1.2 | 1.8 | 0.6 | 17522 | — |
 
 ## Accepted rises
 
@@ -1773,6 +1774,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 23:59:44 | f07847f5 | eric-pc x64-windows | 6 | 79612744 | 11788.6 | 14843 | 1266.9 | 2.022 | 2.39 | 1.97 | — | 58805324 | 2.027 |
 | 2026-12-23 00:07:59 | 2be3e93a | eric-pc x64-windows | 6 | 79612744 | 11788.6 | 15531 | 1262.5 | 2.022 | 2.11 | 1.92 | — | 58805324 | 2.027 |
 | 2026-12-23 00:12:19 | b3c35823 | eric-pc x64-windows | 6 | 79654002 | 11789.9 | 23843 | 1132.8 | 2.022 | 6.12 | 2.30 | — | 58841330 | 2.027 |
+| 2026-12-23 00:16:19 | 110dad17 | eric-pc x64-windows | 6 | 79689832 | 11811.5 | 14546 | 1268.3 | 2.022 | 2.28 | 1.94 | — | 58841330 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
