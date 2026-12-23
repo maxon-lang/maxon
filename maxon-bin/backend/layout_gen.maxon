@@ -177,7 +177,7 @@ let contextStackRootOffset = 16
 // contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
 let contextGreenOffset = 48
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard. The link fails a program whose rt.asyncPreempt frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it take more.
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
 let asyncPreemptStackBytes = 2048
 
 // contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
@@ -336,8 +336,59 @@ let greenErrorOffset = 424
 // greenUnwantedOffset is where a coroutine holds 1 once its promise was ended with nobody to take what it gives, so its thunk does not start a function that has not started.
 let greenUnwantedOffset = 440
 
+// greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
+let greenReturnSlotOffset = 792
+
+// greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
+let greenReturnToOffset = 800
+
+// noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
+let noReturnSlot = 0
+
 // pooledStackLowOffset is where a pooled stack holds the lowest address of its reserve.
 let pooledStackLowOffset = 0
+
+// codeMapRowsOffset is where the map of the code holds how many rows it has.
+let codeMapRowsOffset = 0
+
+// codeMapCodeBelowOffset is where the map of the code holds how far below the map the code's first byte is, which the starts of the rows count from.
+let codeMapCodeBelowOffset = 8
+
+// codeMapFirstRowOffset is where the first row of the map of the code is, a word each: its kind, its pushes, its prologue and its start, from the low bits up.
+let codeMapFirstRowOffset = 16
+
+// codeRowKindMask is the bits of a row that hold its kind.
+let codeRowKindMask = 15
+
+// codeRowPushesShift is where in a row the count of the registers that a codeLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 in every other row and on arm64.
+let codeRowPushesShift = 4
+
+// codeRowPushesMask is the bits of the count of pushes of a row, once shifted down.
+let codeRowPushesMask = 15
+
+// codeRowPrologueShift is where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
+let codeRowPrologueShift = 8
+
+// codeRowPrologueMask is the bits of a row's prologue, once shifted down.
+let codeRowPrologueMask = 255
+
+// codeRowStartShift is where in a row its start, which counts from the code's first byte, starts: the bits from there up, so that the rows are in the order of their words too.
+let codeRowStartShift = 16
+
+// codeOutside is the kind of an address outside the image's code, a DLL's or libSystem's among them.
+let codeOutside = 0
+
+// codeProgram is the kind of code that the monitor may stop a green thread at any instruction of: the program's and the library's functions, and a test's of the runtime.
+let codeProgram = 1
+
+// codeFramed is the kind of code that keeps a frame record, but for its prologue and its epilogue, where the frame pointer is its caller's: the runtime's functions that call or spill, and the compiler's routines.
+let codeFramed = 2
+
+// codeLeaf is the kind of code that keeps no frame record and calls nothing, so that the frame pointer is its caller's throughout and its return lies above its pushes on x64 and in x30 on arm64: the runtime's functions that need no frame, rt.copyBytes and the stub's routines that make none.
+let codeLeaf = 3
+
+// codeOpaque is the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
+let codeOpaque = 4
 
 // heapProfileBuildIdBelow is how far below the path at rt.heapProfilePath the start unit of a build given --heap-profile holds the build id of the code, which the link stamps there and the exit door copies to mxheapBuildIdOffset.
 let heapProfileBuildIdBelow = 8

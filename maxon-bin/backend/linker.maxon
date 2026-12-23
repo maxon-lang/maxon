@@ -13,7 +13,7 @@ enum LinkTargetKind
 	linkUndefined
 	linkCode
 	linkData
-	linkPreemptibleCode
+	linkCodeMap
 	linkWaitNames
 	linkCodeStart
 	linkCodeEnd
@@ -352,7 +352,7 @@ function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, 
 		linkCode gives linkAt(links, i: at.unit).liveCodeAt(at.part)
 		linkData gives linkAt(links, i: at.unit).liveDataAt(at.part)
 		linkUndefined or
-		linkPreemptibleCode or
+		linkCodeMap or
 		linkWaitNames or
 		linkCodeStart or
 		linkCodeEnd or
@@ -432,8 +432,8 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		links.get(i).firstID = next
 		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
 	end 'ids'
-	let preemptibleCode = next
-	let waitNames = table.successor(preemptibleCode)
+	let codeMap = next
+	let waitNames = table.successor(codeMap)
 	let codeStart = table.successor(waitNames)
 	let codeEnd = table.successor(codeStart)
 	let traceFacts = table.successor(codeEnd)
@@ -442,8 +442,8 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
-	try defined.set(preemptibleCode, value: LinkTarget.make(LinkTargetKind.linkPreemptibleCode, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: preemptibleCode, symbol: ir.rtSymbol(ir.Rt.rtPreemptibleCode), repeatable: false)
+	try defined.set(codeMap, value: LinkTarget.make(LinkTargetKind.linkCodeMap, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: codeMap, symbol: ir.rtSymbol(ir.Rt.rtCodeMap), repeatable: false)
 	try defined.set(waitNames, value: LinkTarget.make(LinkTargetKind.linkWaitNames, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: waitNames, symbol: ir.rtSymbol(ir.Rt.rtWaitNames), repeatable: false)
 	try defined.set(codeStart, value: LinkTarget.make(LinkTargetKind.linkCodeStart, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
@@ -508,7 +508,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: startsHostProcess, copies: copies, parts: LinkedParts.none())
 	end 'wasm'
 	let sizes = layOut(links, arch: platform.arch)
-	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
+	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: codeMap))
 	let waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
 	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
 	let dataSize = try tableAt + preemptible.bytes() otherwise panic("link: data past memory")
@@ -773,7 +773,7 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			linkData then try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
 			linkTraceFacts then reachListing(links, work: work, symbols: symbols, defined: defined)
-			linkPreemptibleCode or
+			linkCodeMap or
 			linkWaitNames or
 			linkCodeStart or
 			linkCodeEnd then continue 'symbols'
@@ -1162,7 +1162,7 @@ function targetRva(links LinkUnitList, t LinkTarget, image Image, places TablePl
 		linkUndefined gives panic("link: the address of an undefined symbol")
 		linkCode gives target.sum(image.textRva, b: codeOffset(links, t: t))
 		linkData gives pieceRva(try links.get(t.unit) otherwise panic("links: index out of range"), piece: t.part, offset: t.offset, image: image)
-		linkPreemptibleCode gives target.sum(image.dataRva, b: places.tableAt)
+		linkCodeMap gives target.sum(image.dataRva, b: places.tableAt)
 		linkWaitNames gives target.sum(image.constRva, b: places.waitsAt)
 		linkCodeStart gives image.textRva
 		linkCodeEnd gives target.sum(image.textRva, b: places.codeSize)
@@ -1177,7 +1177,7 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 		linkUndefined gives false
 		linkCode gives (try links.get(t.unit) otherwise panic("links: index out of range")).liveCodeAt(t.part)
 		linkData gives (try links.get(t.unit) otherwise panic("links: index out of range")).liveDataAt(t.part)
-		linkPreemptibleCode or
+		linkCodeMap or
 		linkWaitNames or
 		linkCodeStart or
 		linkCodeEnd or
@@ -1332,7 +1332,7 @@ function namedByLiveCode(links LinkUnitList, id Count) returns bool
 	return false
 end 'namedByLiveCode'
 
-// PreemptibleTable is the table of the code that the monitor may stop a green thread in (g.preemptibleCode), which the
+// PreemptibleTable is the table of the code that the monitor may stop a green thread in (g.codeMap), which the
 // runtime searches with the address a thread was stopped at: the live preemptible sections (CodeSection), those that
 // follow each other in the layout as one range, in the order of the code. The link puts it after the data of every
 // unit, and only when live code names it, so a program with no green thread has none. Its words are the count of the

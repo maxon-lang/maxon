@@ -81,6 +81,9 @@ let contextStackRootOffset = 16 as Count
 // asyncPreemptX64FrameBytes is the size of the part of x64's rt.asyncPreempt frame that its first instruction makes, the word the stop wrote the address it stopped at into its top word: a walk adds it to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's.
 let asyncPreemptX64FrameBytes = 384 as Count
 
+// returnPreemptX64FrameBytes is how far x64's rt.returnPreempt's first instruction lowers the stack pointer it is returned to with, over the word it writes the changed return's own address in and two registers it saves below it: a walk of a stop past the first instruction and before the last adds it to the stack pointer to find the caller's.
+let returnPreemptX64FrameBytes = 24 as Count
+
 // contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
 let contextPreemptCodeOffset = 128 as Count
 
@@ -203,6 +206,57 @@ let owedLostSpinner = 22 as Count
 
 // owedPassedOver is the bit of schedOwed's answer, past the skips, that says something waits on a busy processor or for one to come free, which is the monitor's retake's to find.
 let owedPassedOver = 256 as Count
+
+// greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
+let greenReturnSlotOffset = 792 as Count
+
+// greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
+let greenReturnToOffset = 800 as Count
+
+// noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
+let noReturnSlot = 0 as Count
+
+// codeMapRowsOffset is where the map of the code holds how many rows it has.
+let codeMapRowsOffset = 0 as Count
+
+// codeMapCodeBelowOffset is where the map of the code holds how far below the map the code's first byte is, which the starts of the rows count from.
+let codeMapCodeBelowOffset = 8 as Count
+
+// codeMapFirstRowOffset is where the first row of the map of the code is, a word each: its kind, its pushes, its prologue and its start, from the low bits up.
+let codeMapFirstRowOffset = 16 as Count
+
+// codeRowKindMask is the bits of a row that hold its kind.
+let codeRowKindMask = 15 as Count
+
+// codeRowPushesShift is where in a row the count of the registers that a codeLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 in every other row and on arm64.
+let codeRowPushesShift = 4 as Count
+
+// codeRowPushesMask is the bits of the count of pushes of a row, once shifted down.
+let codeRowPushesMask = 15 as Count
+
+// codeRowPrologueShift is where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
+let codeRowPrologueShift = 8 as Count
+
+// codeRowPrologueMask is the bits of a row's prologue, once shifted down.
+let codeRowPrologueMask = 255 as Count
+
+// codeRowStartShift is where in a row its start, which counts from the code's first byte, starts: the bits from there up, so that the rows are in the order of their words too.
+let codeRowStartShift = 16 as Count
+
+// codeOutside is the kind of an address outside the image's code, a DLL's or libSystem's among them.
+let codeOutside = 0 as Count
+
+// codeProgram is the kind of code that the monitor may stop a green thread at any instruction of: the program's and the library's functions, and a test's of the runtime.
+let codeProgram = 1 as Count
+
+// codeFramed is the kind of code that keeps a frame record, but for its prologue and its epilogue, where the frame pointer is its caller's: the runtime's functions that call or spill, and the compiler's routines.
+let codeFramed = 2 as Count
+
+// codeLeaf is the kind of code that keeps no frame record and calls nothing, so that the frame pointer is its caller's throughout and its return lies above its pushes on x64 and in x30 on arm64: the runtime's functions that need no frame, rt.copyBytes and the stub's routines that make none.
+let codeLeaf = 3 as Count
+
+// codeOpaque is the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
+let codeOpaque = 4 as Count
 
 // stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, so a behaviour has the same stack on every thread. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
 let stackReserveBytes = 268435456 as Count

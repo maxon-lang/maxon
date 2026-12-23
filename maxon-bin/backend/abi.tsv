@@ -302,7 +302,9 @@ const	asyncPreemptArm64FrameBytes	98	words	target debugger	-	the size of arm64's
 const	asyncPreemptArm64PrologueBytes	264	plain	target debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
 const	asyncPreemptArm64EpilogueBytes	8	plain	target debugger	-	how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
 const	asyncPreemptArm64LinkBelowRecordBytes	528	plain	target debugger	-	how far below the frame record of arm64's rt.asyncPreempt the stub keeps the stopped code's link register, x30: the frame record is the stopped code's frame, whose link register a walk past the stub's prologue reads there.
-const	asyncPreemptStackBytes	2048	plain	runtime backend	-	the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard. The link fails a program whose rt.asyncPreempt frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it take more.
+const	returnPreemptX64FrameBytes	3	words	target debugger model	-	how far x64's rt.returnPreempt's first instruction lowers the stack pointer it is returned to with, over the word it writes the changed return's own address in and two registers it saves below it: a walk of a stop past the first instruction and before the last adds it to the stack pointer to find the caller's.
+const	returnPreemptX64EndingBytes	5	plain	target debugger	-	how many bytes of x64's rt.returnPreempt its last instruction takes, the jump to rt.asyncPreempt, at which the stack pointer is as a stop leaves it (preemptResumeMoved).
+const	asyncPreemptStackBytes	2048	plain	runtime backend	-	the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
 const	contextPreemptCodeOffset	16	words	runtime backend model	-	where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
 const	contextSignalCodeOffset	17	words	runtime backend model	-	where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 const	contextNextProcOffset	18	words	runtime	-	where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
@@ -399,6 +401,7 @@ const	windowsContextRipOffset	0xF8	plain	runtime	-	where a CONTEXT holds Rip.
 const	windowsContextBytes	0x4D0	plain	runtime	-	the size of a CONTEXT.
 const	windowsContextAlignment	16	plain	runtime	-	the alignment that GetThreadContext asks of a CONTEXT.
 const	windowsContextControl	0x100001	plain	runtime	-	CONTEXT_AMD64 | CONTEXT_CONTROL: the part of a CONTEXT that holds the segments, the flags, Rsp and Rip.
+const	windowsContextInteger	0x100002	plain	runtime	-	CONTEXT_AMD64 | CONTEXT_INTEGER: the part of a CONTEXT that holds the general registers but Rsp, Rbp among them.
 const	windowsContextExceptionRequest	0x40000000	plain	runtime	-	CONTEXT_EXCEPTION_REQUEST: asks GetThreadContext to report whether the thread is in the kernel, in the flags below.
 const	windowsContextExceptionReporting	0x80000000	plain	runtime	-	CONTEXT_EXCEPTION_REPORTING: GetThreadContext reports the kernel state of the thread, without which a stop cannot tell it.
 const	windowsContextExceptionActive	0x08000000	plain	runtime	-	CONTEXT_EXCEPTION_ACTIVE: the thread is in the kernel, handling an exception.
@@ -955,7 +958,12 @@ const	greenDropLinkOffset	91	words	runtime	-	where a dropped promise's record ho
 const	greenDropSettleOffset	92	words	runtime	-	where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
 const	greenPartOffset	93	words	runtime	-	where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
 const	greenSemWaiterOffset	94	words	runtime	-	where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
-const	greenBytes	99	words	runtime debugger	-	the size of a green thread's record.
+# A return into the program's code that the runtime changed to rt.returnPreempt, so that the call into the runtime that was running when
+# the monitor asked for a stop ends in it (rt.returnPreempt). One stands at a time, and its two words are written before the return is, so
+# that wherever a return's address is rt.returnPreempt's, they say what it was.
+const	greenReturnSlotOffset	99	words	runtime backend debugger model	-	where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
+const	greenReturnToOffset	100	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
+const	greenBytes	101	words	runtime debugger	-	the size of a green thread's record.
 
 # A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
 # its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.
@@ -978,6 +986,8 @@ const	greenHeld	1	plain	runtime debugger	-	what greenHoldOffset holds while a de
 const	noGreenId	0	plain	runtime debugger	-	the id of a record that holds no green thread: one that never held one, as carve makes it, and an awaited cell (newCell), which runs no code: the first id is the one after it.
 const	greenIdBatch	16	plain	runtime debugger	-	how many ids a processor takes from schedNextGreenIdOffset at a time, with one atomic add (Go's _GoidCacheBatch).
 const	noGreenCode	0	plain	runtime	-	the code of an awaited cell, a reply's or a stop watch's (newCell): a record that is awaited and runs nothing.
+const	noReturnSlot	0	plain	runtime backend debugger model	-	what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
+const	returnSlotLink	1	plain	runtime debugger	-	what greenReturnSlotOffset holds where the changed return is in arm64's x30, which a function without a frame returns through: no address of a word.
 const	walkRoot	1	plain	runtime	-	what greenWalkOffset holds for a green thread the walk of the report of a deadlock starts at, which is no record's address.
 const	walkFinished	2	plain	runtime	-	the bit greenWalkOffset holds once the walk of the report of a deadlock has left the green thread, with the link it was reached from: a record's address and walkRoot have no such bit, and a green thread reached and not finished is on the walk's path.
 
@@ -998,6 +1008,24 @@ const	pooledStackNextOffset	3	words	runtime	-	where a pooled stack holds the nex
 const	pooledStackTrimmedOffset	4	words	runtime	-	where a pooled stack holds whether the pages below its kept part have been given back since its last green thread ended: unset when it is put in a pool, set by its processor's trim (trimFreeStacks) or a spill past its processor's room.
 const	pooledStackBytes	6	words	runtime	-	the size of a pooled stack's record, a whole number of 16 bytes, which the first frame of a green thread on the stack below it is aligned by.
 
+# The map of the code (g.codeMap), which the link writes: a row for each run of the code of one kind, in the order of the code, a row
+# of its own for each leaf that pushes, and a last row of codeOutside where the code ends. A row says what the code from its start to
+# the next row's is to a stop: whether the monitor may stop a green thread there, and else where the return of the function it is in lies.
+const	codeMapRowsOffset	0	words	runtime backend model	-	where the map of the code holds how many rows it has.
+const	codeMapCodeBelowOffset	1	words	runtime backend model	-	where the map of the code holds how far below the map the code's first byte is, which the starts of the rows count from.
+const	codeMapFirstRowOffset	2	words	runtime backend model	-	where the first row of the map of the code is, a word each: its kind, its pushes, its prologue and its start, from the low bits up.
+const	codeRowKindMask	15	plain	runtime backend model	-	the bits of a row that hold its kind.
+const	codeRowPushesShift	4	plain	runtime backend model	-	where in a row the count of the registers that a codeLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 in every other row and on arm64.
+const	codeRowPushesMask	15	plain	runtime backend model	-	the bits of the count of pushes of a row, once shifted down.
+const	codeRowPrologueShift	8	plain	runtime backend model	-	where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
+const	codeRowPrologueMask	255	plain	runtime backend model	-	the bits of a row's prologue, once shifted down.
+const	codeRowStartShift	16	plain	runtime backend model	-	where in a row its start, which counts from the code's first byte, starts: the bits from there up, so that the rows are in the order of their words too.
+const	codeOutside	0	plain	runtime backend model	-	the kind of an address outside the image's code, a DLL's or libSystem's among them.
+const	codeProgram	1	plain	runtime backend model	-	the kind of code that the monitor may stop a green thread at any instruction of: the program's and the library's functions, and a test's of the runtime.
+const	codeFramed	2	plain	runtime backend model	-	the kind of code that keeps a frame record, but for its prologue and its epilogue, where the frame pointer is its caller's: the runtime's functions that call or spill, and the compiler's routines.
+const	codeLeaf	3	plain	runtime backend model	-	the kind of code that keeps no frame record and calls nothing, so that the frame pointer is its caller's throughout and its return lies above its pushes on x64 and in x30 on arm64: the runtime's functions that need no frame, rt.copyBytes and the stub's routines that make none.
+const	codeOpaque	4	plain	runtime backend model	-	the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
+
 # The counts of preemption that MAXON_COUNT_PREEMPTS=on keeps (schedPreemptCountsOffset) and writes once the scheduler
 # is drained, each stepped atomically: what the monitor asked and sent, what each stop of a thread found, and what the
 # green threads took.
@@ -1011,7 +1039,8 @@ const	preemptCountUnsafeOffset	6	words	runtime	-	where the counts hold how many 
 const	preemptCountTakenOffset	7	words	runtime	-	where the counts hold how many asks the green threads took: by rt.asyncPreempt, at a message's start (honourAsk), or at the end of a behaviour of a turn.
 const	preemptCountStopNanosOffset	8	words	runtime	-	where the counts hold the nanoseconds the stops of threads took: the signal's handler on Linux and macOS, from the suspension to the resumption on Windows.
 const	preemptCountGuardedOffset	9	words	runtime	-	where the counts hold how many stops on Windows left the green thread running because the word below its stack pointer, which rt.asyncPreempt returns through, is in a page not committed or in the stack's guard page, where only the stack's own thread may write: the next ask stops it.
-const	preemptCountsBytes	10	words	runtime	-	the size of the counts of preemption.
+const	preemptCountArmedOffset	10	words	runtime	-	where the counts hold how many asks changed a return of the green thread into rt.returnPreempt, since they landed where no stop is made.
+const	preemptCountsBytes	11	words	runtime	-	the size of the counts of preemption.
 
 # A run record (runtime/runlog.maxon), of one of two kinds: a run segment, a green thread's run on a processor, from the switch
 # onto it to the switch back, or to the monitor's take of the processor from a blocking call, Go's traceGoStart to traceGoStop

@@ -1,5 +1,5 @@
 // The entry stub's code for green threads, used by hand: two stacks that rt.stackSwitch switches between, the second
-// started at rt.greenStart, the link's table of the code a green thread may be stopped in, and a thread stopped where it
+// started at rt.greenStart, the link's map of the code, which says where a green thread may be stopped, and a thread stopped where it
 // spins and made to resume in rt.asyncPreempt, by SuspendThread and SetThreadContext on Windows and by the preemption
 // signal, whose handler rewrites the signal's context, on Linux and macOS. The stop is the runtime's resumeAt, which writes
 // the resume address below the stopped stack pointer and leaves that where it was, but on Windows, and the code the trampoline calls holds the slot to that address and
@@ -116,11 +116,10 @@ function testStack() returns Count
 end 'testStack'
 
 function testTable()
-	let table = __Raw.preemptibleCodeAddress()
 	testWrite("preemptible: the test's code ")
-	testWrite(testYesNo(testPreemptible(table, address: __Raw.codeAddress("testGreenBody"))))
+	testWrite(testYesNo(preemptibleAt(__Raw.codeAddress("testGreenBody"))))
 	testWrite(", the runtime's alloc ")
-	testWrite(testYesNo(testPreemptible(table, address: __Raw.codeAddress("alloc"))))
+	testWrite(testYesNo(preemptibleAt(__Raw.codeAddress("alloc"))))
 	testWrite("\n")
 end 'testTable'
 
@@ -128,18 +127,6 @@ function testYesNo(yes bool) returns String
 	if yes then return "yes"
 	return "no"
 end 'testYesNo'
-
-// testPreemptible is whether an address of the code is in a range of the table, whose words say how far below the table
-// each range starts and ends.
-function testPreemptible(table Count, address Count) returns bool
-	let below = __Raw.wrappingSub(table, right: address)
-	let ranges = __Raw.loadWord(table, offset: 0)
-	for i in 0 upto ranges 'ranges'
-		let slot = __Raw.wrappingAdd(table, right: try (i + i + 1) * wordBytes otherwise panic("the table is past memory"))
-		if below <= __Raw.loadWord(slot, offset: 0) and below > __Raw.loadWord(slot, offset: wordBytes) then return true
-	end 'ranges'
-	return false
-end 'testPreemptible'
 
 // testStopping stops a thread of its own where it spins, until the code that rt.asyncPreempt calls clears the pending
 // preemption of that thread's context. The thread holds no processor and runs no green thread, so the monitor, which may
