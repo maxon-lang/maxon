@@ -11,7 +11,7 @@ one `- ` bullet each: the change, then an indented `Fix:` line saying how to put
 `## Unreleased`, when present, holds the breaking changes of the release being prepared and takes the
 release's version as its heading when the release is cut.
 
-## Unreleased
+## 0.7.0 — 2026-12-22
 
 This release brings back what 0.6.0 left out: the language server and the VS Code features that need it, the debug adapter and
 the MCP server, the debugger on Linux and macOS, WebAssembly output, the sanitizer, coverage, profiling and `maxon lint`.
