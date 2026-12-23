@@ -10,16 +10,22 @@
 // pipe, and its output the null device, so it holds none of a run's pipes. The start pipe ends once the child's spawn has returned, or
 // with the program; from then on the anchor exits once a look at its group finds no member that has not ended but itself. The pipe of
 // the anchors ends when the program does, however it ends: the anchor then ends its group and exits.
+//
+// The anchor of a run whose child has the program's terminal is the terminal's broker as well (macos_terminal.maxon): a third argument
+// says so, and in the start pipe's place it has a channel that the program keeps until the child has ended.
 
 #if os(macOS)
-	// The anchor's argument vector: the program's path, then the marker.
+	// The anchor's argument vector: the program's path, then the marker, and for a broker of the terminal the word that says so.
 	let anchorArguments = 2 as Count
 
-	// anchorLookMs is how long the anchor waits on the pipe of the anchors between two looks at its group.
-	let anchorLookMs = 100 as Count
+	let brokerArguments = 3 as Count
 
-	// pollForever is poll's timeout of a wait with no bound: -1 in its 32-bit int.
-	let pollForever = 0xFFFFFFFF as Count
+	let brokerWord = "terminal"
+
+	// anchorLookNanos is how long the anchor waits between two looks at its group.
+	let anchorLookNanos = 100 * nanosPerMilli
+
+	let noWaitNanos = 0 as Count
 
 	// The anchor's fds: the pipe of the anchors at its standard input, the null device at its outputs, the run's start pipe after them.
 	let anchorInput = 0 as Count
@@ -31,6 +37,12 @@
 	let anchorStartInput = 3 as Count
 
 	let anchorReadBytes = 16 as Count
+
+	// The room for the events of one take of the anchor's kqueue.
+	let anchorEventSlots = 16 as Count
+
+	// everySignal is the set of every signal, 32 bits of a sigset_t.
+	let everySignal = 0xFFFFFFFF as Count
 
 	// The exit of a binary given the marker that does not lead a group of its own or has no start pipe, with one fixed message: no
 	// fallback to a normal start.
@@ -44,42 +56,102 @@
 		var group = 0 as Count
 		let started = not failed(checkedInt(__Raw.callImport3("fcntl", arg1: anchorStartInput, arg2: macosFcntlGetFd, arg3: 0)))
 		if not started or not groupOf(own, groupAddress: __Raw.addressOf(group)) or group != own then refuse(anchorRefusedMessage)
-		serveAnchor(own)
+		serveAnchor(own, brokers: startWord(0) >= brokerArguments)
 	end 'serveRun'
 
 	// serveAnchor holds its group until the program ends, when it ends the group, or, once the start pipe has ended, until the group
-	// has no other member that has not ended, and exits. SIGHUP is ignored: once the program has ended the group is orphaned, and xnu
-	// sends an orphaned group that holds a stopped member SIGHUP, which must not end the anchor before its end of the group.
-	function serveAnchor(own Count)
-		let action = __Raw.frameBuffer(sigactionBytes)
-		_ = signalActionTaken(macosSighup, handler: signalIgnore, flags: 0, action: action, found: noOldAction)
+	// has no other member that has not ended, and exits. Until the start pipe has ended the group's one member may be the anchor, which is
+	// no reason to exit. The program's end is asked before anything that came with it is served: xnu closes a process's files before
+	// it hangs up the groups that the process's end orphans and before a wait for the process answers (proc_exit).
+	function serveAnchor(own Count, brokers bool)
+		ignoreSignals()
+		let queue = checkedInt(__Raw.callImport0("kqueue"))
+		if failed(queue) then panic("an anchor could not make the queue of what it waits for")
+		watchFor(queue, filter: macosEvfiltRead, ident: anchorInput)
+		watchFor(queue, filter: macosEvfiltRead, ident: anchorStartInput)
 		let buffer = allocUncounted(anchorReadBytes)
-		awaitStart(buffer)
+		var broker = noBroker
+		if brokers 'terminal'
+			watchTerminalSignals(queue)
+			broker = brokerOpened(own, queue: queue)
+			_ = sysWrite(anchorStartInput, data: buffer, length: anchorAnswerBytes)
+		end 'terminal'
+		_ = unblockSignals(everySignal)
+		let events = allocUncounted(entriesBytes(anchorEventSlots, each: macosKeventBytes))
+		var started = false
 		while true 'serve'
-			if pollReadable(anchorInput, timeoutMs: anchorLookMs) and inputEnded(anchorInput, buffer: buffer) 'programEnded'
+			let count = anchorEventsTaken(queue, events: events, waits: not started and not brokerWatches(broker), nanos: anchorLookNanos)
+			if inputEnded(anchorInput, buffer: buffer) 'programEnded'
+				brokerOrphaned(broker)
 				groupEnded(own)
+				brokerOrphaned(broker)
 				__Raw.exitProcess(0)
 			end 'programEnded'
+			if broker != noBroker then brokerHears(broker, events: events, count: count)
+			if not started and inputEnded(anchorStartInput, buffer: buffer) 'started'
+				if broker != noBroker then brokerEnds(broker, events: events)
+				closeFd(anchorStartInput)
+				started = true
+			end 'started'
+			brokerLooks(broker, paused: count == 0)
 			var live = 0 as Count
-			if groupLiveOthers(own, except: own, countAddress: __Raw.addressOf(live)) and live == 0 then __Raw.exitProcess(0)
+			if started and groupLiveOthers(own, except: own, countAddress: __Raw.addressOf(live)) and live == 0 then __Raw.exitProcess(0)
 		end 'serve'
 		panic("an anchor left the loop that only its exit leaves")
 	end 'serveAnchor'
 
-	// awaitStart waits until the start pipe has ended: the program closes it once the run's child's spawn has returned, whether or not
-	// the child started, and the program's end closes it too. Until then the group's one member may be the anchor, which is no reason
-	// to exit.
-	function awaitStart(buffer Count)
-		var waiting = true
-		while waiting 'start'
-			waiting = not (pollReadable(anchorStartInput, timeoutMs: pollForever) and inputEnded(anchorStartInput, buffer: buffer))
-		end 'start'
-		closeFd(anchorStartInput)
-	end 'awaitStart'
+	// ignoreSignals has the anchor ignore every signal but those that a fault of its own raises: it is a member of the group, and a signal
+	// that a member sends to the whole of it (`kill 0`), a key of the terminal's or xnu's SIGHUP to a stopped group that the program's end
+	// orphans must not end or stop it before its end of the group. It is spawned with them blocked (groupSpawn), so none comes before.
+	function ignoreSignals()
+		for signal in 1 to macosLastSignal 'signals'
+			if (anchorFaults() and signalSetBit(signal)) == 0 then _ = setAction(signal, handler: signalIgnore, flags: noFlags)
+		end 'signals'
+	end 'ignoreSignals'
 
-	// inputEnded reads an input of the anchor's that poll says is readable, and says whether it has ended: no process writes either
-	// pipe, so it is readable once its last writer has closed it, and a read that fails other than by a signal ends it too.
+	// anchorFaults is the set of the signals whose action the anchor keeps: a fault's, and SIGKILL and SIGSTOP, which take none.
+	function anchorFaults() returns Count
+		let faults = signalSetBit(macosSigill) or signalSetBit(macosSigtrap) or signalSetBit(macosSigabrt) or signalSetBit(macosSigemt) or signalSetBit(macosSigfpe) or signalSetBit(macosSigbus) or signalSetBit(macosSigsegv) or signalSetBit(macosSigsys)
+		return faults or signalSetBit(macosSigkill) or signalSetBit(macosSigstop)
+	end 'anchorFaults'
+
+	// watchFor has the anchor's kqueue report a filter's event of an ident.
+	function watchFor(queue Count, filter Count, ident Count)
+		let change = allocUncounted(macosKeventBytes)
+		fillKevent(change, ident: ident, filter: filter, flags: macosEvAddClear, fflags: noFilterFlags, key: ident, data: noFilterData)
+		let made = checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: change, arg3: oneChange, arg4: noEvents, arg5: noKevents, arg6: noTimeout))
+		freeUncounted(change)
+		if failed(made) then panic("an anchor could not watch what it waits for")
+	end 'watchFor'
+
+	// watchTerminalSignals has the anchor hear of the signals that the kernel sends to a terminal's group in front, and of the two that
+	// it stops a group behind by.
+	function watchTerminalSignals(queue Count)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSigint)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSigquit)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSighup)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSigwinch)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSigtstp)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSigttin)
+		watchFor(queue, filter: macosEvfiltSignal, ident: macosSigttou)
+	end 'watchTerminalSignals'
+
+	// anchorEventsTaken takes what has come by the anchor's kqueue into events, waiting for it as long as it takes where waits and else for
+	// a number of nanoseconds, and gives how many events came.
+	function anchorEventsTaken(queue Count, events Count, waits bool, nanos Count) returns Count
+		let time = __Raw.frameBuffer(timespecBytes)
+		__Raw.storeWord(time, offset: 0, value: 0)
+		__Raw.storeWord(time, offset: timespecNanosOffset, value: nanos)
+		let got = keventTake(queue, events: events, slots: anchorEventSlots, timeout: noTimeout if waits else time)
+		if waitEndedEarly(got) then return 0
+		if failed(got) then panic("an anchor's wait failed")
+		return got
+	end 'anchorEventsTaken'
+
+	// inputEnded is whether an input of the anchor's has ended, asked without a wait: no process writes either, so it is readable once its
+	// last writer has closed it, and a read that fails other than by a signal ends it too.
 	function inputEnded(fd Count, buffer Count) returns bool
+		if not pollReadable(fd, timeoutMs: 0) then return false
 		let got = checkedInt(__Raw.callImport3("read", arg1: fd, arg2: buffer, arg3: anchorReadBytes))
 		return got == 0 or (failed(got) and not interrupted(got))
 	end 'inputEnded'
@@ -126,8 +198,8 @@
 	end 'runReaperOf'
 
 	// The flags of a spawn into a group (groupSpawn): every fd closed but those the file actions place, in the group, with the default
-	// action of each signal.
-	let groupSpawnFlags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef) as Count
+	// action of each signal, and each blocked.
+	let groupSpawnFlags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef or macosSpawnSetSigmask) as Count
 
 	// The group of posix_spawnattr_setpgroup that is the child's own, which it leads.
 	let leadsOwnGroup = 0 as Count
@@ -135,8 +207,9 @@
 	// anchorStarted starts the anchor of an attached run (groupSpawn), the leader of a group of its own, with the pipe of the anchors for its standard input and the read
 	// end of a start pipe of the run's, and keeps its id, which is the id of the run's group, and its unique id in the run. It stores
 	// the start pipe's write end at an address, which anchorLetGo closes once the child's spawn has returned, and says whether the anchor
-	// started. Go has no counterpart: no process of Go's outlives its starter to end what the starter left.
-	function anchorStarted(run Count, startAddress Count) returns bool
+	// started. An anchor that is a broker of the terminal has a channel in the start pipe's place, and has lent the terminal once this
+	// returns. Go has no counterpart: no process of Go's outlives its starter to end what the starter left.
+	function anchorStarted(run Count, brokers bool, startAddress Count) returns bool
 		var programEnd = 0 as Count
 		if not anchorPipeReader(__Raw.addressOf(programEnd)) then return false
 		var startReader = 0 as Count
@@ -144,11 +217,11 @@
 		var pathLength = 0 as Count
 		let path = executableText(__Raw.addressOf(pathLength))
 		if path == noBox then return false
-		if not pipeMade(__Raw.addressOf(startReader), writerAddress: __Raw.addressOf(startWriter)) 'unpiped'
+		if not pipeMade(__Raw.addressOf(startReader), writerAddress: __Raw.addressOf(startWriter), answered: brokers) 'unpiped'
 			freeUncounted(path)
 			return false
 		end 'unpiped'
-		let vector = anchorVector(viewOf(path, length: pathLength, ascii: false))
+		let vector = anchorVector(viewOf(path, length: pathLength, ascii: false), brokers: brokers)
 		freeUncounted(path)
 		let pid = groupSpawn(vector, input: programEnd, start: startReader, group: leadsOwnGroup)
 		freeUncounted(vector)
@@ -163,21 +236,27 @@
 		__Raw.storeWord(run, offset: runAnchorOffset, value: pid)
 		__Raw.storeWord(run, offset: runAnchorUniqueOffset, value: unique)
 		anchorKept(pid, unique: unique)
+		if brokers then anchorHeard(startWriter)
 		__Raw.storeWord(startAddress, offset: 0, value: startWriter)
 		return true
 	end 'anchorStarted'
 
 	// anchorLetGo ends the start pipe of a run's anchor once the child's spawn has returned, after which the anchor exits once its group
 	// has no live member but itself, and has the event queue reap the anchor once it has ended (noteDetached). Until then the anchor is
-	// an unreaped child of this process, so the group that the child's spawn joined was the anchor's.
-	function anchorLetGo(run Count, start Count)
-		closeFd(start)
+	// an unreaped child of this process, so the group that the child's spawn joined was the anchor's. The channel of a broker is the run's
+	// instead, until the terminal is back (terminalReturned).
+	function anchorLetGo(run Count, start Count, brokers bool)
+		if brokers 'lent'
+			__Raw.storeRelease(run, offset: runTerminalOffset, value: __Raw.wrappingAdd(start, right: 1))
+		end 'lent' else 'started'
+			closeFd(start)
+		end 'started'
 		noteDetached(wordAt(run, offset: runAnchorOffset))
 	end 'anchorLetGo'
 
 	// groupSpawn starts the program of an argument vector (its first word the path) into a process group, leadsOwnGroup for one of its
 	// own, with an fd for its standard input and one at anchorStartInput, an anchor's start pipe, the null device for its outputs,
-	// every other fd closed and each signal's default action, and gives its id, or -errno. Nothing waits for it: the caller does, or
+	// every other fd closed, each signal's default action and every signal blocked, and gives its id, or -errno. Nothing waits for it: the caller does, or
 	// has the event queue reap it (anchorLetGo).
 	function groupSpawn(vector Count, input Count, start Count, group Count) returns Count
 		let null = openNullDevice()
@@ -195,6 +274,8 @@
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: group))
 			var defaults = defaultSignals()
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
+			var blocked = everySignal
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigmask", arg1: attributes, arg2: __Raw.addressOf(blocked)))
 			if error == 0 then error = spawnProgram(__Raw.loadWord(vector, offset: 0), actions: actions, attributes: attributes, vector: vector, envp: environment(), pidAddress: __Raw.addressOf(pid))
 			spawnObjectsDestroy(actions, attributes: attributes)
 		end 'made'
@@ -214,7 +295,7 @@
 		if stored == 0 'unmade'
 			var reader = 0 as Count
 			var writer = 0 as Count
-			if not pipeMade(__Raw.addressOf(reader), writerAddress: __Raw.addressOf(writer)) then return false
+			if not pipeMade(__Raw.addressOf(reader), writerAddress: __Raw.addressOf(writer), answered: false) then return false
 			let fresh = __Raw.wrappingAdd(reader, right: 1)
 			stored = __Raw.compareExchange(scheduler, offset: schedAnchorPipeOffset, expected: 0, desired: fresh)
 			if stored == 0 'won'
@@ -228,11 +309,11 @@
 		return true
 	end 'anchorPipeReader'
 
-	// pipeMade makes a pipe whose ends do not wait and close on exec (eventPipe), stores its read and write ends at two addresses, and
-	// says whether the system made it.
-	function pipeMade(readerAddress Count, writerAddress Count) returns bool
+	// pipeMade makes a pipe whose ends do not wait and close on exec (eventPipe), or where its reader answers two sockets
+	// (eventSocketPair), stores its read and write ends at two addresses, and says whether the system made it.
+	function pipeMade(readerAddress Count, writerAddress Count, answered bool) returns bool
 		let ends = allocUncounted(wordsBytes(2))
-		let made = eventPipe(ends)
+		let made = eventSocketPair(ends) if answered else eventPipe(ends)
 		if made 'made'
 			__Raw.storeWord(readerAddress, offset: 0, value: __Raw.loadWord(ends, offset: 0))
 			__Raw.storeWord(writerAddress, offset: 0, value: __Raw.loadWord(ends, offset: wordBytes))
@@ -242,16 +323,19 @@
 	end 'pipeMade'
 
 	// anchorVector is a new block of an anchor's argument vector, the texts after its words.
-	function anchorVector(path String) returns Count
+	function anchorVector(path String, brokers bool) returns Count
 		let pathLength = __Raw.stringLength(path)
 		let markerBytes = __Raw.wrappingAdd(__Raw.stringLength(anchorName), right: 2)
-		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: markerBytes)
-		let words = __Raw.wrappingAdd(anchorArguments, right: 1)
+		let wordLength = __Raw.stringLength(brokerWord)
+		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: markerBytes), right: __Raw.wrappingAdd(wordLength, right: 1))
+		let count = brokerArguments if brokers else anchorArguments
 		var at = 0 as Count
-		let vector = imageBlock(words, textBytes: textBytes, image: path, atAddress: __Raw.addressOf(at))
+		let vector = imageBlock(__Raw.wrappingAdd(count, right: 1), textBytes: textBytes, image: path, atAddress: __Raw.addressOf(at))
 		__Raw.storeWord(vector, offset: wordsBytes(startMarkerIndex), value: at)
-		_ = storedMarker(at, name: anchorName)
-		__Raw.storeWord(vector, offset: wordsBytes(anchorArguments), value: 0)
+		let wordAddress = storedMarker(at, name: anchorName)
+		_ = storedText(wordAddress, bytes: __Raw.stringBytes(brokerWord), length: wordLength)
+		if brokers then __Raw.storeWord(vector, offset: wordsBytes(anchorArguments), value: wordAddress)
+		__Raw.storeWord(vector, offset: wordsBytes(count), value: 0)
 		return vector
 	end 'anchorVector'
 

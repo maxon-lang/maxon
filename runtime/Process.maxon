@@ -4347,6 +4347,14 @@ end 'endHold'
 			return __Raw.loadWord32(info, offset: kinfoPidOffset)
 		end 'kinfoPid'
 
+		function kinfoParent(info Count) returns Count
+			return __Raw.loadWord32(info, offset: kinfoParentOffset)
+		end 'kinfoParent'
+
+		function kinfoGroup(info Count) returns Count
+			return __Raw.loadWord32(info, offset: kinfoGroupOffset)
+		end 'kinfoGroup'
+
 		// proc_pidinfo's PROC_PIDT_SHORTBSDINFO is a struct proc_bsdshortinfo of one process, whose pbsi_status is its state in the
 		// words of kern.proc.all's (stateStopped, stateZombie), as maxon's macOS reads it (arm64DarwinEmitSkipIfEnded): one call of
 		// the process asked about, where a read of every process's struct kinfo_proc costs a probe as much as the system has processes.
@@ -4425,6 +4433,10 @@ end 'endHold'
 
 		// kinfoGroupOffset is where struct eproc holds the process's group, after its parent's id.
 		let kinfoGroupOffset = 564 as Count
+
+		// kinfoJobcOffset is where it holds, 16 bits, how many processes of the group have a parent in another group of the session (pg_jobc):
+		// with none the group is orphaned.
+		let kinfoJobcOffset = 568 as Count
 
 		// The listing of the processes is kern.proc.all, which gives each process's id, its parent's, its name and the time it started
 		// (the struct timeval p_starttime, which opens struct extern_proc: seconds, then 32 bits of microseconds, since 1970), and one
@@ -4512,7 +4524,7 @@ end 'endHold'
 					if lookLive(pidLook(pid, look: taskInfo)) then known = known or processKnownDenied
 				end 'refused'
 				let name = __Raw.wrappingAdd(info, right: kinfoCommOffset)
-				listerAdd(lister, pid: pid, parent: __Raw.loadWord32(info, offset: kinfoParentOffset), start: start, known: known, userNanos: userNanos, systemNanos: systemNanos, resident: resident, threads: threads, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes))
+				listerAdd(lister, pid: pid, parent: kinfoParent(info), start: start, known: known, userNanos: userNanos, systemNanos: systemNanos, resident: resident, threads: threads, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes))
 			end 'processes'
 			freeUncounted(block)
 			return true
@@ -4633,7 +4645,7 @@ end 'endHold'
 		function groupOf(pid Count, groupAddress Count) returns bool
 			let info = allocUncounted(kinfoProcBytes)
 			let read = kinfoOf(pid, info: info)
-			if read then __Raw.storeWord(groupAddress, offset: 0, value: __Raw.loadWord32(info, offset: kinfoGroupOffset))
+			if read then __Raw.storeWord(groupAddress, offset: 0, value: kinfoGroup(info))
 			freeUncounted(info)
 			return read
 		end 'groupOf'
@@ -5040,15 +5052,15 @@ end 'endHold'
 				end 'notOne'
 				let name = __Raw.wrappingAdd(info, right: kinfoCommOffset)
 				let nameLength = cLengthWithin(name, most: kinfoCommBytes)
-				let group = __Raw.loadWord32(info, offset: kinfoGroupOffset)
+				let group = kinfoGroup(info)
 				let entry = heldEntry(held, group: group)
 				if entry != 0 'held'
 					_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
 					let before = foundCount(list)
 					list = adoptHeld(list, walk: walk, pid: pid, entry: entry, name: name, nameLength: nameLength, greenThread: greenThread)
 					foundOfOwnRun(list, from: before, tracking: tracking, ownRun: __Raw.loadWord(entry, offset: heldRunOffset) != unset)
-				end 'held' else if foundHas(list, pid: __Raw.loadWord32(info, offset: kinfoParentOffset)) 'membersAnchor'
-					list = adoptAwaited(list, walk: walk, pid: pid, parent: __Raw.loadWord32(info, offset: kinfoParentOffset), name: name, nameLength: nameLength, greenThread: greenThread)
+				end 'held' else if foundHas(list, pid: kinfoParent(info)) 'membersAnchor'
+					list = adoptAwaited(list, walk: walk, pid: pid, parent: kinfoParent(info), name: name, nameLength: nameLength, greenThread: greenThread)
 				end 'membersAnchor'
 			end 'processes'
 			freeUncounted(held)

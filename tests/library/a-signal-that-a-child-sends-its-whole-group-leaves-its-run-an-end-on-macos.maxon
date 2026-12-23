@@ -1,0 +1,56 @@
+// `kill 0` in an attached child signals every process of its group, which on macOS is the run's tree, and whose oldest member is the
+// anchor that ends the tree when the program does. This program starts a program of its own (itself run again), whose child, a shell,
+// leaves a process that ignores the signal, signals its group and ends. The program says the identity of what is left and is killed, and
+// that process ends with it. A process that is left is ended by this program's own kill, so nothing outlives the test. On Linux the
+// child is in the group of its program, and of whatever started that, which its signal would reach.
+// with: ends
+// native-only: streams
+// deadline-ms: 60000
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the process that the child left ran on after the group's signal: true
+//> it ended with the program: true
+
+let endsGuardMs = 20000 as WaitDeadlineMs
+
+// The shell that starts it ignores the signals, and what it starts inherits that.
+let signallingScript = "trap '' TERM INT QUIT USR1; sleep 600 >/dev/null 2>&1 & echo $!; kill -TERM 0; kill -INT 0; kill -QUIT 0; kill -USR1 0"
+
+function firstLine(mutates child StreamingSubprocess) returns String throws MxSubprocessError
+	var out = try child.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	return match said 'said'
+		line(text) gives text.trim().clone()
+		ended gives ""
+	end 'said'
+end 'firstLine'
+
+// program runs the shell to its end, says the identity of the process that it left and waits to be killed.
+function program() returns ExitCode
+	var shell = try StreamingSubprocess.spawn(Executable.name("sh"), arguments: ["-c", signallingScript].clone()) otherwise return 2
+	let said = try firstLine(shell) otherwise return 3
+	let number = try int.fromString(said) otherwise return 4
+	let pid = try number as Pid otherwise return 4
+	_ = try shell.wait() otherwise return 5
+	let left = try Process.open(pid) otherwise return 6
+	print("{left.identity()}\n")
+	left.close()
+	sleep(60000)
+	return 0
+end 'program'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return program()
+	let own = try Process.executablePath() otherwise return 1
+	var started = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: ["program"].clone()) otherwise return 1
+	let said = try firstLine(started) otherwise return 1
+	let identity = try ProcessIdentity.fromString(said) otherwise panic("the program said no identity")
+	let left = try identity.open() otherwise panic("the process that the child left could not be opened")
+	print("the process that the child left ran on after the group's signal: {not (try left.hasEnded() otherwise true)}\n")
+	try started.kill() otherwise panic("the program refused its kill")
+	_ = try started.wait() otherwise 0
+	print("it ended with the program: {endedOrKilled(left, name: "the process that the child left", withinMs: endsGuardMs)}\n")
+	left.close()
+	started.release()
+	return 0
+end 'main'

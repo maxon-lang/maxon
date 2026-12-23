@@ -207,14 +207,27 @@
 		function eventPipe(ends Count) returns bool
 			var pair = 0 as Count
 			if failed(checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))) then return false
-			let reader = pair and lowHalfMask
-			let writer = pair shr 32
-			nonblockingCloseOnExec(reader)
-			nonblockingCloseOnExec(writer)
-			__Raw.storeWord(ends, offset: 0, value: reader)
-			__Raw.storeWord(ends, offset: wordBytes, value: writer)
+			pairKept(ends, pair: pair)
 			return true
 		end 'eventPipe'
+
+		// eventSocketPair makes two connected sockets into ends as eventPipe makes a pipe: each reads what the other writes.
+		function eventSocketPair(ends Count) returns bool
+			var pair = 0 as Count
+			if failed(checkedInt(__Raw.callImport4("socketpair", arg1: macosAfUnix, arg2: macosSockStream, arg3: 0, arg4: __Raw.addressOf(pair)))) then return false
+			pairKept(ends, pair: pair)
+			return true
+		end 'eventSocketPair'
+
+		// pairKept keeps the two fds of a pair, 32 bits each, in the words of ends, each made not to wait and to close in a child that execs.
+		function pairKept(ends Count, pair Count)
+			let first = pair and lowHalfMask
+			let second = pair shr 32
+			nonblockingCloseOnExec(first)
+			nonblockingCloseOnExec(second)
+			__Raw.storeWord(ends, offset: 0, value: first)
+			__Raw.storeWord(ends, offset: wordBytes, value: second)
+		end 'pairKept'
 
 		// eventChildPipe makes a pipe into ends, its read end and then its write end, whose end that this process uses does not wait
 		// and whose end the child uses does, both closing in a child that execs, the one the child's file actions put at its standard

@@ -1,0 +1,379 @@
+// The terminal of a macOS run. The run's tree is a process group of its own (macos_anchor.maxon), so a child whose standard input is
+// its starter's terminal is a member of no job of the shell's: the terminal is lent to the run's group for as long as the run lasts,
+// and the run's anchor is its broker. The anchor is the one process that moves the terminal while it lives, on its one thread: from the
+// starter's group (the home) to the run's as the run starts, and back once the child has ended or a key has stopped the job. The starter
+// moves it only once its anchor has ended, so the two are never at it at once. A run whose child gets another standard input has no broker.
+//
+// The kernel sends the terminal's signals to the group in front alone, so the anchor, a member of the run's, passes on to the home what
+// comes while the terminal is lent: the starter and the shell script above it hear a key as a program in one group with its child does.
+// It ignores the signals and hears of them by EVFILT_SIGNAL. It is the oldest member of its group and xnu signals a group's members
+// newest first (pgrp_add_member, pgrp_iterate), a default stop done before the next one is signalled: once it hears of a signal,
+// every other member has it.
+//
+// Go's SysProcAttr.Foreground and Pgid (syscall/exec_libc2.go) are the model of the lend: the child's group is put in front before the
+// child runs. In Go the child does it to itself and nobody takes the terminal back, passes a key on, or resumes a job: its caller is a shell.
+
+#if os(macOS)
+	// A broker's record: the kqueue that its signals come by, the run's group (the anchor's own id), the starter's id and group, the fd of
+	// the terminal, whether the terminal was lent, the signal that stopped members of the run's group (noStop for none), whether the
+	// starter was seen stopped since, whether that signal was passed on, whether the run has ended, whether the run's job is behind another,
+	// so that the terminal is to be lent once the job is in front, and the room of a process's arguments.
+	let brokerQueueOffset = 0 as Count
+
+	let brokerGroupOffset = 8 as Count
+
+	let brokerStarterOffset = 16 as Count
+
+	let brokerHomeOffset = 24 as Count
+
+	let brokerTerminalOffset = 32 as Count
+
+	let brokerLentOffset = 40 as Count
+
+	let brokerStopOffset = 48 as Count
+
+	let brokerStoppedOffset = 56 as Count
+
+	let brokerPassedOffset = 64 as Count
+
+	let brokerOverOffset = 72 as Count
+
+	let brokerBehindOffset = 80 as Count
+
+	let brokerArgsOffset = 88 as Count
+
+	let brokerBytes = 96 as Count
+
+	let noBroker = 0 as Count
+
+	let noStop = 0 as Count
+
+	let controllingTerminalPath = "/dev/tty"
+
+	// The terminal is opened without waiting for a carrier, which a terminal whose other side has gone never has.
+	let controllingTerminalFlags = (openReadWrite or openReadOnly or macosOpenNonblock) as Count
+
+	// The end of a run's channel that its anchor answers on, an answer's one byte, and how many anchors a climb from a group passes at most.
+	let anchorAnswerBytes = 1 as Count
+
+	let climbMost = 64 as Count
+
+	// launchdId is the parent of a process whose own has ended.
+	let launchdId = 1 as Count
+
+	// TerminalPlace is which group is in front, as a broker sees it: the starter's (home), the run's own, the one of a run that a member of
+	// the run's group started, however far down (below), the one of another run of the starter's or of a run below that (beside), one of an
+	// anchor whose starter has ended, which is about to give the terminal back (unsettled), or one of another job or of none (elsewhere).
+	enum TerminalPlace
+		home
+		own
+		below
+		beside
+		unsettled
+		elsewhere
+	end 'TerminalPlace'
+
+	// groupInFront is the group that has a terminal in front, or -errno: a terminal that is not this process's controlling one has none for it.
+	function groupInFront(terminal Count) returns Count
+		return checkedInt(__Raw.callImport1("tcgetpgrp", arg1: terminal))
+	end 'groupInFront'
+
+	// bringToFront puts a group in front of a terminal, and says whether the system did: a group that has no process left is refused, and
+	// one of another session. A caller that is not in front itself ignores SIGTTOU or blocks it, or the system stops its group.
+	function bringToFront(terminal Count, group Count) returns bool
+		return not failed(checkedInt(__Raw.callImport2("tcsetpgrp", arg1: terminal, arg2: group)))
+	end 'bringToFront'
+
+	function openControllingTerminal() returns Count
+		return openPath(controllingTerminalPath, flags: controllingTerminalFlags, mode: 0)
+	end 'openControllingTerminal'
+
+	// groupGone is whether a group in front has no live member: the terminal goes on naming a group whose every process has ended.
+	function groupGone(front Count) returns bool
+		if failed(front) then return false
+		let sent = signalProcess(__Raw.wrappingSub(0, right: front), signal: noSignal)
+		return failed(sent) and errnoOf(sent) == macosEsrch
+	end 'groupGone'
+
+	function signalGroup(group Count, signal Count)
+		_ = signalProcess(__Raw.wrappingSub(0, right: group), signal: signal)
+	end 'signalGroup'
+
+	// brokerOpened makes the broker of the anchor of a run whose child has its starter's terminal, and lends the terminal to the run's group
+	// where the starter's has it, before the child is there to read it. The starter waits for this (anchorHeard). A starter that has ended,
+	// or a terminal that has gone, leaves a broker with none, for which every place is elsewhere.
+	function brokerOpened(own Count, queue Count) returns Count
+		let broker = allocUncounted(brokerBytes)
+		__Raw.storeWord(broker, offset: brokerQueueOffset, value: queue)
+		__Raw.storeWord(broker, offset: brokerGroupOffset, value: own)
+		__Raw.storeWord(broker, offset: brokerArgsOffset, value: allocUncounted(procArgsBytes))
+		let info = allocUncounted(kinfoProcBytes)
+		var starter = launchdId
+		if kinfoOf(own, info: info) then starter = kinfoParent(info)
+		var home = 0 as Count
+		if starter != launchdId and kinfoOf(starter, info: info) then home = kinfoGroup(info)
+		freeUncounted(info)
+		__Raw.storeWord(broker, offset: brokerStarterOffset, value: starter)
+		__Raw.storeWord(broker, offset: brokerHomeOffset, value: home)
+		__Raw.storeWord(broker, offset: brokerTerminalOffset, value: openControllingTerminal() if home != 0 else noFd)
+		let place = terminalPlace(broker)
+		if place == TerminalPlace.home then _ = brokerLends(broker)
+		if place == TerminalPlace.elsewhere then __Raw.storeWord(broker, offset: brokerBehindOffset, value: set)
+		return broker
+	end 'brokerOpened'
+
+	// brokerLends puts the run's group in front, and says whether the system did.
+	function brokerLends(broker Count) returns bool
+		if not bringToFront(wordAt(broker, offset: brokerTerminalOffset), group: wordAt(broker, offset: brokerGroupOffset)) then return false
+		__Raw.storeWord(broker, offset: brokerLentOffset, value: set)
+		__Raw.storeWord(broker, offset: brokerBehindOffset, value: unset)
+		return true
+	end 'brokerLends'
+
+	// brokerReturns puts the starter's group in front.
+	function brokerReturns(broker Count) returns bool
+		return bringToFront(wordAt(broker, offset: brokerTerminalOffset), group: wordAt(broker, offset: brokerHomeOffset))
+	end 'brokerReturns'
+
+	// terminalPlace is where the terminal is, by a climb from the group in front: a group that an anchor leads was lent the terminal by the
+	// group of the process that started the anchor.
+	function terminalPlace(broker Count) returns TerminalPlace
+		var group = groupInFront(wordAt(broker, offset: brokerTerminalOffset))
+		if failed(group) then return TerminalPlace.elsewhere
+		if group == wordAt(broker, offset: brokerHomeOffset) then return TerminalPlace.home
+		if group == wordAt(broker, offset: brokerGroupOffset) then return TerminalPlace.own
+		let info = allocUncounted(kinfoProcBytes)
+		var place = TerminalPlace.elsewhere
+		for step in 0 upto climbMost 'climb'
+			if stateOf(group) == stateZombie 'ended'
+				place = TerminalPlace.unsettled
+				break 'climb'
+			end 'ended'
+			if not anchorOf(group, buffer: wordAt(broker, offset: brokerArgsOffset)) then break 'climb'
+			let starter = kinfoParent(info) if kinfoOf(group, info: info) else launchdId
+			if starter == launchdId or not kinfoOf(starter, info: info) 'starterEnded'
+				place = TerminalPlace.unsettled
+				break 'climb'
+			end 'starterEnded'
+			group = kinfoGroup(info)
+			if group == wordAt(broker, offset: brokerGroupOffset) then place = TerminalPlace.below
+			if group == wordAt(broker, offset: brokerHomeOffset) then place = TerminalPlace.beside
+			if place != TerminalPlace.elsewhere then break 'climb'
+		end 'climb'
+		freeUncounted(info)
+		return place
+	end 'terminalPlace'
+
+	// jobOrphaned is whether no shell could resume the job that the run belongs to, so that xnu drops a key's stop of it: the group that
+	// the climb from the home ends at has no member whose parent is in another group of the session (e_jobc).
+	function jobOrphaned(broker Count) returns bool
+		let info = allocUncounted(kinfoProcBytes)
+		var member = wordAt(broker, offset: brokerStarterOffset)
+		var orphaned = false
+		for step in 0 upto climbMost 'climb'
+			if not kinfoOf(member, info: info) then break 'climb'
+			let group = kinfoGroup(info)
+			orphaned = __Raw.loadWord16(info, offset: kinfoJobcOffset) == 0
+			if not anchorOf(group, buffer: wordAt(broker, offset: brokerArgsOffset)) or not kinfoOf(group, info: info) then break 'climb'
+			member = kinfoParent(info)
+		end 'climb'
+		freeUncounted(info)
+		return orphaned
+	end 'jobOrphaned'
+
+	// brokerHears takes the signals that a wait of the anchor's gave, in the count's events: one that stopped the run's group because a
+	// member used the terminal from behind (brokerLooks answers it), one that a key stopped it by (brokerStops), and any other, which goes
+	// on to the home while the terminal is lent. Nothing is passed on for a starter that has ended, which the anchor asks first: xnu hangs
+	// up a stopped group that the starter's end orphans, and the script above the starter must not hear of that.
+	function brokerHears(broker Count, events Count, count Count)
+		for i in 0 upto count 'events'
+			let event = __Raw.wrappingAdd(events, right: entriesBytes(i, each: macosKeventBytes))
+			if __Raw.loadWord16(event, offset: macosKeventFilterOffset) != macosEvfiltSignal or wordAt(broker, offset: brokerOverOffset) != unset then continue 'events'
+			let signal = __Raw.loadWord(event, offset: 0)
+			if signal == macosSigttin or signal == macosSigttou 'used'
+				if wordAt(broker, offset: brokerStopOffset) == noStop then __Raw.storeWord(broker, offset: brokerStopOffset, value: signal)
+			end 'used' else if wordAt(broker, offset: brokerLentOffset) != unset 'lent'
+				if signal == macosSigtstp 'key'
+					brokerStops(broker)
+				end 'key' else 'passed'
+					signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: signal)
+				end 'passed'
+			end 'lent'
+		end 'events'
+	end 'brokerHears'
+
+	// brokerStops passes a key's stop on to the home, once the home has the terminal back: a shell that sees its job stopped takes the
+	// terminal only from the job's own group (zsh's update_job). A job that no shell could resume does not stop, so its run is resumed at
+	// once, and the terminal stays where it is: a Ctrl-C typed after the key reaches the child.
+	function brokerStops(broker Count)
+		if jobOrphaned(broker) 'unstoppable'
+			signalGroup(wordAt(broker, offset: brokerGroupOffset), signal: macosSigcont)
+			return
+		end 'unstoppable'
+		if terminalPlace(broker) == TerminalPlace.own then _ = brokerReturns(broker)
+		signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: macosSigtstp)
+		stopNoted(broker, signal: macosSigtstp)
+	end 'brokerStops'
+
+	// stopNoted keeps the signal that stopped the run's group, or noStop, with nothing seen or passed on of it yet.
+	function stopNoted(broker Count, signal Count)
+		__Raw.storeWord(broker, offset: brokerStopOffset, value: signal)
+		__Raw.storeWord(broker, offset: brokerStoppedOffset, value: unset)
+		__Raw.storeWord(broker, offset: brokerPassedOffset, value: unset)
+	end 'stopNoted'
+
+	// brokerWatches is whether a broker has something to look for that no event tells it of: that a run whose members a signal stopped may
+	// go on, or that a job behind another has come to the front.
+	function brokerWatches(broker Count) returns bool
+		return broker != noBroker and (wordAt(broker, offset: brokerStopOffset) != noStop or wordAt(broker, offset: brokerBehindOffset) != unset)
+	end 'brokerWatches'
+
+	// brokerLooks lends the terminal to a run whose job has come to the front, before the child reads it where it has not yet, and resumes
+	// a stopped run once it may go on. While the starter is stopped it waits, since the shell resumes the job. Then a run
+	// that a key stopped goes on, in front again where the home is in front and else behind, as `bg` asks. One that used the terminal from
+	// behind goes on once it can have it: at once where the home has it, after another run of the starter's has given it back, or
+	// where its job came to the front. In a job behind another the signal is passed on to the home, so that the shell sees the job stop, and
+	// a job that was resumed there tries again. The macOS call that was broken off fails with EINTR in either case (ttread).
+	// A member that reads while a run below has the terminal is resumed only by a look that a pause came before (paused): it would
+	// stop again at once.
+	function brokerLooks(broker Count, paused bool)
+		if not brokerWatches(broker) then return
+		if stateOf(wordAt(broker, offset: brokerStarterOffset)) == stateStopped 'held'
+			__Raw.storeWord(broker, offset: brokerStoppedOffset, value: set)
+			return
+		end 'held'
+		let place = terminalPlace(broker)
+		if wordAt(broker, offset: brokerStopOffset) == noStop 'running'
+			if place == TerminalPlace.home then _ = brokerLends(broker)
+			return
+		end 'running'
+		let keyed = wordAt(broker, offset: brokerStopOffset) == macosSigtstp
+		let lendable = wordAt(broker, offset: brokerOverOffset) == unset
+		let resumes = match place 'place'
+			home gives (lendable and brokerLends(broker)) or keyed
+			own gives true
+			below gives paused or keyed
+			beside or
+			unsettled gives keyed
+			elsewhere gives keyed or triesAgainBehind(broker)
+		end 'place'
+		if not resumes then return
+		if place == TerminalPlace.elsewhere and lendable then __Raw.storeWord(broker, offset: brokerBehindOffset, value: set)
+		stopNoted(broker, signal: noStop)
+		signalGroup(wordAt(broker, offset: brokerGroupOffset), signal: macosSigcont)
+	end 'brokerLooks'
+
+	// triesAgainBehind is whether a run that used the terminal from a job behind another is resumed there: once the job has been stopped by
+	// the signal, which is passed on to the home here the first time, and resumed.
+	function triesAgainBehind(broker Count) returns bool
+		if wordAt(broker, offset: brokerStoppedOffset) != unset then return true
+		if wordAt(broker, offset: brokerPassedOffset) == unset 'unpassed'
+			__Raw.storeWord(broker, offset: brokerPassedOffset, value: set)
+			signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: wordAt(broker, offset: brokerStopOffset))
+		end 'unpassed'
+		return false
+	end 'triesAgainBehind'
+
+	// brokerEnds gives the terminal back at the end of the run, after which the broker lends it no more and passes nothing on: what the
+	// child left running in its group is behind the starter from then on. The signals that came before are passed on first, so that a
+	// starter that Ctrl-C ends has it before the run's wait answers. Where an anchor below has lost its starter, which the run's own
+	// end brings about, the terminal is awaited until that anchor has given it up: one that took it from there would be undone by it.
+	function brokerEnds(broker Count, events Count)
+		var count = signalsTaken(broker, events: events)
+		while count != 0 'heard'
+			brokerHears(broker, events: events, count: count)
+			count = signalsTaken(broker, events: events)
+		end 'heard'
+		_ = lookedUntil(__Raw.codeAddress("terminalSettled"), subject: broker, deadline: treeEndDeadline(), greenThread: false)
+		let place = terminalPlace(broker)
+		let left = wordAt(broker, offset: brokerLentOffset) != unset and groupGone(groupInFront(wordAt(broker, offset: brokerTerminalOffset)))
+		if place == TerminalPlace.own or place == TerminalPlace.below or left then _ = brokerReturns(broker)
+		__Raw.storeWord(broker, offset: brokerOverOffset, value: set)
+		__Raw.storeWord(broker, offset: brokerBehindOffset, value: unset)
+		if wordAt(broker, offset: brokerStopOffset) != macosSigtstp then stopNoted(broker, signal: noStop)
+	end 'brokerEnds'
+
+	// signalsTaken takes the events that have come by the broker's kqueue without a wait, and gives how many.
+	function signalsTaken(broker Count, events Count) returns Count
+		return anchorEventsTaken(wordAt(broker, offset: brokerQueueOffset), events: events, waits: false, nanos: noWaitNanos)
+	end 'signalsTaken'
+
+	// terminalSettled is the look of brokerEnds.
+	function terminalSettled(broker Count) returns Count
+		return unset if terminalPlace(broker) == TerminalPlace.unsettled else set
+	end 'terminalSettled'
+
+	// brokerOrphaned gives the terminal back to the home of a starter that has ended, however it ended: the script that started it reads the
+	// terminal next. It is called before the end of the run's group, as early as can be, since the script waits for the starter alone, and
+	// after it, for the terminal that a run below gave back to this one's group meanwhile. A home that stopped because it read first is
+	// resumed.
+	function brokerOrphaned(broker Count)
+		if broker == noBroker then return
+		let front = groupInFront(wordAt(broker, offset: brokerTerminalOffset))
+		if front != wordAt(broker, offset: brokerGroupOffset) and not groupGone(front) then return
+		if brokerReturns(broker) then signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: macosSigcont)
+	end 'brokerOrphaned'
+
+	// sharesTerminal is whether the child of a run gets this process's controlling terminal as its standard input, its own or opened
+	// again: what the anchor of such a run is a broker for.
+	function sharesTerminal(run Count) returns bool
+		let fd = wordAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: (inputStream as Count) * wordBytes))
+		return not failed(groupInFront(inputStream as Count if fd == noFd else fd))
+	end 'sharesTerminal'
+
+	// anchorHeard waits until an anchor that is a broker has answered on its run's channel, by a byte once it has lent the terminal or found
+	// it elsewhere, and by the channel's end once it has given it back, or has ended. The bound is past the anchor's own (brokerEnds): an
+	// anchor that a signal has stopped holds no wait for ever.
+	function anchorHeard(channel Count)
+		enterBlocking()
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: treeEndMostMs * nanosPerMilli)
+		var left = leftUntil(deadline, now: monotonicNanos())
+		while left != 0 and not pollReadable(channel, timeoutMs: __Raw.wrappingAdd(left / nanosPerMilli, right: 1)) 'unanswered'
+			left = leftUntil(deadline, now: monotonicNanos())
+		end 'unanswered'
+		var answer = 0 as Count
+		_ = sysRead(channel, buffer: __Raw.addressOf(answer), length: anchorAnswerBytes)
+		exitBlocking()
+	end 'anchorHeard'
+
+	// terminalReturned has the terminal back from a run whose child has ended, or that this process gives up, before any wait for the run
+	// answers: the program's next read of the terminal would else stop it. It ends the run's channel, which has the anchor give the terminal
+	// back, and waits for that; what an anchor that was ended with its group left, this process takes itself. It is made once, under the look
+	// at the child, and whoever sees the child's end meanwhile waits for it there.
+	function terminalReturned(wait Count)
+		let run = runOfWait(wait)
+		if __Raw.loadAcquire(run, offset: runTerminalOffset) == noTerminalLent then return
+		mutexLock(wait, offset: waitLookLockOffset)
+		let held = wordAt(run, offset: runTerminalOffset)
+		if held != noTerminalLent 'lent'
+			let channel = __Raw.wrappingSub(held, right: 1)
+			_ = shutdownWriteCall(channel)
+			anchorHeard(channel)
+			closeFd(channel)
+			terminalTaken(runGroup(run))
+			__Raw.storeRelease(run, offset: runTerminalOffset, value: noTerminalLent)
+		end 'lent'
+		mutexUnlock(wait, offset: waitLookLockOffset)
+	end 'terminalReturned'
+
+	// terminalTaken puts this process's group in front of its terminal where a run's group, whose anchor has ended or given the terminal
+	// up, still is, or one that no process is left of. SIGTTOU is blocked on this thread meanwhile, for a process that is not in front, under
+	// a lock of the runtime's, which keeps the green thread on its thread.
+	function terminalTaken(group Count)
+		let terminal = openControllingTerminal()
+		if failed(terminal) then return
+		let front = groupInFront(terminal)
+		var own = 0 as Count
+		if (front == group or groupGone(front)) and groupOf(osProcessId(), groupAddress: __Raw.addressOf(own)) 'left'
+			let record = treesRecord()
+			var blocked = signalSetBit(macosSigttou)
+			var mask = 0 as Count
+			lock(record, offset: treesLockOffset)
+			_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(blocked), arg3: __Raw.addressOf(mask))
+			_ = bringToFront(terminal, group: own)
+			_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigSetMask, arg2: __Raw.addressOf(mask), arg3: noOldMask)
+			unlock(record, offset: treesLockOffset)
+		end 'left'
+		closeFd(terminal)
+	end 'terminalTaken'
+#endif
