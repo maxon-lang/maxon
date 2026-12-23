@@ -1,1156 +1,1010 @@
-# Maxon Language — BNF Syntax Reference
+# Maxon Language: BNF Syntax Reference
 
-This document defines the complete grammar of the Maxon programming language in
-extended BNF notation.
+The syntax of Maxon. What a program means, and the rules the compiler checks beyond syntax, are in the
+[language reference](LANGUAGE_REFERENCE.md). The grammar the parser is built from is `maxon-bin/syntax/Maxon.g4`.
 
-## Notation Conventions
+## Notation
 
-| Notation       | Meaning                                   |
-|----------------|-------------------------------------------|
-| `'keyword'`    | Terminal keyword or symbol (literal text)  |
-| `TOKEN`        | Terminal token produced by the lexer       |
-| `rule`         | Non-terminal (grammar rule)               |
-| `a b`          | Sequence (a followed by b)                |
-| `a \| b`       | Alternation (a or b)                      |
-| `[ a ]`        | Optional (zero or one)                    |
-| `{ a }`        | Repetition (zero or more)                 |
-| `( a \| b )`   | Grouping                                  |
-| `NEWLINE`      | Required line break (outside brackets: §1.10) |
-| `LABEL`        | Character literal used as block label     |
+| Notation | Meaning |
+|----------|---------|
+| `'word'` | literal text |
+| `Name` | a token (see [Lexical Grammar](#lexical-grammar)) |
+| `rule` | a rule of this page |
+| `a b` | `a`, then `b` |
+| `a \| b` | `a` or `b` |
+| `[ a ]` | `a`, or nothing |
+| `{ a }` | `a`, any number of times |
+| `( a )` | grouping |
+| `NEWLINE` | the end of a line |
+| `INDENT` `DEDENT` | the start and end of an indented run of lines |
 
----
+`{ x }+` is `x` one or more times. Text after `(*` is a comment.
 
-## 1 — Lexical Grammar
+## Lexical Grammar
 
-### 1.1 Characters
+### Layout
 
-```
-letter        = 'a'..'z' | 'A'..'Z'
-digit         = '0'..'9'
-hex_digit     = digit | 'a'..'f' | 'A'..'F'
-bin_digit     = '0' | '1'
-oct_digit     = '0'..'7'
-```
-
-### 1.2 Identifiers
-
-```
-IDENTIFIER    = ( letter | '_' ) { letter | digit | '_' }
-```
+- A newline ends a line, except inside an open `(`, `[` or `{`. The lines of a `match` or of a block `otherwise`
+  written inside brackets still end.
+- Blocks are indented with one tab for each level.
+- One statement, member or match arm stands on each line.
+- Spaces, tabs inside a line and comments separate tokens.
 
-### 1.3 Keywords
+### Comments
 
+```text
+line_comment  = '//' { any character but a newline }
+block_comment = '/*' { any character } '*/'
+doc_comment   = '///' { any character but a newline }
 ```
-KEYWORD       = 'and' | 'as' | 'async' | 'await' | 'bool' | 'break' | 'consumes' | 'continue'
-              | 'countof' | 'cstring' | 'default' | 'destructs' | 'else' | 'end' | 'enum' | 'export' | 'extends'
-              | 'extension' | 'fallthrough' | 'false' | 'float'
-              | 'for' | 'from' | 'function' | 'gives' | 'if' | 'ignore'
-              | 'implements' | 'in' | 'int' | 'interface' | 'is' | 'let'
-              | 'match' | 'mod' | 'mutates' | 'noncopyable' | 'not' | 'or' | 'otherwise' | 'panic' | 'public'
-              | 'return' | 'returns' | 'self' | 'Self' | 'sets' | 'shl' | 'shr'
-              | 'sizeof' | 'static' | 'then' | 'throw' | 'throws' | 'to'
-              | 'true' | 'try' | 'type' | 'typealias' | 'union' | 'upto'
-              | 'uses' | 'var' | 'where' | 'while' | 'with' | 'xor'
-```
 
-Contextual keywords are IDENTIFIER tokens that act as syntax in one position only: `test` (a top-level declaration followed by a `TEST_NAME`), `spawn` (followed by a
-type's factory call, optionally after a `(capacity: n)` group), `bits` (followed by `(` on a typealias right-hand side),
-`captures` (after `mutates` in the `mutates_clause` ending a `function_type`), `borrowed` (between `returns` and a
-type), `lazy` (before a parameter's name and type), `acquire` (an `acquire_stmt`: at the start of a statement,
-followed by an IDENTIFIER, on a line ending in a LABEL), `destruct` (a `destruct_stmt`: not after `.`, followed by
-`self`) and `reply` (a `reply_later`: followed by `.later()`). `__line__` and `__file__`
-are identifiers in the reserved `__` space, legal only as a parameter default (§3.1).
+Block comments do not nest. A first line that starts with `#!` is ignored.
 
-`mutable`, `isolated`, `immutable` and `unique` are not words of the grammar: a type takes no capability word before
-it, so they are IDENTIFIER tokens everywhere, and `mutable(x)` is a call and `immutable` can name a local or an
-operand.
+### Names
 
-### 1.4 Literals
-
+```text
+Name = ( letter | '_' ) { letter | digit | '_' }
 ```
-INTEGER       = decimal_int | hex_int | bin_int | oct_int
-decimal_int   = digit { digit | '_' }
-hex_int       = '0x' hex_digit { hex_digit | '_' }
-bin_int       = '0b' bin_digit { bin_digit | '_' }
-oct_int       = '0o' oct_digit { oct_digit | '_' }
 
-                (* An INTEGER's value is at most u64.max (with a leading '-', at least i64.min).
-                   One above i64.max needs a type that admits it where it is used (E2011). *)
+`letter` is `A` to `Z` or `a` to `z`. A name that starts with `__` is reserved. `_` alone discards a value.
 
-FLOAT         = digit { digit } '.' digit { digit } [ ('e' | 'E') ['+' | '-'] digit { digit } ]
+### Keywords
 
-STRING        = '"' { string_char | escape_seq } '"'
-STRING_INTERP = '"' { string_char | escape_seq | '{' expression [ ':' format_spec ] '}' } '"'
-string_char   = <any character except '"', '\', '{', '}', or newline>
-escape_seq    = '\n' | '\t' | '\r' | '\0' | '\\' | '\"' | "\'" | '\{' | '\}' | hex_escape | unicode_escape
-hex_escape    = '\x' hex_digit hex_digit
-unicode_escape = '\u' hex_digit hex_digit hex_digit hex_digit
-format_spec   = int_format | float_format
-int_format    = ['0'] [width] [int_type]
-int_type      = 'd' | 'x' | 'X' | 'b' | 'o'
-float_format  = ['0'] [width] [ '.' precision ]
-width         = digit { digit }
-precision     = digit { digit }
+These words are reserved:
 
-(* The two formats share the '[0][width]' prefix; the tail decides. A base letter on a float, and any
-   specifier on a String or bool, has no effect. *)
+```text
+and          as           async        await        break        consumes     continue     countof
+default      destructs    else         end          enum         export       extends      extension
+fallthrough  false        for          function     gives        if           ignore       implements
+in           int          interface    is           let          match        mod          mutates
+noncopyable  not          or           otherwise    panic        parallel     public       requires
+return       returns      self         Self         service      sets         shl          shr
+sizeof       static       then         throw        throws       true         try          type
+typealias    union        upto         uses         var          where        while        with
+xor          _
+```
 
-BYTE_STRING   = 'b"' { string_char | byte_escape } '"'
-byte_escape   = '\n' | '\t' | '\r' | '\0' | '\\' | '\"' | "\'" | hex_escape | unicode_escape
-                (* no '\{' or '\}'; every character must encode to one byte (U+0000..U+00FF), else E1004 *)
+A keyword may name a function, a parameter, an enum case or a union case.
 
-CHARACTER     = "'" ( grapheme_cluster | char_escape ) "'"
-grapheme_cluster = <any extended grapheme cluster>
-char_escape   = '\n' | '\t' | '\r' | '\0' | '\\' | "\'" | '\"' | hex_escape | unicode_escape
+These words are names, with a meaning of their own in one place:
 
-BOOL          = 'true' | 'false'
-```
+| Word | Place |
+|------|-------|
+| `test` | before a quoted name, at the top level |
+| `from` | in `Type from literal` |
+| `to` | between the bounds of a range |
+| `spawn` | before a factory call |
+| `borrowed` | between `returns` and a type |
+| `lazy` | before a parameter's name |
+| `captures` | after `mutates`, at the end of a function type |
+| `bits` | before `(`, after `=` in a typealias |
+| `min`, `max` | the open end of a range pattern |
+| `frozen` | before `with`, in a type |
 
-### 1.5 Labels
+### Literals
 
-Block labels are character literals used as identifiers for block structures.
+```text
+Integer     = digit { digit | '_' }
+            | '0x' hex_digit { hex_digit | '_' }
+            | '0b' bin_digit { bin_digit | '_' }
+            | '0o' oct_digit { oct_digit | '_' }
+FloatNumber = digit { digit | '_' } '.' digit { digit | '_' } [ ( 'e' | 'E' ) [ '+' | '-' ] digit { digit } ]
+String      = '"' { character | escape | interpolation } '"'
+ByteString  = 'b"' { character | escape } '"'
+Character   = '\'' ( character | escape ) '\''          (* one grapheme cluster *)
 
+escape        = '\' ( 'n' | 't' | 'r' | '0' | '\' | '"' | '\'' | '{' | '}'
+                    | 'x' hex_digit hex_digit
+                    | 'u' hex_digit hex_digit hex_digit hex_digit )
+interpolation = '{' expr [ ':' format ] '}'
 ```
-LABEL         = "'" IDENTIFIER "'"
-TEST_NAME     = "'" { any character except "'", "\" and newline | "\" any character except newline } "'"
-```
-
-A `LABEL` names a block and is spelled as an identifier. A `TEST_NAME` is the same character
-literal token, but its content is PROSE — spaces, digits and punctuation are all allowed, and
-the lexer validates none of it, and a `\` passes the character after it, so `\'` writes an apostrophe.
-It appears only in `test_decl`, where the trailing `end` must repeat it verbatim, backslashes included.
 
-A block's `LABEL` differs from the label of every block that encloses it, and from the name of the
-function, method or type that holds it (E2081); sibling blocks may share one.
+A string does not span lines. A byte string has no interpolation and no `\{` or `\}`.
 
-### 1.6 Operators and Punctuation
+### Labels
 
+```text
+Label    = '\'' ( letter | '_' | '-' ) { letter | digit | '_' | '-' } '\''
+TestName = '\'' { any character but '\'' and newline | escape } '\''
 ```
-'+'   '-'   '*'   '/'
-'='   '=='  '!='  '<'  '<='  '>'  '>='
-'('   ')'   '{'   '}'   '['   ']'
-','   ':'   '.'
-```
 
-### 1.7 Comments
+### Operators and Punctuation
 
+```text
++  -  *  /  =  ==  !=  <  <=  >  >=  (  )  [  ]  {  }  ,  :  .  @
 ```
-comment       = line_comment | block_comment
-line_comment  = '//' { <any character except newline> } NEWLINE
-block_comment = '/*' { <any character> } '*/'
-doc_comment   = '///' { <any character except newline> } NEWLINE
-```
 
-A `doc_comment` is the first thing on its line; a `///` after code on the same line is a `line_comment`.
+## Program Structure
 
-### 1.8 Conditional Compilation Directives
+```text
+program     = { declaration NEWLINE }
+declaration = function_decl | top_level_let | type_decl | service_decl | enum_decl | union_decl
+            | interface_decl | extension_decl | typealias_decl | test_decl
 
+visibility  = 'export' | 'public'
 ```
-hash_if       = '#if'
-hash_elseif   = '#elseif'
-hash_else     = '#else'
-hash_endif    = '#endif'
 
-conditional_block
-              = '#if' condition NEWLINE
-                { <tokens> }
-                { '#elseif' condition NEWLINE { <tokens> } }
-                [ '#else' NEWLINE { <tokens> } ]
-                '#endif' NEWLINE
+A program is one `.maxon` file or a directory of them. There are no imports and no top-level statements.
+Declaration order does not matter. `test_decl` appears in `*.maxtest` files.
 
-condition     = or_expr
-or_expr       = and_expr { 'or' and_expr }
-and_expr      = unary_expr { 'and' unary_expr }
-unary_expr    = 'not' unary_expr | atom
-atom          = 'os' '(' IDENTIFIER ')'
-              | 'arch' '(' IDENTIFIER ')'
-              | 'testing' '(' BOOL ')'
-              | 'rcSanitize' '(' BOOL ')'
-              | 'leakReport' '(' BOOL ')'
-              | 'debugstream' '(' BOOL ')'
-              | 'bootstrap' '(' BOOL ')'
-              | '(' condition ')'
+```maxon
+function main() returns ExitCode
+	print("Hello\n")
+	return 0
+end 'main'
 ```
-
-A directive is the whole of its `#` word: a letter, a digit or `_` after it makes another word, as `#ifos` is, which is E1009. Conditional compilation directives are evaluated at parse time. The arm compiled is the first whose condition holds, or the `#else` arm where none does; the condition of an `#elseif` that follows the arm taken is not read. An `#elseif` after the `#else` is accepted and never compiled, as a second `#else` is. Conditions support boolean operators `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Supported `os` values: `Windows`, `Linux`, `Macos`, `Wasi`. Supported `arch` values: `x64`, `arm64`, `wasm32`. `os(Wasi)` and `arch(wasm32)` are true in a build for `wasm32-wasi` and false in every other. An unrecognized `os` or `arch` argument is false rather than an error. `testing`, `rcSanitize` and `leakReport` name build flags the compiler does not have, so each is satisfied only by `false`; `debugstream` is true in a `--debugstream` build, and `bootstrap` in a build by a seed, given `--bootstrap`. Any other predicate is E2064. Nested `#if` blocks are supported.
 
-### 1.9 Shebang Line
+### Conditional Compilation
 
+```text
+conditional = '#if' condition NEWLINE block_lines
+              { '#elseif' condition NEWLINE block_lines }
+              [ '#else' NEWLINE block_lines ]
+              '#endif' NEWLINE
+condition   = 'not' condition | condition 'and' condition | condition 'or' condition
+            | '(' condition ')' | Name '(' ( Name | 'true' | 'false' ) ')'
 ```
-shebang_line  = '#!' { <any character except newline> } NEWLINE
-```
-
-A `shebang_line` is recognized only when `#!` are the first two bytes of the file; the lexer skips the line
-but keeps its newline, so line numbers are unchanged. `#!` anywhere else is E1009.
-
-### 1.10 Line Breaks Inside Brackets
 
-Between an open `(`, `[` or `{` and its closer the lexer drops every line break and every
-`doc_comment`, so the productions below write no `NEWLINE` inside a bracketed form and any of them may
-be spread over several lines. Two exceptions keep their line breaks:
+A directive starts its line. `block_lines` are whole declarations, members or statements, one tab deeper than
+the directives. `not` binds tightest, then `and`, then `or`. The conditions are in
+[Conditional Compilation](LANGUAGE_REFERENCE.md#conditional-compilation).
 
-- a `match_expr`, and an `otherwise_clause` in its block form (`[ '(' IDENTIFIER ')' ] LABEL NEWLINE
-  body 'end' LABEL`), written inside a bracket keep every `NEWLINE` their own productions require, for the
-  statements and blocks nested in them too, up to their closing `'end' LABEL`. The lexer ends the block's header at the
-  first line break at the bracket depth of its `match`, or of the `LABEL` straight after `otherwise` or `otherwise ( IDENTIFIER )`, when a
-  `LABEL` ends the line there, and gives the lines after it the `INDENT` and `DEDENT` tokens of any block, one
-  tab deeper than the code line the statement starts on; the closing `'end'` stands at that line's indentation and the
-  bracket goes on after it;
-- the brackets of a `#if` or `#elseif` `condition` keep the `NEWLINE` that ends the directive.
-
----
-
-## 2 — Program Structure
-
+```maxon
+function main() returns ExitCode
+	#if os(Windows)
+		print("windows\n")
+	#elseif os(Linux) and arch(x64)
+		print("linux\n")
+	#else
+		print("other\n")
+	#endif
+	return 0
+end 'main'
 ```
-program       = [ shebang_line ] { top_level_decl }
 
-top_level_decl
-              = function_decl
-              | test_decl
-              | type_decl
-              | enum_decl
-              | union_decl
-              | interface_decl
-              | extension_block
-              | typealias_decl
-              | top_level_let
-              | default_decl
-              | conditional_block
-```
+## Declarations
 
-### 2.1 Visibility
+A block that closes a declaration is `'end' [ end_label ]`. The label of a declaration is its quoted name.
 
-```
-visibility_prefix = [ 'export' | 'public' ]
+```text
+end_label = Label | TestName
 ```
-
-A declaration with no prefix is visible to every file in its declaring directory. Any top-level declaration
-may be preceded by `export`, to make it visible to the tree rooted at its directory's parent, or by `public`, to
-make it visible everywhere in the compilation.
-`public` additionally marks the declaration as API surface, which exempts it from the unused-export
-diagnostic (E3092).
-At most one modifier may be written — combining two is E2001.
-
-A `test_decl` takes no `visibility_prefix` — a test is never referenced by name,
-so there is nothing for a visibility modifier to control.
 
----
+### Functions
 
-## 3 — Declarations
+```text
+function_decl = [ policy NEWLINE ] [ visibility ] [ 'static' ] 'function' any_name
+                '(' [ parameters ] ')' [ uses_clause ]
+                [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] [ where_clause ]
+                function_body 'end' [ end_label ]
+any_name      = Name | keyword
+policy        = '@' 'policy' ( type | 'self' '.' Name )
 
-### 3.0 Test Declaration
+parameters    = receiver 'self' { ',' parameter } | parameter { ',' parameter }
+receiver      = 'mutates' | 'consumes' | 'destructs'
+parameter     = [ 'lazy' | convention ] ( any_name | '_' ) [ type ] [ '=' expr ]
+convention    = 'mutates' | 'consumes' | 'sets'
 
+function_body = NEWLINE [ INDENT { statement NEWLINE }+ DEDENT ]
 ```
-test_decl     = 'test' TEST_NAME NEWLINE
-                body
-                'end' TEST_NAME
-```
-
-A test takes **no parameters** and **no `returns`**: a newline must follow the name, so `test 'x'(a int)` and `test 'x' returns int` are parse errors.
-
-`test` is a contextual keyword, recognised only at declaration position when the
-next token is a `TEST_NAME`; anywhere else it lexes as an identifier. The position
-half matters as much as the word: `match expression LABEL` makes `match test 'check'`
-the same two tokens, and only the declaration position separates them.
 
-Every test implicitly declares `throws TestFailure` (`stdlib/testing/Testing.maxon`), and
-the grammar gives a test no place to write the clause. A `test_decl` is legal only in a file whose
-name ends in `.maxtest`. Inside a test body a throwing call, interface call or `await`
-needs no `try`: the test handles the error.
-
-### 3.1 Function Declaration
-
-```
-function_decl = visibility_prefix 'function' IDENTIFIER '(' [ param_list ] ')'
-                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ] NEWLINE
-                body
-                'end' LABEL
+`policy` stands above a message of a [service](#services).
 
-receiver_param
-              = ( 'mutates' | 'consumes' | 'destructs' ) 'self'
-                                                             (* directly after '(' and followed by ',' or ')'; first parameter of a
-                                                                method or requirement only; a static or free function, or `self`
-                                                                after another parameter, is a parse error; a method without a
-                                                                receiver word reads `self` as a `let`; `consumes self` moves
-                                                                the receiver, and `destructs self` moves it and ends its life,
-                                                                which makes the method a destructor of the type (§5.1) *)
+A function states its preconditions with `requires` lines, before its other statements:
 
-param_list    = param { ',' param }
-param         = [ 'lazy' | 'mutates' | 'consumes' | 'sets' ] IDENTIFIER type_ref [ '=' default_value ]
-                                                             (* IDENTIFIER '_' discards the parameter; a parameter is a `let`, a
-                                                                read-only borrow, unless a convention comes before its name:
-                                                                `mutates` lends the argument's place to be changed, `consumes`
-                                                                moves the argument in, and `sets` lends a place the callee
-                                                                initialises; `lazy` makes the argument an expression of the
-                                                                caller that runs where the callee reads the parameter, and
-                                                                stands in place of a convention *)
+```maxon
+typealias Count = int(0 to 100)
 
-default_value = expression                                   (* evaluated at each call that omits the argument *)
-              | caller_location                              (* caller-location default, see below *)
+function half(n Count) returns Count
+	requires n >= 2
 
-caller_location
-              = '__line__'                                   (* line of the call site *)
-              | '__file__'                                   (* calling file, relative to the compile root *)
+	return n / 2
+end 'half'
 
-                (* caller_location is legal ONLY as the whole of a parameter's default_value, and
-                   it is expanded at the CALL SITE, so each caller supplies its own. Anywhere else --
-                   an ordinary expression, or a field default, which shares the `= expr`
-                   spelling but expands at a struct literal rather than a call -- is E2060. *)
+function add(mutates total Count, n Count = 1)
+	total = try total + n otherwise total
+end 'add'
 
-throws_clause = 'throws' IDENTIFIER { '.' IDENTIFIER }
+function main() returns ExitCode
+	var total = half(8)
+	add(total, n: 2)
+	print("{total}\n")
+	return 0
+end 'main'
 ```
 
-### 3.2 Type (Struct) Declaration
+### Types
 
+```text
+type_decl  = [ visibility ] 'type' Name [ 'is' 'noncopyable' ] [ uses_clause ] [ conforms_clause ]
+             [ where_clause ] NEWLINE
+             [ INDENT { type_member NEWLINE }+ DEDENT ]
+             'end' [ end_label ]
+type_member = typealias_decl | field_decl | static_let | function_decl
+field_decl  = [ visibility ] ( 'let' | 'var' ) field_name ( 'as' type | '=' expr )
+static_let  = [ visibility ] 'static' 'let' field_name '=' expr
+field_name  = Name | 'from' | 'to'
 ```
-type_decl     = visibility_prefix 'type' IDENTIFIER [ 'is' 'noncopyable' ] [ uses_clause ]
-                [ conformance_clause ] [ where_clause ] NEWLINE
-                { type_member }
-                'end' LABEL
 
-type_member   = field_decl
-              | method_decl
-              | static_field_decl
-              | static_method_decl
-              | typealias_decl
+```maxon
+typealias Count = int(0 to 100)
 
-field_decl    = visibility_prefix ('var' | 'let') IDENTIFIER
-                ( 'as' type_ref
-                | '=' field_default )
-                NEWLINE
+type Counter
+	static let step = 1
+	var count as Count
+	let limit = 10 as Count
 
-                (* A field with a default takes its type from the default: bool from 'true'/'false',
-                   String from a STRING, TypeName from a member head, and the cast's type_ref from
-                   a cast. A cast_default's outermost node is the cast: '1 + 2 as T' is
-                   '1 + (2 as T)', which is no field_default. Any other default, a bare number
-                   included, is E2004; '=' after 'as' type_ref is E2010. *)
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
 
-field_default = 'true' | 'false'
-              | STRING
-              | IDENTIFIER { '.' IDENTIFIER } '.' IDENTIFIER [ '(' [ arg_list ] ')' ]   (* enum case or static factory, the head may be qualified *)
-              | cast_default
+	function bump(mutates self)
+		count = try count + Counter.step otherwise count
+	end 'bump'
+end 'Counter'
 
-cast_default  = expression 'as' type_ref
-
-method_decl   = visibility_prefix 'function' IDENTIFIER '(' [ receiver_param ',' ] [ param_list ] ')'
-                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ] NEWLINE
-                body
-                'end' LABEL
-
-static_field_decl
-              = visibility_prefix 'static' 'let' IDENTIFIER '=' expression NEWLINE
-
-                (* legal only inside a type body; `static` at file scope is a parse error *)
-
-static_method_decl
-              = visibility_prefix 'static' 'function' IDENTIFIER '(' [ param_list ] ')'
-                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ] NEWLINE
-                body
-                'end' LABEL
+function main() returns ExitCode
+	var c = Counter.create()
+	c.bump()
+	print("{c.count} of {c.limit}\n")
+	return 0
+end 'main'
 ```
 
-### 3.3 Enum Declaration
+### Services
 
-Enums define named constants with optional raw values. They auto-implement `Equatable` and `Hashable`, and support `==`/`!=` comparison. Enums do NOT support associated values (use `union` for that). The backing type is inferred from the raw values and is never written; the header ends at the optional conformance clause. That clause is the same `conformance_clause` a `type` header takes and means the same thing: the enum's methods satisfy the interface's requirements, and its values are accepted at that interface's type.
-
+```text
+service_decl = [ visibility ] 'service' Name [ 'is' 'noncopyable' ] [ uses_clause ] [ conforms_clause ]
+               [ where_clause ] NEWLINE
+               [ INDENT { type_member NEWLINE }+ DEDENT ]
+               'end' [ end_label ]
 ```
-enum_decl     = visibility_prefix 'enum' IDENTIFIER
-                [ conformance_clause ] NEWLINE
-                { enum_case NEWLINE | method_decl }
-                'end' LABEL
-
-                (* cases and methods may interleave; a `static function` in an enum is refused (E2015) *)
 
-enum_case     = IDENTIFIER                                          (* simple case *)
-              | IDENTIFIER '=' raw_value                            (* raw-value case *)
-              | STRING | CHARACTER                                  (* a case named after its raw value *)
+The `export` and `public` instance methods of a service are its messages. `spawn` starts one
+(see [spawn, async, await](#spawn-async-await)).
 
-raw_value     = [ '-' ] INTEGER
-              | [ '-' ] FLOAT
-              | STRING
-              | CHARACTER
-              | struct_raw_literal                                   (* struct-backed: TypeName{field: value, ...} *)
-              | IDENTIFIER                                            (* function-backed: top-level function name *)
+```maxon
+typealias Count = int(0 to 1000)
 
-struct_raw_literal
-              = IDENTIFIER '{' raw_field_init { ',' raw_field_init } '}'
+service Tally
+	var count as Count
 
-raw_field_init
-              = IDENTIFIER ':' ( [ '-' ] INTEGER | [ '-' ] FLOAT | 'true' | 'false'
-              | IDENTIFIER '.' IDENTIFIER                              (* enum member reference *)
-              | IDENTIFIER                                             (* constant reference *)
-              | struct_raw_literal )
-```
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
 
-### 3.4 Union Declaration
+	export function add(mutates self, n Count)
+		count = try count + n otherwise count
+	end 'add'
 
-Unions define named cases with optional associated values. They do NOT implement `Equatable` or `Hashable`, do not support `==`/`!=` comparison. Use `match` to inspect union values. Unions support `.name`, `.ordinal`, and the static `.allCaseNames` property (an `Array with String` of case names). They do not support `.allCases` directly; a union with a payload case exposes a synthesized `.unionCases` companion enum — `U.unionCases` is an int-backed enum with one bare case per variant, providing `.allCases`, `.fromRawValue`, etc. for symmetric (de)serialization. Unions can also tag each variant with a compile-time struct backing (read via `.rawValue`, identical shape to struct-backed enums).
+	export function total() returns Count
+		return count
+	end 'total'
+end 'Tally'
 
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	try tally.add(3) otherwise ignore
+	let n = try await tally.total() otherwise 0
+	print("{n}\n")
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'
 ```
-union_decl    = visibility_prefix 'union' IDENTIFIER [ 'is' 'noncopyable' ]
-                [ conformance_clause ] NEWLINE
-                { union_case NEWLINE | method_decl }
-                'end' LABEL
 
-union_case    = IDENTIFIER [ '(' assoc_fields ')' ] [ '=' raw_value ]
-              | STRING | CHARACTER                                  (* a case named after its raw value *)
+### Enums
 
-assoc_fields  = assoc_field { ',' assoc_field }
-assoc_field   = IDENTIFIER type_ref
+```text
+enum_decl    = [ visibility ] 'enum' Name [ conforms_clause ] NEWLINE
+               [ INDENT { enum_member NEWLINE }+ DEDENT ]
+               'end' [ end_label ]
+enum_member  = enum_case | static_let | function_decl
+enum_case    = any_name [ '=' expr ] | case_literal
+case_literal = String | Character
 ```
 
-A case's optional `= raw_value` (§3.3) is its explicit tag (`add(dest Id, src Id) = 5`) or its backing record (`= OpMeta{...}`). When struct-backed, every variant must carry an `= struct_raw_literal` of the same backing struct type. The backing struct is accessible via `.rawValue` on a union value; associated-value payloads are still accessed via `match`. An associated value may be of any type, `float` included, and a `static function` in a union is refused (E2015). A match binding of a payload is a read-only place: assigning it, storing into a field of it, calling a `mutates self` method on it or passing it to a `mutates` parameter is E2013. A binding written `mutates name` lends the payload to be changed in place (§5, `binding`). A payload's declaration is not a parameter and takes no convention.
+A `case_literal` is a case whose name is its raw value.
 
-### 3.5 Interface Declaration
-
-```
-interface_decl
-              = visibility_prefix 'interface' IDENTIFIER { extends_clause | uses_clause } NEWLINE
-                { ( interface_method | typealias_decl ) NEWLINE }
-                'end' LABEL
+```maxon
+enum Color
+	red = 1
+	green = 2
 
-extends_clause
-              = 'extends' IDENTIFIER { '.' IDENTIFIER } { ',' IDENTIFIER { '.' IDENTIFIER } }
-                                                         (* an interface may be qualified *)
+	function isWarm() returns bool
+		return self == Color.red
+	end 'isWarm'
+end 'Color'
 
-interface_method
-              = [ 'static' ] 'function' IDENTIFIER
-                '(' [ receiver_param ',' ] [ req_param { ',' req_param } ] ')'
-                [ 'returns' [ 'borrowed' ] type_ref ] [ throws_clause ]
-req_param     = param
+enum Mark
+	"+"
+	"-"
+end 'Mark'
 
-                (* a requirement is read-only unless it declares otherwise: a receiver word,
-                   a parameter convention, `returns borrowed` *)
+function main() returns ExitCode
+	print("{Color.red.isWarm()} {Mark.allCases.count()}\n")
+	return 0
+end 'main'
 ```
 
-### 3.6 Extension Block
+### Unions
 
+```text
+union_decl   = [ visibility ] 'union' Name [ 'is' 'noncopyable' ] [ uses_clause ] [ conforms_clause ]
+               [ where_clause ] NEWLINE
+               [ INDENT { union_member NEWLINE }+ DEDENT ]
+               'end' [ end_label ]
+union_member = union_case | static_let | function_decl
+union_case   = any_name [ '(' [ payload { ',' payload } ] ')' ] [ '=' expr ] | case_literal
+payload      = [ convention ] ( any_name | '_' ) type
 ```
-extension_block
-              = 'extension' type_base [ conformance_clause ] [ where_clause ] NEWLINE
-                { method_decl | static_method_decl }
-                'end' LABEL
 
-type_base     = IDENTIFIER { '.' IDENTIFIER } | 'int' | 'float' | 'bool'   (* the type may be qualified *)
+A payload is not named `let` and has no default value.
 
-                (* an extension body declares no stored members: a `var` or `let`, static or not,
-                   is E2015; a type extension's member with the name of a member of the
-                   type's own, static or instance, is E3006; the type is a declared `type`,
-                   `enum`, `union` or interface, or a primitive, and a `static` method or a nested
-                   typealias in the body of an `enum` or `union` extension is refused *)
-```
+```maxon
+typealias Size = int(0 to 1000)
 
-### 3.7 Type Alias Declaration
+union Shape
+	square(side Size)
+	rect(width Size, height Size)
+	empty
+end 'Shape'
 
+function main() returns ExitCode
+	let s = Shape.rect(4, height: 2)
+	match s 'kind'
+		square(side) then print("{side}\n")
+		rect(w, h) then print("{w} {h}\n")
+		empty then print("none\n")
+	end 'kind'
+	return 0
+end 'main'
 ```
-typealias_decl
-              = visibility_prefix 'typealias' IDENTIFIER '=' typealias_rhs NEWLINE
-
-typealias_rhs = ranged_type
-              | raw_pattern_type
-              | generic_type
-              | tuple_type
-              | function_type
-
-ranged_type   = primitive_type '(' range_bound ('to' | 'upto') range_bound ')'
 
-(* `bits` is an ordinary IDENTIFIER, not a keyword: what selects this production is
-   the name followed by '('. Legal widths are 1, 2, 4, 8, 16, 32 and 64 — the widths
-   a slot or a sub-byte packed field can hold; any other is E3148. *)
-raw_pattern_type
-              = 'bits' '(' INTEGER ')'
+### Interfaces
 
-primitive_type
-              = 'int' | 'float'           (* 'upto' is not accepted on a float range *)
-
-range_bound   = [ '-' ] INTEGER
-              | [ '-' ] FLOAT
-              | sized_type_ref '.' ('min' | 'max')
-
-sized_type_ref
-              = 'u8' | 'u16' | 'u32' | 'u64'
-              | 'i8' | 'i16' | 'i32' | 'i64'
-              | 'f32' | 'f64'
+```text
+interface_decl = [ visibility ] 'interface' Name
+                 [ uses_clause [ extends_clause ] | extends_clause [ uses_clause ] ]
+                 [ where_clause ] [ 'requires' 'service' ] NEWLINE
+                 [ INDENT { interface_member }+ DEDENT ]
+                 'end' [ end_label ]
+interface_member = typealias_decl NEWLINE | signature
+signature      = [ 'static' ] 'function' any_name '(' [ parameters ] ')'
+                 [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] NEWLINE
+                 [ INDENT { requires_stmt NEWLINE }+ DEDENT ]
 ```
 
-**Range validation constraints:**
+The `requires` lines of a signature are the preconditions of every method that meets it. `requires service`
+holds those methods to the rules of a service's message.
 
-- Lower bound must be less than upper bound (or less than or equal for `to`)
-- When both bounds use type qualifiers, they must reference the same type (e.g., `i64.min to i64.max`, not `i8.min to i32.max`)
-- A type-qualified bound may be paired with a literal (`0 to u32.max`, `0 to i64.max`)
-- Integer ranges cannot span both negative values and values above `i64.max`
-- An integer lower bound is at most `i64.max`; an upper bound above `i64.max` makes the range unsigned
+```maxon
+typealias Count = int(0 to 100)
 
-```
-generic_type  = generic_base 'with' [ INTEGER ] alias_type_args
-generic_base  = IDENTIFIER [ '.' IDENTIFIER ]
+interface Shape
+	function scaled(by Count) returns Count
+		requires by > 0
+end 'Shape'
 
-alias_type_args
-              = type_arg { ',' type_arg }                    (* a bare list: typealias right-hand side only *)
-              | '(' type_arg { ',' type_arg } ')'
+interface Named extends Shape
+	function name() returns String
+end 'Named'
 
-type_arg      = generic_base 'with' [ INTEGER ] type_args    (* nested instance: parenthesize several arguments *)
-              | type_ref
+type Unit implements Named
+	static function create() returns Self
+		return Self{}
+	end 'create'
 
-                (* a type argument takes no capability word before its type *)
+	function scaled(by Count) returns Count
+		return by
+	end 'scaled'
 
-                (* the optional INTEGER is a fixed element count: `FixedArray with 3 Coord`; an absent INTEGER is the
-                   runtime-sized form, whose length each value carries: `FixedArray with Coord` *)
+	function name() returns String
+		return "unit"
+	end 'name'
+end 'Unit'
 
-tuple_type    = '(' type_ref ',' type_ref { ',' type_ref } ')'     (* an element takes no capability word before its type *)
+function main() returns ExitCode
+	let u = Unit.create()
+	print("{u.name()} {u.scaled(2)}\n")
+	return 0
+end 'main'
 ```
 
-### 3.8 Top-Level Bindings
+### Extensions
 
+```text
+extension_decl   = [ visibility ] 'extension' extended_name [ conforms_clause ] [ where_clause ] NEWLINE
+                   [ INDENT { extension_member NEWLINE }+ DEDENT ]
+                   'end' [ end_label ]
+extended_name    = 'int' | qualified_name
+extension_member = typealias_decl | static_let | function_decl
+qualified_name   = { ( Name | 'export' ) '.' } Name
 ```
-top_level_let = visibility_prefix 'let' IDENTIFIER '=' expression NEWLINE
-```
 
-The `expression` of a `top_level_let` and of a `static_field_decl` is a value known before the program runs and
-contains no function call: a call is E3220 (E2045 where the binding holds a number, `bool` or enum).
+```maxon
+extension int
+	function show()
+		print("{self}\n")
+	end 'show'
+end 'int'
 
-### 3.9 Default Declaration
+typealias Count = int(0 to 100)
 
-```
-default_decl  = 'default' IDENTIFIER '=' expression NEWLINE
+function main() returns ExitCode
+	let n = 4 as Count
+	n.show()
+	return 0
+end 'main'
 ```
-
-The IDENTIFIER is the key. An interface key's expression is a `spawn_expr` (§6.7) of a type that
-implements it (E3170); any other key is a type the expression builds whose graph a share walk can mark, through every conformer the program converts to an interface the graph holds (E3171). The key gains the
-statics `current()` and `register(value)` / `register(value, replacing: old)`. `default` is also a `match`
-keyword (§5.7); at the start of a top-level declaration it begins this production. Two
-declarations for one key in the program's files, or two in the standard library, are E3169.
-
----
 
-## 4 — Type System Clauses
+### Typealiases
 
+```text
+typealias_decl = [ visibility ] 'typealias' Name '=' ( range_alias | function_type | instance_alias )
+range_alias    = ( 'int' | Name ) '(' bound [ ( 'to' | 'upto' ) bound ] ')' [ 'implements' type ]
+bound          = [ '-' ] ( Integer | FloatNumber | Name '.' Name )
+function_type  = 'function' '(' [ function_param { ',' function_param } ] ')' [ 'returns' type ]
+                 [ 'mutates' 'captures' ]
+function_param = [ convention ] type
+instance_alias = qualified_name_or_self [ 'with' [ count ] alias_arguments ]
+               | '(' type { ',' type }+ ')'
+qualified_name_or_self = { ( Name | 'export' ) '.' } ( Name | 'Self' )
+alias_arguments = '(' type { ',' type } ')' | type { ',' type }
 ```
-uses_clause   = 'uses' IDENTIFIER { ',' IDENTIFIER }
 
-conformance_clause
-              = 'implements' conformance_entry { ',' conformance_entry }
+`int(a to b)` includes `b`, `int(a upto b)` does not. `float(a to b)` and `bits(n)` are range aliases too.
 
-conformance_entry
-              = IDENTIFIER { '.' IDENTIFIER } [ 'with' type_args ]   (* the interface may be qualified *)
+```maxon
+typealias Age = int(0 to 150)
 
-type_args     = type_ref
-              | '(' type_ref { ',' type_ref } ')'
+typealias Small = int(0 upto i8.max) implements Age
 
-where_clause  = 'where' constraint { ',' constraint }
+typealias Ratio = float(0.0 to 1.0)
 
-constraint    = IDENTIFIER 'implements' constraint_iface { 'and' constraint_iface }
+typealias Word = bits(64)
 
-constraint_iface
-              = IDENTIFIER { '.' IDENTIFIER } [ 'with' type_args ]
-                                                         (* may be qualified, and may bind the interface's
-                                                            associated types *)
+typealias Step = function(Age) returns Age
 
-type_ref      = 'bool'
-              | 'cstring'                    (* only in a source file of the stdlib/ or runtime/ the running compiler compiles with, or of the maxon-bin/ of the checkout that built it or pins it as its seed; E3185 elsewhere *)
-              | 'Self'
-              | IDENTIFIER { '.' IDENTIFIER }
-              | tuple_type
-              | 'int' | 'float'              (* bare only on a typealias right-hand side and in sizeof; E3005 elsewhere *)
+typealias Ages = Array with Age
 
-function_type = 'function' '(' [ fn_type_param { ',' fn_type_param } ] ')'
-                [ 'returns' type_ref ] [ mutates_clause ]
-mutates_clause
-              = 'mutates' 'captures'                     (* the closures of this type may write what they captured *)
-fn_type_param = [ 'mutates' | 'consumes' | 'sets' ] type_ref
-              (* `returns` is optional; without it, the function type
-                 returns void. A function type cannot declare `throws`.
-                 `function(...)` is legal only as a `typealias` right-hand
-                 side (§3.7) — at every other use site (parameter types,
-                 return types, struct fields, generic arguments) reference
-                 the alias by name. *)
-```
-
----
-
-## 5 — Statements
+typealias Table = Map with String, Age
 
-```
-body          = statement NEWLINE { statement NEWLINE }   (* at least one statement required; empty blocks are E3082 *)
+typealias Pair = (Age, String)
 
-statement     = return_stmt
-              | annotated_decl
-              | var_decl
-              | let_decl
-              | discard_stmt
-              | acquire_stmt
-              | destruct_stmt
-              | if_stmt
-              | while_stmt
-              | for_stmt
-              | match_stmt
-              | break_stmt
-              | continue_stmt
-              | throw_stmt
-              | panic_stmt
-              | try_stmt
-              | assignment_stmt
-              | tuple_assign_stmt
-              | expression_stmt
+typealias Row = FixedArray with 3 Age
 
-expression_stmt
-              = call_expr
-              | await_expr
-              | spawn_expr
-              | try_expr
-
-                (* only a call — direct, method, static, qualified, or through a function-typed
-                   local — or an await, spawn or try stands alone as a statement; `x + 1` on its
-                   own line is a parse error *)
+function main() returns ExitCode
+	return 0
+end 'main'
 ```
 
-### 5.1 Variable Declarations
+### Top-Level Bindings
 
+```text
+top_level_let = [ visibility ] 'let' field_name '=' expr
 ```
-annotated_decl
-              = '@heap' ( var_decl | let_decl )
 
-var_decl      = 'var' IDENTIFIER '=' expression
-              | 'var' '(' IDENTIFIER { ',' IDENTIFIER } ')' '=' expression
+```maxon
+let greeting = "hi"
 
-let_decl      = 'let' IDENTIFIER '=' ( expression | reply_later )
-              | 'let' '(' IDENTIFIER { ',' IDENTIFIER } ')' '=' expression
+export let limit = 10 * 4
 
-discard_stmt  = '_' '=' expression
+function main() returns ExitCode
+	print("{greeting} {limit}\n")
+	return 0
+end 'main'
+```
 
-reply_later   = 'reply' '.' 'later' '(' ')'                    (* contextual; the whole initializer of a `let_decl` at the top level
-                                                                  of a service message's body: takes the message's reply and binds
-                                                                  a `Reply with T` (E3222 anywhere else) *)
+### Tests
 
-acquire_stmt  = 'acquire' acquire_names LABEL NEWLINE
-                body
-                'end' LABEL 'otherwise' [ '(' IDENTIFIER ')' ] LABEL NEWLINE
-                body
-                'end' LABEL
-                                                             (* contextual; at the start of a statement, on a line ending in a
-                                                                LABEL; takes the services behind the named handles at once and
-                                                                runs the first `body` with each name bound to its service's state;
-                                                                `otherwise` follows the first `end` on its line, and the second
-                                                                `body` runs instead when a service has stopped, the IDENTIFIER
-                                                                holding the position of a stopped service in the name list;
-                                                                `await`, `awaitAny`, a nested `acquire` and any call that may wait
-                                                                or yield inside the first `body` is E3205, and an `acquire` in a
-                                                                message or factory is E3221 *)
+```text
+test_decl = 'test' ( Label | TestName ) function_body 'end' end_label
+```
 
-acquire_names = IDENTIFIER { ',' IDENTIFIER }                  (* each names a local or parameter that is a service handle *)
+A test's `end` repeats its name.
 
-destruct_stmt = 'destruct' 'self'                              (* contextual; a statement of a method that takes `destructs self`,
-                                                                  on a `type` that holds fields; ends the life of the receiver;
-                                                                  not after a `.` *)
+```maxon
+test 'two and two make four'
+	Expect.equal(2 + 2, expected: 4)
+end 'two and two make four'
 ```
 
-Constraints:
-- The expression in `discard_stmt` must be a function call (error E3067)
-- `var _ = ...` and `let _ = ...` are not allowed; use `_ = ...` instead
+## Type Clauses
 
-### 5.2 Assignment
+```text
+type            = qualified_type [ 'with' [ count ] type_arguments ] | tuple_type
+qualified_type  = { ( Name | 'export' ) '.' } ( Name | 'Self' | 'int' )
+tuple_type      = '(' type { ',' type }+ ')'
+type_arguments  = '(' type { ',' type } ')' | type
+count           = [ '-' ] Integer
 
+uses_clause     = 'uses' Name { ',' Name } [ ',' ]
+conforms_clause = 'implements' type { ',' type }
+extends_clause  = 'extends' type { ',' type }
+where_clause    = 'where' constraint { ',' constraint }
+constraint      = Name 'implements' type { 'and' type }
 ```
-assignment_stmt
-              = target '=' expression
 
-target        = IDENTIFIER
-              | IDENTIFIER '.' IDENTIFIER { '.' IDENTIFIER }
-              | 'self' '.' IDENTIFIER { '.' IDENTIFIER }
-              | IDENTIFIER '.' IDENTIFIER '=' expression     (* via .set() *)
-```
+A `count` is the size of a fixed-size type. A function type is written only in a
+[typealias](#typealiases).
 
-### 5.2.1 Tuple Assignment
+```maxon
+typealias Count = int(0 to 100)
 
-Assigns multiple return values to existing mutable variables in one statement:
+type Box uses Item where Item implements Stringable
+	var item as Item
 
-```
-tuple_assign_stmt
-              = '(' tuple_assign_target { ',' tuple_assign_target } ')' '=' expression
+	static function create(consumes item Item) returns Self
+		return Self{item: item}
+	end 'create'
 
-tuple_assign_target
-              = IDENTIFIER    (* must refer to an existing var-declared variable *)
-              | ( 'let' | 'var' ) IDENTIFIER    (* declares a new binding *)
-              | '_'           (* discard this element *)
-```
+	function show() returns String
+		return "{item}"
+	end 'show'
+end 'Box'
 
-Constraints:
-- Each `IDENTIFIER` must refer to a `var`-declared (mutable) variable in scope
-- `let` variables are not valid targets (error E2013)
-- The number of targets must equal the tuple's element count (error E3005)
+typealias CountBox = Box with Count
 
-### 5.3 Return
+typealias Row = FixedArray with 3 Count
 
+function main() returns ExitCode
+	let b = CountBox.create(3)
+	let row = Row from [1, 2, 3]
+	print("{b.show()} {row.count()}\n")
+	return 0
+end 'main'
 ```
-return_stmt   = 'return' [ expression ]
-```
 
-### 5.4 If Statement
+## Statements
 
+```text
+block     = NEWLINE INDENT { statement NEWLINE }+ DEDENT
+statement = let_stmt | destructure_stmt | discard_stmt | if_stmt | line_if_stmt | if_try_stmt
+          | while_stmt | for_stmt | match | try_block | throw_stmt | return_stmt | break_stmt
+          | continue_stmt | requires_stmt | tuple_assign_stmt | assign_stmt | expr
 ```
-if_stmt       = 'if' condition LABEL NEWLINE
-                body
-                'end' LABEL [ else_clause ]
-              | if_try_stmt
-
-else_clause   = 'else' if_stmt
-              | 'else' LABEL NEWLINE body 'end' LABEL
-              | 'else' '(' IDENTIFIER ')' LABEL NEWLINE body 'end' LABEL
 
-condition     = expression
+### Variables and Assignment
 
-if_try_stmt   = 'if' 'try' expression LABEL NEWLINE             (* only for a call that returns nothing; E3124 otherwise *)
-                body
-                'end' LABEL [ else_clause ]
-              | 'if' ('let' | 'var') ( IDENTIFIER | '_' ) '=' 'try' expression LABEL NEWLINE
-                body
-                'end' LABEL [ else_clause ]
+```text
+let_stmt          = 'let' local_name '=' expr
+                  | 'var' local_name ( '=' expr | 'as' type )
+local_name        = Name | 'from' | 'to'
+destructure_stmt  = ( 'let' | 'var' ) '(' bind_name { ',' bind_name }+ ')' '=' expr
+bind_name         = Name | '_'
+assign_stmt       = expr '=' expr
+tuple_assign_stmt = '(' target { ',' target }+ ')' '=' expr
+target            = [ 'let' | 'var' ] ( Name | '_' )
+discard_stmt      = '_' '=' expr
 ```
 
-### 5.5 While Loop
+```maxon
+typealias Num = int(0 to 10)
 
-```
-while_stmt    = 'while' expression LABEL NEWLINE
-                body
-                'end' LABEL
-```
-
-### 5.6 For Loop
+function pair() returns (Num, Num)
+	return (1, 2)
+end 'pair'
 
+function main() returns ExitCode
+	var (a, b) = pair()
+	(a, b) = (b, a)
+	(a, let c) = (b, a)
+	_ = pair()
+	print("{a} {b} {c}\n")
+	return 0
+end 'main'
 ```
-for_stmt      = 'for' loop_var 'in' iterable_expr LABEL NEWLINE
-                body
-                'end' LABEL
 
-loop_var      = IDENTIFIER                                      (* '_' discards the value *)
-              | '(' IDENTIFIER { ',' IDENTIFIER } ')'           (* '_' discards individual elements *)
+### if
 
-iterable_expr = expression ('to' | 'upto') expression          (* range form *)
-              | expression '.' 'withIterator' '(' ')'          (* iterator + element tuple form *)
-              | expression                                      (* iterator form *)
-```
+```text
+if_stmt      = 'if' expr Label block 'end' [ end_label ] [ 'else' else_part ]
+else_part    = if_stmt | if_try_stmt | Label block 'end' [ end_label ]
+line_if_stmt = 'if' expr 'then' line_statement
+line_statement = throw_stmt | return_stmt | break_stmt | continue_stmt | discard_stmt | assign_stmt | expr
 
-### 5.7 Match Statement
-
+if_try_stmt  = 'if' [ ( 'let' | 'var' ) ( Name | '_' ) '=' ] 'try' expr Label block 'end' [ end_label ]
+               [ 'else' ( if_stmt | if_try_stmt | [ '(' Name ')' ] Label block 'end' [ end_label ] ) ]
 ```
-match_stmt    = 'match' expression LABEL NEWLINE
-                { match_arm NEWLINE }
-                'end' LABEL
-
-match_arm     = match_patterns 'then' match_action
-              | 'default' 'then' match_action
-              | 'default' 'throws' expression                     (* enum: throws error for unmatched cases *)
-              | 'default' 'panic' '(' ( STRING | STRING_INTERP ) ')'   (* terminates with error message *)
 
-                (* on an enum or union, `default then` is E2046: only the throws and panic forms *)
+A single-line `if` has no label, `end` or `else`.
 
-match_action  = statement [ 'and' 'fallthrough' ]
-              | 'break' [ LABEL ]
+```maxon
+enum Bad implements Error
+	negative
+end 'Bad'
 
-match_patterns
-              = match_pattern { 'or' NEWLINE match_pattern }      (* one alternative per line; a syntax error otherwise *)
+typealias Num = int(-100 to 100)
 
-match_pattern = literal_pattern
-              | case_pattern
-              | range_pattern
+function check(n Num) returns Num throws Bad
+	if n < 0 then throw Bad.negative
+	return n
+end 'check'
 
-literal_pattern
-              = [ '-' ] INTEGER
-              | [ '-' ] FLOAT
-              | STRING
-              | CHARACTER
-              | BOOL
+function main() returns ExitCode
+	if let v = try check(1) 'ok'
+		print("{v}\n")
+	end 'ok' else (e) 'failed'
+		match e 'kind'
+			negative then print("negative\n")
+		end 'kind'
+	end 'failed'
+	return 0
+end 'main'
+```
 
-case_pattern  = IDENTIFIER [ '(' binding_list ')' ]              (* bare case name; bindings for union associated values *)
+### Loops
 
-binding_list  = binding { ',' binding }
+```text
+while_stmt = 'while' expr [ 'requires' expr ] Label block 'end' [ end_label ]
 
-binding       = [ 'mutates' ] IDENTIFIER                         (* 'mutates' lends the payload to be changed *)
-              | '_'                                              (* discards that payload; takes no 'mutates' *)
+for_stmt   = 'for' [ 'mutates' ] loop_vars 'in' loop_range Label block 'end' [ end_label ]
+           | { loop_setting } 'parallel' loop_vars 'in' loop_range Label block 'end' [ end_label ]
+loop_vars  = Name | 'from' | 'to' | '_' | '(' bind_name { ',' bind_name }+ ')'
+loop_range = expr [ ( 'to' | 'upto' ) expr ]
+loop_setting = '@' Name expr NEWLINE
 
-range_pattern = expression 'to' expression              (* inclusive both bounds *)
-              | expression 'upto' expression            (* exclusive upper bound *)
-              | expression 'to' 'max'                   (* open upper bound *)
-              | 'min' 'to' expression                   (* open lower, inclusive upper *)
-              | 'min' 'upto' expression                 (* open lower, exclusive upper *)
+break_stmt    = 'break' [ Label ]
+continue_stmt = 'continue' [ Label ]
 ```
-
-An arm's alternatives are joined by `or`, and the NEWLINE after each `or` is REQUIRED: one
-alternative per line, the chain continuing after a trailing `or`, with the last alternative
-carrying the arm's `then`/`gives` and its body. Packing two onto one line is a syntax error. The newline is
-admitted only AFTER an `or`, never before one — a line may not begin with `or`, which is itself a
-legal case name.
-
-There is no case-range pattern. `red to blue` over an enum or union is E3146: a range covered the
-cases whose declaration position fell in its span, so a case added inside that span was absorbed
-silently. `range_pattern` above is for SCALARS only (integers, characters, floats), whose domains
-admit no such insertion.
 
-Match arms for enum and union types use **bare case names** (e.g., `red`, `pending`), not
-qualified `Type.case` syntax. Using a qualified name such as `Color.red` in a match arm is
-a compile error (E3075).
+The expression after `requires` is the invariant of a `while`. `for mutates` lends each element of an array to
+change. `parallel` runs its iterations at once; the one setting is `@workers n`, the most chunks of the loop
+that run together.
 
-Although `match_action` reduces to `statement`, the parser rejects the block-opening
-statements `if`, `while`, `for`, nested `match`, and the multi-line block forms of
-`try` (`try 'label' ... end 'label'` and `try call() otherwise 'label' ... end 'label'`)
-in match arms with E2049. Every single-statement `try` form (bare propagation,
-`otherwise panic`, `otherwise ignore`, `otherwise return/break/continue/throw`, and
-`otherwise <expr>`) is allowed.
+```maxon
+typealias Num = int(0 to 1000)
 
-### 5.8 Break and Continue
+typealias Nums = Array with Num
 
+function main() returns ExitCode
+	var i = 0 as Num
+	while i < 10 requires i <= 10 'count'
+		i = i + 1
+	end 'count'
+	var xs = Nums.filled(4, value: 1)
+	for mutates x in xs 'grow'
+		x = try x + 1 otherwise x
+	end 'grow'
+	@workers 2
+	parallel (n, x) in xs.enumerated() 'square'
+		x = try (n as Num) * (n as Num) otherwise 0
+	end 'square'
+	for n in 0 upto 4 'outer'
+		if n == 1 then continue
+		if n == 3 then break 'outer'
+		print("{n}\n")
+	end 'outer'
+	return 0
+end 'main'
 ```
-break_stmt    = 'break' [ LABEL ]   (* leaves a loop or match statement; a match
-                                       expression is never its target *)
 
-continue_stmt = 'continue' [ LABEL ] (* repeats a loop *)
-```
+### match
 
-### 5.9 Throw
+```text
+match       = 'match' [ 'consumes' ] expr Label NEWLINE
+              [ INDENT { match_arm NEWLINE }+ DEDENT ]
+              'end' [ end_label ]
+match_arm   = arm_patterns arm_action
+arm_patterns = 'default' | pattern { 'or' NEWLINE pattern }
+arm_action  = 'then' statement [ 'and' 'fallthrough' ]
+            | 'gives' expr
+            | panic_expr
+            | 'throws' expr
 
-```
-throw_stmt    = 'throw' expression
+pattern     = 'min' ( 'to' | 'upto' ) literal_pattern
+            | case_pattern
+            | literal_pattern [ ( 'to' | 'upto' ) ( 'max' | literal_pattern ) ]
+case_pattern = any_name [ '.' any_name ] [ '(' [ binding { ',' binding } ] ')' ]
+binding     = [ 'mutates' ] local_name | '_'
+literal_pattern = integer_literal | float_literal | String | Character | 'true' | 'false'
 ```
 
-### 5.10 Panic
+A `match` is a statement or an expression. As a statement its arms use `then`; as an expression, `gives`. After
+`or`, the next pattern starts a new line.
 
-```
-panic_stmt    = 'panic' '(' ( STRING | STRING_INTERP ) ')'
-```
+```maxon
+typealias Score = int(0 to 100)
 
-### 5.11 Try Statement
+function grade(s Score) returns String
+	return match s 'band'
+		min upto 50 gives "low"
+		50 or
+		51 gives "middle"
+		90 to max gives "high"
+		default gives "other"
+	end 'band'
+end 'grade'
 
+function main() returns ExitCode
+	let s = 95 as Score
+	match s 'report'
+		0 then print("zero ") and fallthrough
+		1 to 100 then print("{grade(s)}\n")
+		default panic("no grade")
+	end 'report'
+	return 0
+end 'main'
 ```
-try_stmt      = 'try' expression 'otherwise' otherwise_clause
-              | 'try' expression                                (* propagation — only in throwing functions and tests *)
-              | try_block
 
-otherwise_clause
-              = 'ignore'
-              | 'panic' '(' ( STRING | STRING_INTERP ) ')'      (* panic on error *)
-              | ( return_stmt | break_stmt | continue_stmt | throw_stmt )  (* single-statement form *)
-              | expression                                      (* default value *)
-              | [ '(' IDENTIFIER ')' ] LABEL NEWLINE
-                body
-                'end' LABEL
+### try Blocks, throw, return
 
-(* try block wraps multiple throwing operations under a shared handler. Inside the body,
-   bare throwing calls, interface calls and awaits do not require the `try` keyword. The block-handler
-   form must contain a match on the error binding; the terminal forms either panic or
-   re-throw, and may bind `(e)` for use in the panic message or throw expression. *)
-try_block     = 'try' LABEL NEWLINE
-                body
-                'end' LABEL NEWLINE
-                'otherwise' try_block_otherwise
-
-try_block_otherwise
-              = '(' IDENTIFIER ')' LABEL NEWLINE
-                body                                            (* must contain `match` on binding *)
-                'end' LABEL
-              | [ '(' IDENTIFIER ')' ] 'panic' '(' ( STRING | STRING_INTERP ) ')'   (* terminal panic *)
-              | [ '(' IDENTIFIER ')' ] 'throws' expression                          (* re-throw fixed error *)
+```text
+try_block   = 'try' Label block 'end' [ end_label ] [ 'otherwise' [ '(' local_name ')' ] handler ]
+handler     = Label block 'end' [ end_label ] | panic_expr | 'throws' expr
+throw_stmt  = 'throw' expr
+return_stmt = 'return' [ expr ]
+requires_stmt = 'requires' expr
 ```
-
----
-
-## 6 — Expressions
 
-### 6.1 Precedence (lowest to highest)
+```maxon
+enum Bad implements Error
+	no
+end 'Bad'
 
-| Level | Operators / Forms                     | Associativity |
-|------:|---------------------------------------|---------------|
-| 0     | `if`...`else` (conditional)           | Right         |
-| 0.5   | `to`  `upto` (range value)            | None          |
-| 1     | `or`                                  | Left          |
-| 2     | `xor`                                 | Left          |
-| 3     | `and`                                 | Left          |
-| 4     | `==`  `!=`  `<`  `>`  `<=`  `>=`  `is`  `is not` | Left          |
-| 5     | `shl`  `shr`                          | Left          |
-| 6     | `+`  `-`                              | Left          |
-| 7     | `*`  `/`  `mod`                       | Left          |
-| 8     | `as` (type cast)                      | None (postfix)|
-| 9     | `-` (unary negation), `not`, `async`, `await`, `spawn` | Right (prefix)|
-| 10    | `.` (member access), `()` (call)      | Left (postfix)|
+function risky(ok bool) throws Bad
+	if not ok then throw Bad.no
+	return
+end 'risky'
 
-### 6.2 Expression Grammar
-
+function main() returns ExitCode
+	try 'work'
+		risky(true)
+		risky(false)
+	end 'work' otherwise (e) 'failed'
+		match e 'kind'
+			no then print("no\n")
+		end 'kind'
+	end 'failed'
+	return 0
+end 'main'
 ```
-expression    = conditional_expr
-
-conditional_expr
-              = range_expr 'if' expression 'else' conditional_expr   (* ternary, right-associative *)
-              | range_expr
-
-range_expr    = or_expr [ ( 'to' | 'upto' ) or_expr ]          (* a Range / OpenRange value outside a for header *)
 
-or_expr       = xor_expr { 'or' xor_expr }
+### Destructors
 
-xor_expr      = and_expr { 'xor' and_expr }
+A destructor is a method whose receiver is `destructs self` (see [Functions](#functions)). A value of its type
+ends by a call of one.
 
-and_expr      = comparison { 'and' comparison }
+```maxon
+typealias Code = int(0 to 999)
 
-comparison    = shift_expr { ( cmp_op shift_expr ) | ( 'is' ['not'] shift_expr ) }
-cmp_op        = '==' | '!=' | '<' | '>' | '<=' | '>='
+type Txn
+	var code as Code
 
-shift_expr    = additive { ('shl' | 'shr') additive }
+	static function begin(code Code) returns Txn
+		return Txn{code: code}
+	end 'begin'
 
-additive      = multiplicative { ('+' | '-') multiplicative }
+	function commit(destructs self)
+		print("commit {code}\n")
+	end 'commit'
+end 'Txn'
 
-multiplicative
-              = cast_expr { ('*' | '/' | 'mod') cast_expr }
+function main() returns ExitCode
+	let t = Txn.begin(7)
+	t.commit()
+	return 0
+end 'main'
+```
 
-cast_expr     = unary_expr [ 'as' type_ref ]                (* an operand that is a cast, parenthesized or not, is E2079 *)
+## Expressions
 
-unary_expr    = '-' postfix_expr                            (* '--x' is a parse error; write '-(-x)' *)
-              | 'not' unary_expr
-              | async_expr
-              | await_expr
-              | spawn_expr
-              | postfix_expr
+### Precedence
 
-postfix_expr  = primary { postfix_op }
+Highest first. Binary operators associate to the left; the conditional associates to the right.
 
-postfix_op    = '.' IDENTIFIER [ '(' [ arg_list ] ')' ]   (* method call or field access *)
-              | '.' INTEGER                                 (* tuple positional access: .0, .1, ... *)
-              | '(' [ arg_list ] ')'                        (* function call *)
-```
+| Level | Operators |
+|-------|-----------|
+| 1 | `.` member, `()` call, `from` |
+| 2 | `-` negation, `not` |
+| 3 | `async`, `await` |
+| 4 | `as` |
+| 5 | `*` `/` `mod` |
+| 6 | `+` `-` |
+| 7 | `shl` `shr` |
+| 8 | `==` `!=` `<` `<=` `>` `>=` |
+| 9 | `and` |
+| 10 | `xor` |
+| 11 | `or` |
+| 12 | `to` `upto` |
+| 13 | `a if condition else b` |
+| 14 | `try`, `otherwise` |
 
-### 6.3 Primary Expressions
+```text
+expr = primary
+     | expr '.' ( Name | Integer | keyword )
+     | expr '(' [ argument { ',' argument } ] ')'
+     | expr 'from' expr
+     | ( '-' | 'not' ) expr
+     | ( 'async' | 'await' ) expr
+     | expr 'as' type
+     | expr binary_operator expr
+     | expr ( 'to' | 'upto' ) expr
+     | expr 'if' expr 'else' expr
+     | 'try' expr [ 'otherwise' fallback ]
 
+binary_operator = '*' | '/' | 'mod' | '+' | '-' | 'shl' | 'shr'
+                | '==' | '!=' | '<' | '<=' | '>' | '>=' | 'and' | 'xor' | 'or'
+argument        = [ any_name ':' ] expr
 ```
-primary       = INTEGER
-              | FLOAT
-              | STRING
-              | STRING_INTERP
-              | BYTE_STRING
-              | CHARACTER
-              | 'true'
-              | 'false'
-              | 'self'
-              | array_literal
-              | map_literal
-              | tuple_literal
-              | paren_expr
-              | struct_literal
-              | enum_access
-              | static_access
-              | closure
-              | match_expr
-              | try_expr
-              | from_expr
-              | type_bound_expr
-              | sizeof_expr
-              | countof_expr
-              | IDENTIFIER
-
-array_literal = '[' [ expression { ',' expression } ] ']'
 
-map_literal   = '[' expression ':' expression { ',' expression ':' expression } ']'
+The `(` of a call follows its callee with no space. The operand of a unary `-` is not itself a `-` or `not`
+expression.
 
-tuple_literal = '(' expression ',' expression { ',' expression } ')'
+### Primary Expressions
 
-paren_expr    = '(' expression ')'
+```text
+primary = integer_literal | float_literal | String | ByteString | Character | 'true' | 'false'
+        | struct_literal | collection_literal | 'self' | name_expr | spawn_expr | panic_expr
+        | match | closure | type_query | tuple | '(' expr ')'
 
-struct_literal
-              = IDENTIFIER '{' [ field_init { ',' field_init } ] '}'
+integer_literal    = [ '-' ] Integer
+float_literal      = [ '-' ] FloatNumber
+name_expr          = Name | 'Self' | 'int' | 'export' | keyword
+struct_literal     = ( Name | 'Self' ) '{' [ field { ',' field } ] '}'
+field              = field_name ':' expr
+collection_literal = '[' [ expr { ',' expr } | expr ':' expr { ',' expr ':' expr } ] ']'
+tuple              = '(' expr { ',' expr }+ ')'
+panic_expr         = 'panic' '(' String ')'
+type_query         = ( 'sizeof' | 'countof' ) '(' type ')'
+```
 
-field_init    = IDENTIFIER ':' expression
+`Self`, `int` and `export` stand before a `.`. A `keyword` is a `name_expr` where it names a parameter and
+cannot start something else. A `-` written against a number is part of the literal.
 
-                (* Semantic rule (E3086): every field of the constructed type must be
-                   initialized. A field counts as initialized if (a) its declaration
-                   supplies a default via `= expr`, (b) it appears as a field_init in
-                   the literal, or (c) the literal is the direct return expression of
-                   a `static` function whose return type is the enclosing type, and
-                   `self.field = expr` assigns it on every control-flow path reaching
-                   the literal. A literal-provided value always wins over a default. *)
+```maxon
+typealias Num = int(-100 to 100)
 
-                (* Ranged-primitive construction is performed via the postfix `as`
-                   cast (see `cast_expr`) — `8080 as Port`, `n as PoolA.Idx`.
-                   The dedicated `TypeName{value}` syntax was removed in favor
-                   of unifying with `as`. *)
+type Point
+	export var x as Num
+	export var y as Num
 
-enum_access   = IDENTIFIER '.' IDENTIFIER [ '(' [ arg_list ] ')' ]
-              | IDENTIFIER '.' 'allCases'                            (* Array of all cases — enums only *)
-              | IDENTIFIER '.' 'allCaseNames'                        (* Array with String of case names — enums and unions *)
-              | IDENTIFIER '.' 'unionCases' '.' IDENTIFIER           (* synthesized discriminant-enum case — unions only *)
-              | IDENTIFIER '.' 'unionCases' '.' 'allCases'           (* Array of all discriminant cases — unions only *)
-              | IDENTIFIER '.' 'unionCases' '.' 'fromRawValue' '(' expression ')'  (* lift int discriminant to companion enum *)
+	static function create(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'create'
+end 'Point'
 
-static_access = IDENTIFIER '.' IDENTIFIER [ '(' [ arg_list ] ')' ]
+function main() returns ExitCode
+	let p = Point.create(1, y: -2)
+	let list = [1, 2, 3]
+	let ages = ["ada": 36]
+	let t = (p.x, "a")
+	let bytes = b"hi"
+	let c = 'é'
+	print("{t.0} {list.count()} {ages.count()} {bytes.count()} {c} {sizeof(Num)}\n")
+	return 0
+end 'main'
+```
 
-type_bound_expr
-              = sized_type_ref '.' ( 'min' | 'max' )          (* e.g., u64.max, i32.min *)
+### Casts
 
-sizeof_expr   = 'sizeof' '(' type_ref ')'                     (* compile-time size in bytes *)
+```text
+cast = expr 'as' type
+```
 
-countof_expr  = 'countof' '(' type_ref ')'                    (* element count of a fixed-size container type *)
+```maxon
+typealias Small = int(0 to 10)
 
-from_expr     = IDENTIFIER 'from' '[' [ expression { ',' expression } ] ']'   (* Set / List / FixedArray / Array alias *)
-              | IDENTIFIER 'from' expression                (* Set / List: any Array value of the element *)
-              | IDENTIFIER 'from' STRING                    (* a type implementing InitableFromStringLiteral *)
+typealias Real = float(0.0 to 100.0)
 
-closure       = 'function' '(' [ closure_params ] ')' 'gives' expression
-closure_params
-              = closure_param { ',' closure_param }
-closure_param = [ 'mutates' | 'consumes' | 'sets' ] IDENTIFIER [ type_ref ]   (* '_' discards the parameter *)
+function main() returns ExitCode
+	let n = 3 as Small
+	let f = n as Real
+	print("{f}\n")
+	return 0
+end 'main'
 ```
-
-### 6.4 Match Expression
 
-```
-match_expr    = 'match' expression LABEL NEWLINE
-                { match_expr_arm NEWLINE }
-                'end' LABEL
+### Closures
 
-match_expr_arm
-              = match_patterns 'gives' expression
-              | match_patterns 'panic' '(' ( STRING | STRING_INTERP ) ')'   (* per-arm panic *)
-              | match_patterns 'throws' expression                          (* per-arm throw *)
-              | 'default' 'gives' expression
-              | 'default' 'throws' expression                     (* enum: throws error for unmatched cases *)
-              | 'default' 'panic' '(' ( STRING | STRING_INTERP ) ')'   (* terminates with error message *)
+```text
+closure       = 'function' '(' [ closure_param { ',' closure_param } ] ')' [ 'returns' type ] 'gives' expr
+closure_param = [ convention ] ( any_name | '_' ) [ type ]
 ```
 
-### 6.5 Try Expression
+```maxon
+typealias Num = int(0 to 1000)
 
-```
-try_expr      = 'try' expression 'otherwise' otherwise_clause
-              | 'try' expression
-```
+typealias Step = function(Num) returns Num
 
-### 6.6 Async/Await Expressions
+function apply(f Step, n Num) returns Num
+	return f(n)
+end 'apply'
 
+function main() returns ExitCode
+	let add = 2 as Num
+	print("{apply(function(n) gives try n + add otherwise 0, n: 1)}\n")
+	return 0
+end 'main'
 ```
-async_expr    = 'async' IDENTIFIER '(' [ arg_list ] ')'    (* start a coroutine, returns promise *)
-              | 'async' IDENTIFIER { '.' IDENTIFIER } '.' IDENTIFIER '(' [ arg_list ] ')'
-                                                         (* the same, on a static method; either may be
-                                                            qualified *)
 
-await_expr    = 'await' unary_expr                          (* wait for promise, returns result *)
+### try and otherwise
 
-try_await     = 'try' 'await' expression                    (* await throwing promise, propagate error *)
-              | 'try' 'await' expression 'otherwise' otherwise_clause  (* see 5.11 for all forms *)
-
-cancel_expr   = expression '.' 'cancel' '(' ')'            (* cancel a coroutine *)
+```text
+try_expr = 'try' expr [ 'otherwise' fallback ]
+fallback = 'ignore'
+         | return_stmt | break_stmt | continue_stmt | throw_stmt
+         | expr                                  (* a value, or panic_expr *)
+         | [ '(' Name ')' ] Label block 'end' [ end_label ]
 ```
 
-**Restrictions:**
-- `async` can only be applied to direct function calls (not closures or indirect calls)
-- `async` target function must yield (contain I/O operations or `await` points)
-- Throwing async functions require `try await` (not plain `await`), except inside a try block or a test body
+```maxon
+typealias Num = int(0 to 100)
 
+enum Bad implements Error
+	odd
+end 'Bad'
 
-### 6.7 Spawn Expressions
+function half(n Num) returns Num throws Bad
+	if n mod 2 != 0 then throw Bad.odd
+	return n / 2
+end 'half'
 
+function main() returns ExitCode
+	let a = try half(3) otherwise 0
+	try half(5) otherwise ignore
+	let b = try half(7) otherwise return 1
+	let c = try half(9) otherwise (e) 'failed'
+		match e 'kind'
+			odd then print("odd\n")
+		end 'kind'
+		return 1
+	end 'failed'
+	print("{a} {b} {c}\n")
+	return 0
+end 'main'
 ```
-spawn_expr    = 'spawn' [ spawn_capacity ] IDENTIFIER { '.' IDENTIFIER } '.' IDENTIFIER '(' [ arg_list ] ')'
-                                                         (* start a service, returns <type>.handle;
-                                                            the type may be qualified *)
-spawn_capacity = '(' 'capacity' ':' expression ')'     (* the mailbox's capacity, a MailboxCapacity *)
-```
-
-**Restrictions:**
-- `spawn` is a contextual keyword, not a reserved word: it is an identifier followed by a name or by
-  `( capacity :`, so `spawn` remains usable as the name of a function, a static, a parameter, a field or a
-  local. `capacity` is a label in that position only.
-- `spawn_capacity`'s expression is checked against `MailboxCapacity`, `int(1 to 2^31)`; a literal outside it
-  is E3005. Without it the mailbox takes `DefaultMailboxCapacity` (1024).
-- The target must be a static factory of a declared `type` that returns that type; there is no bare
-  `spawn f()` (E3134).
-- Naming a type in a `spawn` makes it a service program-wide, which synthesizes `<type>.request` and
-  `<type>.handle` beside it. No `type_decl` production changes.
-- A type that `implements` an interface `I` is reached through `I.handle` too; a `<type>.handle` converts to
-  `I.handle` wherever one is expected.
-- A message send has no production of its own: it is `call_expr`'s method form (§6.8) whose receiver is a
-  `<type>.handle` or an `I.handle`. Dispatch is decided by the receiver's type, so the same spelling is a
-  direct call on a value and a message on a handle. A send is a throwing call, so it is written under
-  `try` (E3057 otherwise), and a message that returns or throws, sent as a statement, is E3190.
-- `spawn` on `wasm32-wasi`, which has no green threads, is refused with E3104.
 
-### 6.8 Function and Method Calls
+### spawn, async, await
 
+```text
+spawn_expr = 'spawn' expr            (* a call of a service's static factory *)
+async_expr = 'async' expr            (* a call *)
+await_expr = 'await' expr            (* a promise *)
 ```
-call_expr     = IDENTIFIER '(' [ arg_list ] ')'
-              | postfix_expr '.' IDENTIFIER '(' [ arg_list ] ')'
 
-arg_list      = arg { ',' arg }
+`spawn` gives the service's owner. `async` starts a call as a coroutine and gives its promise. `await` waits for
+a promise.
 
-arg           = expression                                  (* first argument: positional *)
-              | IDENTIFIER ':' expression                   (* subsequent arguments: named *)
-```
+```maxon
+typealias Num = int(0 to 100)
 
-**Calling convention:** the first argument is positional; all subsequent
-arguments must use `name: value` syntax and may appear in any order.
-Arguments with default values may be omitted. When the callee's first
-parameter (after a method's receiver, or a message's `self`) has a default,
-the first argument may also be named; naming it otherwise is E2052.
+function square(n Num) returns Num
+	return try n * n otherwise 0
+end 'square'
 
----
-
-## 7 — Summary of Block Structure
+function main() returns ExitCode
+	let pending = async square(4)
+	print("{await pending}\n")
+	return 0
+end 'main'
+```
 
-Every compound statement in Maxon requires a single-quoted label after
-the opening keyword and a matching label after `end`. A label written after `end` that is not the
-block's own label is E2008 (E2043 for a `match`); the parser also accepts an `end` with no label on
-every block except a `test`.
+## Block Labels
 
-```
-if <cond> 'label'  ...  end 'label'
-while <cond> 'label'  ...  end 'label'
-for <var> in <iter> 'label'  ...  end 'label'
-match <expr> 'label'  ...  end 'label'
-try <expr> otherwise 'label'  ...  end 'label'
-else 'label'  ...  end 'label'
-```
+Every block takes a label where it opens. `end` may repeat it, and a test's `end` must.
 
-Type, enum, union, interface, and extension bodies also end with a matching label:
+| Block | Label |
+|-------|-------|
+| function, method | after `end`: its name |
+| type, service, enum, union, interface, extension | after `end`: its name |
+| test | its name, on both lines |
+| `if`, `else`, `while`, `for`, `parallel`, `match`, `try`, `otherwise` | chosen by the writer |
 
-```
-type Point  ...  end 'Point'
-enum Color  ...  end 'Color'
-union Result  ...  end 'Result'
-interface Hashable  ...  end 'Hashable'
-extension Iterable  ...  end 'Iterable'
-function main()  ...  end 'main'
-```
+A label after `end` is the block's own. A block does not reuse the label of a block around it, or the name of
+the function or type it is in. `break` and `continue` take the label of a loop.
 
----
+## Tokens
 
-## Appendix A — Complete Token Table
+The lexer takes the longest match at each position, and a keyword before a `Name`.
 
-| Token Type         | Lexeme(s)                                       |
-|--------------------|-------------------------------------------------|
-| `Identifier`       | `[a-zA-Z_][a-zA-Z0-9_]*`                        |
-| `IntegerLiteral`   | `42`, `0xFF`, `0b1010`, `0o777`, `1_000`         |
-| `FloatLiteral`     | `3.14`, `1.0e10`                                 |
-| `StringLiteral`    | `"hello"`                                        |
-| `StringInterp`     | `"hello {name}"`                                 |
-| `CharacterLiteral` | `'A'`, `'\n'`                                    |
-| `Plus`             | `+`                                              |
-| `Minus`            | `-`                                              |
-| `Star`             | `*`                                              |
-| `Slash`            | `/`                                              |
-| `Equals`           | `=`                                              |
-| `EqualsEquals`     | `==`                                             |
-| `NotEquals`        | `!=`                                              |
-| `LessThan`         | `<`                                              |
-| `LessEquals`       | `<=`                                             |
-| `GreaterThan`      | `>`                                              |
-| `GreaterEquals`    | `>=`                                             |
-| `LeftParen`        | `(`                                              |
-| `RightParen`       | `)`                                              |
-| `LeftBrace`        | `{`                                              |
-| `RightBrace`       | `}`                                              |
-| `LeftBracket`      | `[`                                              |
-| `RightBracket`     | `]`                                              |
-| `Comma`            | `,`                                              |
-| `Colon`            | `:`                                              |
-| `Dot`              | `.`                                              |
-| `Newline`          | `\n`                                             |
-| `DocComment`       | `/// ...`                                        |
-| `HashIf`           | `#if`                                            |
-| `HashElseif`       | `#elseif`                                        |
-| `HashElse`         | `#else`                                          |
-| `HashEndif`        | `#endif`                                         |
-| `Eof`              | end of input                                     |
+| Token | Text |
+|-------|------|
+| `Name` | see [Names](#names) |
+| `Integer`, `FloatNumber`, `String`, `ByteString` | see [Literals](#literals) |
+| `Label`, `TestName` | see [Labels](#labels); in an expression either is a `Character` |
+| `keyword` | see [Keywords](#keywords) |
+| `#if` `#elseif` `#else` `#endif` | see [Conditional Compilation](#conditional-compilation) |
+| operators and punctuation | see [Operators and Punctuation](#operators-and-punctuation) |
+| `NEWLINE`, `INDENT`, `DEDENT` | see [Layout](#layout) |

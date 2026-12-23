@@ -639,12 +639,12 @@ value; a character literal beside an integer is its code point), moved by a numb
 by both or by nothing (anything else is `E3975`); a constant's value is read where the line is proven, so the loop invariant's form and
 this one take it alike:
 
-```maxon fragment
+```maxon
+let tagBytes = 16
+
 public function sealInPlace(mutates buffer ByteArray, from Count, until Count)
 	requires from <= until
 	requires until <= buffer.count() - tagBytes
-
-	...
 end 'sealInPlace'
 ```
 
@@ -1378,7 +1378,7 @@ result is shared.
 Layer 1's generics ([docs/regions.md](docs/regions.md), step 2): a generic body is checked once, against its bounds,
 and each instance is lowered once.
 
-```
+```maxon
 interface Shape
 	function area() returns Count
 	function grow(mutates self, by Count)
@@ -1388,11 +1388,11 @@ type Square implements Shape
 	var side as Count
 
 	function area() returns Count
-		return side * side
+		return try side * side otherwise panic("too large")
 	end 'area'
 
 	function grow(mutates self, by Count)
-		side = side + by
+		side = try side + by otherwise panic("too large")
 	end 'grow'
 end 'Square'
 
@@ -1412,7 +1412,7 @@ union Option uses T
 end 'Option'
 
 function total(a T, b T) uses T returns Count where T implements Shape
-	return a.area() + b.area()
+	return try a.area() + b.area() otherwise panic("too large")
 end 'total'
 
 function wrap(consumes item T) uses T returns Option with (Box with T)
@@ -1717,7 +1717,26 @@ An interface is the type of a value as well as a bound: a value of `Shape` holds
 and a call of a method that `Shape` requires runs the method of the type it holds, as in Go. It has Hylo's ownership: the
 interface value owns what it holds and moves like a record.
 
-```
+<!-- within:
+interface Shape
+	function area() returns Count
+end 'Shape'
+
+type Square implements Shape
+	var side as Count
+
+	static function create(side Count) returns Square
+		return Square{side: side}
+	end 'create'
+
+	function area() returns Count
+		return side
+	end 'area'
+end 'Square'
+
+...
+-->
+```maxon fragment
 typealias Shapes = Array with Shape
 
 function describe(item Shape) returns Count
@@ -1823,7 +1842,7 @@ copy and drop routines and the ownership rules of a record with those fields (`a
 program uses has no record), and an element is a field: `t.0` borrows it, assigns it where `t` is a `var`, and moves it out where it is
 consumed, as a field is moved out of an owned local. `Droppable` and `Copyable` hold of a tuple when they hold of every element.
 
-```
+```maxon
 typealias Span = (Count, Count)
 
 typealias Spans = Array with Span
@@ -1910,7 +1929,7 @@ two capabilities of a type, `Copyable` and `Droppable`, and from destructors, me
 arguments and give results. Nothing runs when a value dies (there is no `deinit`): a type that has destructors must have
 exactly one of them called on each value, or the value moved on.
 
-```
+```maxon
 type Txn
 	var id as Count
 
@@ -1919,13 +1938,11 @@ type Txn
 	end 'begin'
 
 	function commit(destructs self)
-		print("commit {id}
-")
+		print("commit {id}\n")
 	end 'commit'
 
 	function rollback(destructs self)
-		print("rollback {id}
-")
+		print("rollback {id}\n")
 	end 'rollback'
 end 'Txn'
 
@@ -2157,7 +2174,18 @@ own: `(cmp.eq (cmp.eq x y) 0)` is `cmp.ne x y`). Taking it out of a field that i
 
 ### Extensions
 
-```
+<!-- within:
+interface Sizer
+	function raise(mutates self, by Count)
+end 'Sizer'
+
+type Meter
+	var level as Count
+end 'Meter'
+
+...
+-->
+```maxon fragment
 extension Meter implements Sizer
 	function raise(mutates self, by Count)
 		level = try level + by otherwise panic("overflow")
@@ -2386,7 +2414,24 @@ An extension of a built-in generic type names its parameters as the built-in tab
 name in a program's extension that nothing of the program declares may be a `public` typealias that an extension of the
 library declares for the same type (`ElementArray` in an `extension Array`, which `collections/array` declares), as in maxon.
 
-```
+<!-- within:
+typealias Score = int(0 to 1000)
+
+interface Valued
+	function value() returns Score
+end 'Valued'
+
+interface Sizer
+	function size() returns ExitCode
+end 'Sizer'
+
+type Box uses Item
+	var item as Item
+end 'Box'
+
+...
+-->
+```maxon fragment
 extension Valued
 	function doubled() returns Score
 		return try self.value() * 2 otherwise 0
@@ -2428,6 +2473,14 @@ names no type parameter of the extended declaration is `E2015`.
 **Conditional conformance.** An extension that says `implements` and has a `where` declares a conformance that holds at the
 instances whose type arguments meet the `where`, in any code, a program's as the library's:
 
+<!-- within:
+type Pair uses A
+	var first as A
+	var second as A
+end 'Pair'
+
+...
+-->
 ```maxon fragment
 extension Pair implements Hashable, Equatable where A implements Hashable and Equatable
 	public function hash() returns HashValue
@@ -3242,7 +3295,12 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   (`FileWriteError.failed`, `FileAccessError.failed`), and the file is closed whether or not it throws. A failure after the
   open must end the file before it goes on, so two writes and a close are written:
 
-  ```
+  <!-- within:
+  function writeBoth(path FilePath, first ByteArray, second ByteArray) throws FileWriteError
+  	...
+  end 'writeBoth'
+  -->
+  ```maxon fragment
   var writer = try FileWriter.open(path)
   try writer.write(first) otherwise (e) 'first'
   	try writer.close() otherwise ignore
@@ -4795,8 +4853,18 @@ expansion all ask it. Nothing marks such a function: its signature is the reason
 deciding whether to log is one compare of the logger's own floor with the call's rank. Nothing else runs for a call the logger
 refuses, since the message and the attributes are lazy parameters (see "Lazy parameters"), and the level can change at run time.
 
-```
+<!-- within:
+typealias Rows = int(0 to 1000)
+
+function count(path FilePath) returns Rows
+	return 0 if path.filename() == "" else 1
+end 'count'
+
+...
+-->
+```maxon fragment
 function main() returns ExitCode
+	let path = FilePath from "rows.csv"
 	let log = Logger.console() // text on standard output, from INFO
 	log.info("started", attrs: [LogAttr.string("version", value: "1.4")])
 	load(log, path: path)
@@ -4828,14 +4896,54 @@ end 'load'
   attribute is copied: `LogAttr.string("path", value: path.clone())`. The two fixes of a `try`: bind the value before the
   call, which runs it whether or not the logger writes,
 
-  ```
+  <!-- within:
+  typealias ByteSize = int(0 to 1000)
+
+  enum SizeError implements Error
+  	unknown
+  end 'SizeError'
+
+  type Report
+  	var bytes as ByteSize
+
+  	function size() returns ByteSize throws SizeError
+  		if bytes == 0 then throw SizeError.unknown
+  		return bytes
+  	end 'size'
+  end 'Report'
+
+  function describe(file Report, log Logger)
+  	...
+  end 'describe'
+  -->
+  ```maxon fragment
   let size = try file.size() otherwise 0
   log.debug("size {size}")
   ```
 
   or guard the work by the level, so that it runs only where the logger writes:
 
-  ```
+  <!-- within:
+  typealias ByteSize = int(0 to 1000)
+
+  enum SizeError implements Error
+  	unknown
+  end 'SizeError'
+
+  type Report
+  	var bytes as ByteSize
+
+  	function size() returns ByteSize throws SizeError
+  		if bytes == 0 then throw SizeError.unknown
+  		return bytes
+  	end 'size'
+  end 'Report'
+
+  function describe(file Report, log Logger)
+  	...
+  end 'describe'
+  -->
+  ```maxon fragment
   if log.enabled(LogLevel.debug) 'size'
   	let size = try file.size() otherwise 0
   	log.debug("size {size}")

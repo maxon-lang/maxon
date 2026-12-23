@@ -79,8 +79,18 @@ an open `(`, `[` or `{` (see
 `end`. A block label, a statement and a match arm each end their line, so the next one starts on a line
 of its own; a token after one on the same line is **E2010** (`Expected the end of the line but got 'return'`):
 
+<!-- within:
+function ready() returns bool
+	return true
+end 'ready'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
-if ready() 'x' return 1 end 'x' // error E2010: Expected the end of the line but got 'return'
+if ready() 'x' return 1 end 'x' // E2010: Expected the end of the line but got 'return'
 ```
 
 A token after a statement or a match arm that is an error in its own right is reported as that error
@@ -837,7 +847,7 @@ function takesYear(y Year) returns Year
 end 'takesYear'
 
 function yearOfAge(a Age) returns Year
-	// return takesYear(a) // E3005: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
+	// let year = takesYear(a) // E3005: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
 	return takesYear(a as Year) // the cast converts
 end 'yearOfAge'
 
@@ -961,17 +971,27 @@ Write `value as Alias` to convert a value of another alias.
 
 ### Arithmetic
 
-Arithmetic keeps the alias of its operands. Two operands of one alias give that alias; an unnamed operand
-(a literal, a loop counter) adopts the named one, and so does an ancestor (`block + offset` over a
-`BlockId` and an `ElementIndex` is a `BlockId`); two aliases with no common ancestor are **E3005** until
-one side is cast. The same rule governs comparisons, and a [top-level initializer](#top-level-bindings)
-refuses the same pairs. A shift takes the alias of its left operand.
+`+`, `-`, `*`, `/`, `mod` and unary `-` have no alias of their own:
 
-Two subtypes of one parent make a *mixed* expression. It lands in any destination one of its operands'
-aliases satisfies — a parameter, a field, an `otherwise` or `match` merge — computed into a temporary of the
-destination's alias, so the result is range-checked there. Anywhere else its type is the operands' nearest
-common ancestor, and a diagnostic names that ancestor.
-Unary `-`, `not`, `or` and `xor` keep the operand's alias only where its range is closed under the operator: a full-width unsigned alias (`int(0 to u64.max)`) keeps it under `not`, `or` and `xor`, a `bits(64)` pattern keeps it under all four and wraps modulo 2^64, and a range symmetric about zero keeps it under `-`. Unary `-` over a full-width unsigned alias is **E3218**: the negation of any value above 0 is outside `int(0 to u64.max)`, so write the wrapping negation over a `bits(64)` alias, or convert the value to a signed alias first with `as`. Over any other alias the result is an unnamed signed value carrying the range it computes (`-b` over `int(0 to 100)` is `[-100, 0]`), and it needs `as` to reach an alias slot. `and` always keeps the alias.
+- Where the result goes to a place declared with an integer type (an argument, a `return`, a field, an
+  assignment, or the branch of a conditional, `match` or `try` given there), it is of that type and the
+  operation is checked against that type's range. The operands need not fit it.
+- Anywhere else (a `let` in a body, an operand, a comparison, an interpolation) it is an unnamed range: the
+  exact interval of the operation.
+- A `var`, a file-scope constant and a closure with no `returns` keep the nearest alias their operands share,
+  where that alias holds the computed range.
+
+The two operands of one operator must be of one alias, or of aliases with a common ancestor, or one of them
+unnamed (a literal, a loop counter). Otherwise it is **E3005**, wherever the result goes, until one side is
+cast. The same rule governs comparisons, and a [top-level initializer](#top-level-bindings) refuses the same
+pairs. A shift takes the alias of its left operand. Over a [`bits(n)`](#bit-patterns--bitsn) pattern these
+operators keep the pattern's alias where no place gives the result another type.
+
+`not`, `or` and `xor` keep the operand's alias only where its range is closed under the operator, as that of a
+full-width unsigned alias (`int(0 to u64.max)`) or of a `bits(n)` pattern is; `and` always keeps the alias.
+Unary `-` over a full-width unsigned alias is **E3218**: the negation of any value above 0 is outside
+`int(0 to u64.max)`, so write the wrapping negation over a `bits(64)` alias, or convert the value to a signed
+alias first with `as`.
 
 ```maxon
 typealias Score = int(0 to 100)
@@ -982,20 +1002,17 @@ function main() returns ExitCode
 	let a = 30 as Score
 	let b = 12 as Score
 	let m = 5 as Meters
-	let sum = a + b // Score
-	let bumped = a + 1 // Score: the literal adopts the alias
+	let sum = a + b // an unnamed range, 0 to 200
+	let bumped = a + 1 // an unnamed range, 1 to 101
 	let mixed = a + (m as Score) // cast one side
-	// let bad = a + m // E3005: 'Score' and 'Meters' are different typealiases
+	// let bad = a + m // E3005: operator '+' requires both operands to be the same type
 	print("{sum} {bumped} {mixed} {m}\n")
 	return 0
 end 'main'
 ```
 
-The alias is a name, not a proof: `a + b` over two `Score`s is not a `Score`. Where the context expects an
-integer type (an assignment, an argument, a `return`, a field), the result is that type and the operation is
-checked against its range; anywhere else (a `let`'s initializer, an operand, a comparison, an interpolation) the
-result is an anonymous range, the exact interval of the operation over its operands' ranges, so `let t = a + b`
-holds the whole sum.
+The alias is a name, not a proof: `a + b` over two `Score`s is not a `Score`, so `let t = a + b` holds the
+whole sum.
 
 ### Range Checks
 
@@ -1259,11 +1276,38 @@ function main() returns ExitCode
 end 'main'
 ```
 
+<!-- within:
+typealias Small = int(0 to 100)
+
+type Pool uses T
+	export typealias Idx = int(0 to 15)
+	export var item as T
+	export var slot as Idx
+
+	static function create(consumes item T, slot Idx) returns Self
+		return Self{item: item, slot: slot}
+	end 'create'
+
+	function slotOf() returns Idx
+		return self.slot
+	end 'slotOf'
+
+	function moveTo(mutates self, next Idx)
+		self.slot = next
+	end 'moveTo'
+end 'Pool'
+
+typealias IntPool = Pool with Small
+
+typealias NamePool = Pool with String
+
+...
+-->
 ```maxon error
 function main() returns ExitCode
 	let ints = IntPool.create(7, slot: 3)
 	var names = NamePool.create("a", slot: 0)
-	names.moveTo(ints.slotOf()) // error E3005: expected 'NamePool.Idx', got 'IntPool.Idx'
+	names.moveTo(ints.slotOf()) // E3005: argument type mismatch for 'next': expected 'NamePool.Idx', got 'IntPool.Idx'
 	return 0
 end 'main'
 ```
@@ -1599,8 +1643,8 @@ A type that no value can exist of, because making one needs another of it first,
 such cycle with the path back to the type:
 
 ```maxon error
-type Node
-	export var next as Node // E4014: no value of 'Node' can exist: making one needs another first (via Node → next: Node)
+type Node // E4014: no value of 'Node' can exist: making one needs another first (via Node → next: Node)
+	export var next as Node
 end 'Node'
 ```
 
@@ -1664,16 +1708,15 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(7, hi: 9)
-	print("{p.lo} {p.hi} {sizeof(Pair)}\n") // 7 9 8
+	print("{p.lo} {p.hi} {sizeof(Pair)}\n") // 7 9 16
 	return 0
 end 'main'
 ```
 
 Because the value is a word and not a box:
 
-- `sizeof(T)` is **8**, whatever the fields sum to.
-- A local, a parameter and a return are the word itself. A field of a heap record is one 8-byte slot,
-  and `Array with T` is a dense 8-byte element.
+- `sizeof(T)` is eight bytes for each field, so `sizeof(Pair)` is 16.
+- A local, a parameter, a return, a field of a record and an element of an array hold the words themselves.
 - Nothing is allocated, retained, released or destroyed. A module-level `let` of one always
   holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
   while one it cannot fold runs its factory before `main` and stores the word into that slot.
@@ -2455,6 +2498,18 @@ end 'main'
 
 `let (a, b) = expr` and `var (a, b) = expr` bind each element to a new name. `_` discards an element:
 
+<!-- within:
+typealias Amount = int(i64.min to i64.max)
+
+function makePair(a Amount, b Amount) returns (Amount, Amount)
+	return (a, b)
+end 'makePair'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon fragment
 let (first, _) = makePair(1, b: 2)
 ```
@@ -2463,6 +2518,18 @@ let (first, _) = makePair(1, b: 2)
 
 A tuple pattern on the left of `=` assigns to existing `var`s, and may declare new names in the same pattern:
 
+<!-- within:
+typealias Amount = int(i64.min to i64.max)
+
+function makePair(a Amount, b Amount) returns (Amount, Amount)
+	return (a, b)
+end 'makePair'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon fragment
 var p = 0 as Amount
 var q = 0 as Amount
@@ -3421,7 +3488,10 @@ let pi = 3.14159
 
 let name = "Maxon"
 
-// pi = 3.14 // E2013: 'pi' is a let and cannot be reassigned
+function main() returns ExitCode
+	// pi = 3.14 // E2013: 'pi' is a let and cannot be reassigned
+	return 0
+end 'main'
 ```
 
 A `let` bound to a bare number, to arithmetic over bare numbers or to a literal container of them is a
@@ -3473,7 +3543,7 @@ function main() returns ExitCode
 	p.n = 2 // a field store through a var
 	var xs = Counts.create(0)
 	xs.push(p.n) // so is a method that writes its receiver
-	// let q = Box.create(3)
+	let q = Box.create(3)
 	// q.n = 4 // E2013: 'q.n' cannot be changed because 'q' is a let; declare it with 'var'
 	print("{p.n} {xs.count()}\n") // 2 1
 	return 0
@@ -4195,7 +4265,8 @@ end 'main'
 ### Division by Zero
 
 Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` whose divisor **might** be zero
-**throw** `DivisionByZero`, so the failure is part of the type system and behaves identically on every target.
+**throw** `ArithmeticError.divisionByZero`, so the failure is part of the type system and behaves identically on
+every target.
 
 - **The divisor is provably non-zero** — a non-zero literal (`x / 4`), a value whose ranged type excludes 0,
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
@@ -4229,12 +4300,22 @@ function main() returns ExitCode
 end 'main'
 ```
 
-The error value is the case `divisionByZero`, which a handler can match:
+The error is an `ArithmeticError`, and a zero divisor throws its case `divisionByZero`, which a handler can
+match:
 
+<!-- within:
+typealias Total = int(0 to 1000)
+
+function average(total Total, count Total)
+	...
+end 'average'
+-->
 ```maxon fragment
 try (total / count) otherwise (e) 'handle'
 	match e 'kind'
 		divisionByZero then print("nothing to divide by\n")
+		overflow or
+		negativeShift then break
 	end 'kind'
 end 'handle'
 ```
@@ -4281,8 +4362,18 @@ The word operators are logical on `bool` operands and bitwise on integer operand
 On `bool` operands `and` and `or` **short-circuit**: the right side runs only if the left side does not
 already decide the result, so a guard on the left can protect the right:
 
+<!-- within:
+typealias Level = int(0 to 100)
+
+typealias Levels = Array with Level
+
+function positive(items Levels, i ElementIndex) returns bool
+	...
+	return ok
+end 'positive'
+-->
 ```maxon fragment
-let ok = i < items.count() and (try items.get(i) otherwise 0) > 0
+let ok = i < items.count() and items.get(i) > 0 // the guard proves the index, so `get` needs no `try`
 ```
 
 Integer `and`/`or` always evaluate both sides.
@@ -4297,12 +4388,15 @@ Integer `and`/`or` always evaluate both sides.
 - **`shr` fills according to the left operand's type.** A signed value shifts arithmetically
   (`(0 - 8) shr 1` is `-4`); an unsigned alias or a `bits(n)` pattern fills with zeros
   (`u64.max as Word shr 60` is `15`). `shl` always fills with zeros.
-- **`shl` computes modulo 2^64** over every alias, `int(0 to u64.max)` included: it drops the bits shifted
-  past bit 63 and its result passes an unsigned door unchecked. Bit work is written over a
-  [`bits(64)`](#bit-patterns--bitsn) alias.
-- **A count of 64 or more shifts every bit out** — `1 shl 64` is `0`. It is not reduced modulo 64.
-- **A negative count is an error.** A count known at compile time is **E2054**; one that turns out
-  negative at run time panics with `negative shift count`.
+- **A `shl` that moves bits out depends on its left operand.** Over a quantity (an integer alias or an unnamed
+  range) it fails with `overflow` where the result is past the range of the left operand, so it needs a `try`
+  (**E3057** without one): a shift is of its left operand's type, whatever takes the result. Over a
+  [`bits(n)`](#bit-patterns--bitsn) pattern it drops the bits and never fails, and a count of `n` or more
+  gives 0. Two constants of no alias are folded in 64 bits, which drops them: `1 shl 64` is `0`. Write bit
+  work over a pattern.
+- **`shr` never fails for a large count:** it leaves the sign, or 0. No count is reduced modulo 64.
+- **A negative count is an error.** A constant one is **E2054**; any other fails with `negativeShift`, which
+  needs a `try`.
 
 ### Unary Operators
 
@@ -4314,7 +4408,7 @@ Integer `and`/`or` always evaluate both sides.
 `-` does not chain: write `-(-x)`, since `--x` is a syntax error. `not not x` is allowed.
 
 On a float, `-x` flips the sign bit (IEEE-754 negation), so `-0.0` is a distinct value and `-(0.0)` prints
-`-0.0`. Negating an integer alias keeps the alias only where its range is closed under negation; otherwise the result is an unaliased signed value.
+`-0.0`. Negating an integer is [arithmetic](#arithmetic).
 
 ### Conditional Expression
 
@@ -4325,6 +4419,13 @@ On a float, `-x` flips the sign bit (IEEE-754 negation), so `-0.0` is a distinct
 The condition is `bool` and both branches have the same type. The conditional binds more loosely than every
 operator, and chains to the right:
 
+<!-- within:
+typealias Reading = int(-1000 to 1000)
+
+function report(x Reading, score Reading, enabled bool)
+	...
+end 'report'
+-->
 ```maxon fragment
 let magnitude = x if x >= 0 else -x
 let tier = "gold" if score > 90 else "silver" if score > 70 else "bronze"
@@ -4346,9 +4447,8 @@ iterated (see [For Loop](#for-loop)).
 Both take a **type** and produce a compile-time `Count`.
 
 - `sizeof(T)` is the size of a value of type `T` in bytes: `sizeof(int)` and `sizeof(float)` are `8`,
-  `sizeof(bool)` is `1`, and a record type is the size of its fields — except an
-  [inline packed record](#inline-packed-records), which is `8` whatever its fields sum to. Inside a
-  generic body, `sizeof` of any of its type parameters is the size of that parameter's argument: in
+  `sizeof(bool)` is `1`, and a record type is the size of its fields. Inside a generic body,
+  `sizeof` of any of its type parameters is the size of that parameter's argument: in
   `type Holder uses T, U`, `sizeof(T)` and `sizeof(U)` each answer for their own argument.
 - `countof(T)` is the number of elements a **fixed-size** container type holds: `countof(FixedArray with 3 Int)`
   is `3`. Inside such a container's own body, `countof(Self)` is the count of the instance a method is
@@ -4587,6 +4687,19 @@ A call on its own line is a statement, a method call on a parenthesized receiver
 Its result must be used or explicitly discarded (see
 [Discarded Results](#discarded-results)):
 
+<!-- within:
+typealias Tally = int(0 to 1000)
+
+function incrementAndGet() returns Tally
+	print("incremented\n")
+	return 1
+end 'incrementAndGet'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon fragment
 print("hello\n")
 _ = incrementAndGet()
@@ -4623,6 +4736,18 @@ and is **E3067**. See [Variables](#variables) for the full rules.
 Assign the elements of a tuple to existing `var`s, declare new names in the same pattern, or discard
 elements with `_`:
 
+<!-- within:
+typealias Amount = int(i64.min to i64.max)
+
+function makePair(a Amount, b Amount) returns (Amount, Amount)
+	return (a, b)
+end 'makePair'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon fragment
 var x = 0 as Amount
 var y = 0 as Amount
@@ -4645,6 +4770,13 @@ end 'label'
 `else` follows the closing `end` on the same line and opens its own labelled block. An else-if chain
 nests another `if` in that position:
 
+<!-- within:
+typealias Size = int(0 to 1000)
+
+function describe(size Size)
+	...
+end 'describe'
+-->
 ```maxon fragment
 if size == 0 'zero'
 	print("empty\n")
@@ -4751,11 +4883,14 @@ end 'main'
 **Positions.** `for (i, x) in xs.enumerated()` binds each element's index, an `ElementIndex`, to `i`. It and
 `drain()` are forms of the `for` over a value; written on a type's name, each calls the type's static function.
 
-```maxon fragment
-let names = ["Alice", "Bob", "Charlie"]
-for (i, name) in names.enumerated() 'loop'
-	print("{i}: {name}\n")
-end 'loop'
+```maxon
+function main() returns ExitCode
+	let names = ["Alice", "Bob", "Charlie"]
+	for (i, name) in names.enumerated() 'loop'
+		print("{i}: {name}\n")
+	end 'loop'
+	return 0
+end 'main'
 ```
 
 **Notes:**
@@ -4785,17 +4920,20 @@ continue           // next iteration of the innermost loop
 continue 'label'   // next iteration of the labelled enclosing loop
 ```
 
-```maxon fragment
-var total = 0 as Count
-for i in 0 upto 3 'rows'
-	for j in 0 upto 3 'cols'
-		if j == 2 'skip'
-			continue 'rows'
-		end 'skip'
-
-		total = total + i + j
-	end 'cols'
-end 'rows'
+```maxon
+function main() returns ExitCode
+	var total = 0 as Count
+	for i in 0 upto 3 'rows'
+		for j in 0 upto 3 'cols'
+			if j == 2 'skip'
+				continue 'rows'
+			end 'skip'
+			total = try total + i + j otherwise panic("overflow")
+		end 'cols'
+	end 'rows'
+	print("{total}\n") // 9
+	return 0
+end 'main'
 ```
 
 A label may name the construct a bare `break` or `continue` already leaves. It is needed to reach an outer
@@ -4850,6 +4988,13 @@ is **E3005**, as it is for an integer. A bound of a range is held to the subject
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
 last alternative carries `then` and the body. Two alternatives on one line are an error.
 
+<!-- within:
+typealias Score = int(0 to 100)
+
+function report(score Score)
+	...
+end 'report'
+-->
 ```maxon fragment
 match score 'grade'
 	90 to 100 or
@@ -4889,6 +5034,14 @@ span later would be absorbed without anyone deciding about it.
 **Break and fallthrough.** `break` in an arm leaves the `match`; `break 'label'` leaves an enclosing loop.
 `<statement> and fallthrough` runs the arm and then the next arm's body without testing its pattern:
 
+<!-- within:
+typealias Key = int(0 to 10)
+
+function total(x Key) returns Count
+	...
+	return result
+end 'total'
+-->
 ```maxon fragment
 var result = 0 as Count
 match x 'cascade'
@@ -4932,6 +5085,11 @@ end 'show'
 
 A match that produces a value uses `gives` instead of `then`:
 
+<!-- within:
+function gradePoints(letterGrade String)
+	...
+end 'gradePoints'
+-->
 ```maxon fragment
 let points = match letterGrade 'convert'
 	"A" gives 4
@@ -4951,7 +5109,15 @@ takes it. A labelled `break` may leave a loop or `match` statement around the ex
 `throws ErrorType.case`. The result type comes from the `gives` arms; a diverging arm still counts toward
 exhaustiveness. `throws` requires the enclosing function to declare that error type.
 
-```maxon fragment
+```maxon
+typealias Amount = int(0 to 10)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
 function weight(c Color) returns Amount
 	return match c 'weigh'
 		red panic("red has no weight")
@@ -5132,6 +5298,24 @@ throwing promise — is marked with `try`, except inside a [`try` block](#try-bl
 
 #### Default Value
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function read(text String)
+	...
+end 'read'
+-->
 ```maxon fragment
 let digit = try parseDigit(text) otherwise 0
 ```
@@ -5140,6 +5324,19 @@ If the call throws, the expression takes the fallback value, which must have the
 
 #### Ignore
 
+<!-- within:
+enum NameError implements Error
+	blank
+end 'NameError'
+
+function requireName(name String) throws NameError
+	if name == "" then throw NameError.blank
+end 'requireName'
+
+function greet(name String)
+	...
+end 'greet'
+-->
 ```maxon fragment
 try requireName(name) otherwise ignore
 ```
@@ -5148,6 +5345,15 @@ Discards the error. Reserve it for best-effort work such as cleanup.
 
 #### Panic
 
+<!-- within:
+typealias Slot = int(0 to 100)
+
+typealias SlotNumbers = Array with Slot
+
+function pick(slots SlotNumbers, index ElementIndex)
+	...
+end 'pick'
+-->
 ```maxon fragment
 let slot = try slots.get(index) otherwise panic("unreachable: index was validated")
 ```
@@ -5158,6 +5364,20 @@ Turns an error that cannot happen into a panic, instead of hiding it behind a ma
 
 `return`, `break`, `continue` or `throw` on the error path:
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+function parseDigit(text String) returns Amount throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+...
+-->
 ```maxon fragment
 typealias Amount = int(i64.min to i64.max)
 
@@ -5176,7 +5396,7 @@ function sumDigits(parts StringArray) returns Amount
 	var total = 0 as Amount
 	for part in parts 'each'
 		let d = try parseDigit(part) otherwise continue // skip bad parts
-		total = total + d
+		total = try total + d otherwise panic("overflow")
 	end 'each'
 	return total
 end 'sumDigits'
@@ -5192,6 +5412,25 @@ initializer).
 
 #### Block Handler
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function read(text String) returns ExitCode
+	...
+	return 0
+end 'read'
+-->
 ```maxon fragment
 try parseDigit(text) otherwise 'failed'
 	print("could not parse {text}\n")
@@ -5203,6 +5442,24 @@ end 'failed'
 
 `otherwise (e)` binds the error value for a `match`:
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function read(text String)
+	...
+end 'read'
+-->
 ```maxon fragment
 try parseDigit(text) otherwise (e) 'failed'
 	match e 'kind'
@@ -5234,12 +5491,50 @@ Several operations that fail with one type are legal under one `try`: in
 A failure of a second type is **E3991**, reported at the second source and naming both expressions with their
 error types:
 
-```maxon fragment
-let byte = try parseDigit(text) as Byte otherwise panic("out of range") // E3991: ParseError and ArithmeticError
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function read(text String)
+	...
+end 'read'
+-->
+```maxon error
+// E3991: 'parseDigit(text)' fails with 'ParseError' and 'parseDigit(text) as Byte' fails with 'ArithmeticError'
+let byte = try parseDigit(text) as Byte otherwise panic("out of range")
 ```
 
 Handle each type on its own. Bind the call, which passes its error on, and then convert under a second `try`:
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function readByte(text String) returns Byte throws ParseError
+	...
+	return byte
+end 'readByte'
+-->
 ```maxon fragment
 let digit = try parseDigit(text) // a ParseError propagates to our caller
 let byte = try digit as Byte otherwise panic("out of range")
@@ -5247,6 +5542,24 @@ let byte = try digit as Byte otherwise panic("out of range")
 
 or give the call a handler of its own:
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function read(text String)
+	...
+end 'read'
+-->
 ```maxon fragment
 let byte = try (try parseDigit(text) otherwise 0) as Byte otherwise panic("out of range")
 ```
@@ -5260,6 +5573,24 @@ names no error still takes every error; that is what the block is for.
 A bare `try` passes the error on to the caller. It is legal only in a function that declares `throws` with
 the **same** error type:
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+typealias Amount = int(i64.min to i64.max)
+
+...
+-->
 ```maxon fragment
 function doubleDigit(text String) returns Amount throws ParseError
 	let d = try parseDigit(text) // a ParseError propagates to our caller
@@ -5349,6 +5680,24 @@ end 'main'
 
 `if let` runs a block only when a throwing call succeeds, binding its result:
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function read(text String)
+	...
+end 'read'
+-->
 ```maxon fragment
 if let value = try parseDigit(text) 'parsed'
 	print("got {value}\n")
@@ -5463,6 +5812,25 @@ end 'describe'
 
 `temperature.maxtest`:
 
+<!-- within:
+// --- file: temperature.maxon
+export typealias Celsius = int(-273 to 10000)
+
+export typealias Fahrenheit = int(-460 to 18032)
+
+export function toFahrenheit(c Celsius) returns Fahrenheit
+	return c * 9 / 5 + 32
+end 'toFahrenheit'
+
+export function describe(c Celsius) returns String
+	if c <= 0 'freezing'
+		return "freezing"
+	end 'freezing'
+	return "above freezing"
+end 'describe'
+// --- file: tests.maxon
+...
+-->
 ```maxon fragment
 test 'boiling point converts'
 	Expect.equal(toFahrenheit(100), expected: 212)
@@ -5524,6 +5892,20 @@ a throwing promise need no `try`: the test handles every error its body raises, 
 only `TestFailure`. Any other error fails that test and reports the error and the line of the operation that
 threw it:
 
+<!-- within:
+enum LookupError implements Error
+	notFound
+end 'LookupError'
+
+typealias UserId = int(0 to 1000)
+
+function lookup(id UserId) returns String throws LookupError
+	if id == 0 then throw LookupError.notFound
+	return "user"
+end 'lookup'
+
+...
+-->
 ```maxon fragment
 test 'a missing user throws'
 	let name = lookup(0) // lookup throws LookupError
@@ -5803,6 +6185,16 @@ end 'area'
 
 `main.maxon`:
 
+<!-- within:
+// --- file: geometry/area.maxon
+public typealias Length = int(0 to 1000)
+
+public function area(width Length, height Length) returns Length
+	return try width * height otherwise panic("overflow")
+end 'area'
+// --- file: main.maxon
+...
+-->
 ```maxon fragment
 function main() returns ExitCode
 	let a = geometry.area(3, height: 4)
@@ -5988,7 +6380,13 @@ function main() returns ExitCode
 end 'main'
 ```
 
-It prints `finished 20 after 20 ms`, `finished 10 after 60 ms`, then `sum=60`. Both coroutines start before either is awaited, so their sleeps overlap and the program takes about 60 ms, not 80.
+```stdout
+finished 20 after 20 ms
+finished 10 after 60 ms
+sum=60
+```
+
+Both coroutines start before either is awaited, so their sleeps overlap and the program takes about 60 ms, not 80.
 The caller goes on after `async`; a coroutine runs once its caller waits, and the coroutines of one green thread never
 run at once.
 
@@ -6139,7 +6537,7 @@ function main() returns ExitCode
 	var day = Levels from [3, 4, 5]
 	let taking = async firstTwo(day)
 	let early = await taking
-	day.push(6) // E3186: early holds a borrow of day
+	day.push(6) // E3186: 'day' is borrowed by 'early', which holds a borrow of it
 	print("{early.count()}\n")
 	return 0
 end 'main'
@@ -6201,13 +6599,18 @@ fields the closure reads into locals before it, or pass the value to its call as
 value, as it does a parameter of the function it is written in, may read it:
 
 ```maxon error
+typealias Count = int(0 to 1000)
+
+typealias Namer = function() returns String
+
 type Job
 	export var result as Promise with Count
 	export var name as String
 end 'Job'
 
-function namer(consumes job Job) returns function() returns String
-	return function() gives job.name.clone() // E3141: the closure would own job, and job.result with it
+function namer(consumes job Job) returns Namer
+	// E3141: the closure would own 'job', and 'Job' holds 'Promise with Count' in its field 'result'
+	return function() gives job.name.clone()
 end 'namer'
 ```
 
@@ -6266,7 +6669,12 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `first finished: index 1`, then `sum of tags=6`. `promises.awaitAny()` parks until any promise of the array has
+```stdout
+first finished: index 1
+sum of tags=6
+```
+
+`promises.awaitAny()` parks until any promise of the array has
 finished and returns its index. It consumes none of them. Each promise can have only one waiter, so `Array.awaitAny`
 and `Slots.awaitAny` take `mutates self`. Use `var` for a local collection, as with `naps` above, or `mutates` for a
 parameter or receiver. An array with no promise in any slot, one that is empty or whose
@@ -6361,7 +6769,12 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `opened 80`, then `closed 80`. The request ends the sleep. A `Session` has a destructor, so `opening.cancel()`
+```stdout
+opened 80
+closed 80
+```
+
+The request ends the sleep. A `Session` has a destructor, so `opening.cancel()`
 would be **E3017**, and the `await` gives the session to be closed.
 
 ### Yielding
@@ -6404,7 +6817,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `35`. The checker proves the body safe from the borrow rules, with no run-time check:
+```stdout
+35
+```
+
+The checker proves the body safe from the borrow rules, with no run-time check:
 
 - It reads what is around it, and changes or moves only its own element and what it declares (**E3962**, which says
   to write each iteration's result into its element and combine them after the loop). It does not name the array
@@ -6480,7 +6897,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `total=7`.
+```stdout
+total=7
+```
 
 - **`spawn` starts a `service` alone.** A spawn of a type declared with `type` is **E3134**, whose fix declares it
   `service`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
@@ -6566,7 +6985,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `total=4`.
+```stdout
+total=4
+```
 
 - **Only a factory makes one.** The record literal of a service's type is written in the body of a factory that returns
   that very type, and a factory is called by a `spawn` alone. A literal anywhere else, in a static function that returns
@@ -6672,6 +7093,19 @@ where one of them never ends, neither does it.
   `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and `PerClientFair`, all from the
   library's `services` module, or a program's own type that implements `OverloadPolicy`.
 
+<!-- within:
+typealias Level = int(0 to 100)
+
+service Dial
+	var level as Level
+
+	static function create() returns Self
+		return Self{level: 0}
+	end 'create'
+
+...
+end 'Dial'
+-->
 ```maxon fragment
 	@policy Latest
 	export function set(mutates self, value Level)
@@ -6733,7 +7167,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `crawl stopped`.
+```stdout
+crawl stopped
+```
 
 A message that loops until a stop holds its service, so whoever is to ask for the stop must be able to run. A task that
 sends the service more messages may be slowed at a send by backpressure, and then never reaches its `shutdown()`: ask for
@@ -6764,7 +7200,7 @@ service Sink
 		return Self{}
 	end 'create'
 
-	export function take(mutates xs Counts) // error E3217
+	export function take(mutates xs Counts) // E3217: the parameter 'xs' of the message 'take' is mutates
 		xs.push(1)
 	end 'take'
 end 'Sink'
@@ -6817,7 +7253,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `total=5`.
+```stdout
+total=5
+```
 
 - A `T.handle` becomes an `I.handle` wherever one is expected, or by `h as I.handle`; an owner lends one. An
   interface handle becomes no other handle (**E3005**).
@@ -6914,7 +7352,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `21`. Neither message waits: `Desk.ask` returns as soon as it has sent, and the answer reaches `main` from the
+```stdout
+21
+```
+
+Neither message waits: `Desk.ask` returns as soon as it has sent, and the answer reaches `main` from the
 `Clerk`.
 
 - A `Reply` is never copied and moves like any owned value, so it is answered at most once. It may be kept in a
@@ -6967,7 +7409,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `2 shared, 3 in my copy`.
+```stdout
+2 shared, 3 in my copy
+```
 
 - Reading a field, calling a method that reads its receiver, matching, interpolating and passing the frozen value to a
   `let` parameter of the type it holds all see the contents. A write through it, a `mutates` argument, or a method
@@ -7748,7 +8192,13 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `peek 1`, `commit 1`, `rollback 2`. Leaving out `first.commit()` is **E3919** (`'first' still holds its
+```stdout
+peek 1
+commit 1
+rollback 2
+```
+
+Leaving out `first.commit()` is **E3919** (`'first' still holds its
 value at this 'return', which drops it, but 'Txn' cannot be dropped`). The library's open files, sockets and HTTP
 exchanges are such types: a file is ended by its `close()`, which throws.
 
@@ -8354,21 +8804,37 @@ Each example below is refused with the diagnostic shown.
 
 **Type mismatch**
 
+<!-- within:
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 let x = 5 + "string" // E2004: Cannot operate on int and String
 ```
 
 **Missing return**
 
+<!-- within:
+typealias Tally = int(0 to 1000)
+
+...
+-->
 ```maxon error
-function compute() returns Tally
-	print("working
-")
-end 'compute' // E3013: missing return statement: 'compute'
+function compute() returns Tally // E3013: missing return statement: 'compute'
+	print("working\n")
+end 'compute'
 ```
 
 **Assigning to a `let`, or changing what it holds**
 
+<!-- within:
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 let x = 5
 x = 10 // E2013: 'x' is a let and cannot be reassigned
@@ -8376,12 +8842,24 @@ x = 10 // E2013: 'x' is a let and cannot be reassigned
 
 **A `var` started from a bare number**
 
+<!-- within:
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 var total = 0 // E2004: A var cannot start from a bare number: write 'var name = expr as Type'.
 ```
 
 **A value that stands alone as a statement**
 
+<!-- within:
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 let z = 3
 z // E2001: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
@@ -8389,12 +8867,36 @@ z // E2001: only a call can stand alone as a statement; bind the value with 'let
 
 **A missing `try`**
 
+<!-- within:
+enum ParseError implements Error
+	empty
+	invalidSyntax
+end 'ParseError'
+
+typealias Number = int(0 to 1000000)
+
+function parseDigit(text String) returns Number throws ParseError
+	if text == "" then throw ParseError.empty
+	if text == "7" then return 7
+	throw ParseError.invalidSyntax
+end 'parseDigit'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 let d = parseDigit("7") // E3057: throwing function requires try: 'parseDigit'
 ```
 
 **An arithmetic operation that can fail, with no `try`**
 
+<!-- within:
+typealias Score = int(0 to 100)
+
+...
+-->
 ```maxon error
 function bump(s Score) returns Score
 	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
@@ -8403,44 +8905,95 @@ end 'bump'
 
 **Using a moved value**
 
+<!-- within:
+typealias Coordinate = int(0 to 100)
+
+type Point
+	export var x as Coordinate
+
+	static function create(x Coordinate) returns Self
+		return Self{x: x}
+	end 'create'
+end 'Point'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 var a = Point.create(1)
 var b = a
-print("{a.x}
-") // E3102: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+print("{a.x}\n") // E3102: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 **Reaching raw memory from a program**
 
+<!-- within:
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
-let pid = __Builtins.currentProcessId() // E3185: call to '__Builtins.currentProcessId' from outside the library tiers: ... use 'Process.id()'
+// E3185: call to '__Builtins.currentProcessId' from outside the library tiers: '__Builtins' names a raw runtime intrinsic
+let pid = __Builtins.currentProcessId()
 ```
+
+The message ends with the call to write instead, `Process.id()`.
 
 **A bare primitive type**
 
 ```maxon error
-function half(n int) returns int // E3005: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
+// E3005: Cannot use bare 'int' as a type. Define a typealias with range constraints
+function half(n int) returns int
+	return n
+end 'half'
 ```
 
 **Mixing typealiases**
 
+<!-- within:
+typealias Score = int(0 to 100)
+
+typealias Meters = int(0 to 1000)
+
+function main() returns ExitCode
+	let score = 30 as Score
+	let meters = 5 as Meters
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 let bad = score + meters // E3005: operator '+' requires both operands to be the same type: 'Score' and 'Meters' are different typealiases — cast one side with 'as'
 ```
 
 **A mismatched block label**
 
+<!-- within:
+typealias Key = int(0 to 10)
+
+function report(x Key)
+	...
+end 'report'
+-->
 ```maxon error
 match x 'check'
-	1 then print("one
-")
-	default then print("other
-")
+	1 then print("one\n")
+	default then print("other\n")
 end 'wrong' // E2008: Mismatched end label: expected 'check', got 'wrong'
 ```
 
 **An empty block**
 
+<!-- within:
+typealias Key = int(0 to 10)
+
+function report(x Key)
+	...
+end 'report'
+-->
 ```maxon error
 if x > 0 'check'
 end 'check' // E3082: empty block: 'check'
@@ -8450,10 +9003,20 @@ A block holding only a comment is empty too.
 
 **A non-exhaustive match**
 
+<!-- within:
+enum Level
+	trace
+	info
+	error
+end 'Level'
+
+function report(level Level)
+	...
+end 'report'
+-->
 ```maxon error
 match level 'filter'
-	error then print("error!
-")
+	error then print("error!\n")
 end 'filter' // E2026: match on enum 'Level' is not exhaustive, missing: trace, info
 ```
 
@@ -8506,6 +9069,15 @@ These rules cover the mistakes code generators make most often when writing Maxo
 
 7. **Access collections through methods, with `try`.** There is no `items[i]`:
 
+   <!-- within:
+   typealias Level = int(0 to 100)
+
+   typealias Levels = Array with Level
+
+   function pick(items Levels, index ElementIndex)
+   	...
+   end 'pick'
+   -->
    ```maxon fragment
    let value = try items.get(index) otherwise 0
    ```

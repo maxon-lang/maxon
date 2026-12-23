@@ -5,7 +5,7 @@ worth nothing without a test that **fails before it and passes after it** — an
 
 ## Run it
 
-```
+```bash
 bash tools/scripts/debugstream-stress/validate.sh
 ```
 
@@ -79,7 +79,7 @@ ran drop-free so the exact-count check was actually answered.
 
 Against the **unfixed** compiler, 5 of the 6 swept pacings caught torn payloads:
 
-```
+```text
   --- pacing=220000 ---
   VIOLATION: torn-tail(len=16390)  <<[+0000.078] log_text cat=7 lvl=5 gt=0x22a8524a000 P1 unit=1                        >>
 ```
@@ -95,7 +95,7 @@ A producer killed *between* `dsReserve` and `dsCommit` leaves an entry that will
 committed. The old drain loop (`while readCursor < writeCursor`) would spin on it **forever**. The
 monitor now recognises that its producer is gone, steps over the abandoned entry, and **reports it**:
 
-```
+```text
 [debugstream] 103532 events, 0 dropped, 2 abandoned (producer died mid-entry), peak buffer: 1.8 MB / 2.0 MB (89%)
 ```
 

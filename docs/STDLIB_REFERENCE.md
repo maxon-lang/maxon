@@ -293,7 +293,12 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `42 3.25 true 255 -1` and `5.5 -4.0 2.0 -3 3.0` on stdout, `done` on stderr.
+```stdout
+42 3.25 true 255 -1
+5.5 -4.0 2.0 -3 3.0
+```
+
+It writes `done` to stderr.
 
 An integer type's `fromString` takes a second argument, `base:`, from 2 to 36 (default 10): `Count.fromString("fF",
 base: 16)` is 255, the digits past 9 being the letters `a` to `z` in either case. A `-` is read as the sign of the
@@ -356,7 +361,13 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
+```stdout
+4
+x+y+z x+y-z
+5 Hello Hello
+[h][é][l][l][o]
+padded|HELLO
+```
 
 ### Construction and conversion
 
@@ -418,7 +429,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `olléh`.
+```stdout
+olléh
+```
 
 ### Transforming
 
@@ -480,7 +493,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `item 1;item 2;item 3; false`.
+```stdout
+item 1;item 2;item 3; false
+```
 
 ### Errors and aliases
 
@@ -526,7 +541,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `233 2 65 0`.
+```stdout
+233 2 65 0
+```
 
 ## Ascii
 
@@ -549,7 +566,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true false true true`.
+```stdout
+true false true true
+```
 
 ## Unicode
 
@@ -574,7 +593,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true true false` and `true false true`.
+```stdout
+true true false
+true false true
+```
 
 ## CharacterSet
 
@@ -613,7 +635,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `[hi] [abc]` and `true true`.
+```stdout
+[hi] [abc]
+true true
+```
 
 ## Strconv
 
@@ -650,7 +675,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
+```stdout
+"tab\there \"é\""
+"a\xff\u00a0"
+'\'' '😀' '\U000e0001'
+```
 
 ### Maxon source text
 
@@ -706,7 +735,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `test: counts in order|true|true|counts in order` and `<!-- env -->`.
+```stdout
+test: counts in order|true|true|counts in order
+<!-- env -->
+```
 
 ### MarkdownDocument
 
@@ -737,7 +769,13 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `maxon|[  ]|3|5|true`, `stdout|[]|6|8|false` (the file ends inside it) and `1`.
+```stdout
+maxon|[  ]|3|5|true
+stdout|[]|6|8|false
+1
+```
+
+The file ends inside the `stdout` block, which is why its second line says `false`.
 
 ### FencedBlock
 
@@ -827,7 +865,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `1 5 9` and `4 9 -1 true`.
+```stdout
+1 5 9 
+4 9 -1 true
+```
 
 ### Creating
 
@@ -989,7 +1030,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `2 3` and `1 2`.
+```stdout
+2 3 
+1 2
+```
 
 ## Map
 
@@ -1065,7 +1109,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `ann is already present`, `32 true true 1`, `ann: 32`.
+```stdout
+ann is already present
+32 true true 1
+ann: 32
+```
 
 ## Set
 
@@ -1112,7 +1160,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `2 true true 1`.
+```stdout
+2 true true 1
+```
 
 ## Cell
 
@@ -1141,7 +1191,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true 3` and `3 true`.
+```stdout
+true 3
+3 true
+```
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1246,7 +1299,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `0=a 1=c 2`.
+```stdout
+0=a 1=c 2
+```
 
 Call [`Table.create()`](BUILTINS_gen.md#table) through the table's type alias. To preallocate space,
 call `reserve` on the new table. `set` requires `T implements Droppable`, and `side` requires
@@ -1358,7 +1413,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true false`.
+```stdout
+true false
+```
 
 ## Option
 
@@ -1396,7 +1453,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true false 8`.
+```stdout
+true false 8
+```
 
 ## FixedArray
 
@@ -1450,7 +1509,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `3 3 8 -1 6`.
+```stdout
+3 3 8 -1 6
+```
 
 ## Range
 
@@ -1500,7 +1561,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `0:10 1:11 2:12 total=10`.
+```stdout
+0:10 1:11 2:12 total=10
+```
 
 ## Iterators
 
@@ -1561,7 +1624,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `1 20 40` and `50 -1`.
+```stdout
+1 20 40
+50 -1
+```
 
 ### The other iterators
 
@@ -1688,7 +1754,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `EUR 250 | USD 250 | true greaterThan 1`.
+```stdout
+EUR 250 | USD 250 | true greaterThan 1
+```
 
 ## File
 
@@ -1797,7 +1865,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `hello 5 false`, `false true`, `no such file`.
+```stdout
+hello 5 false
+false true
+no such file
+```
 
 ### FileGuarantee
 
@@ -1886,7 +1958,7 @@ What kind of file a path names, as `File.mode` and `File.linkMode` read it: a re
 
 ### FilePermissions
 
-```maxon fragment
+```maxon
 union FilePermissions
 	bits(value PermissionBits)
 	notReported
@@ -1913,7 +1985,7 @@ The kind and the permissions of a file, as Go's `os.FileMode` holds them.
 
 ### FileStamp
 
-```maxon fragment
+```maxon
 union FileStamp
 	absent
 	present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)
@@ -1969,7 +2041,7 @@ Whether a lock keeps every other lock of the file out (`exclusive`), or only an 
 
 ### FileLockAttempt
 
-```maxon fragment
+```maxon
 union FileLockAttempt
 	acquired(lock FileLock)
 	heldByAnother
@@ -2078,7 +2150,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `main.maxon main .maxon src`, `true true false true`, `main.txt`.
+```stdout
+main.maxon main .maxon src
+true true false true
+main.txt
+```
 
 ## Directory
 
@@ -2129,7 +2205,7 @@ end 'DirectoryDeleteError'
 
 ### DirectoryCreateError
 
-```maxon fragment
+```maxon
 union DirectoryCreateError implements Error
 	notADirectory(path FilePath)
 	createFailed(path FilePath)
@@ -2259,12 +2335,14 @@ not yet handed out.
 
 ### ByteSource
 
-```maxon fragment
+```maxon
 interface ByteSource
 	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
 end 'ByteSource'
 
 type StreamReader uses Source where Source implements ByteSource
+	public var source as Source
+end 'StreamReader'
 ```
 
 A source's `readSome` answers between one and `most` bytes, parking the calling green thread until one
@@ -2355,7 +2433,7 @@ below write the same framing.
 
 `readContentLengthFrame()` throws a `FrameError`:
 
-```maxon fragment
+```maxon
 union FrameError implements Error
 	ended
 	malformed(detail String)
@@ -2427,7 +2505,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-It prints `one two` and a newline.
+```stdout
+one two
+```
 
 ## CommandLine
 
@@ -2459,7 +2539,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Run as `program 50` it prints `50 rounds`, run bare it prints `1000 rounds`, and run as `program -3` or `program many` it returns 2.
+```stdout
+1000 rounds
+```
+
+That is the run with no argument. Run as `program 50` it prints `50 rounds`, and run as `program -3` or `program many` it returns 2.
 
 ## Log
 
@@ -2486,7 +2570,7 @@ end 'main'
 
 Output:
 
-```
+```stdout
 {"level":"INFO","msg":"started","mode":"fast","workers":4}
 {"level":"INFO","msg":"loaded","rows":12}
 {"level":"ERROR","msg":"failed","service":"api","req":{"retry":false}}
@@ -2601,7 +2685,7 @@ end 'main'
 
 Output:
 
-```
+```stdout
 level=DEBUG msg=started
 level=WARN msg=slow seconds=1.5
 0
@@ -2629,7 +2713,7 @@ level=WARN msg=slow seconds=1.5
 
 #### LogError
 
-```maxon fragment
+```maxon
 union LogError implements Error
 	noSuchSink(name String)
 	duplicateSink(name String)
@@ -2641,7 +2725,7 @@ A root refuses a call with a sink name it does not have, one it already has, or 
 
 #### LogEndError
 
-```maxon fragment
+```maxon
 union LogEndError implements Error
 	closeFailed(sink String)
 end 'LogEndError'
@@ -2675,7 +2759,7 @@ The line format of `Logger.console` and `Logger.file`.
 
 #### LogFormat
 
-```maxon fragment
+```maxon
 union LogFormat
 	text(options LogOptions)
 	json(options LogOptions)
@@ -2710,7 +2794,7 @@ keeps the floor it had.
 
 #### LogLevelListener
 
-```maxon fragment
+```maxon
 interface LogLevelListener
 	function setLogLevels(mutates self, levels frozen with LogLevelTable)
 end 'LogLevelListener'
@@ -2728,7 +2812,7 @@ droppable to be an interface value, so an open file is no writer: `addFile` is t
 
 #### LogFormatter
 
-```maxon fragment
+```maxon
 interface LogFormatter extends Copyable requires service
 	function format(record LogRecord, mutates into ByteArray)
 	function formatBound(attrs LogAttrs, group String, mutates into ByteArray)
@@ -2742,7 +2826,7 @@ end 'LogFormatter'
 
 #### LogWriter
 
-```maxon fragment
+```maxon
 interface LogWriter requires service
 	function write(mutates self, bytes ByteArray)
 	function finish(consumes self)
@@ -2850,7 +2934,7 @@ end 'ProcessPriorityError'
 
 ### PriorityReading
 
-```maxon fragment
+```maxon
 union PriorityReading
 	level(priority ProcessPriority)
 	other(raw FullRangeInt)
@@ -2880,7 +2964,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true unset` and `A b=c`.
+```stdout
+true unset
+A b=c
+```
 
 ### DescendantProcess
 
@@ -2946,7 +3033,7 @@ time, since an id is used again once its process has ended.
 
 ### ProcessError
 
-```maxon fragment
+```maxon
 enum ProcessError implements Error
 	notFound
 	notPermitted
@@ -3143,15 +3230,22 @@ microseconds since 1970. Two identities are equal when the id and the start are.
 | `hasEnded()` | `bool` | `ProcessError` | Whether the process has ended: true where it opens and its handle says so, and where it no longer opens. |
 | `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` code where the process no longer opens. |
 
-```maxon fragment
+```maxon
 // A child prints the identity of a process it holds; its parent asks about that process without holding it.
-let held = try Process.open(Process.id()) otherwise return 1
-print("{held.identity()}\n")
-held.close()
+function announce() returns ExitCode
+	let held = try Process.open(Process.id()) otherwise return 1
+	print("{held.identity()}\n")
+	held.close()
+	return 0
+end 'announce'
 
 // the parent, having read the line:
-let named = try ProcessIdentity.fromString(line) otherwise return 2
-let ended = try named.hasEnded() otherwise return 3
+function askAfter(line String) returns ExitCode
+	let named = try ProcessIdentity.fromString(line) otherwise return 2
+	let ended = try named.hasEnded() otherwise return 3
+	print("ended: {ended}\n")
+	return 0
+end 'askAfter'
 ```
 
 ### ProcessDetails
@@ -3171,7 +3265,7 @@ What the host said of a process at the moment `details()` asked: a value, never 
 
 ### ProcessOwner
 
-```maxon fragment
+```maxon
 union ProcessOwner
 	uid(id UserId)
 	sid(text String)
@@ -3187,7 +3281,7 @@ end 'ProcessOwner'
 
 ### ProcessWait
 
-```maxon fragment
+```maxon
 union ProcessWait
 	ended(code Reading with ProcessExitCode)
 	stillRunning
@@ -3202,7 +3296,7 @@ end 'ProcessWait'
 
 ### TreeEnd
 
-```maxon fragment
+```maxon
 union TreeEnd
 	ended
 	survived(osError OsErrorCode)
@@ -3226,7 +3320,7 @@ refused and no wait saw the child end within five seconds, or the handle was rel
 
 ### Signal
 
-```maxon fragment
+```maxon
 enum Signal
 	interrupt
 	hangup
@@ -3298,7 +3392,7 @@ beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP. The interpreter runs t
 
 ### InterruptError
 
-```maxon fragment
+```maxon
 union InterruptError implements Error
 	unsupported(signal Signal)
 	notSubscribable(signal Signal)
@@ -4594,7 +4688,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `docs-demo-segment 42 8`.
+```stdout
+docs-demo-segment 42 8
+```
 
 ## Pid Space
 
@@ -4640,7 +4736,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `second`.
+```stdout
+second
+```
 
 ### Beside
 
@@ -5494,7 +5592,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `ping`.
+```stdout
+ping
+```
 
 ### AcceptAttempt
 
@@ -6089,7 +6189,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `200 OK hi yes`.
+```stdout
+200 OK hi yes
+```
 
 ### HttpMethod
 
@@ -6262,7 +6364,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `200 hello /world`.
+```stdout
+200 hello /world
+```
 
 ### HttpServer
 
@@ -6437,7 +6541,7 @@ throws nothing.
 
 What a handler can tell of the connection a request arrived on, from `exchange.security()`.
 
-```maxon fragment
+```maxon
 public union HttpConnectionSecurity
 	plaintext
 	tls(protocol TlsProtocol, cipherSuite TlsCipherSuite, applicationProtocol TlsApplicationProtocol, peerCertificates ByteArrays)
@@ -6492,6 +6596,19 @@ end 'HttpFieldError'
 
 A field's name (RFC 9110 section 5.1): a common one, or `custom` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`, so `HttpFieldName from "X-Made-By"` is the door of a literal, which panics where `of` would throw. Either door gives the common case for text that spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals another and hashes as it does whatever their case.
 
+<!-- within:
+...
+
+extension HttpFieldName
+	function equals(other HttpFieldName) returns bool
+		return self.ordinal == other.ordinal
+	end 'equals'
+
+	function hash() returns HashValue
+		return self.ordinal.hash()
+	end 'hash'
+end 'HttpFieldName'
+-->
 ```maxon fragment
 union HttpFieldName implements Equatable, Hashable, InitableFromStringLiteral
 	accept
@@ -6539,6 +6656,19 @@ Each common case is the field of its name as RFC 9110 spells it: `accept` is `Ac
 
 A field's value (RFC 9110 section 5.5): a common one, the content types each with its usual charset, or `text` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`; `HttpFieldValue from "max-age=60"` is the door of a literal, which panics where `of` would throw, and either door gives the common case for text that is a common value exactly.
 
+<!-- within:
+...
+
+extension HttpFieldValue
+	function equals(other HttpFieldValue) returns bool
+		return self.ordinal == other.ordinal
+	end 'equals'
+
+	function hash() returns HashValue
+		return self.ordinal.hash()
+	end 'hash'
+end 'HttpFieldValue'
+-->
 ```maxon fragment
 union HttpFieldValue implements Equatable, Hashable, InitableFromStringLiteral
 	plainText
@@ -6706,7 +6836,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `https example.com 8080 /a/b q=1 https://user@example.com:8080/a/b?q=1#top` and `http://a/b/g no host`.
+```stdout
+https example.com 8080 /a/b q=1 https://user@example.com:8080/a/b?q=1#top
+http://a/b/g no host
+```
 
 ## Json
 
@@ -6854,7 +6987,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `jsonObject maxon 42 b` and `{"ok":true,"score":1.5}`.
+```stdout
+jsonObject maxon 42 b
+{"ok":true,"score":1.5}
+```
 
 ## Base64
 
@@ -6890,7 +7026,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `TWF4b24= Maxon` and `invalidLength`.
+```stdout
+TWF4b24= Maxon
+invalidLength
+```
 
 ## Hex
 
@@ -6925,7 +7064,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `4d61786f6e Maxon` and `invalidLength`.
+```stdout
+4d61786f6e Maxon
+invalidLength
+```
 
 ## Pem
 
@@ -6982,7 +7124,7 @@ end 'main'
 
 Output:
 
-```
+```stdout
 -----BEGIN PUBLIC KEY-----
 a2V5IGJ5dGVz
 -----END PUBLIC KEY-----
@@ -7099,7 +7241,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `05 false` and `negativeInteger`.
+```stdout
+05 false
+negativeInteger
+```
 
 ## Key material
 
@@ -7183,8 +7328,12 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`, the SHA-256 digest of `abc`,
-and `48 64`.
+```stdout
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+48 64
+```
+
+The first line is the SHA-256 digest of `abc`.
 
 ## Hmac
 
@@ -7209,7 +7358,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843 true`.
+```stdout
+5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843 true
+```
 
 ## Hkdf
 
@@ -7255,7 +7406,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `16` and `outputTooLong`.
+```stdout
+16
+outputTooLong
+```
 
 ## Rsa
 
@@ -7308,7 +7462,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `invalidPublicKey`.
+```stdout
+invalidPublicKey
+```
 
 ## AesGcm
 
@@ -7443,7 +7599,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `21 5` and `authenticationFailed`.
+```stdout
+21 5
+authenticationFailed
+```
 
 ## ChaCha20Poly1305
 
@@ -7606,7 +7765,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true`.
+```stdout
+true
+```
 
 ## Ecdsa
 
@@ -7968,7 +8129,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `invalidCertificate`.
+```stdout
+invalidCertificate
+```
 
 ## Hasher
 
@@ -8021,7 +8184,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true`.
+```stdout
+true
+```
 
 ### KeyedHasher
 
@@ -8057,7 +8222,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true`.
+```stdout
+true
+```
 
 ### HashSeed
 
@@ -8137,7 +8304,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true true`.
+```stdout
+true true
+```
 
 ### CivilDate
 
@@ -8161,7 +8330,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `2024-10-04 11017`, then `2023-11-14T22:13:20.123Z`.
+```stdout
+2024-10-04 11017
+2023-11-14T22:13:20.123Z
+```
 
 ### CivilDateError
 
@@ -8225,7 +8397,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `worker` then `main`.
+```stdout
+worker
+main
+```
 
 ### MachinePin
 
@@ -8506,7 +8681,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `true 1`.
+```stdout
+true 1
+```
 
 ### HeapActivity
 
@@ -8577,7 +8754,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `42`.
+```stdout
+42
+```
 
 A `Reply` is [noncopyable](LANGUAGE_REFERENCE.md#destructors). It lives in a service's state, in a container
 or in a message argument. Any message may call [`answer(value)`](BUILTINS_gen.md#reply). Each reply can be answered only once.
@@ -8671,7 +8850,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
+```stdout
+0.0 1.0 3.0 1024.0
+0.7853981633974483 true
+```
 
 ## Primitive Extensions
 
@@ -8718,7 +8900,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Output: `greaterThan equalTo greaterThan 5`.
+```stdout
+greaterThan equalTo greaterThan 5
+```
 
 ## Testing
 

@@ -12,7 +12,7 @@ It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the measur
 
 ## Layout
 
-```
+```text
 bench/concurrency/
   <workload>.maxon          the Maxon program
   <workload>/main.go        the Go program, the oracle for its output
@@ -43,7 +43,7 @@ definition.
 
 The worker-pool kernel, identical in both languages:
 
-```
+```text
 x := uint64(task) + 1
 repeat K times: x ^= x<<13; x ^= x>>7; x ^= x<<17
 result = x >> 32
@@ -111,7 +111,7 @@ the arguments it used.
 
 ## The harness
 
-```
+```bash
 python tools/scripts/bench-concurrency.py                        # every workload, the slot compiler, 5 runs
 python tools/scripts/bench-concurrency.py --runs 3 --filter ping-pong --filter fan-in
 python tools/scripts/bench-concurrency.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler and programs vs slot
@@ -196,7 +196,7 @@ The script runs on Python 3.9 or newer and needs only the standard library.
   does not exist, the machine is not arm64, or `/usr/bin/time` is missing in it. The machine writes the
   re-run's output to files under the out directory and the harness prints them as they grow, because
   `orb run` can drop the tail of a large piped output. Setting the machine up:
-  ```
+  ```bash
   orb create ubuntu ubuntu                                        # an arm64 machine on an Apple Silicon Mac
   orb -m ubuntu sudo apt-get install -y time                      # GNU time
   # Go for linux-arm64 from go.dev/dl, unpacked to ~/.local/go inside the machine

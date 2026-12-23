@@ -8,12 +8,26 @@
 import { Code } from 'astro:components';
 import rawGrammar from '../../../vscode-extension/syntaxes/maxon.tmLanguage.json';
 
+// A page names a file and never spells a program itself, so what it shows is a program the gate compiles.
+const programs = import.meta.glob<string>(['../../../examples/**/*.maxon', '../snippets/**/*.maxon'], {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+const texts = new Map(
+  Object.entries(programs).map(([key, text]) => [key.replace(/^\.\.\/\.\.\/\.\.\//, '').replace(/^\.\.\//, 'website/src/'), text]),
+);
+
 // Shiki matches a fenced block's language against the grammar's lowercase `name`.
 // Clone so we don't mutate the shared imported module object.
 const grammar = { ...rawGrammar, name: 'maxon' };
 
 interface Props {
-  code: string;
+  /** The program shown, as a path from the repository's root: a file below `examples/` or `website/src/snippets/`. */
+  file: string;
+  /** Shows only the lines between `// region: <region>` and `// end region: <region>` of the file. */
+  region?: string;
   /** Optional filename shown as a title bar above the code. */
   title?: string;
   /**
@@ -23,7 +37,40 @@ interface Props {
   compact?: boolean;
 }
 
-const { code, title, compact = false } = Astro.props;
+const { file, region, title, compact = false } = Astro.props;
+
+const text = texts.get(file);
+
+if (text === undefined) {
+  throw new Error(`MaxonCode: "${file}" is no program below examples/ or website/src/snippets/.`);
+}
+
+const lines = text.replace(/\r\n/g, '\n').split('\n');
+
+function linesOfRegion(name: string): string[] {
+  const linesSaying = (marker: string) => lines.flatMap((line, index) => (line.trim() === marker ? [index] : []));
+  const begins = linesSaying(`// region: ${name}`);
+  const ends = linesSaying(`// end region: ${name}`);
+
+  if (begins.length !== 1 || ends.length !== 1 || ends[0] < begins[0]) {
+    throw new Error(`MaxonCode: ${file} must hold one "// region: ${name}" line followed by one "// end region: ${name}" line.`);
+  }
+
+  return lines.slice(begins[0] + 1, ends[0]);
+}
+
+const shown = (region === undefined ? lines : linesOfRegion(region)).filter((line) => !/^\s*\/\/ (end )?region: /.test(line));
+const indent = Math.min(...shown.filter((line) => line.trim() !== '').map((line) => line.length - line.trimStart().length));
+const code = shown
+  .map((line) => line.slice(indent))
+  .join('\n')
+  .replace(/^\n+/, '')
+  .trimEnd();
+
+if (code === '') {
+  const what = region === undefined ? file : `the region "${region}" of ${file}`;
+  throw new Error(`MaxonCode: ${what} holds no line to show.`);
+}
 ---
 
 <div class="mx-codeblock overflow-hidden rounded-xl border border-ink-700 bg-ink-950/80 shadow-2xl shadow-black/40">
@@ -44,7 +91,7 @@ const { code, title, compact = false } = Astro.props;
       compact && 'mx-code-wrap',
     ]}
   >
-    <Code code={code.trim()} lang={grammar as any} theme="github-dark" />
+    <Code code={code} lang={grammar as any} theme="github-dark" />
   </div>
 </div>
 

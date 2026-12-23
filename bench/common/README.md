@@ -4,7 +4,7 @@
 print the same lines. What is not specific to a workload lives here: the argument parsing, the timing loop, the
 clock, the digest helper and the printing of a row.
 
-```
+```text
 bench/common/
   BenchProgram.maxon   the Maxon half
   go/                  the Go half: package benchcommon, module maxon.dev/bench/common (Go 1.24 or newer)

@@ -59,7 +59,7 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 
 ## The landing rounds
 
-```
+```powershell
 .\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>]
 ```
 
@@ -144,7 +144,7 @@ machine before explaining it. A failing step in any round never pushes and the c
 naming the step. At the end it prints one line to paste to the coordinating
 session:
 
-```
+```text
 Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>)
 ```
 
@@ -171,7 +171,7 @@ rebase over rows alone is tier `none`, and a conflict in the table is resolved b
 
 One command, the same on every machine and from every script (`gate land`, a hand-run landing):
 
-```
+```powershell
 .\tools\gate.ps1 check --focused [--since=<rev>]
 ```
 
@@ -256,9 +256,10 @@ corpus adds `lint support files`; a path under `stdlib/` adds `stdlib compiles f
 --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another
 target compiles is met here; a path under `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of
 tests, adds `stdlib's tests compile` (`test stdlib --compile-only`, every module's tests built as one program and none run), which meets
-a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show; `examples/` or `bench/` adds `examples`; `tools/scripts/` adds `script programs` (the programs under it built by the scripts that
-hold which they are, none run; `lint tools/scripts` lints them as the same scripts stage them); a changed `docs/*.md` adds `samples`, of
-the changed documents alone. A step that needs `node` fails, naming what is missing
+a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show; `examples/`, `bench/` or `website/src/snippets/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs` (the programs
+under it built by the scripts that hold which they are, none run; `lint tools/scripts` lints them as the same scripts stage them); a changed
+checked document (every `.md` or `.mdx` file that git tracks but those below `specs/`, `tests/` or the site's blog, and the pages that
+`sync-docs` generates) adds `samples`, of the changed documents alone. A step that needs `node` fails, naming what is missing
 and the command that installs it, on a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its
 directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved
 a dependency). A driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`), `tools/gate.ps1`, `tools/gate.sh`,

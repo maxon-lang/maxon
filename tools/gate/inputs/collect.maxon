@@ -27,15 +27,15 @@ function spec(path String, text String, doc MarkdownDocument, item SpecCase) ret
 	for note in item.comments 'comments'
 		if needsFixture(note.comment.body) then return Option.none
 	end 'comments'
-	var files = Sources.create(0)
+	var files = splitter.Sources.create(0)
 	var run = true
 	for i in item.firstBlock upto item.untilBlock 'blocks'
 		let block = try doc.blocks.get(i) otherwise panic("a spec case lies outside its document")
 		if block.tag == Markdown.maxonFenceTag() 'source'
 			if files.count() != 0 then return Option.none
-			let sources = project(text.sliceBytes(block.begin, endPos: block.until))
-			if not sources.isSome() then return Option.none
-			files = sources.unwrap()
+			let split = splitter.project(text.sliceBytes(block.begin, endPos: block.until))
+			if not split.isSome() then return Option.none
+			files = split.unwrap()
 		end 'source' else if block.tag == "maxoncstderr" or block.tag == "maxoncstderr:{hosts.target()}" 'errors'
 			run = false
 		end 'errors'
@@ -49,7 +49,7 @@ end 'spec'
 
 function corpus(root String, path String, group String) returns Option with Program throws sys.Failure
 	let source = try sys.readText(sys.inRoot(root, path: path))
-	var files = single(source.clone())
+	var files = splitter.single(source.clone())
 	var run = true
 	for line in source.lines() 'lines'
 		let body = try line.trim().cutPrefix("// ").clone() otherwise continue 'lines'
@@ -60,10 +60,10 @@ function corpus(root String, path String, group String) returns Option with Prog
 			let held = Markdown.commentValue(body)
 			if not held.isSome() then return Option.none
 			let support = held.unwrap()
-			if not safePart(support) or support == "main" then return Option.none
-			let name = "{support}{sourceSuffix}"
+			if not splitter.safePart(support) or support == "main" then return Option.none
+			let name = "{support}{splitter.sourceSuffix}"
 			let extra = try sys.readText(sys.inRoot(root, path: "tests/support/{name}"))
-			files.push(Source.make(name, text: extra))
+			files.push(splitter.Source.make(name, text: extra))
 		end 'additional'
 	end 'lines'
 	if group == errorsRoot and run then return Option.none
@@ -73,16 +73,16 @@ end 'corpus'
 function examples(root String, mutates pool Pool) throws sys.Failure
 	for name in try sys.sortedNames(sys.inRoot(root, path: exampleRoot)) 'names'
 		let path = "{exampleRoot}/{name}"
-		var files = Sources.create(0)
-		if name.endsWith(sourceSuffix) 'single'
-			files = single(try sys.readText(sys.inRoot(root, path: path)))
-		end 'single' else if File.exists(try sys.pathOf(sys.inRoot(root, path: "{path}/{entryName}"))) 'folder'
+		var files = splitter.Sources.create(0)
+		if name.endsWith(splitter.sourceSuffix) 'single'
+			files = splitter.single(try sys.readText(sys.inRoot(root, path: path)))
+		end 'single' else if File.exists(try sys.pathOf(sys.inRoot(root, path: "{path}/{splitter.entryName}"))) 'folder'
 			for native in try sys.filesBelowRoot(root, dir: path) 'project'
 				let part = native.replace("\\", with: "/")
-				if not part.endsWith(sourceSuffix) then continue 'project'
+				if not part.endsWith(splitter.sourceSuffix) then continue 'project'
 				let relative = try part.cutPrefix("{path}/").clone() otherwise panic("{part} lies outside {path}")
-				if not safeName(relative) then throw sys.fail("cannot stage example file {part}")
-				files.push(Source.make(relative, text: try sys.readText(sys.inRoot(root, path: part))))
+				if not splitter.safeName(relative) then throw sys.fail("cannot stage example file {part}")
+				files.push(splitter.Source.make(relative, text: try sys.readText(sys.inRoot(root, path: part))))
 			end 'project'
 		end 'folder' else 'other'
 			continue 'names'
@@ -93,6 +93,27 @@ function examples(root String, mutates pool Pool) throws sys.Failure
 	end 'names'
 end 'examples'
 
+// docs takes the whole programs of the documents of docs/ itself: a fragment and a shown refusal are no program to run.
+function docs(root String, mutates pool Pool) throws sys.Failure
+	var documents = StringArray.create(0)
+	for name in try sys.sortedNames(sys.inRoot(root, path: docsRoot)) 'names'
+		if name.endsWith(suites.markdownExtension) then documents.push("{docsRoot}/{name}")
+	end 'names'
+	let found = try suites.documentSamples(root, documents: suites.Documents.only(documents))
+	if found.refusals.count() > 0 then throw sys.fail(found.refusals.joined(separator: "\n"))
+	var marked = 0 as Count
+	for block in found.samples 'samples'
+		if not block.isWholeProgram() 'marked'
+			marked = try marked + 1 otherwise panic("gate: more marked blocks than a count holds")
+		end 'marked' else if block.isTest() 'test'
+			pool.add(Option.none)
+		end 'test' else 'program'
+			pool.add(Option.some(Program.make(block.name(), files: splitter.single(splitter.normalized(suites.wholeProgramOf(block))), run: true, args: StringArray.create(0))))
+		end 'program'
+	end 'samples'
+	pool.excluded = marked
+end 'docs'
+
 function collect(root String, mutates pool Pool) throws sys.Failure
 	let group = pool.group.clone()
 	if group == exampleRoot 'examples'
@@ -100,27 +121,19 @@ function collect(root String, mutates pool Pool) throws sys.Failure
 		return
 	end 'examples'
 	if group == docsRoot 'docs'
-		let found = try suites.documentSamples(root, documents: suites.Documents.every)
-		pool.excluded = found.marked
-		for block in found.samples 'samples'
-			if block.isTest() 'test'
-				pool.add(Option.none)
-			end 'test' else 'program'
-				pool.add(Option.some(Program.make(block.name(), files: single(normalized(block.program())), run: true, args: StringArray.create(0))))
-			end 'program'
-		end 'samples'
+		try docs(root, pool: pool)
 		return
 	end 'docs'
 	for native in try sys.filesBelowRoot(root, dir: group) 'files'
 		let path = native.replace("\\", with: "/")
 		if group == specsRoot 'specs'
-			if not path.endsWith(".md") then continue 'files'
+			if not path.endsWith(suites.markdownExtension) then continue 'files'
 			let text = try sys.readText(sys.inRoot(root, path: path))
 			let doc = MarkdownDocument.scan(text)
 			for item in doc.cases 'cases'
 				pool.add(spec(path, text: text, doc: doc, item: item))
 			end 'cases'
-		end 'specs' else if path.endsWith(sourceSuffix) 'corpus'
+		end 'specs' else if path.endsWith(splitter.sourceSuffix) 'corpus'
 			pool.add(try corpus(root, path: path, group: group))
 		end 'corpus'
 	end 'files'

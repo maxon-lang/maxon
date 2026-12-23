@@ -17,11 +17,6 @@ let skipWord = "--skip"
 
 let programExtension = ".maxon"
 
-// sampleDocumentsPrefix holds the documents whose Maxon blocks the step `samples` checks, docs/*.md.
-let sampleDocumentsPrefix = "docs/"
-
-let documentExtension = ".md"
-
 let runtimeTestsPrefix = "tests/runtime/"
 
 // harnessDirective starts the line that makes a test of the runtime a harness of `fuzz --scheduler`.
@@ -34,7 +29,7 @@ end 'generatorInputs'
 
 // isDocument is whether the file is Markdown that no step runs as a test: a spec file and a file of the corpus are not.
 function isDocument(path String) returns bool
-	return path.endsWith(documentExtension) and not path.startsWith(specsPrefix) and not path.startsWith(suites.corpusDirectory)
+	return path.endsWith(suites.markdownExtension) and not path.startsWith(specsPrefix) and not path.startsWith(suites.corpusDirectory)
 end 'isDocument'
 
 // isDocumentation is whether a change of the file changes documentation alone: a document, or a file that is only text of one
@@ -51,8 +46,8 @@ union Match
 	within(prefixes StringArray, suffixes StringArray)
 	// classedAs are the paths of the kind that the table of the change's cases gives them.
 	classedAs(kind PathKind)
-	// sampleDocument is a document of docs/ that is there, whose samples the step `samples` checks.
-	sampleDocument
+	// checkedDocument is a document whose samples the step `samples` checks (suites.isCheckedDocument).
+	checkedDocument
 	// schedulerHarness is a test of the runtime that is there and that the scheduler lane runs (isSchedulerHarness).
 	schedulerHarness
 	// generated is a file a generator reads outside tools/gen/, or a file a generator writes.
@@ -68,7 +63,7 @@ union Match
 			prefixed(prefixes) gives startsWithOne(path, prefixes: prefixes)
 			within(prefixes, suffixes) gives startsWithOne(path, prefixes: prefixes) and endsWithOne(path, suffixes: suffixes)
 			classedAs(kind) gives classify(root, path: path) == kind
-			sampleDocument gives isSampleDocument(root, path: path)
+			checkedDocument gives suites.isCheckedDocument(root, path: path)
 			schedulerHarness gives isSchedulerHarness(root, path: path)
 			generated gives generatorInputs().contains(path) or sys.isGeneratedPath(path)
 			compilerInput gives isCompilerInput(path)
@@ -96,13 +91,6 @@ function endsWithOne(path String, suffixes StringArray) returns bool
 	end 'suffixes'
 	return false
 end 'endsWithOne'
-
-// isSampleDocument is whether the path is a document of docs/ itself, not below a directory of it, that is there.
-function isSampleDocument(root String, path String) returns bool
-	let name = try path.cutPrefix(sampleDocumentsPrefix) otherwise return false
-	if not path.endsWith(documentExtension) or name.contains("/") then return false
-	return File.exists(try sys.pathOf(sys.inRoot(root, path: path)) otherwise return false)
-end 'isSampleDocument'
 
 // isSchedulerHarness is whether the path is a program below tests/runtime, there, with a line of the model-harness directive.
 function isSchedulerHarness(root String, path String) returns bool
@@ -254,6 +242,15 @@ function schedulerLaneChange() returns Trigger
 	return tested.plus(Trigger.of("a harness of the scheduler lane", kind: Match.schedulerHarness))
 end 'schedulerLaneChange'
 
+// examplesChange is a change below a tree whose programs the step of the examples compiles.
+function examplesChange() returns Trigger
+	var below = StringArray.create(0)
+	for tree in suites.words(suites.exampleTrees) 'trees'
+		below.push("{tree}/")
+	end 'trees'
+	return Trigger.under(below.joined(separator: " "))
+end 'examplesChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
@@ -320,7 +317,7 @@ function ruleOf(c Candidate) returns Rule
 	end 'trees'
 	if name == suites.lintDriverFilesStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile))
 	if name == suites.lintSupportFilesStep then return Rule.when(Trigger.of("a support file of the corpus", kind: Match.classedAs(PathKind.supportFile)))
-	if name == suites.examplesStep then return Rule.when(Trigger.under("examples/ bench/"))
+	if name == suites.examplesStep then return Rule.when(examplesChange())
 	if name == suites.scriptProgramsStep then return Rule.when(Trigger.under("tools/scripts/"))
 	// sync-docs checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
 	// so a rename or deletion in any cited top-level directory must trigger it too.
@@ -330,7 +327,7 @@ function ruleOf(c Candidate) returns Rule
 	// The tasks start the launchers, which fetch the seed with tools/scripts/ and run the gate, and package and install the extension; a
 	// change of the compiler, its runtime or its library is held by the chain, which builds them as the task `build` does.
 	if name == suites.driverTasksStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile).plus(Trigger.under("tools/gate.ps1 tools/gate.sh tools/scripts/ tools/gate/ vscode-extension/")))
-	if name == suites.samplesStep then return Rule.documentCheck(Trigger.of("a document of {sampleDocumentsPrefix}", kind: Match.sampleDocument))
+	if name == suites.samplesStep then return Rule.documentCheck(Trigger.of("a checked document", kind: Match.checkedDocument))
 	if name == debugInfoStep then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
@@ -407,7 +404,7 @@ export type Focused
 		var read = changed.clone()
 		read.append(documentPaths.clone())
 		for path in read 'documents'
-			if isSampleDocument(root, path: path) then documents.push(path.clone())
+			if suites.isCheckedDocument(root, path: path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
 		var present = StringArray.create(0)

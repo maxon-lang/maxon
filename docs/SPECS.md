@@ -142,12 +142,13 @@ reads the printed IR itself. This is where an emitted-code property that must go
 
 ### Executable Examples (Compile Errors)
 
-For code that demonstrates compile/parse errors:
+For code that demonstrates compile/parse errors, the case holds its program in a ` ```maxon ` block, with no word after
+`maxon`, and the refusal in a `maxoncstderr` block after it:
 
 ```maxon error
 function main() returns ExitCode
 	let x = "not a number"
-	return x + 5
+	return x + 5 // E2004: Cannot operate on String and int
 end 'main'
 ```
 ```maxoncstderr

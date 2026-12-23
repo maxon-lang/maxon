@@ -12,7 +12,7 @@ It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the measur
 
 ## Layout
 
-```
+```text
 bench/hash/
   hash.maxon           the Maxon program: its pools, tables and workloads
   go/main.go           the Go program (hash/maphash, map, crypto/sha256)
@@ -72,14 +72,14 @@ The digest on every row is the same in both languages and on every tier, so veri
 
 ## The programs
 
-```
+```text
 hash [repeats [divisor]]                      the Maxon program; both default to 5 and 1
 hash [repeats [divisor]]                      the Go program
 ```
 
 Each workload runs `base iterations / divisor` ops (at least 1), `repeats` times, and prints one line:
 
-```
+```text
 workload bytesPerOp iterations repeats bestNanos digest
 ```
 
@@ -168,7 +168,7 @@ names the Go arm it divides by. `go-software` is the knob that makes Go's own ha
 
 ## The harness
 
-```
+```bash
 python tools/scripts/bench-hash.py                                 # the slot compiler on every tier, 5 runs
 python tools/scripts/bench-hash.py --tiers aes                     # only these tiers
 python tools/scripts/bench-hash.py --ref <pre-change-sha> --note "..."   # A/B: the control commit's compiler vs slot

@@ -1583,7 +1583,7 @@ A build whose set cannot be placed fails with `E6002`, exit 1, and one line on s
 step the system refused and its reason. `E6002` covers every step of the placement under an output directory that is there; a
 directory missing from the output's path is the user's path, not a placement, and is refused without a code (below):
 
-```
+```text
 error E6002: could not replace the build output at <output>: <step> was refused (<reason>), so the output and the files beside it are as they were
 ```
 

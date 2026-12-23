@@ -1,0 +1,454 @@
+// The blocks of a document that claim something of a program, and the marks that say what (docs/COMPILER.md, "The samples of
+// the documents"): a Maxon block is a whole program, a fragment in the surroundings of the comment above its fence, or one that
+// the compiler refuses, and a stdout block shows what the program before it prints. A misused mark is a refusal, never a block
+// left unchecked.
+
+let maxonLanguage = "maxon"
+
+let fragmentMarker = "fragment"
+
+let errorMarker = "error"
+
+let outputLanguage = "stdout"
+
+let withinStart = "<!-- within"
+
+let withinOpener = "<!-- within:"
+
+let gapMarker = "..."
+
+let fenceTicks = "```"
+
+let tildeFence = "~~~"
+
+let quoteMarker = ">"
+
+// BlockMark is what a Maxon block's fence says it is.
+export enum BlockMark
+	program
+	fragment
+	erroneous
+end 'BlockMark'
+
+// DocumentLine is a line of a program to check: its text, its line in the document, 0 for one that the step adds, the bytes of
+// the fence's indent cut from its front there, and the bytes of the block's place put before it.
+export type DocumentLine
+	export var text as String
+	export var line as Count
+	var cut as Count
+	var added as Count
+
+	static function make(consumes text String, line Count, cut Count, added Count = 0) returns DocumentLine
+		return DocumentLine{text: text, line: line, cut: cut, added: added}
+	end 'make'
+
+	// documentColumn is the column of the document's line that the column of this one is at.
+	export function documentColumn(column Count) returns Count
+		return try column + cut - added otherwise 1
+	end 'documentColumn'
+end 'DocumentLine'
+
+export typealias DocumentLines = Array with DocumentLine
+
+// Surroundings are the lines of a `<!-- within:` comment around the block whose fence is on fenceLine, the block's place
+// indented by gap.
+type Surroundings
+	var line as Count
+	var fenceLine as Count
+	var indent as String
+	var gap as String
+	var gapLine as Count
+	var above as DocumentLines
+	var below as DocumentLines
+	// sound is whether the comment can surround a block; an unsound one is refused already.
+	var sound as bool
+
+	// open is the comment that opens at line, before its lines are read.
+	static function open(line Count, fenceLine Count, indent String) returns Surroundings
+		return Surroundings{line: line, fenceLine: fenceLine, indent: indent.clone(), gap: "", gapLine: line, above: DocumentLines.create(0), below: DocumentLines.create(0), sound: true}
+	end 'open'
+end 'Surroundings'
+
+typealias AllSurroundings = Array with Surroundings
+
+// Shown is a stdout block: the line of its fence and its lines.
+export type Shown
+	export var line as Count
+	export var lines as StringArray
+
+	static function make(line Count, consumes lines StringArray) returns Shown
+		return Shown{line: line, lines: lines}
+	end 'make'
+end 'Shown'
+
+// Sample is a Maxon block to check: the document, the line of its opening fence counted from 1, its mark, and its lines without
+// the fence's indent.
+export type Sample
+	export var document as String
+	export var line as Count
+	export var mark as BlockMark
+	var indent as String
+	export var lines as StringArray
+	var surroundings as Option with Surroundings
+	export var shown as Option with Shown
+
+	static function make(document String, line Count, mark BlockMark, indent String, consumes lines StringArray, consumes surroundings Option with Surroundings) returns Sample
+		return Sample{document: document.clone(), line: line, mark: mark, indent: indent.clone(), lines: lines, surroundings: surroundings, shown: Option.none}
+	end 'make'
+
+	// name is the sample's name in a failure, the document and the line of its fence.
+	export function name() returns String
+		return "{document}:{line}"
+	end 'name'
+
+	export function isWholeProgram() returns bool
+		return mark == BlockMark.program
+	end 'isWholeProgram'
+
+	export function isTest() returns bool
+		for l in lines 'lines'
+			if l.startsWith(testStart) then return true
+		end 'lines'
+		return false
+	end 'isTest'
+
+	// lineOfDocument is the line of the document that the block's line of the index is on.
+	export function lineOfDocument(index Count) returns Count
+		return offsetBy(line, count: offsetBy(index, count: 1))
+	end 'lineOfDocument'
+
+	// flattened are the lines of the whole program that checks the block: its surroundings with the block in its place.
+	export function flattened() returns DocumentLines
+		return match surroundings 'around'
+			some(around) gives self.within(around)
+			none gives self.placed("")
+		end 'around'
+	end 'flattened'
+
+	function within(around Surroundings) returns DocumentLines
+		var all = around.above.clone()
+		all.append(self.placed(around.gap))
+		all.append(around.below.clone())
+		return all
+	end 'within'
+
+	// placed are the block's lines, each that holds something put gap further in.
+	function placed(gap String) returns DocumentLines
+		var all = DocumentLines.create(0)
+		for (i, l) in lines.enumerated() 'lines'
+			let put = "" if l == "" else gap.clone()
+			all.push(DocumentLine.make("{put}{l}", line: self.lineOfDocument(i as Count), cut: indent.byteLength(), added: put.byteLength()))
+		end 'lines'
+		return all
+	end 'placed'
+
+	// hasSections is whether the surroundings lay the program out as the files of a project.
+	export function hasSections() returns bool
+		return match surroundings 'around'
+			some(around) gives holdsSection(around.above) or holdsSection(around.below)
+			none gives false
+		end 'around'
+	end 'hasSections'
+end 'Sample'
+
+function holdsSection(lines DocumentLines) returns bool
+	for l in lines 'lines'
+		if splitter.startsSection(l.text) then return true
+	end 'lines'
+	return false
+end 'holdsSection'
+
+export typealias Samples = Array with Sample
+
+// Found is what the documents hold: the samples to check, and the refusals of their marks, each naming its line.
+export type Found
+	export var samples as Samples
+	export var refusals as StringArray
+
+	static function create() returns Found
+		return Found{samples: Samples.create(0), refusals: StringArray.create(0)}
+	end 'create'
+
+	function refuse(mutates self, document String, line Count, why String)
+		refusals.push("{document}:{line}: {why}")
+	end 'refuse'
+end 'Found'
+
+// Before is the Maxon block that a stdout block would belong to: none yet, one that is read, or one refused already.
+union Before
+	none
+	sample(index Count)
+	refused
+end 'Before'
+
+// offsetBy is the position or the line count further on.
+function offsetBy(at Count, count Count) returns Count
+	return try at + count otherwise panic("gate: a position past what a count holds")
+end 'offsetBy'
+
+// documentSamples are the samples of the documents of the repository at root.
+export function documentSamples(root String, documents Documents) returns Found throws sys.Failure
+	var found = Found.create()
+	for path in try documents.paths(root) 'documents'
+		addBlocksOf(path, text: try sys.readText(sys.inRoot(root, path: path)), found: found)
+	end 'documents'
+	return found
+end 'documentSamples'
+
+// addBlocksOf adds the samples of the document's text and the refusals of its marks. A block that no line closes, and one that
+// holds a fence it would be closed by, are refused: either way the block's extent is not what its author meant.
+function addBlocksOf(document String, text String, mutates found Found)
+	let structure = MarkdownDocument.scan(text)
+	let lines = text.lines()
+	var all = surroundingsOf(document, lines: lines, structure: structure, found: found)
+	refuseUnseenFences(document, lines: lines, structure: structure, found: found)
+	var taken = StringArray.create(0)
+	var before = Before.none
+	for block in structure.blocks 'blocks'
+		if not block.closed 'unclosed'
+			found.refuse(document, line: block.line, why: "the block is never closed: close it with a line of its backticks")
+			before = Before.refused
+			continue 'blocks'
+		end 'unclosed'
+		if block.inner.isSome() 'inner'
+			found.refuse(document, line: block.inner.clone().unwrap(), why: "a fence with a tag inside the block opened at line {block.line}, which would close it: close that block first")
+			before = Before.refused
+			continue 'blocks'
+		end 'inner'
+		if block.tag == "" 'untagged'
+			found.refuse(document, line: block.line, why: "give the block its language: {fenceTicks}{maxonLanguage} for Maxon, {fenceTicks}text for text")
+			continue 'blocks'
+		end 'untagged'
+		let words = wordsOf(block.tag)
+		if (try words.get(0) otherwise panic("gate: a tag of no word")) == outputLanguage 'output'
+			addShown(document, block: block, words: words, held: blockLines(text, block: block), before: before, found: found)
+			continue 'blocks'
+		end 'output'
+		if not isMaxonTag(block.tag) then continue 'blocks'
+		before = Before.refused
+		var around = Option.none as Option with Surroundings
+		for each in all 'around'
+			if each.fenceLine != block.line then continue 'around'
+			around = Option.some(each.clone())
+			taken.push("{each.fenceLine}")
+		end 'around'
+		let read = markOf(words)
+		if not read.isSome() 'unknown'
+			found.refuse(document, line: block.line, why: "a Maxon block's fence says \"{block.tag}\": write {fenceTicks}{maxonLanguage} for a program, {fenceTicks}{maxonLanguage} {fragmentMarker} for one that needs its surroundings, or {fenceTicks}{maxonLanguage} {errorMarker} for one the compiler refuses")
+			continue 'blocks'
+		end 'unknown'
+		let mark = read.unwrap()
+		if isMdx(document) and mark != BlockMark.program 'mdx'
+			found.refuse(document, line: block.line, why: "a marked block is not taken in an .mdx page: write a whole program")
+			continue 'blocks'
+		end 'mdx'
+		if around.isSome() 'surrounded'
+			if not fits(document, block: block, mark: mark, around: around.clone().unwrap(), found: found) then continue 'blocks'
+		end 'surrounded' else if mark == BlockMark.fragment 'bare'
+			found.refuse(document, line: block.line, why: "a {fenceTicks}{maxonLanguage} {fragmentMarker} block needs its surroundings: a comment `{withinOpener}` right above the fence, holding the program around it with a line `{gapMarker}` where the block goes")
+			continue 'blocks'
+		end 'bare'
+		var held = StringArray.create(0)
+		for l in blockLines(text, block: block) 'lines'
+			held.push(l.trimEnd().clone())
+		end 'lines'
+		found.samples.push(Sample.make(document, line: block.line, mark: mark, indent: block.indent, lines: held, surroundings: around))
+		before = Before.sample(found.samples.count() - 1)
+	end 'blocks'
+	for each in all 'left'
+		if each.sound and not taken.contains("{each.fenceLine}") then found.refuse(document, line: each.line, why: "the surroundings have no Maxon block directly below: the line after their `-->` is the block's fence")
+	end 'left'
+end 'addBlocksOf'
+
+// blockLines are the lines of the block without the fence's indent.
+function blockLines(text String, block FencedBlock) returns StringArray
+	var lines = StringArray.create(0)
+	for line in text.sliceBytes(block.begin, endPos: block.until).lines() 'lines'
+		lines.push((try line.cutPrefix(block.indent) otherwise line).clone())
+	end 'lines'
+	return lines
+end 'blockLines'
+
+// wordsOf are the words of a fence's tag, apart by any white space.
+function wordsOf(tag String) returns StringArray
+	let length = tag.byteLength()
+	var words = StringArray.create(0)
+	var at = Markdown.trimStart(tag, begin: 0, until: length)
+	while at < length 'words'
+		var stop = at
+		while stop < length and Markdown.trimStart(tag, begin: stop, until: offsetBy(stop, count: 1)) == stop 'word'
+			stop = offsetBy(stop, count: 1)
+		end 'word'
+		words.push(tag.sliceBytes(at, endPos: stop).clone())
+		at = Markdown.trimStart(tag, begin: stop, until: length)
+	end 'words'
+	return words
+end 'wordsOf'
+
+// isMaxonTag is whether a fence's tag says Maxon, in a form that is one or not: `maxon` and no further letter, digit, `-` or `_`.
+function isMaxonTag(tag String) returns bool
+	if not tag.startsWith(maxonLanguage) then return false
+	if tag.byteLength() == maxonLanguage.byteLength() then return true
+	let next = tag.byteAt(maxonLanguage.byteLength())
+	return next != splitter.hyphen and not splitter.wordByte(next)
+end 'isMaxonTag'
+
+// refuseUnseenFences refuses each fence with a Maxon tag that MarkdownDocument.scan reads as no fence, one of tildes or in a
+// block quote, since its block would be left unchecked.
+function refuseUnseenFences(document String, lines StringArray, structure MarkdownDocument, mutates found Found)
+	for (i, line) in lines.enumerated() 'lines'
+		let length = line.byteLength()
+		var at = Markdown.indentEnd(line, begin: 0, until: length)
+		var quoted = false
+		while Markdown.startsWithAt(line, at: at, until: length, prefix: quoteMarker) 'quote'
+			quoted = true
+			at = Markdown.indentEnd(line, begin: offsetBy(at, count: quoteMarker.byteLength()), until: length)
+		end 'quote'
+		let tildes = Markdown.startsWithAt(line, at: at, until: length, prefix: tildeFence)
+		if not tildes and not (quoted and Markdown.startsWithAt(line, at: at, until: length, prefix: fenceTicks)) then continue 'lines'
+		let fence = line.byteAt(at)
+		while at < length and line.byteAt(at) == fence 'fence'
+			at = offsetBy(at, count: 1)
+		end 'fence'
+		let number = offsetBy(i as Count, count: 1)
+		if isMaxonTag(line.sliceBytes(at, endPos: length).trim()) and not insideBlock(structure, line: number) then found.refuse(document, line: number, why: "a Maxon block fenced with `{tildeFence}` or inside a block quote is never checked: fence it with three backticks, outside any quote")
+	end 'lines'
+end 'refuseUnseenFences'
+
+// markOf is the mark that the words of a Maxon block's fence say, or none where they say no mark.
+function markOf(words StringArray) returns Option with BlockMark
+	if words.count() == 0 or words.get(0) != maxonLanguage then return Option.none
+	if words.count() == 1 then return Option.some(BlockMark.program)
+	if words.count() != 2 then return Option.none
+	let word = words.get(1)
+	if word == fragmentMarker then return Option.some(BlockMark.fragment)
+	if word == errorMarker then return Option.some(BlockMark.erroneous)
+	return Option.none
+end 'markOf'
+
+// fits is whether the surroundings can stand around the block, and refuses them where they cannot.
+function fits(document String, block FencedBlock, mark BlockMark, around Surroundings, mutates found Found) returns bool
+	if not around.sound then return false
+	if mark == BlockMark.program 'plain'
+		found.refuse(document, line: block.line, why: "surroundings stand above a plain {fenceTicks}{maxonLanguage} block, which is a whole program: mark it {fragmentMarker}, or take the surroundings out")
+		return false
+	end 'plain'
+	if around.indent != block.indent 'indent'
+		found.refuse(document, line: around.line, why: "the surroundings carry the indent of the fence below them")
+		return false
+	end 'indent'
+	return true
+end 'fits'
+
+function addShown(document String, block FencedBlock, words StringArray, held StringArray, before Before, mutates found Found)
+	if words.count() != 1 'words'
+		found.refuse(document, line: block.line, why: "a {outputLanguage} block's fence says {outputLanguage} alone, not \"{block.tag}\"")
+		return
+	end 'words'
+	match before 'before'
+		none then found.refuse(document, line: block.line, why: "a {outputLanguage} block with no program before it: it shows what the Maxon block before it in the document prints")
+		refused then return
+		sample(index) then showOn(document, block: block, index: index, held: held, found: found)
+	end 'before'
+end 'addShown'
+
+// showOn gives the sample of the index the stdout block, where it is a program whose output nothing shows yet.
+function showOn(document String, block FencedBlock, index Count, held StringArray, mutates found Found)
+	var sample = (try found.samples.get(index) otherwise panic("gate: no sample {index}")).clone()
+	if sample.mark == BlockMark.erroneous 'erroneous'
+		found.refuse(document, line: block.line, why: "the block before this {outputLanguage} block is one the compiler refuses, which prints nothing")
+	end 'erroneous' else if sample.isTest() 'test'
+		found.refuse(document, line: block.line, why: "the block before this {outputLanguage} block is a file of tests, which has no output of its own")
+	end 'test' else if sample.shown.isSome() 'twice'
+		found.refuse(document, line: block.line, why: "the program before has its {outputLanguage} block already")
+	end 'twice' else 'first'
+		sample.shown = Option.some(Shown.make(block.line, lines: held.clone()))
+		try found.samples.set(index, value: sample) otherwise panic("gate: no sample {index}")
+	end 'first'
+end 'showOn'
+
+function insideBlock(structure MarkdownDocument, line Count) returns bool
+	for block in structure.blocks 'blocks'
+		if line >= block.line and line <= block.closeLine then return true
+	end 'blocks'
+	return false
+end 'insideBlock'
+
+// surroundingsOf are the `<!-- within:` comments of the document that stand outside every block.
+function surroundingsOf(document String, lines StringArray, structure MarkdownDocument, mutates found Found) returns AllSurroundings
+	var all = AllSurroundings.create(0)
+	var at = 0 as Count
+	while at < lines.count() 'lines'
+		let line = lines.get(at)
+		let indented = Markdown.indentEnd(line, begin: 0, until: line.byteLength())
+		let number = offsetBy(at, count: 1)
+		if Markdown.startsWithAt(line, at: indented, until: line.byteLength(), prefix: withinStart) and not insideBlock(structure, line: number) 'within'
+			at = readSurroundings(document, lines: lines, opener: at, indent: line.sliceBytes(0, endPos: indented).clone(), all: all, found: found)
+			continue 'lines'
+		end 'within'
+		at = number
+	end 'lines'
+	return all
+end 'surroundingsOf'
+
+// isMarkLine is whether the line holds the mark and nothing else, behind the indent.
+function isMarkLine(line String, indent String, mark String) returns bool
+	return line.trimEnd() == "{indent}{mark}"
+end 'isMarkLine'
+
+// readSurroundings reads the comment that opens at the line of index opener, and gives the index of the line to read next.
+function readSurroundings(document String, lines StringArray, opener Count, indent String, mutates all AllSurroundings, mutates found Found) returns Count
+	let number = offsetBy(opener, count: 1)
+	if not isMarkLine(try lines.get(opener) otherwise panic("gate: a counted line is missing"), indent: indent, mark: withinOpener) 'opener'
+		found.refuse(document, line: number, why: "surroundings open with a line that is exactly `{withinOpener}`")
+		return number
+	end 'opener'
+	var closer = number
+	while closer < lines.count() and not lines.get(closer).contains(Markdown.commentCloser()) 'find'
+		closer = offsetBy(closer, count: 1)
+	end 'find'
+	if closer == lines.count() 'open'
+		found.refuse(document, line: number, why: "the surroundings are never closed: end them with a line `{Markdown.commentCloser()}` right above the block's fence")
+		return number
+	end 'open'
+	var around = Surroundings.open(number, fenceLine: offsetBy(closer, count: 2), indent: indent)
+	let after = offsetBy(closer, count: 1)
+	if not isMarkLine(try lines.get(closer) otherwise panic("gate: a counted line is missing"), indent: indent, mark: Markdown.commentCloser()) 'closing'
+		found.refuse(document, line: after, why: "only the closing line of the surroundings, exactly `{Markdown.commentCloser()}`, holds `{Markdown.commentCloser()}`")
+		around.sound = false
+		all.push(around)
+		return after
+	end 'closing'
+	var gaps = 0 as Count
+	for at in number upto closer 'held'
+		let held = (try lines.get(at) otherwise panic("gate: a counted line is missing")).trimEnd().clone()
+		let lineNumber = offsetBy(at, count: 1)
+		var stripped = ""
+		if held != "" 'indented'
+			stripped = try held.cutPrefix(indent).clone() otherwise 'short'
+				found.refuse(document, line: lineNumber, why: "every line of the surroundings carries the fence's indent")
+				around.sound = false
+				continue 'held'
+			end 'short'
+		end 'indented'
+		if stripped.trim().startsWith(fenceTicks) 'fence'
+			found.refuse(document, line: lineNumber, why: "no line of the surroundings starts with three backticks")
+			around.sound = false
+		end 'fence' else if stripped.trim() == gapMarker 'gap'
+			gaps = offsetBy(gaps, count: 1)
+			around.gapLine = lineNumber
+			around.gap = stripped.sliceBytes(0, endPos: Markdown.indentEnd(stripped, begin: 0, until: stripped.byteLength())).clone()
+		end 'gap' else if gaps == 0 'above'
+			around.above.push(DocumentLine.make(stripped, line: lineNumber, cut: indent.byteLength()))
+		end 'above' else 'below'
+			around.below.push(DocumentLine.make(stripped, line: lineNumber, cut: indent.byteLength()))
+		end 'below'
+	end 'held'
+	if gaps != 1 'gaps'
+		found.refuse(document, line: number, why: "the surroundings hold exactly one line `{gapMarker}`, the block's place, and these hold {gaps}")
+		around.sound = false
+	end 'gaps'
+	if gaps == 1 and not judgedSurroundings(document, above: around.above, below: around.below, gapLine: around.gapLine, found: found) then around.sound = false
+	all.push(around)
+	return after
+end 'readSurroundings'

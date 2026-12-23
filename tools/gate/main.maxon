@@ -55,6 +55,8 @@ let dupesCommand = "dupes"
 
 let waitsCommand = "waits"
 
+let samplesCommand = "samples"
+
 let checkCommand = "check"
 
 let landCommand = land.command
@@ -89,6 +91,7 @@ function commandForms() returns StringArray
 	forms.push("{chainCommand}")
 	forms.push("{dupesCommand}")
 	forms.push("{waitsCommand}")
+	forms.push("{samplesCommand} [<document>...]")
 	forms.push("{settledCommand}")
 	forms.push("{suitesCommand} <compiler> [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args...]")
 	forms.push("{checkCommand} [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args]")
@@ -370,7 +373,9 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 	end 'cache' else if command == dupesCommand or command == waitsCommand 'ledger'
 		try requireArgs(args, count: 0)
 		try ledgerStep(root, command: command, table: table)
-	end 'ledger' else if command == passedRowsCommand 'passedRows'
+	end 'ledger' else if command == samplesCommand 'samples'
+		try samplesStep(root, args: args, table: table)
+	end 'samples' else if command == passedRowsCommand 'passedRows'
 		try passedRows(args)
 	end 'passedRows' else 'unknown'
 		panic("gate: a command that main took is not run")
@@ -394,6 +399,34 @@ function ledgerStep(root String, command String, table hosts.Targets) throws sys
 	end 'waiting'
 	print("{command}: the {ledger} ledger holds what the scan found\n")
 end 'ledgerStep'
+
+// samplesStep runs the step `samples` alone, over the documents named or every checked one, on the compiler built from the
+// sources as they are.
+function samplesStep(root String, args StringArray, table hosts.Targets) throws sys.Failure
+	let launch = try Process.environmentVariable(launchDirectoryVariable) otherwise ""
+	var named = StringArray.create(0)
+	for arg in args 'args'
+		named.push(try namedDocument(root, path: arg, launch: launch))
+	end 'args'
+	let documents = suites.Documents.every if named.count() == 0 else suites.Documents.only(named)
+	let compiler = try compilers.Builder.make(root).current(table)
+	try suites.checkSamples(root, compiler: compiler, env: sys.noEnvironment(), documents: documents)
+	print("{samplesCommand}: every Maxon block holds\n")
+end 'samplesStep'
+
+// namedDocument is the checked document that the path names, from the directory the gate was started from, as a path from the
+// repository's root.
+function namedDocument(root String, path String, launch String) returns String throws sys.Failure
+	let top = try sys.absolutePath(root, path: ".")
+	var from = top.clone()
+	if launch != "" then from = try sys.pathOf(launch)
+	let at = (try sys.pathOf(path)).resolve(from).normalize()
+	let below = try at.relativeTo(top.normalize()) otherwise throw sys.fail("{samplesCommand}: {path} is outside the repository")
+	let document = below.path.replace("\\", with: "/")
+	let why = try suites.whyUnchecked(root, path: document)
+	if why.isSome() then throw sys.fail("{samplesCommand}: {path} is no checked document: {why.clone().unwrap()}")
+	return document
+end 'namedDocument'
 
 // passedRows merges the three sides of specs/passed.txt in conflict, read from the files base, ours and theirs, and writes the
 // merge to out (passedrows.union): the landing's resolution of a conflict in the list.

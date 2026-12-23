@@ -40,14 +40,36 @@ let port = 8080 as Port // 70000 as Port is a compile error
 **No null to forget.** Fallible reads must be resolved explicitly with `try … otherwise`.
 There's no value to forget to check, so "missing null check" bugs can't occur.
 
-```maxon
+<!-- within:
+typealias Real = float(f64.min to f64.max)
+
+typealias Vector = Array with Real
+
+function element(inputVector Vector, col ElementIndex) returns Real
+	...
+	return value
+end 'element'
+-->
+```maxon fragment
 let value = try inputVector.get(col) otherwise 0.0
 ```
 
 **Unambiguous structure.** Every block names what it closes, so structure reads back
 clearly — for a human or a model.
 
-```maxon
+<!-- within:
+typealias Real = float(f64.min to f64.max)
+
+typealias Vector = Array with Real
+
+function applyAtA(previous Vector, mutates inputVector Vector, dimension Count)
+end 'applyAtA'
+
+function powerIteration(previous Vector, mutates current Vector, size Count, iteration Count)
+	...
+end 'powerIteration'
+-->
+```maxon fragment
 while iteration < 10 'iterate'
 	applyAtA(previous, inputVector: current, dimension: size)
 end 'iterate'

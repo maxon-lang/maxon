@@ -114,7 +114,7 @@ and commit and push every edit to the page at once — an unpushed page is invis
 Not deleted after landing; the `STATUS:` line is stamped instead. Nothing private goes on the page: no
 session, machine or account name.
 
-```
+```text
 # <the change in one line>          <- the line every brief carries
 STATUS: AWAITING APPROVAL | APPROVED <date> | STAGE n/N LANDED <sha> | LANDED <sha> | ABANDONED - <why>
 REV:    <n>                        <- bumped by a re-design; approval is against a REVISION
@@ -160,7 +160,7 @@ Resume in the **same session** by default; a fresh session resumes off the plan 
 moved and amend §2b first; the failure mode of a stale survey is a **missing** case, and a missing case
 reads green.
 
-```
+```bash
 git diff --stat <BASE>..HEAD -- specs/
 ```
 

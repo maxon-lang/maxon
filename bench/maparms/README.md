@@ -3,7 +3,7 @@
 The instrument of maxon-lang/maxon#82 and #106: what the library's generic `Map` costs against a hand-specialised copy of
 itself and against Go's `map`, by `Map` lookup and insert at 1,000,000, 62,500 and 1,000 entries.
 
-```
+```text
 bench/maparms/
   strings.maxon   rows over `Map with String, Count`, keys "key{i}": lookup, insert, the keys' hash, a clone of each key
   counts.maxon    rows over `Map with Count, Count`, keys i * 2654435761: lookup and insert
@@ -42,7 +42,7 @@ may name (E3185). So the script stages a copy of the compiler with copies of `st
 each copy from that `stdlib/`'s `Map.maxon` by text substitution (failing if a generic name is left), writes it there as a
 module of its own and builds the copies' arms with that compiler. The copies therefore always follow `Map`.
 
-```
+```bash
 python3 tools/scripts/bench-maparms.py [--rounds 5] [--repeats 5] [--tier aes] [--arms G2,S2,...] [--base <rev>] [--out-dir <dir>]
                                        [--json <file>]
 ```

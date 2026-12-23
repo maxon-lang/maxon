@@ -15,7 +15,7 @@ too, and `fmt --check` holds the layout, which the compiler does not check (see 
 
 These are the most common mistakes. NEVER use any of these:
 
-```
+```text
 WRONG                          CORRECT
 ─────────────────────────────  ─────────────────────────────
 let x: int = 5                 let x = 5
@@ -58,10 +58,10 @@ global var / static var        (do not exist: a local `var` passed to a `mutates
 ### 1. Every block MUST have a label and matching `end`
 
 ```maxon error
-// WRONG: no labels (E2010)
+// WRONG: no labels
 function main() returns ExitCode
 	let x = 1
-	if x > 0
+	if x > 0 // E2010: Expected a label
 		print("yes")
 	end
 	return 0
@@ -86,22 +86,29 @@ and `-`, and starts with no digit. A wrong `end` label is E2008.
 
 ### 2. `else` MUST appear on the same line as its `end`
 
-```maxon fragment
+```maxon error
 // WRONG
-end 'check'
-else 'other'
+function describe(x Count)
+	if x > 9 'check'
+		print("big\n")
+	end 'check'
+	else 'other' // E2010: Expected '=', 'and' or the end of the line
+		print("small\n")
+	end 'other'
+end 'describe'
+```
 
+```maxon
 // CORRECT
-end 'check' else 'other'
-	// ...
-end 'other'
-
-// else-if:
-end 'check' else if x == 0 'zero'
-	// ...
-end 'zero' else 'other'
-	// ...
-end 'other'
+function describe(x Count)
+	if x > 9 'check'
+		print("big\n")
+	end 'check' else if x == 0 'zero'
+		print("zero\n")
+	end 'zero' else 'other'
+		print("small\n")
+	end 'other'
+end 'describe'
 ```
 
 ### 3. NEVER use bare `int` or `float` as types
@@ -110,8 +117,8 @@ All numeric types in type positions (parameters, return types, fields, type argu
 constraints (E3005, E2061, E2062). A byte is an `int` alias whose range fits in 8 bits.
 
 ```maxon error
-// WRONG (E3005)
-function add(a int, b int) returns int
+// WRONG
+function add(a int, b int) returns int // E3005: Cannot use bare 'int' as a type
 	return a
 end 'add'
 ```
@@ -141,9 +148,9 @@ Wide ranges like `int(0 to u64.max)` are fine when no concrete upper bound exist
 ### 5. Variable declarations NEVER have type annotations
 
 ```maxon error
-// WRONG: colon syntax does not exist (E2010)
-let x: int = 5
-let name: String = "hi"
+// WRONG: colon syntax does not exist
+let x: int = 5 // E2010: Expected '=' but got ':'
+let name: String = "hi" // E2010: Expected '=' but got ':'
 ```
 
 ```maxon
@@ -179,12 +186,32 @@ function main() returns ExitCode
 end 'main'
 ```
 
-```maxon error
+<!-- within:
+function connect(host String, port Count = 8080) returns Count
+	return port
+end 'connect'
+
 function main() returns ExitCode
-	let a = connect("localhost", 80) // E2053: the second argument is not named
-	let b = connect(host: "localhost", port: 80) // E2052: a required first parameter is not named
+	...
 	return 0
 end 'main'
+-->
+```maxon error
+let a = connect("localhost", 80) // E2053: the second and later arguments must be named
+```
+
+<!-- within:
+function connect(host String, port Count = 8080) returns Count
+	return port
+end 'connect'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
+```maxon error
+let b = connect(host: "localhost", port: 80) // E2052: the first argument cannot be named
 ```
 
 Against `function open(path String = "config.toml", mode Mode = Mode.read)`, `open(mode: Mode.write)`
@@ -266,8 +293,8 @@ enum Color
 end 'Color'
 
 function describe(color Color) returns String
-	match color 'c' // E3075: the arm names Color.red, the subject already says Color
-		Color.red then return "red"
+	match color 'c'
+		Color.red then return "red" // E3075: use 'red' instead of 'Color.red' in match
 		green then return "green"
 	end 'c'
 	return ""
@@ -403,7 +430,7 @@ Every `if`, `else`, `while`, `for`, and `try...otherwise` block must contain at 
 function main() returns ExitCode
 	let x = 1
 	if x > 0 'check'
-	end 'check'
+	end 'check' // E3082: empty block: 'check'
 	return 0
 end 'main'
 ```
@@ -459,7 +486,7 @@ type P
 	export var y as Count
 
 	static function create(x Count) returns Self
-		return Self{x: x} // E3086: 'y' is not initialized
+		return Self{x: x} // E3086: Field 'y' of type 'P' is not initialized
 	end 'create'
 end 'P'
 ```
@@ -472,7 +499,8 @@ A struct literal is legal only inside the type's own methods (E3076); external c
 
 ```maxon error
 type Point
-	export var x Coord // E2010: a field is written `var x as Coord`
+	// a field is written `var x as Coord`
+	export var x Coord // E2010: Expected '=' or 'as' but got 'Coord'
 end 'Point'
 ```
 
@@ -563,7 +591,7 @@ end 'keep'
 function main() returns ExitCode
 	let s = "hi"
 	let t = keep(s)
-	show(s) // E3102: s moved into keep
+	show(s) // E3102: use of moved value 's': its ownership moved to parameter 'text'
 	return 0
 end 'main'
 ```
@@ -848,7 +876,7 @@ end 'main'
 typealias Port = int(0 to 65535)
 
 function main() returns ExitCode
-	let bad = 70000 as Port // E3005: the literal is outside the range
+	let bad = 70000 as Port // E3005: Value 70000 is outside the range of 'Port'
 	return 0
 end 'main'
 ```
@@ -1578,12 +1606,25 @@ No surface a declaration exposes may name a type less visible than the declarati
 field's type (written, or given by its default), a union case's payloads, a typealias's target, an `implements` or `where` clause. The tiers are ordered default <
 `export` < `public`, and naming a narrower type is E3167. At most one modifier may be written.
 
-```maxon fragment
-public function publicFunc() returns Count ...
-export function visibleToSiblings() returns Count ...
-function ownModule() returns Count ...
-export type SiblingType ...
+```maxon
+public function publicFunc() returns Count
+	return 1
+end 'publicFunc'
+
+export function visibleToSiblings() returns Count
+	return 2
+end 'visibleToSiblings'
+
+function ownModule() returns Count
+	return 3
+end 'ownModule'
+
+export type SiblingType
+	export var size as Count
+end 'SiblingType'
+
 public typealias PublicAlias = int(0 to 100)
+
 export let sharedLimit = 0
 ```
 

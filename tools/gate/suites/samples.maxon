@@ -1,182 +1,444 @@
-// The documents' samples: every Maxon code block of docs/*.md that is meant to compile is checked as a program of its own, so
-// that a page never teaches what the compiler refuses (docs/COMPILER.md, "The gate"). A block fenced ```maxon is a program: one
-// with no line that begins `function main(` has an empty main added, so a block of declarations is checked as written, and one
-// with a line that begins `test '` is a file of tests, checked with --tests. A block fenced ```maxon fragment is not a whole
-// program and ```maxon error shows code the compiler refuses: neither is checked. Any other word after the language is refused,
-// so a misspelt marker never hides a sample.
-
-let samplesDirectory = "docs"
-
-let markdownExtension = ".md"
-
-let maxonLanguage = "maxon"
-
-// fragmentMarker and errorMarker are the words that follow the language on the fence of a block that is not checked.
-let fragmentMarker = "fragment"
-
-let errorMarker = "error"
-
-let mainStart = "function main("
+// The documents' samples (docs/COMPILER.md, "The samples of the documents"): every Maxon block of the checked documents
+// (documents.maxon), as its mark says (marks.maxon, claims.maxon), so that a page never teaches what the compiler refuses.
 
 let testStart = "test '"
 
-// emptyMain is the main added to a block that has none.
-function emptyMain() returns StringArray
-	return ["function main() returns ExitCode", "\treturn 0", "end 'main'"]
-end 'emptyMain'
+let mainStart = "function main("
 
-// Sample is a block to check: the document, the line of its opening fence counted from 1, and its lines without the fence's
-// indent.
-export type Sample
-	var document as String
-	var line as Count
-	var lines as StringArray
+let shebangStart = "#!"
 
-	static function make(document String, line Count) returns Sample
-		return Sample{document: document.clone(), line: line, lines: StringArray.create(0)}
+let testSuffix = ".maxtest"
+
+// testSampleName is the file of a block of tests that is a program of one file.
+let testSampleName = "sample.maxtest"
+
+// outputName is the executable that a block with a stdout block is built to, in the sample's directory.
+let outputName = "program"
+
+// outputDeadlineMs ends a shown program that does not end, far above what one takes on a loaded machine.
+let outputDeadlineMs = 60000 as WaitDeadlineMs
+
+let errorPrefix = "error "
+
+let warningPrefix = "warning "
+
+let uncodedPrefix = "error: "
+
+// mainLines are the main added to a program that has none.
+function mainLines() returns DocumentLines
+	var lines = DocumentLines.create(0)
+	for text in ["", "function main() returns ExitCode", "\treturn 0", "end 'main'"] 'main'
+		lines.push(DocumentLine.make(text.clone(), line: 0, cut: 0))
+	end 'main'
+	return lines
+end 'mainLines'
+
+function holdsStart(lines DocumentLines, prefix String) returns bool
+	for l in lines 'lines'
+		if l.text.startsWith(prefix) then return true
+	end 'lines'
+	return false
+end 'holdsStart'
+
+// SampleFile is a file of the program that checks a sample: its lines after padding blank ones, which put the block's lines on
+// the numbers they have in the document.
+type SampleFile
+	var name as String
+	var lines as DocumentLines
+	var padding as Count
+
+	// make is the file of the lines, padded for the sample's block where it holds lines of it, and for its first line else.
+	static function make(name String, consumes lines DocumentLines, s Sample) returns SampleFile
+		var anchor = 0 as Count
+		let first = s.lineOfDocument(0)
+		for (i, l) in lines.enumerated() 'anchor'
+			if l.line < first or l.line >= offsetBy(first, count: s.lines.count()) then continue 'anchor'
+			anchor = i as Count
+			break 'anchor'
+		end 'anchor'
+		var padding = 0 as Count
+		if anchor < lines.count() 'held'
+			let line = lines.get(anchor).line
+			padding = try line - anchor - 1 otherwise 0
+		end 'held'
+		return SampleFile{name: name.clone(), lines: lines, padding: padding}
 	end 'make'
 
-	// name is the sample's name in a failure, the document and the line of its fence.
-	export function name() returns String
-		return "{document}:{line}"
-	end 'name'
-
-	function hasLineStarting(prefix String) returns bool
-		for l in lines 'lines'
-			if l.startsWith(prefix) then return true
-		end 'lines'
-		return false
-	end 'hasLineStarting'
-
-	export function isTest() returns bool
-		return self.hasLineStarting(testStart)
+	function isTest() returns bool
+		return name.endsWith(testSuffix)
 	end 'isTest'
 
-	export function program() returns String
-		var source = lines.clone()
-		if not self.isTest() and not self.hasLineStarting(mainStart) 'within'
-			source.push("")
-			source.append(emptyMain())
-		end 'within'
-		return "{source.joined(separator: "\n")}\n"
-	end 'program'
-end 'Sample'
+	// shebang is the first line where it is one. It is a directive on the first line of a file alone, so the padding goes below it.
+	function shebang() returns Option with DocumentLine
+		let first = try lines.first() otherwise return Option.none
+		if first.text.startsWith(shebangStart) then return Option.some(first.clone())
+		return Option.none
+	end 'shebang'
 
-export typealias Samples = Array with Sample
+	function text() returns String
+		let blank = "\n".repeated(padding)
+		var above = blank.clone()
+		var below = ""
+		if self.shebang().isSome() 'shebang'
+			above = ""
+			below = blank.clone()
+		end 'shebang'
+		var all = above.clone()
+		for (i, l) in lines.enumerated() 'lines'
+			all = "{all}{l.text}\n"
+			if i == 0 then all = "{all}{below}"
+		end 'lines'
+		return all
+	end 'text'
 
-// Samples found in the documents, and how many blocks were marked as not checked.
-export type Found
-	export var samples as Samples
-	export var marked as Count
+	// lineAt is the line of the file that stands on the line of the checked file, none where that is padding.
+	function lineAt(line Count) returns Option with DocumentLine
+		if line == 1 and self.shebang().isSome() then return self.shebang()
+		let index = try line - padding - 1 otherwise return Option.none
+		if index >= lines.count() then return Option.none
+		return Option.some(lines.get(index).clone())
+	end 'lineAt'
+end 'SampleFile'
 
-	static function create() returns Found
-		return Found{samples: Samples.create(0), marked: 0}
-	end 'create'
-end 'Found'
+typealias SampleFiles = Array with SampleFile
 
-// sampleOf is the sample that the block holds, its lines without the block's indent.
-function sampleOf(document String, text String, block FencedBlock) returns Sample
-	var sample = Sample.make(document, line: block.line)
-	for each in text.sliceBytes(block.begin, endPos: block.until).lines() 'lines'
-		let line = each.trimEnd()
-		sample.lines.push((try line.cutPrefix(block.indent) otherwise line).clone())
+// piecesOf are the files that the program's lines make: one, or those that its surroundings lay out.
+function piecesOf(s Sample, flat DocumentLines) returns splitter.Sources throws sys.Failure
+	var texts = StringArray.create(0)
+	for l in flat 'flat'
+		texts.push(l.text.clone())
+	end 'flat'
+	let text = "{texts.joined(separator: "\n")}\n"
+	if not s.hasSections() then return splitter.single(text)
+	let pieces = splitter.project(text)
+	if not pieces.isSome() then throw sys.fail("{s.name()}: the files of the surroundings make no project: each `// --- file: <path>.maxon` line names a path once, of letters, digits, `_` and `-`, and only blank lines stand before the first")
+	return pieces.unwrap()
+end 'piecesOf'
+
+// assembled are the files of the program that checks the sample, with an empty main where it has none.
+function assembled(s Sample) returns SampleFiles throws sys.Failure
+	let flat = s.flattened()
+	let pieces = try piecesOf(s, flat: flat)
+	var needsMain = not holdsStart(flat, prefix: mainStart)
+	var files = SampleFiles.create(0)
+	for piece in pieces 'pieces'
+		var lines = DocumentLines.create(0)
+		for i in 0 upto piece.text.lines().count() 'lines'
+			let at = offsetBy(piece.firstLine, count: i as Count)
+			if at >= flat.count() then break 'lines'
+			lines.push(flat.get(at).clone())
+		end 'lines'
+		var name = piece.name.clone()
+		if holdsStart(lines, prefix: testStart) 'tests'
+			let stem = try piece.name.cutSuffix(splitter.sourceSuffix) otherwise panic("gate: {piece.name} is no source")
+			name = testSampleName.clone() if pieces.count() == 1 else "{stem}{testSuffix}"
+		end 'tests' else if needsMain and piece.name == splitter.entryName 'entry'
+			lines.append(mainLines())
+			needsMain = false
+		end 'entry'
+		files.push(SampleFile.make(name, lines: lines, s: s))
+	end 'pieces'
+	if needsMain then files.push(SampleFile.make(splitter.entryName, lines: mainLines(), s: s))
+	return files
+end 'assembled'
+
+// wholeProgramOf is the program of a block that is a whole one, as one file's text.
+export function wholeProgramOf(s Sample) returns String
+	let files = try assembled(s) otherwise panic("gate: a whole program has no surroundings to refuse")
+	return (try files.get(0) otherwise panic("gate: a program of no file")).text()
+end 'wholeProgramOf'
+
+// programArgument names the program of the files to the compiler, from their directory.
+function programArgument(files SampleFiles) returns String
+	if files.count() != 1 then return "."
+	let only = files.get(0)
+	return "." if only.isTest() else only.name.clone()
+end 'programArgument'
+
+function sampleCheckArgs(files SampleFiles) returns StringArray
+	var args = ["check"]
+	for file in files 'files'
+		if not file.isTest() then continue 'files'
+		args.push("--tests")
+		break 'files'
+	end 'files'
+	args.push(programArgument(files))
+	return args
+end 'sampleCheckArgs'
+
+function writeSample(files SampleFiles, dir String) throws sys.Failure
+	for file in files 'files'
+		let path = FilePath.joinedSpelling(dir, name: file.name)
+		try sys.makeDirectories(try sys.directoryOf(path))
+		try sys.writeText(path, text: file.text())
+	end 'files'
+end 'writeSample'
+
+// Position is where the compiler places a diagnostic: the file from the sample's directory, the line and the column.
+type Position
+	var file as String
+	var line as Count
+	var column as Count
+
+	static function make(file String, line Count, column Count) returns Position
+		return Position{file: file.clone(), line: line, column: column}
+	end 'make'
+end 'Position'
+
+// Diagnostic is one the compiler reports, its message's first line apart from those that follow it.
+type Diagnostic
+	var code as String
+	var message as String
+	var at as Option with Position
+	var more as StringArray
+
+	static function unplaced(code String, message String) returns Diagnostic
+		return Diagnostic{code: code.clone(), message: message.clone(), at: Option.none, more: StringArray.create(0)}
+	end 'unplaced'
+
+	// parse reads the line that starts a diagnostic, without its severity.
+	static function parse(text String) returns Diagnostic
+		var d = Diagnostic.unplaced("", message: text)
+		let parts = text.split(": ")
+		if parts.count() < 2 then return d
+		d.code = parts.get(0).clone()
+		let body = (try text.cutPrefix("{d.code}: ") otherwise panic("gate: a diagnostic starts with its code")).clone()
+		d.message = body.clone()
+		let fields = body.split(":")
+		if fields.count() < 4 then return d
+		let file = fields.get(0)
+		let lineText = fields.get(1)
+		let columnText = fields.get(2)
+		let line = try Count.fromString(lineText) otherwise return d
+		let column = try Count.fromString(columnText) otherwise return d
+		let after = (try body.cutPrefix("{file}:{lineText}:{columnText}: ") otherwise return d).clone()
+		d.message = after
+		d.at = Option.some(Position.make(try file.cutPrefix("./") otherwise file, line: line, column: column))
+		return d
+	end 'parse'
+end 'Diagnostic'
+
+typealias Diagnostics = Array with Diagnostic
+
+function diagnosticsOf(output String) returns Diagnostics
+	var all = Diagnostics.create(0)
+	for line in output.lines() 'lines'
+		if line.startsWith(uncodedPrefix) 'uncoded'
+			all.push(Diagnostic.unplaced("", message: try line.cutPrefix(uncodedPrefix) otherwise panic("gate: a line starts with its prefix")))
+		end 'uncoded' else if line.startsWith(errorPrefix) 'error'
+			all.push(Diagnostic.parse(try line.cutPrefix(errorPrefix) otherwise panic("gate: a line starts with its prefix")))
+		end 'error' else if line.startsWith(warningPrefix) 'warning'
+			all.push(Diagnostic.parse(try line.cutPrefix(warningPrefix) otherwise panic("gate: a line starts with its prefix")))
+		end 'warning' else if all.count() > 0 'more'
+			let last = all.count() - 1
+			var d = all.get(last).clone()
+			d.more.push(line.clone())
+			all.set(last, value: d)
+		end 'more'
 	end 'lines'
-	return sample
-end 'sampleOf'
+	return all
+end 'diagnosticsOf'
 
-// addBlocksOf adds the samples of the document's text. A block that no line closes, and one that holds a fence it would be
-// closed by, are refused: either way the block's extent is not what its author meant.
-function addBlocksOf(document String, text String, mutates found Found) throws sys.Failure
-	let structure = MarkdownDocument.scan(text)
-	for block in structure.blocks 'blocks'
-		if not block.closed then throw sys.fail("{document}:{block.line}: the block is never closed: close it with a line of its backticks")
-		if block.inner.isSome() then throw sys.fail("{document}:{block.inner.clone().unwrap()}: a fence with a tag inside the block opened at line {block.line}, which would close it: close that block first")
-		let words = block.tag.split(" ")
-		if words.count() == 0 or words.get(0) != maxonLanguage then continue 'blocks'
-		if words.count() == 1 'program'
-			found.samples.push(sampleOf(document, text: text, block: block))
-			continue 'blocks'
-		end 'program'
-		if words.count() == 2 and (words.get(1) == fragmentMarker or words.get(1) == errorMarker) 'marked'
-			found.marked = try found.marked + 1 otherwise panic("gate: more marked blocks than a count holds")
-			continue 'blocks'
-		end 'marked'
-		throw sys.fail("{document}:{block.line}: a Maxon block's fence says \"{block.tag}\": write ```{maxonLanguage} for a program, or ```{maxonLanguage} {fragmentMarker} or ```{maxonLanguage} {errorMarker} for a block that is not checked")
-	end 'blocks'
-end 'addBlocksOf'
+// lineIn is the line of the files that the diagnostic is placed on, none for one that is placed on none.
+function lineIn(files SampleFiles, d Diagnostic) returns Option with DocumentLine
+	if not d.at.isSome() then return Option.none
+	let at = d.at.clone().unwrap()
+	for file in files 'files'
+		if file.name == at.file then return file.lineAt(at.line)
+	end 'files'
+	return Option.none
+end 'lineIn'
 
-// Documents are the documents whose samples a run checks: every document of docs/*.md, or the ones a focused gate's change touched.
-export union Documents
-	every
-	only(paths StringArray)
+// statesAt is whether the diagnostic is the refusal that is stated, of the document's line.
+function statesAt(stated Stated, files SampleFiles, d Diagnostic) returns bool
+	if d.code != stated.code or not d.message.startsWith(stated.words) then return false
+	return match lineIn(files, d: d) 'line'
+		some(l) gives l.line == stated.line
+		none gives false
+	end 'line'
+end 'statesAt'
 
-	// paths are the documents' paths from the root of the repository at root, in the order of their names.
-	export function paths(root String) returns StringArray throws sys.Failure
-		return match self 'documents'
-			every gives try everyDocument(root)
-			only(paths) gives paths.clone()
-		end 'documents'
-	end 'paths'
-end 'Documents'
+// Judge checks one sample in a directory of its own, and collects what fails.
+type Judge
+	var sample as Sample
+	var dir as String
+	var compiler as String
+	var env as EnvMap
+	var failures as StringArray
 
-function everyDocument(root String) returns StringArray throws sys.Failure
-	var paths = StringArray.create(0)
-	for name in try sys.sortedNames(sys.inRoot(root, path: samplesDirectory)) 'names'
-		if name.endsWith(markdownExtension) then paths.push("{samplesDirectory}/{name}")
-	end 'names'
-	return paths
-end 'everyDocument'
+	static function make(consumes sample Sample, dir String, compiler String, consumes env EnvMap) returns Judge
+		return Judge{sample: sample, dir: dir.clone(), compiler: compiler.clone(), env: env, failures: StringArray.create(0)}
+	end 'make'
 
-// documentSamples are the samples of the documents of the repository at root.
-export function documentSamples(root String, documents Documents) returns Found throws sys.Failure
-	var found = Found.create()
-	for path in try documents.paths(root) 'documents'
-		try addBlocksOf(path, text: try sys.readText(sys.inRoot(root, path: path)), found: found)
-	end 'documents'
-	return found
-end 'documentSamples'
+	function fail(mutates self, line Count, why String)
+		failures.push("{sample.document}:{line}: {why}")
+	end 'fail'
 
-// failureOfSample writes the sample as a program in a directory of its own below scratch and checks it, giving its verdict.
-function failureOfSample(root String, s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict throws sys.Failure
-	let dir = FilePath.joinedSpelling(scratch, name: "{number}")
-	try sys.makeDirectories(dir)
-	var args = StringArray.create(0)
-	args.push("check")
-	if s.isTest() 'tests'
-		try sys.writeText(FilePath.joinedSpelling(dir, name: "sample.maxtest"), text: s.program())
-		if not s.hasLineStarting(mainStart) then try sys.writeText(FilePath.joinedSpelling(dir, name: "main.maxon"), text: "{emptyMain().joined(separator: "\n")}\n")
-		args.append(["--tests", dir.clone()])
-	end 'tests' else 'program'
-		let file = FilePath.joinedSpelling(dir, name: "main.maxon")
-		try sys.writeText(file, text: s.program())
-		args.push(file.clone())
-	end 'program'
-	let out = try sys.ran(root, env: env, name: compiler, args: args)
-	if out.succeeded then return sys.StepVerdict.passed
-	return sys.StepVerdict.failed("{s.name()}: the sample does not compile ({out.ending}); its lines are counted from the line after the fence:\n{out.output}")
-end 'failureOfSample'
+	// addressed is the diagnostic with its place in the document, or, where no line of the document stands on it, with its
+	// place in the checked files.
+	function addressed(files SampleFiles, d Diagnostic) returns String
+		var head = "{sample.name()}: {d.code}: {d.message}"
+		if d.at.isSome() 'placed'
+			let at = d.at.clone().unwrap()
+			head = "{head} (in {at.file}:{at.line}, which is no line of the document)"
+			let written = lineIn(files, d: d)
+			if written.isSome() 'written'
+				let l = written.clone().unwrap()
+				if l.line > 0 then head = "{sample.document}:{l.line}:{l.documentColumn(at.column)}: {d.code}: {d.message}"
+			end 'written'
+		end 'placed'
+		var all = [head]
+		all.append(d.more.clone())
+		return all.joined(separator: "\n")
+	end 'addressed'
+
+	function listed(files SampleFiles, diagnostics Diagnostics) returns String
+		var all = StringArray.create(0)
+		for d in diagnostics 'each'
+			all.push(self.addressed(files, d: d))
+		end 'each'
+		return all.joined(separator: "\n")
+	end 'listed'
+
+	// checked are the diagnostics of the program of the files, written to the directory below the sample's.
+	function checked(files SampleFiles, below String) returns Diagnostics throws sys.Failure
+		let at = FilePath.joinedSpelling(dir, name: below)
+		try writeSample(files, dir: at)
+		let args = sampleCheckArgs(files)
+		let out = try sys.ran(at, env: env, name: compiler, args: args)
+		let diagnostics = diagnosticsOf(out.output)
+		if out.succeeded and diagnostics.count() == 0 then return diagnostics
+		if out.exitedWith(1) and diagnostics.count() > 0 then return diagnostics
+		throw sys.fail("{sys.commandText(compiler, args: args)}: {out.ending}\n{out.output}")
+	end 'checked'
+
+	// refused holds the block's stated refusals to the compiler's, each by its line, its code and the words its message begins with.
+	function refused(mutates self, claims Claims, files SampleFiles) throws sys.Failure
+		let diagnostics = try self.checked(files, below: "block")
+		if claims.stated.count() == 0 'none'
+			if claims.misused.count() > 0 then return
+			let said = "the compiler accepts it" if diagnostics.count() == 0 else "the compiler reports:\n{self.listed(files, diagnostics: diagnostics)}"
+			self.fail(sample.line, why: "an error block states no refusal: write `// E####: <the words the compiler's message begins with>` on the refused line, or alone on the line above it; {said}")
+			return
+		end 'none'
+		var matched = StringArray.create(0)
+		var met = StringArray.create(0)
+		var unmet = StringArray.create(0)
+		// The longest words first: of two statements of one line and code, the one that says less takes what the other leaves.
+		for _ in 0 upto claims.stated.count() 'stated'
+			var next = Option.none as Option with Count
+			var longest = 0 as Count
+			for (i, stated) in claims.stated.enumerated() 'longest'
+				if met.contains("{i}") or (next.isSome() and stated.words.byteLength() <= longest) then continue 'longest'
+				next = Option.some(i as Count)
+				longest = stated.words.byteLength()
+			end 'longest'
+			let at = next.unwrap()
+			met.push("{at}")
+			let stated = try claims.stated.get(at) otherwise panic("gate: a counted statement is missing")
+			var found = false
+			for (i, d) in diagnostics.enumerated() 'reported'
+				if matched.contains("{i}") or not statesAt(stated, files: files, d: d) then continue 'reported'
+				matched.push("{i}")
+				found = true
+				break 'reported'
+			end 'reported'
+			if not found then unmet.push("{at}")
+		end 'stated'
+		for (i, stated) in claims.stated.enumerated() 'missing'
+			if unmet.contains("{i}") then self.fail(stated.line, why: "the comment states {stated.text()}, which the compiler does not report of this line")
+		end 'missing'
+		for (i, d) in diagnostics.enumerated() 'extra'
+			if not matched.contains("{i}") then failures.push("{self.addressed(files, d: d)} (the compiler reports this, and no comment states it)")
+		end 'extra'
+	end 'refused'
+
+	// uncommented holds a commented-out refused line: with it uncommented, the compiler reports its refusal and no other.
+	function uncommented(mutates self, hidden Hidden, files SampleFiles, below String) throws sys.Failure
+		var variant = SampleFiles.create(0)
+		for file in files 'files'
+			var each = file.clone()
+			for (i, l) in file.lines.enumerated() 'lines'
+				if l.line != hidden.stated.line then continue 'lines'
+				let put = l.text.sliceBytes(0, endPos: l.added)
+				try each.lines.set(i, value: DocumentLine.make("{put}{hidden.uncommented}", line: l.line, cut: l.cut, added: l.added)) otherwise panic("gate: no line {i}")
+			end 'lines'
+			variant.push(each)
+		end 'files'
+		let diagnostics = try self.checked(variant, below: below)
+		if diagnostics.count() == 1 'alone'
+			if statesAt(hidden.stated, files: variant, d: diagnostics.get(0)) then return
+		end 'alone'
+		let said = "it compiles" if diagnostics.count() == 0 else "it gives:\n{self.listed(variant, diagnostics: diagnostics)}"
+		self.fail(hidden.stated.line, why: "uncommented, this line must give {hidden.stated.text()} and nothing else, and {said}")
+	end 'uncommented'
+
+	// printed holds the stdout block: the program is built and run, with no input, and prints what the block shows.
+	function printed(mutates self, shown Shown, files SampleFiles) throws sys.Failure
+		let at = FilePath.joinedSpelling(dir, name: "block")
+		let args = ["build", programArgument(files), "--output={outputName}", hosts.noDebugInfoFlag.clone()]
+		let built = try sys.ran(at, env: env, name: compiler, args: args)
+		if not built.succeeded 'unbuilt'
+			self.fail(sample.line, why: "the program of the stdout block at line {shown.line} does not build ({built.ending}):\n{built.output}")
+			return
+		end 'unbuilt'
+		let program = FilePath.joinedSpelling(at, name: "{outputName}{hosts.executableSuffix()}")
+		let out = try sys.ranWithin(at, env: env, name: program, args: StringArray.create(0), deadline: outputDeadlineMs)
+		if not out.exitedWith(0) 'failed'
+			self.fail(sample.line, why: "the program of the stdout block at line {shown.line} ends with {out.ending}, not exit status 0:\n{out.output}")
+			return
+		end 'failed'
+		let wanted = shown.lines.joined(separator: "\n")
+		let got = out.standardOutput.replace("\r\n", with: "\n")
+		if got == wanted or got == "{wanted}\n" then return
+		self.fail(shown.line, why: "the program prints other than the stdout block shows\n--- the block\n{wanted}\n--- the program\n{got}")
+	end 'printed'
+
+	function judge(mutates self) throws sys.Failure
+		let claims = claimsOf(sample)
+		failures.append(claims.misused.clone())
+		let files = try assembled(sample)
+		if sample.mark == BlockMark.erroneous 'erroneous'
+			try self.refused(claims, files: files)
+			return
+		end 'erroneous'
+		let diagnostics = try self.checked(files, below: "block")
+		if diagnostics.count() > 0 'broken'
+			self.fail(sample.line, why: "the block does not compile:\n{self.listed(files, diagnostics: diagnostics)}")
+			return
+		end 'broken'
+		for (i, hidden) in claims.hidden.enumerated() 'hidden'
+			try self.uncommented(hidden, files: files, below: "line{i}")
+		end 'hidden'
+		if sample.shown.isSome() then try self.printed(sample.shown.clone().unwrap(), files: files)
+	end 'judge'
+end 'Judge'
 
 // outcomeOf is the verdict of checking the sample, the gate's own failure to check it included.
-function outcomeOf(root String, s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict
-	return try failureOfSample(root, s: s, number: number, compiler: compiler, env: env, scratch: scratch) otherwise (error) 'failed'
-		return sys.StepVerdict.failed("{s.name()}: {error.text()}")
+function outcomeOf(s Sample, dir String, compiler String, env EnvMap) returns sys.StepVerdict
+	var judge = Judge.make(s.clone(), dir: dir, compiler: compiler, env: env.clone())
+	try judge.judge() otherwise (error) 'failed'
+		judge.fail(s.line, why: error.text())
 	end 'failed'
+	if judge.failures.count() == 0 then return sys.StepVerdict.passed
+	return sys.StepVerdict.failed(judge.failures.joined(separator: "\n"))
 end 'outcomeOf'
 
 typealias SampleVerdicts = Array with sys.StepVerdict
 
-// checkSamples checks every sample of the documents of the repository at root with the compiler, and fails naming each one it refused.
-function checkSamples(root String, compiler String, env EnvMap, documents Documents) throws sys.Failure
+// checkSamples checks every sample of the documents of the repository at root with the compiler, and fails naming each refused
+// mark and each sample that does not hold.
+export function checkSamples(root String, compiler String, env EnvMap, documents Documents) throws sys.Failure
 	let found = try documentSamples(root, documents: documents)
 	let scratch = try sys.scratchDirectory("samples-")
-	// Each sample is a compile of its own, so they run at once, each writing its verdict into its own element.
+	// Each sample is compiles of its own, so they run at once, each writing its verdict into its own element.
 	var outcomes = SampleVerdicts.filled(found.samples.count(), value: sys.StepVerdict.passed)
 	parallel (i, outcome) in outcomes.enumerated() 'samples'
 		let sample = try found.samples.get(i) otherwise panic("gate: an outcome has no sample")
-		outcome = outcomeOf(root, s: sample, number: i as Count, compiler: compiler, env: env, scratch: scratch)
+		outcome = outcomeOf(sample, dir: FilePath.joinedSpelling(scratch, name: "{i}"), compiler: compiler, env: env)
 	end 'samples'
 	sys.removeTree(scratch)
-	var failures = StringArray.create(0)
+	var failures = found.refusals.clone()
 	for outcome in outcomes 'outcomes'
 		match outcome 'verdict'
 			passed then break
@@ -184,5 +446,5 @@ function checkSamples(root String, compiler String, env EnvMap, documents Docume
 		end 'verdict'
 	end 'outcomes'
 	if failures.count() == 0 then return
-	throw sys.fail("{failures.joined(separator: "\n")}\n{failures.count()} of the {found.samples.count()} samples of {samplesDirectory}/*.md do not compile ({found.marked} more are marked {fragmentMarker} or {errorMarker} and not checked): fix each, or mark a block that is not a whole program ```{maxonLanguage} {fragmentMarker} (docs/COMPILER.md, \"The gate\")")
+	throw sys.fail("{failures.joined(separator: "\n")}\nsamples: {try failures.count() - found.refusals.count() otherwise panic("gate: the refusals are among the failures")} of the {found.samples.count()} Maxon blocks of the documents fail, and {found.refusals.count()} marks are refused (docs/COMPILER.md, \"The samples of the documents\")")
 end 'checkSamples'

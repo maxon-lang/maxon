@@ -42,7 +42,7 @@ end 'main'
 
 Output:
 
-```text
+```stdout
 5,2
 1,2
 5,2
@@ -74,10 +74,26 @@ The heap is a page heap with per-thread size classes, in the manner of Go's. `He
 
 Binding a place (`let b = a`), assigning it, passing it to a `consumes` parameter, returning it, and storing it in a field or a union payload move it. Using the old name afterwards is `E3102`:
 
+<!-- within:
+typealias Coord = int(-1000 to 1000)
+
+type Point
+	export var x as Coord
+
+	static function create(x Coord) returns Self
+		return Self{x: x}
+	end 'create'
+end 'Point'
+
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
 ```maxon error
 let a = Point.create(1)
 let b = a
-print("{a.x}\n") // error E3102: use of moved value 'a'
+print("{a.x}\n") // E3102: use of moved value 'a'
 ```
 
 A scalar is copied and never moves, and a fresh value (a call, a literal) needs no move. Assigning a variable again gives it a value again. A field of an owned value moves out like a whole one, and the rest of the value is dropped at its end. Where two paths meet, a value is gone if either path lost it.
@@ -210,7 +226,9 @@ end 'Node'
 
 function main() returns ExitCode
 	var a = Node.create()
-	a.next = Option.some(a) // error E3102: use of moved value 'a'
+	// E3102: use of moved value 'a'
+	// E3186: 'a.next' is the target of an assignment whose value is still being computed
+	a.next = Option.some(a)
 	return 0
 end 'main'
 ```
@@ -242,10 +260,12 @@ end 'main'
 A type no value of which can exist, since making one needs another first, is `E4014`:
 
 ```maxon error
+// E4014: no value of 'Node' can exist: making one needs another first (via Node → next: Node)
 type Node
-	export var next as Node // error E4014: no value of 'Node' can exist: making one needs another first (via Node → next: Node)
+	export var next as Node
 end 'Node'
 
+// E4014: no value of 'A' can exist: making one needs another first (via A → b: B → a: A)
 type A
 	export var b as B
 end 'A'

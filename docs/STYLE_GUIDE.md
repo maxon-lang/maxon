@@ -110,7 +110,7 @@ let DEFAULT_TIMEOUT = 30
 
 Block identifiers (for `if`, `while`, `for`, `end`) should be descriptive and use **lowercase with hyphens or camelCase**.
 
-```maxon fragment
+```text
 if value > 0 'check-positive'
 	...
 end 'check-positive'
@@ -126,7 +126,7 @@ end 'mainLoop'
 
 ### Format
 
-```maxon fragment
+```text
 function name(parameters) returns ReturnType
 	...
 end 'name'
@@ -157,7 +157,7 @@ Each function should have a single, well-defined purpose. Keep functions focused
 
 Place the block identifier immediately after the condition:
 
-```maxon fragment
+```text
 if condition 'check'
 	...
 end 'check'
@@ -195,7 +195,7 @@ end 'main'
 
 ### While Loops
 
-```maxon fragment
+```text
 while condition 'loop'
 	...
 end 'loop'
@@ -243,6 +243,17 @@ rewritten when the code they describe changes. The default is no comment, and mo
 
 Most lines need none.
 
+<!-- within:
+function main() returns ExitCode
+	var index = 0 as Count
+	var count = 1 as Count
+	...
+		index = count
+		count = 0
+	end 'loop'
+	return 0 if index > 0 else 1
+end 'main'
+-->
 ```maxon fragment
 // Bad: restates the code
 let i = 0 // set i to zero
@@ -254,6 +265,17 @@ while count > 0 'loop'
 
 ### Comment the constraint, not the mechanism
 
+<!-- within:
+function main() returns ExitCode
+	var index = 0 as Count
+	var count = 1 as Count
+	...
+		index = count
+		count = 0
+	end 'scan'
+	return 0 if index > 0 else 1
+end 'main'
+-->
 ```maxon fragment
 // Good: the reason this bound is correct, which the code cannot say
 // Callers pass unsorted ids, so the scan cannot early-exit.
@@ -262,7 +284,7 @@ while index < count 'scan'
 
 ### No history
 
-```maxon fragment
+```maxon
 // Bad: history
 // We used to hash the name here; switched to the interned id in the parser rewrite.
 
@@ -358,6 +380,17 @@ end 'main'
 
 Use spaces around binary operators:
 
+<!-- within:
+function main() returns ExitCode
+	let a = 1
+	let b = 2
+	let x = 3
+	let y = 4
+	...
+	print("{result} {comparison} {product}\n")
+	return 0
+end 'main'
+-->
 ```maxon fragment
 let result = a + b
 let comparison = x > y
@@ -368,24 +401,55 @@ let product = a * b
 
 No space before the opening parenthesis:
 
+<!-- within:
+typealias Amount = int(0 to 1000)
+
+function calculateSum(a Amount, b Amount) returns Amount
+	return try a + b otherwise 0
+end 'calculateSum'
+
+function main() returns ExitCode
+	let value = "total"
+	let a = 1
+	let b = 2
+	...
+	print("{x}\n")
+	return 0
+end 'main'
+-->
 ```maxon fragment
 print(value)
-let x = calculateSum(a, b)
+let x = calculateSum(a, b: b)
 ```
 
 ### Block Structure
 
 Always use block identifiers with `end` statements:
 
-```maxon fragment
+```maxon
 // Good
-if condition 'check'
-	...
-end 'check'
+function main() returns ExitCode
+	let condition = true
+	var count = 0 as Count
+	if condition 'check'
+		count = 1
+		print("{count}\n")
+	end 'check'
+	return 0
+end 'main'
+```
 
-// Avoid: missing identifier
-if condition
+<!-- within:
+function main() returns ExitCode
+	let condition = true
 	...
+	return 0
+end 'main'
+-->
+```maxon error
+// Avoid: missing identifier
+if condition // E2010: Expected a label
+	print("yes\n")
 end
 ```
 

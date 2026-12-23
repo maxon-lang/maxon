@@ -1,30 +1,304 @@
-// A Maxon block of a document is a sample unless its fence marks it, and a marker the gate does not know stops the step.
-test 'the samples of a document are its unmarked Maxon blocks'
+// The samples of a document are its Maxon blocks, a fence inside a longer one being no block, and a marker the step does not
+// know is refused.
+test 'the samples of a document are its Maxon blocks with their marks'
 	let text = "# Doc\n\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n\n````markdown\n```maxon\nnot a sample\n```\n````\n\n- item\n\n  ```maxon\n  typealias Age = int(0 to 150)\n  ```\n\n```maxon fragment\nx = 1\n```\n\n```maxon error\nlet a = 1 +\n```\n\n```text\nplain\n```\n"
 	var found = Found.create()
-	try addBlocksOf("doc.md", text: text, found: found) otherwise panic("the document was refused")
-	if found.samples.count() != 2 or found.marked != 2 then panic("found {found.samples.count()} samples and {found.marked} marked blocks")
-	if found.samples.get(0).line != 3 or found.samples.get(1).line != 17 then panic("the samples' fences are at {found.samples.get(0).line} and {found.samples.get(1).line}")
+	addBlocksOf("doc.md", text: text, found: found)
+	var marks = StringArray.create(0)
+	for s in found.samples 'samples'
+		let whole = "program" if s.isWholeProgram() else "marked"
+		marks.push("{s.line} {whole}")
+	end 'samples'
+	if marks.joined(separator: ", ") != "3 program, 17 program, 25 marked" then panic("the samples are {marks.joined(separator: ", ")}")
+	if found.refusals.count() != 1 or not found.refusals.get(0).startsWith("doc.md:21: ") then panic("the refusals are {found.refusals.joined(separator: "\n")}")
 	if found.samples.get(1).lines.joined(separator: "|") != "typealias Age = int(0 to 150)" then panic("the indented sample is {found.samples.get(1).lines.joined(separator: "|")}")
 	var refused = Found.create()
-	try addBlocksOf("doc.md", text: "```maxon fragmnet\nx\n```\n", found: refused) otherwise return
-	panic("a misspelt marker was taken")
-end 'the samples of a document are its unmarked Maxon blocks'
+	addBlocksOf("doc.md", text: "```maxon fragmnet\nx\n```\n", found: refused)
+	if refused.samples.count() != 0 or refused.refusals.count() != 1 then panic("a misspelt marker was taken")
+end 'the samples of a document are its Maxon blocks with their marks'
+
+// refusalsOf are the refusals of the document's marks.
+function refusalsOf(text String) returns String
+	var found = Found.create()
+	addBlocksOf("doc.md", text: text, found: found)
+	return found.refusals.joined(separator: "\n")
+end 'refusalsOf'
 
 test 'a block that no line closes is refused at its fence'
-	var found = Found.create()
-	try addBlocksOf("doc.md", text: "# Doc\n\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", found: found) otherwise (error) 'refused'
-		if error.text() != "doc.md:3: the block is never closed: close it with a line of its backticks" then panic("the refusal is {error.text()}")
-		return
-	end 'refused'
-	panic("an unclosed block was taken")
+	let refused = refusalsOf("# Doc\n\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	if refused != "doc.md:3: the block is never closed: close it with a line of its backticks" then panic("the refusal is {refused}")
 end 'a block that no line closes is refused at its fence'
 
 test 'a block that holds a fence it would be closed by is refused at that fence'
-	var found = Found.create()
-	try addBlocksOf("doc.md", text: "# Doc\n\n```text\nplain\n```maxon\nx\n```\n", found: found) otherwise (error) 'refused'
-		if error.text() != "doc.md:5: a fence with a tag inside the block opened at line 3, which would close it: close that block first" then panic("the refusal is {error.text()}")
-		return
-	end 'refused'
-	panic("a block with an inner fence was taken")
+	let refused = refusalsOf("# Doc\n\n```text\nplain\n```maxon\nx\n```\n")
+	if refused != "doc.md:5: a fence with a tag inside the block opened at line 3, which would close it: close that block first" then panic("the refusal is {refused}")
 end 'a block that holds a fence it would be closed by is refused at that fence'
+
+// trackedTree is a repository of its own that tracks the files.
+function trackedTree(files StringArray, texts StringArray) returns String
+	let root = taskTree(files, texts: texts)
+	git(root, args: ["add", "-A"])
+	return root
+end 'trackedTree'
+
+// documentText is the text of a document of the lines.
+function documentText(lines StringArray) returns String
+	return "{lines.joined(separator: "\n")}\n"
+end 'documentText'
+
+// samplesFailure runs the step over every checked document of the root and gives what it failed with, or "" when it passed;
+// the tree is removed.
+function samplesFailure(root String) returns String
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	var failure = ""
+	try checkSamples(root, compiler: compiler.path, env: sys.noEnvironment(), documents: Documents.every) otherwise (error) 'refused'
+		failure = error.text()
+	end 'refused'
+	sys.removeTree(root)
+	return failure
+end 'samplesFailure'
+
+function documentFailure(lines StringArray) returns String
+	return samplesFailure(trackedTree(["docs/doc.md"], texts: [documentText(lines)]))
+end 'documentFailure'
+
+function expectHolds(lines StringArray)
+	let failure = documentFailure(lines)
+	if failure != "" then panic("the document was refused:\n{failure}")
+end 'expectHolds'
+
+// expectRefused runs the step over the document of the lines, which must fail saying each of the words.
+function expectRefused(lines StringArray, saying StringArray)
+	expectSaid(documentFailure(lines), saying: saying)
+end 'expectRefused'
+
+function expectSaid(failure String, saying StringArray)
+	for words in saying 'words'
+		if not failure.contains(words) then panic("wanted \"{words}\" of the step, which said:\n{failure}")
+	end 'words'
+end 'expectSaid'
+
+// expectLineMatters runs the step over the document of the lines, which holds, and again with the line of the index replaced,
+// which fails saying each of the words.
+function expectLineMatters(lines StringArray, index Count, put String, saying StringArray)
+	expectHolds(lines)
+	var broken = lines.clone()
+	try broken.set(index, value: put.clone()) otherwise panic("the document has no line {index}")
+	expectRefused(broken, saying: saying)
+end 'expectLineMatters'
+
+// surrounded is a fragment in a function, the fragment's lines from line 14 on.
+function surrounded(body StringArray) returns StringArray
+	var lines = ["# Doc", "", "<!-- within:", "typealias Total = int(0 to 1000)", "", "function main() returns ExitCode", "\tvar total = 0 as Total", "\t...", "\tprint(\"\{total\}\\n\")", "\treturn 0", "end 'main'", "-->", "```maxon fragment"]
+	lines.append(body.clone())
+	lines.push("```")
+	return lines
+end 'surrounded'
+
+test 'a fragment in its surroundings passes, and a failure in it names the line of the document'
+	expectHolds(surrounded(["let step = 2 as Total", "total = step"]))
+	expectRefused(surrounded(["let step = 2 as Total", "total = missing"]), saying: ["docs/doc.md:15:", "E2004", "Undefined variable 'missing'"])
+end 'a fragment in its surroundings passes, and a failure in it names the line of the document'
+
+test 'a program that starts with a shebang keeps it on the first line of the file, and the rest on the lines of the document'
+	expectLineMatters(["# Doc", "", "```maxon", "#!/usr/bin/env -S maxon execute", "function main() returns ExitCode", "\treturn 0", "end 'main'", "```"], index: 5, put: "\treturn missing", saying: ["docs/doc.md:6:", "E2004"])
+end 'a program that starts with a shebang keeps it on the first line of the file, and the rest on the lines of the document'
+
+test 'a fragment with no surroundings is refused'
+	expectRefused(["```maxon fragment", "x = 1", "```"], saying: ["docs/doc.md:1:", "<!-- within:"])
+end 'a fragment with no surroundings is refused'
+
+// An indented block, whose fence's indent its surroundings carry too.
+test 'the surroundings of an indented block carry its indent'
+	expectHolds(["- item", "", "  <!-- within:", "  function main() returns ExitCode", "  \t...", "  \treturn 0", "  end 'main'", "  -->", "  ```maxon fragment", "  let a = 1", "  print(\"\{a\}\\n\")", "  ```"])
+end 'the surroundings of an indented block carry its indent'
+
+test 'the surroundings can lay out the files of a project'
+	expectLineMatters(["<!-- within:", "// --- file: geometry/area.maxon", "export typealias Length = int(0 to 1000)", "export function area(width Length, height Length) returns Length", "\treturn try width * height otherwise panic(\"wide\")", "end 'area'", "// --- file: main.maxon", "...", "-->", "```maxon fragment", "function main() returns ExitCode", "\tlet a = geometry.area(3, height: 4)", "\tlet side = 7 as geometry.Length", "\tprint(\"\{a\} \{side\}\\n\")", "\treturn 0", "end 'main'", "```"], index: 11, put: "\tlet a = geometry.volume(3)", saying: ["docs/doc.md:12:", "volume"])
+end 'the surroundings can lay out the files of a project'
+
+test 'surroundings that no marked block takes are refused'
+	expectRefused(["<!-- within:", "function main() returns ExitCode", "\t...", "end 'main'", "-->", "```maxon", "function main() returns ExitCode", "\treturn 0", "end 'main'", "```"], saying: ["docs/doc.md:6:", "plain"])
+	expectRefused(["<!-- within:", "...", "-->", "", "```maxon fragment", "x = 1", "```"], saying: ["docs/doc.md:1:", "directly below", "docs/doc.md:5:"])
+	expectRefused(["<!-- within:", "...", "-->", "```text", "x = 1", "```"], saying: ["docs/doc.md:1:", "directly below"])
+	expectRefused(["<!-- within:", "function main() returns ExitCode", "end 'main'", "-->", "```maxon fragment", "x = 1", "```"], saying: ["docs/doc.md:1:", "exactly one line `...`"])
+	expectRefused(["<!-- within:", "...", "\t...", "-->", "```maxon fragment", "x = 1", "```"], saying: ["docs/doc.md:1:", "exactly one line `...`"])
+	expectRefused(["<!-- within: x -->", "```maxon fragment", "x = 1", "```"], saying: ["docs/doc.md:1:", "exactly `<!-- within:`"])
+	expectRefused(["<!-- within:", "...", "", "```maxon fragment", "x = 1", "```"], saying: ["docs/doc.md:1:", "-->"])
+end 'surroundings that no marked block takes are refused'
+
+// The two refusals are of one stage of the compiler, so both are reported.
+function refusedBlock(first String, second String) returns StringArray
+	return ["```maxon error", "typealias Port = int(0 to 65535)", "function open(p Port)", "\tprint(\"\{p\}\")", "end 'open'", "function main() returns ExitCode", first.clone(), second.clone(), "\treturn 0", "end 'main'", "```"]
+end 'refusedBlock'
+
+let outOfRange = "\topen(70000) // E3005: Value 70000 is outside the range"
+
+test 'an error block passes with its refusals, stated on their lines or above them'
+	expectHolds(refusedBlock(outOfRange, second: "\topen(1)"))
+	expectHolds(refusedBlock("\t// E3005", second: "\topen(70000)"))
+	expectHolds(refusedBlock(outOfRange, second: "\topen(80000) // E3005"))
+end 'an error block passes with its refusals, stated on their lines or above them'
+
+test 'an error block fails with another code'
+	expectRefused(refusedBlock("\topen(70000) // E3004", second: "\topen(1)"), saying: ["docs/doc.md:7:", "E3004", "E3005"])
+end 'an error block fails with another code'
+
+test 'an error block fails with its refusal stated at another line'
+	expectRefused(refusedBlock("\topen(1) // E3005", second: "\topen(70000)"), saying: ["docs/doc.md:7:", "docs/doc.md:8:"])
+end 'an error block fails with its refusal stated at another line'
+
+test 'an error block fails with other words'
+	expectRefused(refusedBlock("\topen(70000) // E3005: Value 70000 is too large", second: "\topen(1)"), saying: ["docs/doc.md:7:", "Value 70000 is too large", "Value 70000 is outside the range"])
+end 'an error block fails with other words'
+
+test 'an error block that states no refusal, or one the compiler accepts, fails'
+	expectRefused(refusedBlock("\topen(70000)", second: "\topen(1)"), saying: ["docs/doc.md:1:", "states no refusal", "E3005"])
+	expectRefused(refusedBlock("\topen(70000) // error E3005", second: "\topen(1)"), saying: ["docs/doc.md:7:", "`// E3005`"])
+	expectRefused(refusedBlock("\topen(1) // E3005", second: "\topen(2)"), saying: ["docs/doc.md:7:", "E3005"])
+	expectRefused(refusedBlock("\topen(70000) // E3005 too large", second: "\topen(1)"), saying: ["docs/doc.md:7:", "`// E3005: "])
+end 'an error block that states no refusal, or one the compiler accepts, fails'
+
+test 'an error block in surroundings passes, and a refusal in the surroundings fails it'
+	expectLineMatters(["<!-- within:", "function other() returns ExitCode", "\treturn 0", "end 'other'", "function main() returns ExitCode", "\t...", "\treturn other()", "end 'main'", "-->", "```maxon error", "let a = missing // E2004: Undefined variable 'missing'", "print(\"\{a\}\")", "```"], index: 2, put: "\treturn absent", saying: ["docs/doc.md:3:", "absent"])
+end 'an error block in surroundings passes, and a refusal in the surroundings fails it'
+
+// programWith is a program whose seventh line of the document is the one given.
+function programWith(line String) returns StringArray
+	return ["```maxon", "typealias Port = int(0 to 65535)", "function open(p Port)", "\tprint(\"\{p\}\")", "end 'open'", "function main() returns ExitCode", line.clone(), "\treturn 0", "end 'main'", "```"]
+end 'programWith'
+
+test 'a commented-out refused line is held to its refusal'
+	expectHolds(programWith("\t// open(70000) // E3005: Value 70000 is outside the range"))
+	expectRefused(programWith("\t// open(70) // E3005: Value 70 is outside the range"), saying: ["docs/doc.md:7:", "E3005", "compiles"])
+	expectRefused(programWith("\t// open(70000) // E3004"), saying: ["docs/doc.md:7:", "E3004", "E3005"])
+	expectRefused(programWith("\t// open(missing) // E3005"), saying: ["docs/doc.md:7:", "E2004"])
+end 'a commented-out refused line is held to its refusal'
+
+test 'a comment that states a refusal of live code, outside an error block, is refused'
+	expectRefused(programWith("\topen(1) // E3005: too large"), saying: ["docs/doc.md:7:", "mark the block error"])
+	expectRefused(programWith("\t// E3005: too large"), saying: ["docs/doc.md:7:", "mark the block error"])
+	expectHolds(programWith("\topen(1) // a port (E3005) past its range is refused"))
+	expectHolds(programWith("\tprint(\"http://example.com // E3005\")"))
+end 'a comment that states a refusal of live code, outside an error block, is refused'
+
+// shown is a program that prints, and the block of what it prints.
+function shown(printed String) returns StringArray
+	return ["```maxon", "function main() returns ExitCode", "\tprint(\"one\\ntwo\\n\")", "\treturn 0", "end 'main'", "```", "", "It prints:", "", "```stdout", "one", printed.clone(), "```"]
+end 'shown'
+
+test 'a stdout block is held to what its program prints'
+	expectHolds(shown("two"))
+	expectRefused(shown("three"), saying: ["docs/doc.md:10:", "three", "two"])
+end 'a stdout block is held to what its program prints'
+
+// printing is a program of the lines of its main's body, and the block of what it shows.
+function printing(body StringArray, printed String) returns StringArray
+	var lines = ["```maxon", "function main() returns ExitCode"]
+	lines.append(body.clone())
+	lines.append(["end 'main'", "```", "```stdout", printed.clone(), "```"])
+	return lines
+end 'printing'
+
+test 'the program of a stdout block exits 0 and reads an empty input'
+	expectRefused(printing(["\tprint(\"done\\n\")", "\treturn 3"], printed: "done"), saying: ["docs/doc.md:1:", "exit status 3"])
+	expectHolds(printing(["\tvar input = Console.stdin()", "\tlet text = try input.readToEnd() otherwise panic(\"unread\")", "\tprint(\"\{text.count()\}\\n\")", "\treturn 0"], printed: "0"))
+end 'the program of a stdout block exits 0 and reads an empty input'
+
+test 'a stdout block with no program before it is refused'
+	expectRefused(["```stdout", "one", "```"], saying: ["docs/doc.md:1:", "no program"])
+	expectRefused(["```maxon error", "function main() returns ExitCode", "\treturn missing // E2004", "end 'main'", "```", "```stdout", "one", "```"], saying: ["docs/doc.md:6:", "refuses"])
+	var twice = shown("two")
+	twice.append(["```stdout", "one", "two", "```"])
+	expectRefused(twice, saying: ["docs/doc.md:14:", "already"])
+end 'a stdout block with no program before it is refused'
+
+let brokenProgram = "```maxon\nfunction main() returns ExitCode\n\treturn missing\nend 'main'\n```\n"
+
+let generatedFrontMatter = "---\ntitle: A page\n# generated by website/scripts/sync-docs.mjs\n---\n"
+
+test 'a generated page of the site is skipped'
+	let failure = samplesFailure(trackedTree(["website/src/content/docs/page.md"], texts: ["{generatedFrontMatter}{brokenProgram}"]))
+	if failure != "" then panic("the generated page was checked:\n{failure}")
+	expectSaid(samplesFailure(trackedTree(["website/src/content/docs/page.md"], texts: ["---\ntitle: A page\n---\n# generated by website/scripts/sync-docs.mjs\n{brokenProgram}"])), saying: ["website/src/content/docs/page.md:"])
+end 'a generated page of the site is skipped'
+
+test 'the line of a generated page skips no file outside the site'
+	expectSaid(samplesFailure(trackedTree(["docs/page.md"], texts: ["{generatedFrontMatter}{brokenProgram}"])), saying: ["docs/page.md:"])
+end 'the line of a generated page skips no file outside the site'
+
+test 'every tracked Markdown and MDX file is read, but those the exclusions name'
+	let read = ["README.md", "website/src/content/docs/docs/page.mdx", "tools/deep/below/notes.md"]
+	let skipped = ["specs/a.md", "tests/servers/NOTES.md", "website/src/content/docs/blog/post.md"]
+	var files = read.clone()
+	files.append(skipped.clone())
+	var texts = StringArray.create(0)
+	for _ in files 'files'
+		texts.push(brokenProgram.clone())
+	end 'files'
+	let root = trackedTree(files, texts: texts)
+	try sys.writeText(FilePath.joinedSpelling(root, name: "untracked.md"), text: brokenProgram) otherwise panic("cannot write the untracked file")
+	let failure = samplesFailure(root)
+	for name in read 'read'
+		if not failure.contains("{name}:3:") then panic("{name} is not read:\n{failure}")
+	end 'read'
+	for name in ["specs/a.md", "NOTES.md:3", "post.md", "untracked.md"] 'skipped'
+		if failure.contains(name) then panic("{name} is read:\n{failure}")
+	end 'skipped'
+end 'every tracked Markdown and MDX file is read, but those the exclusions name'
+
+test 'a marked block in an MDX page is refused'
+	let marked = "<!-- within:\n...\n-->\n```maxon fragment\nx = 1\n```\n\n```maxon error\nlet a = 1 // E2004\n```\n"
+	expectSaid(samplesFailure(trackedTree(["page.mdx"], texts: [marked])), saying: ["page.mdx:4:", "page.mdx:8:", ".mdx"])
+end 'a marked block in an MDX page is refused'
+
+test 'any white space separates the words of a fence, and a Maxon fence of no form is refused'
+	expectRefused(["<!-- within:", "function main() returns ExitCode", "\t...", "\treturn 0", "end 'main'", "-->", "```maxon\tfragment", "let a = missing", "```"], saying: ["docs/doc.md:8:", "missing"])
+	for tag in ["maxon,fragment", "maxon:x", "maxon\{error\}", "maxon.", "maxon fragment error"] 'tags'
+		expectRefused(["```{tag}", "x = 1", "```"], saying: ["docs/doc.md:1:", "a Maxon block's fence says"])
+	end 'tags'
+	expectHolds(["```maxoncstderr", "not read", "```", "```maxon-like", "x", "```", "```maxon_x", "x", "```"])
+end 'any white space separates the words of a fence, and a Maxon fence of no form is refused'
+
+test 'a fence with no language is refused'
+	expectRefused(["# Doc", "", "```", "x = 1", "```"], saying: ["docs/doc.md:3: give the block its language: ```maxon for Maxon, ```text for text"])
+	expectRefused(["- item", "", "  ````", "  x = 1", "  ````"], saying: ["docs/doc.md:3: give the block its language"])
+end 'a fence with no language is refused'
+
+test 'a Maxon fence that the scan of the document never sees is refused'
+	expectRefused(["~~~maxon", "x = 1", "~~~"], saying: ["docs/doc.md:1:", "three backticks"])
+	expectRefused(["> ```maxon", "> x = 1", "> ```"], saying: ["docs/doc.md:1:", "three backticks"])
+	expectRefused(["- item", "", "  > > ~~~~ maxon error", "  > > x = 1", "  > > ~~~~"], saying: ["docs/doc.md:3:", "three backticks"])
+	expectHolds(["> ```text", "> x", "> ```", "", "~~~text", "x", "~~~", "", "````markdown", "~~~maxon", "> ```maxon", "````"])
+end 'a Maxon fence that the scan of the document never sees is refused'
+
+test 'a code spelled with error before it is refused, with the right spelling named'
+	for line in ["\topen(1) // error E3005: too large", "\t// error E3005", "\t// open(70000) // error E3005"] 'lines'
+		expectRefused(programWith(line), saying: ["docs/doc.md:7:", "`// E3005`"])
+	end 'lines'
+	expectRefused(refusedBlock(outOfRange, second: "\topen(80000) // error E3005"), saying: ["docs/doc.md:8:", "`// E3005`"])
+end 'a code spelled with error before it is refused, with the right spelling named'
+
+test 'the strings in the braces of a string hide no comment'
+	expectRefused(programWith("\tprint(\"\{shown(\"\}\")\}\") // E3005: too large"), saying: ["docs/doc.md:7: a comment states a refusal"])
+	expectRefused(programWith("\tprint(\"\{a(\"\{b(\"\}\")\}\")\}\") // E3005: too large"), saying: ["docs/doc.md:7: a comment states a refusal"])
+	expectHolds(programWith("\tprint(\"\{\"// E3005\"\}\")"))
+end 'the strings in the braces of a string hide no comment'
+
+// around is a fragment between two lines of its surroundings, the line `...` being the fourth of the document.
+function around(above String, below String) returns StringArray
+	return ["<!-- within:", "function main() returns ExitCode", above.clone(), "\t...", below.clone(), "\treturn 0", "end 'main'", "-->", "```maxon fragment", "let a = 1", "print(\"\{a\}\")", "```"]
+end 'around'
+
+test 'surroundings that keep the block from being code are refused'
+	expectRefused(around("\t/*", below: "\t*/"), saying: ["docs/doc.md:4:", "no code"])
+	expectRefused(around("\tlet s = b\"", below: "\t\""), saying: ["docs/doc.md:4:", "no code"])
+	expectRefused(around("\t#if os(Windows)", below: "\t#endif"), saying: ["docs/doc.md:4:", "no code"])
+	expectHolds(around("\t/* a comment */", below: "\t// a comment /*"))
+end 'surroundings that keep the block from being code are refused'
+
+test 'surroundings state no refusal'
+	for line in ["\tprint(\"x\") // E3005", "\t// E2004", "\t// open(70000) // E3005", "\t// error E3005", "\t// E3005 too large"] 'lines'
+		expectRefused(around(line, below: ""), saying: ["docs/doc.md:3:", "state it in the block"])
+	end 'lines'
+end 'surroundings state no refusal'

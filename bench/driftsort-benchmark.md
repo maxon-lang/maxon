@@ -51,7 +51,7 @@ Controls for a fair comparison:
 
 ### Reproduce
 
-```
+```bash
 # Rust
 cd bench && rustc -O sortbench.rs -o sortbench_rs.exe && ./sortbench_rs.exe
 # Maxon (via the maxon MCP `execute` tool, or build + run the emitted exe)

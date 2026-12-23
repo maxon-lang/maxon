@@ -70,9 +70,15 @@ end 'main'
 ```
 
 Every `typealias` is its own type, and an array is indexed by the standard library's `ElementIndex`, so
-`Seat` says `implements ElementIndex` to be accepted as an index. Seat 5 is past the end of the list, so the read fails and `otherwise` supplies `"empty"`: the
-program prints `seat 1: Grace`, then `seat 5: empty`. Because the fallible result has no "null" to
-leak, there is no missed-null-check bug to write.
+`Seat` says `implements ElementIndex` to be accepted as an index. Seat 5 is past the end of the list, so the read fails and `otherwise` supplies `"empty"`. The
+program prints:
+
+```stdout
+seat 1: Grace
+seat 5: empty
+```
+
+Because the fallible result has no "null" to leak, there is no missed-null-check bug to write.
 
 ## Labeled blocks
 

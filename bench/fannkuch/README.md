@@ -20,7 +20,7 @@ the game's 4-core box.
 **It is built single-threaded here.** The game builds it
 `gcc -pipe -Wall -O3 -fomit-frame-pointer -march=ivybridge -fopenmp`; the harness builds it
 
-```
+```bash
 clang -O3 -march=native -Wall -Wno-unknown-pragmas -o out/c/fannkuchredux.exe fannkuchredux.gcc-5.c
 ```
 
@@ -53,7 +53,7 @@ Two things the Maxon program does NOT do, on purpose:
 
 ## The harness
 
-```
+```bash
 python tools/scripts/bench-fannkuch.py --n 11 --runs 5 --profile           # measure the slot compiler
 python tools/scripts/bench-fannkuch.py --n 11 --runs 5 --ref <pre-sha> --note "..."   # A/B against a control
 python tools/scripts/bench-fannkuch.py --n 12 --runs 5 --note "..."         # the headline size
@@ -83,8 +83,8 @@ The `/fannkuch-iterate` skill is the procedure that drives one round.
 
 ## Census before and after the rewrite (same slot compiler, 2026-09-08)
 
-`tools/scripts/emitted-code-count.py` on the example, so the roadmap's earlier fannkuch figures can be
-placed: the rewrite changed the corpus, and rows dated before it do not compare with rows after.
+`tools/scripts/emitted-code-count.py` on the example: the rewrite changed the program, and rows dated before
+it do not compare with rows after.
 
 | program | ops | jmp | imul-imm | idiv | call-direct | mgd-call | im-blocks | mov |
 |---|---|---|---|---|---|---|---|---|
@@ -145,11 +145,11 @@ Closed:
 | 3 | `refineValueRanges` — signed-i64 interval analysis with branch refinement (relational through the other operand), widening, dead subtrees under an empty refinement; a decided compare becomes a constant and its branch folds (`specs/value-range-analysis.md`, 8 cases, 4 panic controls). 22 compares in this program: the `ElementIndex >= 0` check on every loop counter, on `firstValue` after its first check, and on both ends of the reverse loop — with them the CSE'd `setcc` registers and the in-loop spill | 5,860 → 4,442 ms (**−24.2%**); n=12 82,132 → 60,762 ms, ratio **2.93** | ops 2008 → 1712, call-direct 166 → 144 (the `__rc_panic` arms), `__rc_panic` blocks 31 → 9 | 43,305 → 41,920 ms (−3.2%) |
 
 Declined for this program: EC18 (already took the `mod 2`), refcount inlining (no managed elements),
-EC22 rel8 (size only), EC21/EC23 (measured empty by `docs/emitted-code-roadmap.md`).
+EC22 rel8 (size only).
 
 ## Traps this document owes the next reader
 
-- Instruction count is not time: the roadmap's `EC14` deleted two loads and measured zero. A row
+- Instruction count is not time: one change (`EC14`) deleted two loads and measured zero. A row
   claims a speedup only from the harness's interleaved A/B.
 - Attribute the shape before predicting the win: the eight-row EC workstream was ×1.90 on fannkuch and
   −5.8% on nbody.

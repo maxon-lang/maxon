@@ -104,7 +104,7 @@ as a verb whose subject is the function: `push(consumes item T)` reads "push con
 While a `mutates`, `consumes` or `sets` access to a value is active, no other access to a value that overlaps it is
 active. Without it, a scoped borrow could still dangle within one call:
 
-```
+```text
 f(list, list.get(i)) // f mutates list and borrows one element
                       // if f removes element i, the borrow points to freed memory: refused
 ```

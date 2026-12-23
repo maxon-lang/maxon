@@ -11,7 +11,7 @@ It is an INSTRUMENT: it exits 0 whatever the ratio is. Non-zero means the measur
 
 ## Layout
 
-```
+```text
 bench/aes/
   aes.maxon            the Maxon program: its fixtures and workloads; the shared half is bench/common/BenchProgram.maxon
   go/main.go           the Go program (crypto/aes, crypto/cipher); the shared half is bench/common/go
@@ -52,14 +52,14 @@ prices the cipher and its per-call work alone.
 
 ## The programs
 
-```
+```text
 aes [repeats [divisor]]                       the Maxon program; both default to 5 and 1
 aes [repeats [divisor]]                       the Go program
 ```
 
 Each workload runs `base iterations / divisor` ops (at least 1), `repeats` times, and prints one line:
 
-```
+```text
 workload bytesPerOp iterations repeats bestNanos digest
 ```
 
@@ -92,7 +92,7 @@ iterations and repeats.
 
 ## The harness
 
-```
+```bash
 python tools/scripts/bench-aes.py                                  # this host's native lane, the slot compiler, 5 runs
 python tools/scripts/bench-aes.py --lane wasm                      # the wasm lane, under vendor/wasmtime
 python tools/scripts/bench-aes.py --lane arm64                     # on an x64 host: runs on the shared Mac

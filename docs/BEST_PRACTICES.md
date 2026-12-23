@@ -96,6 +96,40 @@ Maxon's error-handling vocabulary is expressive: single-statement `otherwise` (v
 
 Use a block handler only when the recovery genuinely needs multiple statements, needs the error value, or needs to inspect its variants. A handler whose body is a single `return`, `continue`, `break`, `throw`, `panic`, or literal default should be a single-statement `otherwise`.
 
+<!-- within:
+typealias Seconds = int(0 to 3600)
+
+typealias Settings = Map with (String, Seconds)
+
+typealias Stack = Array with Count
+
+type Project
+	export var types as Settings
+end 'Project'
+
+union FileError implements Error
+	notFound(path FilePath)
+	permissionDenied(path FilePath)
+end 'FileError'
+
+union ConfigError implements Error
+	readError(path FilePath)
+end 'ConfigError'
+
+function readFile(path FilePath) returns String throws FileError
+	if not File.exists(path) then throw FileError.notFound(path.clone())
+	return "contents"
+end 'readFile'
+
+function load(config Settings, bytes ByteArray, i ElementIndex, mutates stack Stack, mutates project Project, t Seconds) returns Count throws ConfigError
+	while true 'each'
+		let path = FilePath from "settings.toml"
+		let name = "entry"
+		...
+	end 'each'
+	return 0
+end 'load'
+-->
 ```maxon fragment
 // Good: single-statement forms
 let value = try config.get("timeout") otherwise 30
@@ -112,8 +146,8 @@ end 'fail'
 // Good: block form earns its weight when it branches on the error
 try readFile(path) otherwise (e) 'fail'
 	match e 'report'
-		notFound(p) then printError("missing: {p}")
-		permissionDenied(p) then printError("denied: {p}")
+		notFound(p) then printError("missing: {p.path}")
+		permissionDenied(p) then printError("denied: {p.path}")
 	end 'report'
 	return 1
 end 'fail'
@@ -123,6 +157,32 @@ end 'fail'
 
 A literal default (`otherwise 0`, `otherwise ""`, `otherwise false`) is appropriate only when the default value is semantically meaningful in its own right — for example, a lookup table that legitimately returns 0 for "no entry" to end a parse loop. Add a one-line comment naming *why* the default is correct, so future readers don't mistake the sentinel for a silent fallback.
 
+<!-- within:
+typealias BindingPower = int(0 to 100)
+
+enum TokenKind
+	plus
+	word
+end 'TokenKind'
+
+type Token
+	export var kind as TokenKind
+end 'Token'
+
+enum OperatorError implements Error
+	notAnOperator
+end 'OperatorError'
+
+function infixBindingPower(kind TokenKind) returns BindingPower throws OperatorError
+	if kind == TokenKind.word then throw OperatorError.notAnOperator
+	return 10
+end 'infixBindingPower'
+
+function bindingPowerOf(opToken Token) returns BindingPower
+	...
+	return bp
+end 'bindingPowerOf'
+-->
 ```maxon fragment
 // Sentinel: infixBindingPower throws for non-operator tokens; 0 signals "stop the Pratt loop".
 let bp = try infixBindingPower(opToken.kind) otherwise 0
@@ -132,6 +192,16 @@ let bp = try infixBindingPower(opToken.kind) otherwise 0
 
 Where the compiler can prove the access safe from a bounds check, loop guard or just-executed push, write no `try` at all: a `try` there is E3944. Where you know the `otherwise` path is unreachable but the checker cannot prove it (the guard lives in another function, or in data it cannot follow), use `otherwise panic("...")` — not a literal default. A silent default turns a latent bug into data corruption; a panic surfaces it immediately, with its source location. The panic message should name the invariant that must have broken.
 
+<!-- within:
+typealias ValueId = int(0 to 1000)
+
+typealias ValueTable = Array with ValueId
+
+function incrementUse(bytes ByteArray, len Count, i ElementIndex, table ValueTable, valueId ElementIndex) returns ValueId
+	...
+	return current
+end 'incrementUse'
+-->
 ```maxon fragment
 // A bounds check the checker cannot follow — panic makes the invariant explicit.
 while i < len 'scan'
@@ -147,6 +217,25 @@ let current = try table.get(valueId) otherwise panic("incrementUse: valueId was 
 
 Only ignore errors when failure genuinely doesn't matter — cleanup after the real work is done, idempotent registrations, best-effort logging.
 
+<!-- within:
+typealias Registry = Map with (String, Count)
+
+enum SaveError implements Error
+	failed
+end 'SaveError'
+
+function deleteTempFile(path FilePath) throws SaveError
+	if not File.exists(path) then throw SaveError.failed
+end 'deleteTempFile'
+
+function saveUserData(data String) throws SaveError
+	if data.isEmpty() then throw SaveError.failed
+end 'saveUserData'
+
+function finish(path FilePath, mutates registry Registry, consumes name String, info Count, data String)
+	...
+end 'finish'
+-->
 ```maxon fragment
 // Acceptable: cleanup that may fail harmlessly
 try deleteTempFile(path) otherwise ignore
@@ -160,6 +249,32 @@ try saveUserData(data) otherwise ignore
 
 When a throwing function cannot meaningfully recover from an inner error, propagate with bare `try` (no `otherwise`).
 
+<!-- within:
+type Config
+	export var source as String
+
+	export static function create(consumes source String) returns Config
+		return Config{source: source}
+	end 'create'
+end 'Config'
+
+enum ConfigError implements Error
+	unreadable
+	empty
+end 'ConfigError'
+
+function readFile(path FilePath) returns String throws ConfigError
+	if not File.exists(path) then throw ConfigError.unreadable
+	return "contents"
+end 'readFile'
+
+function parseContents(contents String) returns Config throws ConfigError
+	if contents.isEmpty() then throw ConfigError.empty
+	return Config.create(contents.clone())
+end 'parseContents'
+
+...
+-->
 ```maxon fragment
 function loadConfig(path FilePath) returns Config throws ConfigError
 	let contents = try readFile(path) // propagates
@@ -171,6 +286,26 @@ end 'loadConfig'
 
 `panic` terminates the program with its message and source location. Use it for invariant violations — cases that cannot legitimately occur and which a caller cannot reasonably handle. Use `throw` for failures the caller might want to recover from.
 
+<!-- within:
+typealias ValueId = int(0 to 1000)
+
+typealias ValueIdArray = Array with ValueId
+
+type User
+	export var name as String
+end 'User'
+
+typealias Users = Map with (String, User)
+
+union LookupError implements Error
+	notFound(name String)
+end 'LookupError'
+
+type Registry
+	var users as Users
+	...
+end 'Registry'
+-->
 ```maxon fragment
 // panic: invariant; this is a bug if it fires.
 function definitionOf(defs ValueIdArray, slot ElementIndex) returns ValueId
@@ -179,8 +314,8 @@ end 'definitionOf'
 
 // throw: the caller can decide what to do.
 function findUser(name String) returns User throws LookupError
-	let info = try users.get(name) otherwise throw LookupError.notFound(name)
-	return info
+	let info = try users.get(name) otherwise throw LookupError.notFound(name.clone())
+	return info.clone()
 end 'findUser'
 ```
 
@@ -212,20 +347,54 @@ end 'BlockRefLookupError'
 
 A function that returns `-1`, `""`, or another magic value on "not found"/"error" forces every caller to pattern-check before using the result. Prefer `throws` (with a descriptive union error type) unless the sentinel is part of the normal data model (e.g. `parseBuildName` returning `""` for "no build name configured" is meaningful data, not an error).
 
+<!-- within:
+typealias VarSlot = int(-1 to 1000)
+
+type VarInfo
+	export var slot as VarSlot
+end 'VarInfo'
+
+typealias VarMap = Map with (String, VarInfo)
+
+union VarRegistryLookupError implements Error
+	notFound(name String)
+end 'VarRegistryLookupError'
+
+function useSlot(slot VarSlot)
+	print("{slot}\n")
+end 'useSlot'
+
+...
+-->
 ```maxon fragment
 // Good: caller uses if-let and branches structurally.
-function lookup(name String) returns VarSlot throws VarRegistryLookupError
-	let info = try vars.get(name) otherwise throw VarRegistryLookupError.notFound(name)
+function lookup(vars VarMap, name String) returns VarSlot throws VarRegistryLookupError
+	let info = try vars.get(name) otherwise throw VarRegistryLookupError.notFound(name.clone())
 	return info.slot
 end 'lookup'
 
 // Caller:
-if let slot = try vars.lookup(name) 'found'
-	useSlot(slot)
-end 'found'
+function useVariable(vars VarMap, name String)
+	if let slot = try lookup(vars, name: name) 'found'
+		useSlot(slot)
+	end 'found'
+end 'useVariable'
+```
 
+<!-- within:
+typealias VarSlot = int(-1 to 1000)
+
+type VarInfo
+	export var slot as VarSlot
+end 'VarInfo'
+
+typealias VarMap = Map with (String, VarInfo)
+
+...
+-->
+```maxon fragment
 // Avoid: sentinel return forces every caller to branch on >= 0 or similar.
-function lookup(name String) returns VarSlot
+function lookup(vars VarMap, name String) returns VarSlot
 	let info = try vars.get(name) otherwise return -1 // sentinel
 	return info.slot
 end 'lookup'
@@ -235,9 +404,34 @@ end 'lookup'
 
 A `match` on a closed set of variants should cover every case explicitly. When you want a catch-all, use `default panic("...")` for unreachable cases or `default throws ...` to turn unmatched variants into an error — never `default` with a placeholder value that silently propagates.
 
+<!-- within:
+enum Status
+	ok
+	notFound
+	serverError
+end 'Status'
+
+enum TokenKind
+	intLiteral
+	stringLiteral
+	newline
+end 'TokenKind'
+
+function handleInt()
+	print("int\n")
+end 'handleInt'
+
+function handleString()
+	print("string\n")
+end 'handleString'
+
+function demo(status Status, tokenKind TokenKind)
+	...
+end 'demo'
+-->
 ```maxon fragment
 // Good: explicit, exhaustive.
-match status 'check'
+let code = match status 'check'
 	ok gives 0
 	notFound gives 1
 	serverError gives 2

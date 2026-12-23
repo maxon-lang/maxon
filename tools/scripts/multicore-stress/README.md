@@ -23,7 +23,7 @@ inside a checkout: it locates `stdlib/` relative to itself.
 | `awaitany-index-race.sh` | does a machine with nothing runnable OBSERVE a promise another M answered, or wait out its timer instead — read as the SELECT LATENCY, in the exit code |
 | `compile-all.sh [build|lint]` | does every program here still build, or with `lint` lint clean, and are the must-not-compile entries (`REFUSED_PROGRAMS` in `lib.sh`) still refused with their declared codes? Each program is built from a directory that holds it and its preludes |
 
-```
+```bash
 bash tools/scripts/multicore-stress/validate.sh              # REPS=N, default 15
 bash tools/scripts/multicore-stress/pin-matrix.sh            # PROCS_LIST=, PROGRAMS=, MAXON=
 bash tools/scripts/multicore-stress/refcount-race.sh 12      # reps as argv[1], MAXON=

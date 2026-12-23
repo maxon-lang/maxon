@@ -86,6 +86,8 @@ export default defineConfig({
         themes: ['github-dark', 'github-light'],
         shiki: {
           langs: [maxonGrammar],
+          // What a program prints, as the documents and the specs tag it.
+          langAlias: { stdout: 'text' },
         },
         styleOverrides: {
           borderColor: 'var(--mx-border)',

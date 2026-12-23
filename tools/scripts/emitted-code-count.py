@@ -5,23 +5,16 @@ A timed A/B (tools/scripts/bench-fannkuch.py) asks "how fast is the code the com
 and takes minutes; this asks "how much of what it emits is known debris" and takes
 ~10 seconds, so it can be run after every edit.
 
-⚠⚠ THE UNIT CHANGED ON 2026-08-29 AND NUMBERS DO NOT COMPARE ACROSS IT.
-Upstream's "a fragment renders the PROGRAM, and the LIBRARY is not the program"
-made --emit-ir write only the USER's functions; before it, the stdlib and runtime
-bodies came too. Same tree, same compiler, nbody read 8,587 ops before and 837
-after -- that is the instrument's unit changing, not codegen improving. Every
-figure in docs/emitted-code-roadmap.md dated before 2026-08-29, and every one in
-the EC11..EC18 commit messages, is on the OLD unit. Library bodies are opt-in by
-name now (--emit-ir-function=<a>,<b>), so a row whose subject lives in the stdlib
--- refcount traffic in container methods, for one -- cannot be sized from this
-corpus at all and belongs on the self-compile.
+The IR it reads holds the program's own functions. Library bodies are opt-in by name
+(--emit-ir-function=<a>,<b>), so a row whose subject lives in the stdlib cannot be sized
+from this corpus.
 
 It compiles a fixed corpus with --emit-ir and counts, per program:
 
   ops             total x64.* ops emitted
   jmp             unconditional jumps
   jmp->next       jumps whose target is the PHYSICALLY NEXT block: pure debris,
-                  every one a taken branch (docs/emitted-code-roadmap.md, EC11)
+                  every one a taken branch (EC11)
   jmponly-blocks  blocks whose only op is an unconditional jump (EC11)
   imul-imm        multiplies by an immediate ...
   imul-pow2       ... of which by a power of two (EC16 folds these into an
@@ -48,8 +41,7 @@ and nothing to pass; read the numbers.
 
 Usage:  python tools/scripts/emitted-code-count.py [--json] [corpus.maxon ...]
 Default corpus: examples/nbody.maxon, examples/fannkuch-redux.maxon, and the
-probe programs under temp/codegen-probe/ when they exist (their sources are
-reproduced in docs/emitted-code-roadmap.md, since temp/ is scratch).
+probe programs under temp/codegen-probe/ when they exist.
 """
 import json
 import os

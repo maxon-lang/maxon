@@ -428,7 +428,7 @@ input, every program compiled with the selection and the allocation of its funct
 executables that the corpus step kept and compiles none, `--scheduled-dir=`; `behaviourWorkers` in `tools/gate/suites` names the counts), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
 steps with what it lacks, and never skips them), and, on an arm64 Linux host alone, the corpus of `arm64-linux` (`corpus --verify-ir --debug-info`, every program compiled with arm64's selection and allocation
-held to their invariants and with its source positions, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four native targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/` and `bench/` carried through code generation, and none run, for each of the four native targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as `tools/scripts/bench_common.py` stages them, and a directory with a `.maxonignore` is left out), every Maxon program under `tools/scripts/` built, and none run, by the compiler of the run (`script programs`: `tools/scripts/script-programs.sh build` and `tools/scripts/multicore-stress/compile-all.sh build`, which hold which directories are programs and which preludes each program of `multicore-stress/` is compiled with, and take the compiler as `MAXON`; the step `lint tools/scripts` runs the same two scripts with `lint`, each program staged as it is built), the compiler's own source
+held to their invariants and with its source positions, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four native targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/`, `bench/` and `website/src/snippets/` carried through code generation, and none run, for each of the four native targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as `tools/scripts/bench_common.py` stages them, and a directory with a `.maxonignore` is left out), every Maxon program under `tools/scripts/` built, and none run, by the compiler of the run (`script programs`: `tools/scripts/script-programs.sh build` and `tools/scripts/multicore-stress/compile-all.sh build`, which hold which directories are programs and which preludes each program of `multicore-stress/` is compiled with, and take the compiler as `MAXON`; the step `lint tools/scripts` runs the same two scripts with `lint`, each program staged as it is built), the compiler's own source
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host, the one no other lane runs them for (`x64-windows` on the Mac, none on Windows or Linux, since the Mac's gate and CI run `arm64-macos`'s spec tests natively on every push; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
 an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 and arm64 Linux, and arm64 macOS; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
@@ -485,22 +485,68 @@ compiled there with `--compare-debug-info`, which fails a program whose executab
 `tests/modules/`, a project of tests of its own is found and one of the corpus is not, each unit is compiled as its tests or as
 its program, and every unit that holds a file of tests compiles its files of tests for the target.
 
-**The samples of the documents** (the step `samples`, `tools/gate/suites/samples.maxon`) hold every Maxon code block of `docs/*.md` to
-the compiler, so that a page of the website, which is made from these documents, never teaches what the compiler refuses. Each block
-fenced ` ```maxon ` is a program of its own, written to a scratch directory and checked with `check` (all of them at once, in a
-`parallel` loop: about five seconds for some four hundred blocks): a block with no line that begins `function main(` has an empty
-`main` added after it, so a block of declarations alone is checked as written, and a block with a line that begins `test '` is a file of
-tests, checked with `check --tests` beside a `main`. Two markers, the word after the language on the fence, leave a block out:
-` ```maxon fragment ` is a block that is not a whole program (statements out of their function, a declaration cut short with `...`,
-several files in one block), and ` ```maxon error ` shows code the compiler refuses, with the error it gives in a comment or in the
-prose. Any other word there stops the step, so that a misspelt marker never hides a sample, and a block of another language
-(` ```text `, ` ```bash `) is not Maxon. A block that teaches by a program is written as one and checked; a marker is for a block
-that cannot be. The site highlights a marked block as Maxon, since its language is the fence's first word. The step fails naming the
-document and the line of the fence of each block the compiler refused, with the compiler's errors, whose lines count from the line
-after the fence. The blocks are those that the library's `MarkdownDocument.scan` finds, as the formatter and the spec runner read them
-(a block in a list item has the fence's indent taken off each of its lines), and the step refuses a document with a block that no
-line closes, or one that holds a fence with a tag that would close it, naming the document and the line, since either way the block's
-extent is not what its author meant.
+**The samples of the documents** (the step `samples`, `tools/gate/suites/samples.maxon`) hold what the documents show of Maxon to the
+compiler, so that a page never teaches what it refuses: a program, a fragment in its surroundings, a refusal with its code, and shown
+output. A **checked document** is every `.md` and `.mdx` file that git tracks, but those below `specs/` (the spec runner reads their
+programs), `tests/` (the test corpora) and `website/src/content/docs/blog/` (dated records), and every page below
+`website/src/content/docs/` whose front matter holds the line `# generated by website/scripts/sync-docs.mjs`, whose source is checked. One
+predicate says so (`tools/gate/suites/documents.maxon`), for the step and for the focused gate. A fence says what its block is:
+
+| Fence | The block |
+|---|---|
+| ` ```maxon ` | a whole program, a file of declarations, or a file of tests |
+| ` ```maxon fragment ` | not a whole program: it has surroundings |
+| ` ```maxon error ` | the compiler refuses it: it states its refusals, and may have surroundings |
+| ` ```stdout ` | what the program of the Maxon block before it prints |
+
+No other word follows `maxon` on a fence, and a block of another language (` ```text `, ` ```bash `) is not Maxon. A fence with no
+language is refused, since `maxon fmt` reads its block as Maxon and the step does not, and so is a Maxon fence of `~~~` or in a block
+quote, which the step never reads. A program with no line that begins `function main(` has an empty `main` added, so a block of
+declarations is checked as written; a file with a line that begins `test '` is a file of tests, checked with `check --tests`.
+**Surroundings** are a comment right above the fence, in a `.md` file, with the fence's indent on every line of it:
+
+````markdown
+<!-- within:
+function main() returns ExitCode
+	...
+	return 0
+end 'main'
+-->
+```maxon fragment
+let step = 2
+print("{step}\n")
+```
+````
+
+The first line is exactly `<!-- within:`, the last exactly `-->`, and the next line is the fence. One line between them is `...` after
+its indent: the block goes there, that indent put before each of its non-empty lines. No other line holds `-->` or starts with three
+backticks. Lines `// --- file: <path>` lay the surroundings out as the files of a project, as a spec case does (`docs/SPECS.md`), and
+`main` is added after the program is put together. The block's place is code: no block comment, byte string or `#if` of the surroundings
+is open there, and no comment of the surroundings, which no reader sees, states a refusal. The checked file holds blank lines before the
+program where that gives a line of the block the number it has in the document, and every failure names the document's line. An `.mdx`
+page takes whole programs and `stdout` blocks alone.
+
+**Stated refusals.** In an `error` block a comment that begins with a code states a refusal: `// E3102`, or
+`// E3102: use of moved value`, the words being the start of the compiler's message, cut where the author likes but not reworded. It
+states a refusal of its line, or, alone on its line, of the next line of code; `// error E3102` is refused. The stated refusals and the
+reported errors match exactly, by line, code and words: one that is reported in the surroundings, or that no comment states, fails, and so
+does a block that states none. The compiler reports one error where an earlier one stops it, so two refusals of different stages take two
+blocks. In a program or a fragment a comment line that holds code and then such a comment (`// open(70000) // E3005: ...`) is a refused
+line commented out: the block is checked again with that line uncommented, and must give that refusal alone. Any other comment there that
+begins with a code is refused, since nothing would read it.
+
+**Shown output.** The program of a `stdout` block is built and run in a directory of its own, with the null device as its standard input,
+under a deadline; it must exit 0, and what it writes on standard output must be the block's lines, the last one's newline optional. A
+`stdout` block with no program before it, after a block the compiler refuses or a file of tests, or a second one for a program, is
+refused.
+
+Each sample is compiled on its own, all at once in a `parallel` loop (some six hundred blocks in under half a minute on four processors).
+The step fails naming every misused mark and every block that does not hold, with the compiler's errors at the document's lines. The
+blocks are those that the library's `MarkdownDocument.scan` finds, as the formatter and the spec runner read them (a block in a list item
+has the fence's indent taken off each of its lines), and a block that no line closes, or one that holds a fence with a tag that would
+close it, is refused, since either way its extent is not what its author meant. `./tools/gate.sh samples [<document>...]`
+(`.\tools\gate.ps1 samples ...`) runs the step alone, over the documents named or every checked one, on the compiler built from the
+sources.
 
 **The library reference** (`docs/STDLIB_REFERENCE.md`) is held to the library's public surface by a test of `selftest`,
 `maxon-bin/driver/stdlibreference.maxtest`, as Go's `cmd/api` holds a release to its API. The surface (`stdlibSurface` in
@@ -675,7 +721,8 @@ adds `lint stdlib`, since its lint judges the library whole against its uses, th
 support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md); a driver file the repository ships adds
 `lint driver files`. The focused gate runs `lint support files` on each changed support file still present and each support file
 whose own `// with:` line names a changed or deleted one. The full gate lints every support file.
-A change under `examples/` or `bench/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs`; a change under
+A change under `examples/`, `bench/` or `website/src/snippets/` adds `examples and benchmarks`; `tools/scripts/` adds
+`script programs`; a change under
 `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/` or `vscode-extension/`, or of `RELEASE_NOTES.md`
 (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) adds `site pages`:
 `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
@@ -711,8 +758,8 @@ has started. The full gate never asks, so CI runs every task.
 
 The steps `driver files` (`maxon check` of every driver file) and `driver tasks` run the root's
 `maxon.maxtasks` with the installed release that `tools/scripts/release-tag` names, never the compiler under test (`driver files` accepts that
-release's refusal of a file of tasks for having no `main`, and no other error), and name the release in their failure. A changed `docs/*.md` adds `samples`,
-of the changed documents alone.
+release's refusal of a file of tasks for having no `main`, and no other error), and name the release in their failure. A changed checked
+document ("The samples of the documents", above) adds `samples`, of the changed documents alone.
 
 Left to CI and named in one line: `selftest` and the gate's tests, whose files a change of a source runs by its directory, the corpus but
 the cases the change touches, the spec step under the interpreter and the unshared spec step and every spec file the change does not touch,
@@ -2161,7 +2208,7 @@ the shipped encoders. It adds about half a second to `maxon test maxon-bin/backe
 to x64 forms. A rule is a pattern, a condition after `&&` if it has one, and after `=>` what the instruction is rewritten to;
 a line that starts with `&&` or `=>` goes on with the rule before it, and `//` starts a comment:
 
-```
+```text
 (bin.add x (const [0]))                                   => x
 (bin.mul.!checked x (const [c])) && isPowerOfTwo(c)       => (bin.shl x (const [log2(c)]))
 (bin.div.!unsigned.checked x (const [-1]) [fail])         => (neg x [fail])
@@ -2813,7 +2860,7 @@ project-wide is the module handle and the type and function handles.
 
 **Records.** A node that is not a declaration is a record:
 
-```
+```text
 Record { kind NodeKind; flags Byte; aux U16; start U32; a U32; b U32 }
 ```
 

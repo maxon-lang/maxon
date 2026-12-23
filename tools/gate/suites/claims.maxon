@@ -1,0 +1,388 @@
+// What the comments of a block claim of the compiler (docs/COMPILER.md, "The samples of the documents"): a comment that begins
+// with a code states a refusal, of its line or, alone on its line, of the next line of code, and a comment line that holds code
+// and such a comment is a refused line commented out. The surroundings of a block, which no reader sees, claim nothing.
+
+let codeLength = 5 as Count
+
+let codeLetter = 69 as Byte
+
+let claimColon = 58 as Byte
+
+let quoteByte = 34 as Byte
+
+let apostropheByte = 39 as Byte
+
+let backslashByte = 92 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+let commentStart = "//"
+
+let blockCommentStart = "/*"
+
+let blockCommentEnd = "*/"
+
+let byteStringStart = "b\""
+
+// errorWord is what a diagnostic's own line says before its code, which a stated refusal leaves out.
+let errorWord = "error "
+
+let openDirective = "#if "
+
+let closeDirective = "#endif"
+
+// Reading is what the text at a point of a block is part of, where that runs over a line's end.
+enum Reading
+	code
+	blockComment
+	byteString
+end 'Reading'
+
+// LineParts is a line of a block as the lexer reads it: what comes before its line comment, and the comment's text.
+type LineParts
+	var code as String
+	var comment as Option with String
+
+	static function make(consumes code String, consumes comment Option with String) returns LineParts
+		return LineParts{code: code, comment: comment}
+	end 'make'
+end 'LineParts'
+
+// partsOf reads the line, which starts as part of state, and leaves in state what the next line starts as part of.
+function partsOf(line String, mutates state Reading) returns LineParts
+	let length = line.byteLength()
+	var at = 0 as Count
+	while at < length 'bytes'
+		if state == Reading.code and Markdown.startsWithAt(line, at: at, until: length, prefix: commentStart) 'found'
+			let text = line.sliceBytes(offsetBy(at, count: commentStart.byteLength()), endPos: length).trim().clone()
+			return LineParts.make(line.sliceBytes(0, endPos: at).clone(), comment: Option.some(text))
+		end 'found'
+		at = match state 'state'
+			code gives pastCode(line, from: at, state: state)
+			blockComment gives pastBlockComment(line, from: at, state: state)
+			byteString gives pastByteString(line, from: at, state: state)
+		end 'state'
+	end 'bytes'
+	return LineParts.make(line.clone(), comment: Option.none)
+end 'partsOf'
+
+// pastCode is where the reading goes on after what starts at from, in code and no line comment.
+function pastCode(line String, from Count, mutates state Reading) returns Count
+	let length = line.byteLength()
+	if Markdown.startsWithAt(line, at: from, until: length, prefix: blockCommentStart) 'block'
+		state = Reading.blockComment
+		return offsetBy(from, count: blockCommentStart.byteLength())
+	end 'block'
+	if Markdown.startsWithAt(line, at: from, until: length, prefix: byteStringStart) 'bytes'
+		state = Reading.byteString
+		return offsetBy(from, count: byteStringStart.byteLength())
+	end 'bytes'
+	let b = line.byteAt(from)
+	if b == quoteByte then return pastString(line, from: offsetBy(from, count: 1))
+	if b == apostropheByte then return pastQuoted(line, from: offsetBy(from, count: 1))
+	return offsetBy(from, count: 1)
+end 'pastCode'
+
+function pastBlockComment(line String, from Count, mutates state Reading) returns Count
+	if not Markdown.startsWithAt(line, at: from, until: line.byteLength(), prefix: blockCommentEnd) then return offsetBy(from, count: 1)
+	state = Reading.code
+	return offsetBy(from, count: blockCommentEnd.byteLength())
+end 'pastBlockComment'
+
+function pastByteString(line String, from Count, mutates state Reading) returns Count
+	let b = line.byteAt(from)
+	if b == backslashByte then return offsetBy(from, count: 2)
+	if b == quoteByte then state = Reading.code
+	return offsetBy(from, count: 1)
+end 'pastByteString'
+
+// pastString is where the text after the string that runs from from ends, or the line's end. A brace in it opens an
+// interpolation, whose own strings close nothing of this one.
+function pastString(line String, from Count) returns Count
+	let length = line.byteLength()
+	var at = from
+	while at < length 'bytes'
+		let b = line.byteAt(at)
+		if b == quoteByte then return offsetBy(at, count: 1)
+		if b == backslashByte 'escape'
+			at = offsetBy(at, count: 2)
+		end 'escape' else if b == openBraceByte 'brace'
+			at = pastInterpolation(line, from: offsetBy(at, count: 1))
+		end 'brace' else 'plain'
+			at = offsetBy(at, count: 1)
+		end 'plain'
+	end 'bytes'
+	return length
+end 'pastString'
+
+// pastInterpolation is where the text after the `}` that closes the interpolation running from from ends, or the line's end.
+function pastInterpolation(line String, from Count) returns Count
+	let length = line.byteLength()
+	var at = from
+	var depth = 0 as Count
+	while at < length 'bytes'
+		let b = line.byteAt(at)
+		if b == quoteByte 'string'
+			at = pastString(line, from: offsetBy(at, count: 1))
+		end 'string' else if b == apostropheByte 'quoted'
+			at = pastQuoted(line, from: offsetBy(at, count: 1))
+		end 'quoted' else if b == openBraceByte 'open'
+			depth = offsetBy(depth, count: 1)
+			at = offsetBy(at, count: 1)
+		end 'open' else if b == closeBraceByte 'close'
+			if depth == 0 then return offsetBy(at, count: 1)
+			depth = depth - 1
+			at = offsetBy(at, count: 1)
+		end 'close' else 'plain'
+			at = offsetBy(at, count: 1)
+		end 'plain'
+	end 'bytes'
+	return length
+end 'pastInterpolation'
+
+// pastQuoted is where the text after the label, the test name or the character that runs from from ends, or the line's end.
+function pastQuoted(line String, from Count) returns Count
+	let length = line.byteLength()
+	var at = from
+	while at < length 'bytes'
+		let b = line.byteAt(at)
+		if b == apostropheByte then return offsetBy(at, count: 1)
+		at = offsetBy(at, count: 2 if b == backslashByte else 1)
+	end 'bytes'
+	return length
+end 'pastQuoted'
+
+// Claim is what a comment's text claims: nothing, the refusal it states, or a code in another spelling: after `error`, or
+// followed by neither `:` nor the text's end.
+union Claim
+	nothing
+	refusal(code String, words String)
+	malformed(code String)
+end 'Claim'
+
+function claimOf(comment String) returns Claim
+	let spelled = try comment.cutPrefix(errorWord) otherwise return codeClaimOf(comment)
+	return match codeClaimOf(spelled.trim()) 'spelled'
+		nothing gives Claim.nothing
+		refusal(code, _) gives Claim.malformed(code.clone())
+		malformed(code) gives Claim.malformed(code.clone())
+	end 'spelled'
+end 'claimOf'
+
+// codeClaimOf is the claim of a text that starts where the code would.
+function codeClaimOf(comment String) returns Claim
+	let length = comment.byteLength()
+	if length < codeLength or comment.byteAt(0) != codeLetter then return Claim.nothing
+	for i in 1 upto codeLength 'digits'
+		if not Ascii.isDigit(Character.fromCodepoint(comment.byteAt(i) as Codepoint)) then return Claim.nothing
+	end 'digits'
+	let code = comment.sliceBytes(0, endPos: codeLength).clone()
+	if length == codeLength then return Claim.refusal(code, words: "")
+	let next = comment.byteAt(codeLength)
+	if Ascii.isAlphanumeric(Character.fromCodepoint(next as Codepoint)) then return Claim.nothing
+	if next == claimColon then return Claim.refusal(code, words: comment.sliceBytes(offsetBy(codeLength, count: 1), endPos: length).trim().clone())
+	return Claim.malformed(code)
+end 'codeClaimOf'
+
+// Stated is a refusal that a comment states: the document's line refused, the code, and the words that the compiler's message
+// begins with, none for any.
+type Stated
+	var line as Count
+	var code as String
+	var words as String
+
+	static function make(line Count, code String, words String) returns Stated
+		return Stated{line: line, code: code.clone(), words: words.clone()}
+	end 'make'
+
+	// text is the refusal as a comment states it.
+	function text() returns String
+		if words == "" then return code.clone()
+		return "{code}: {words}"
+	end 'text'
+end 'Stated'
+
+typealias AllStated = Array with Stated
+
+// Hidden is a refused line that is commented out: the line without its comment marker, and the refusal it states.
+type Hidden
+	var uncommented as String
+	var stated as Stated
+
+	static function make(consumes uncommented String, consumes stated Stated) returns Hidden
+		return Hidden{uncommented: uncommented, stated: stated}
+	end 'make'
+end 'Hidden'
+
+typealias AllHidden = Array with Hidden
+
+// Claims are what a block's comments claim: the refusals of an erroneous block, the commented-out refused lines of another, and
+// the claims that no check reads, each refused at its line.
+type Claims
+	var stated as AllStated
+	var hidden as AllHidden
+	var misused as StringArray
+
+	static function create() returns Claims
+		return Claims{stated: AllStated.create(0), hidden: AllHidden.create(0), misused: StringArray.create(0)}
+	end 'create'
+
+	function misuse(mutates self, s Sample, line Count, why String)
+		misused.push("{s.document}:{line}: {why}")
+	end 'misuse'
+
+	function malformed(mutates self, s Sample, line Count, code String)
+		self.misuse(s, line: line, why: "write `{commentStart} {code}` or `{commentStart} {code}: <the words the compiler's message begins with>`")
+	end 'malformed'
+
+	// live takes the claim of a comment that follows code on its line.
+	function live(mutates self, s Sample, line Count, claim Claim)
+		match claim 'claim'
+			nothing then return
+			malformed(code) then self.malformed(s, line: line, code: code)
+			refusal(code, words) then self.stateLive(s, line: line, refusal: Stated.make(line, code: code, words: words))
+		end 'claim'
+	end 'live'
+
+	function stateLive(mutates self, s Sample, line Count, refusal Stated)
+		if s.mark == BlockMark.erroneous 'erroneous'
+			stated.push(refusal.clone())
+		end 'erroneous' else 'compiled'
+			self.misuse(s, line: line, why: "a comment states a refusal of a line that is compiled: mark the block error")
+		end 'compiled'
+	end 'stateLive'
+
+	// commented takes the text of a comment that stands alone on its line, after indent, and states nothing itself: a refused
+	// line that is commented out is held in a block that is compiled.
+	function commented(mutates self, s Sample, line Count, indent String, comment String, written String)
+		var state = Reading.code
+		let inner = partsOf(comment, state: state)
+		if inner.code.trim() == "" then return
+		let claim = match inner.comment 'inner'
+			some(text) gives claimOf(text)
+			none gives Claim.nothing
+		end 'inner'
+		match claim 'claim'
+			nothing then return
+			malformed(code) then self.malformed(s, line: line, code: code)
+			refusal(code, words) then self.hide(s, line: line, uncommented: uncommentedLine(written, indent: indent), refusal: Stated.make(line, code: code, words: words))
+		end 'claim'
+	end 'commented'
+
+	function hide(mutates self, s Sample, line Count, uncommented String, refusal Stated)
+		if s.mark == BlockMark.erroneous 'erroneous'
+			self.misuse(s, line: line, why: "an error block states its refusals of live lines: uncomment this one")
+		end 'erroneous' else 'compiled'
+			hidden.push(Hidden.make(uncommented.clone(), stated: refusal.clone()))
+		end 'compiled'
+	end 'hide'
+
+	// alone takes the claim of a comment that stands alone on its line: an erroneous block's waits for the next line of code.
+	function alone(mutates self, s Sample, line Count, code String, words String, mutates waiting AllWaiting)
+		if s.mark == BlockMark.erroneous 'erroneous'
+			waiting.push(Waiting.make(line, code: code, words: words))
+		end 'erroneous' else 'compiled'
+			self.misuse(s, line: line, why: "a comment states a refusal in a block that is compiled: mark the block error, or comment out the line it refuses before it")
+		end 'compiled'
+	end 'alone'
+end 'Claims'
+
+// uncommentedLine is the commented-out line without its comment marker and the space that follows it.
+function uncommentedLine(written String, indent String) returns String
+	let rest = written.sliceBytes(offsetBy(indent.byteLength(), count: commentStart.byteLength()), endPos: written.byteLength())
+	return "{indent}{try rest.cutPrefix(" ") otherwise rest}"
+end 'uncommentedLine'
+
+// Waiting is a comment that stands alone on its line and states a refusal of the next line of code.
+type Waiting
+	var at as Count
+	var code as String
+	var words as String
+
+	static function make(at Count, code String, words String) returns Waiting
+		return Waiting{at: at, code: code.clone(), words: words.clone()}
+	end 'make'
+end 'Waiting'
+
+typealias AllWaiting = Array with Waiting
+
+function claimsOf(s Sample) returns Claims
+	var claims = Claims.create()
+	var waiting = AllWaiting.create(0)
+	var state = Reading.code
+	for (i, written) in s.lines.enumerated() 'lines'
+		let number = s.lineOfDocument(i as Count)
+		let parts = partsOf(written, state: state)
+		let alone = parts.code.trim() == ""
+		if not alone 'code'
+			for each in waiting 'waiting'
+				claims.stated.push(Stated.make(number, code: each.code, words: each.words))
+			end 'waiting'
+			waiting = AllWaiting.create(0)
+		end 'code'
+		let comment = match parts.comment 'comment'
+			some(text) gives text.clone()
+			none gives ""
+		end 'comment'
+		if not alone 'live'
+			claims.live(s, line: number, claim: claimOf(comment))
+			continue 'lines'
+		end 'live'
+		match claimOf(comment) 'claim'
+			nothing then claims.commented(s, line: number, indent: parts.code, comment: comment, written: written)
+			malformed(code) then claims.malformed(s, line: number, code: code)
+			refusal(code, words) then claims.alone(s, line: number, code: code, words: words, waiting: waiting)
+		end 'claim'
+	end 'lines'
+	for each in waiting 'left'
+		claims.misuse(s, line: each.at, why: "the comment states a refusal of the next line of code, and none follows")
+	end 'left'
+	return claims
+end 'claimsOf'
+
+function isClaim(claim Claim) returns bool
+	return match claim 'claim'
+		nothing gives false
+		refusal or
+		malformed gives true
+	end 'claim'
+end 'isClaim'
+
+// statesRefusal is whether the comment states a refusal, or holds a line and a comment that does.
+function statesRefusal(comment String) returns bool
+	if isClaim(claimOf(comment)) then return true
+	var state = Reading.code
+	let inner = partsOf(comment, state: state)
+	return inner.comment.isSome() and isClaim(claimOf(inner.comment.clone().unwrap()))
+end 'statesRefusal'
+
+// judgedSurroundings refuses what surroundings may not hold: a comment that states a refusal, and a block comment, a byte string
+// or a `#if` left open at the block's place, on gapLine. It is whether that place is code.
+function judgedSurroundings(document String, above DocumentLines, below DocumentLines, gapLine Count, mutates found Found) returns bool
+	var state = Reading.code
+	var directives = 0 as Count
+	judgeSide(document, lines: above, state: state, directives: directives, found: found)
+	let code = state == Reading.code and directives == 0
+	judgeSide(document, lines: below, state: state, directives: directives, found: found)
+	if not code then found.refuse(document, line: gapLine, why: "the surroundings leave a block comment, a byte string or a `{openDirective.trim()}` open at the block's place, so the block would be no code: close it above the line `...`")
+	return code
+end 'judgedSurroundings'
+
+// judgeSide reads the lines of the surroundings on one side of the block's place. Each file of a project starts as code.
+function judgeSide(document String, lines DocumentLines, mutates state Reading, mutates directives Count, mutates found Found)
+	for l in lines 'lines'
+		if splitter.startsSection(l.text) 'file'
+			state = Reading.code
+			directives = 0
+			continue 'lines'
+		end 'file'
+		let inCode = state == Reading.code
+		let parts = partsOf(l.text, state: state)
+		let code = parts.code.trim()
+		if inCode and code.startsWith(openDirective) then directives = offsetBy(directives, count: 1)
+		if inCode and code.startsWith(closeDirective) then directives = try directives - 1 otherwise 0
+		if parts.comment.isSome() and statesRefusal(parts.comment.clone().unwrap()) then found.refuse(document, line: l.line, why: "the surroundings are not shown, so they state no refusal: state it in the block")
+	end 'lines'
+end 'judgeSide'

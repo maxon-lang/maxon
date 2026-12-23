@@ -92,8 +92,8 @@ keeps to what that release compiles, and the gate's step `driver tasks` runs eve
 
 is the gate (`.\tools\gate.ps1 check`): it builds one compiler through C1, as `gate build` does (`maxon-bin\.maxon\maxon.exe`), runs the generators
 (`tools/gen/`, built by the seed) and fails if a generated file changed, and then has that compiler run `selftest`, `check runtime`, `check maxon-bin`,
-`fmt --check`, the samples of `docs/*.md` (each Maxon block is checked; one fenced ```` ```maxon fragment ```` or
-```` ```maxon error ```` is left out: `docs/COMPILER.md`, "Tests"), the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
+`fmt --check`, the samples of the documents (every Maxon block of each tracked Markdown page: a program, a ```` ```maxon fragment ````
+in its surroundings, a ```` ```maxon error ```` with its refusals, and shown output; `docs/COMPILER.md`, "Tests"), the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
 a distribution must be installed: the step fails without them and never skips), every spec test (failing when one that
 `specs/passed.txt` lists does not pass) and `fuzz`. Every file of `stdlib/` is edited by hand but the curves' generated
 `CombTables.maxon`, which the step `curve tables` holds to what `.\tools\gate.ps1 stdlib` writes.

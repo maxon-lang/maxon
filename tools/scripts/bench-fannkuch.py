@@ -58,7 +58,7 @@ C_LABEL = "C"
 SOURCE_STEM = "fannkuch-redux"
 # The self-compile band: a change that makes the compiler compile ITSELF this much slower than the
 # control does is a HALT for the user (ruling 2026-09-08), whatever it bought the benchmark. The
-# threshold sits above the ±3% build-to-build layout noise docs/emitted-code-roadmap.md records.
+# threshold sits above build-to-build layout noise, about ±3%.
 SELF_COMPILE_HALT_FRACTION = 0.05
 SELF_COMPILE_SOURCE = "maxon-bin"
 

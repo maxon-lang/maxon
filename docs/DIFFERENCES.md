@@ -3118,6 +3118,23 @@
   `contentType` is an `HttpFieldValue`; and a body given with a status that has none (204, 304) is left out, the head sent
   and the connection kept. A handler in this style:
 
+  <!-- within:
+  service Tally
+  	var seen as Count
+
+  	static function create() returns Tally
+  		return Tally{seen: 0}
+  	end 'create'
+
+  	@policy Keep
+  	export function record(mutates self) returns Count
+  		self.seen = try self.seen + 1 otherwise panic("out of range")
+  		return self.seen
+  	end 'record'
+  end 'Tally'
+
+  ...
+  -->
   ```maxon fragment
   let MadeBy = HttpFieldName from "X-Made-By"
 

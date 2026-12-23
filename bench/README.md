@@ -43,7 +43,7 @@ maxon's in about a third of the runs, so for a comparison pin the whole run: `ta
 
 `run.sh` needs a shell (Git Bash has one), and its binaries need `.exe`, so the lane is run by hand:
 
-```
+```bash
 maxon-bin/.maxon/maxon build bench/idle/server.maxon --output=bin/idle-server.exe
 go -C bench build -o ../bin/idle-peer.exe ./idle/peer
 bin/idle-peer.exe run -n 16000 -port 47001 -wake 10000 -idle 30s -label maxon -- bin/idle-server.exe
