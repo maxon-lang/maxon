@@ -1,0 +1,175 @@
+// A run collects the needs of just the steps it kept. A tool shared by several steps is asked for once, even on failure.
+export typealias Needs = Array with Need
+
+export let ghProgram = "gh"
+
+export enum Need
+	git
+	bash
+	node
+	website
+	extension
+	npm
+	shell
+	systemPowerShell
+	env
+	wsl
+	linuxRecording
+	valgrind
+	wasmtime
+	release
+	seed
+	gh
+	powershellCore
+
+	export function directory() returns String
+		if self == Need.website then return websiteDirectory.clone()
+		if self == Need.extension then return extensionDirectory.clone()
+		panic("only a locked install has a directory")
+	end 'directory'
+
+	export function program(host Host) returns String
+		if self == Need.git then return "git"
+		if self == Need.node then return nodeProgram.clone()
+		if self == Need.npm then return "npm.cmd" if host.windows() else "npm"
+		if self == Need.shell then return "powershell" if host.windows() else "/bin/sh"
+		if self == Need.env then return environmentProgram.clone()
+		if self == Need.wsl then return Wsl.executable().displayName()
+		if self == Need.gh then return ghProgram.clone()
+		if self == Need.powershellCore then return "pwsh"
+		panic("this need has no single program on PATH")
+	end 'program'
+
+	// Use the same cache, lock records and target as the step. A cold cache is no failure if the usual fetch works.
+	function probe(root String, host Host, mutates notes StringArray) throws sys.Failure
+		match self 'need'
+			website then try requireInstalledAsLocked(root, step: sitePagesStep, directory: self.directory())
+			extension then try requireInstalledAsLocked(root, step: self.directory(), directory: self.directory())
+			seed then _ = try compilers.librarySeed(root, table: host.table)
+			release then _ = try compilers.installedRelease(root)
+			wasmtime then try fetchWasmtime(root)
+			linuxRecording or
+			wsl then try specs.assertWsl()
+			valgrind then try requireValgrind(root, host: host, notes: notes)
+			bash then try probeProgram(root, name: try hosts.bashProgram(root), args: [versionArgument])
+			git or
+			node or
+			npm or
+			gh or
+			powershellCore then try probeProgram(root, name: self.program(host), args: [versionArgument])
+			env then try probeProgram(root, name: self.program(host), args: ["-i"])
+			shell then try probeProgram(root, name: self.program(host), args: words(powerShellExit) if host.windows() else ["-c", "exit 0"])
+			systemPowerShell then try probeProgram(root, name: try taskShell(), args: words(powerShellExit))
+		end 'need'
+	end 'probe'
+
+	function remedy(host Host) returns String
+		return match self 'need'
+			website gives ""
+			extension gives ""
+			git gives install(host, package: "git", windows: "Git.Git")
+			bash gives install(host, package: "bash", windows: "Git.Git")
+			node gives installNode(host)
+			npm gives installNode(host)
+			gh gives install(host, package: ghProgram, windows: "GitHub.cli")
+			shell gives "$env:Path += \";$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\"" if host.windows() else "sudo apt install dash"
+			systemPowerShell gives "$env:SystemRoot = $env:windir"
+			powershellCore gives "winget install Microsoft.PowerShell"
+			env gives install(host, package: "coreutils", windows: "Git.Git")
+			linuxRecording or
+			wsl gives "wsl --install"
+			valgrind gives "{"wsl -- " if host.windows() else ""}sudo apt install valgrind"
+			wasmtime gives "bash {fetchVendorScript} {wasmtimeTool}"
+			release gives "bash tools/scripts/fetch-seed.sh $(cat {compilers.releasePinFile}) --output=.bootstrap/release/maxon{hosts.executableSuffix()}"
+			seed gives "bash tools/scripts/fetch-seed.sh --if-stale"
+		end 'need'
+	end 'remedy'
+end 'Need'
+
+let versionArgument = "--version"
+
+let powerShellExit = "-NoProfile -NonInteractive -Command exit"
+
+// The build task in maxon.maxtasks uses Windows PowerShell by absolute path even when it is absent from PATH.
+function taskShell() returns String throws sys.Failure
+	let system = try Process.environmentVariable("SystemRoot") otherwise throw sys.fail("SystemRoot is not set")
+	return "{system}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+end 'taskShell'
+
+let probeDeadlineMs = 15000 as WaitDeadlineMs
+
+function probeProgram(root String, name String, args StringArray) throws sys.Failure
+	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: name, args: args, deadline: probeDeadlineMs)
+	if not out.succeeded then throw sys.fail("{sys.commandText(name, args: args)}: {out.endText()}\n{out.output}")
+end 'probeProgram'
+
+function install(host Host, package String, windows String) returns String
+	if host.windows() then return "winget install {windows}"
+	if host.macos() then return "brew install {package}"
+	return "sudo apt install {package}"
+end 'install'
+
+function installNode(host Host) returns String
+	return install(host, package: "node" if host.macos() else "nodejs npm", windows: "OpenJS.NodeJS.LTS")
+end 'installNode'
+
+function requireValgrind(root String, host Host, mutates notes StringArray) throws sys.Failure
+	let out = try valgrindVersion(root, host: host)
+	if out.exitedWith(programMissing) 'absent'
+		let why = "{memcheckStep}: valgrind is not installed"
+		if (try Process.environmentVariable(continuousVariable) otherwise "") != "" then throw sys.fail(why)
+		notes.push("left to CI: {why}: run `{Need.valgrind.remedy(host)}`")
+		return
+	end 'absent'
+	if not out.succeeded then throw sys.fail("{memcheckVersion}: {out.endText()}\n{out.output}")
+end 'requireValgrind'
+
+// The caller can add the result of a dependent probe, such as VS Code, only when its own tools were present.
+export type Missing
+	export var absent as Needs
+	export var lines as StringArray
+	export var refused as bool
+
+	export static function collect(root String, host Host, needs Needs) returns Missing
+		var report = Missing{absent: Needs.create(0), lines: StringArray.create(0), refused: false}
+		report.check(root, host: host, needs: needs)
+		return report
+	end 'collect'
+
+	function check(mutates self, root String, host Host, needs Needs)
+		var seen = Needs.create(0)
+		for need in needs 'needs'
+			if seen.contains(need) then continue 'needs'
+			if need == Need.linuxRecording and needs.contains(Need.wsl) then continue 'needs'
+			seen.push(need)
+			if need == Need.valgrind and absent.contains(Need.wsl) then continue 'needs'
+			try need.probe(root, host: host, notes: lines) otherwise (error) 'absent'
+				absent.push(need)
+				let why = error.text()
+				let command = need.remedy(host)
+				let fix = ": run `{command}`" if command != "" else ""
+				if need == Need.linuxRecording 'recording'
+					lines.push("left to CI: Linux recording of any scoped specs: {why}{fix}")
+					continue 'needs'
+				end 'recording'
+				if need == Need.gh 'note'
+					lines.push("main's CI verdict unavailable: {why}{fix}")
+					continue 'needs'
+				end 'note'
+				refused = true
+				lines.push("{why}{fix}")
+			end 'absent'
+		end 'needs'
+	end 'check'
+
+	export function require() throws sys.Failure
+		if lines.count() == 0 then return
+		let report = "gate: missing prerequisites:\n  {lines.joined(separator: "\n  ")}"
+		if refused then throw sys.fail(report)
+		print("{report}\n")
+	end 'require'
+end 'Missing'
+
+export function requireNeeds(root String, host Host, needs Needs) throws sys.Failure
+	try Missing.collect(root, host: host, needs: needs).require()
+end 'requireNeeds'

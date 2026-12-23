@@ -498,18 +498,24 @@ end 'directoryIn'
 
 // checkDriverTasks is the step on the repository. A host with no seed builds no compiler: the launcher that the task `build` starts
 // refuses it, naming the hosts that do.
-function checkDriverTasks(suite Suite) throws sys.Failure
+function checkDriverTasks(suite Suite, tools StepTools) throws sys.Failure
 	if suite.host.crossBuilt() 'crossBuilt'
 		skip(driverTasksStep, why: "{suite.host.target} has no seed, and the launcher that the task `build` starts refuses a host without one")
 		return
 	end 'crossBuilt'
-	let release = try compilers.installedRelease(suite.root)
-	try runDriverTasks(suite, tree: DriverTree.repository(suite.root, table: suite.host.table), release: release)
+	let release = try tools.release(suite.root)
+	tools.require(Need.git)
+	tools.require(Need.seed)
+	tools.require(Need.bash)
+	tools.require(Need.systemPowerShell if suite.host.windows() else Need.shell)
+	tools.require(Need.npm)
+	tools.require(Need.extension)
+	try runDriverTasks(suite, tree: DriverTree.repository(suite.root, table: suite.host.table), release: release, node: tools.declared(Need.node).program(suite.host))
 end 'checkDriverTasks'
 
 // runDriverTasks runs the step on the tree as the suite has it, leaving out what the suite's run leaves to CI.
-function runDriverTasks(suite Suite, consumes tree DriverTree, release compilers.Release) throws sys.Failure
-	var runs = DriverRuns.make(tree, compiler: suite.compiler, release: release, node: nodeProgram)
+function runDriverTasks(suite Suite, consumes tree DriverTree, release compilers.Release, node String = nodeProgram) throws sys.Failure
+	var runs = DriverRuns.make(tree, compiler: suite.compiler, release: release, node: node)
 	runs.withoutVSCode = suite.vsCodeUnavailable.isSome()
 	try runs.run()
 end 'runDriverTasks'

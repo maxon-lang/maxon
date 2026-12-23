@@ -22,6 +22,15 @@ union Work
 	generators
 	curveTables
 	chain
+
+	function needs() returns suites.Needs
+		return match self 'work'
+			compilerThroughC1 or
+			generators or
+			chain gives [suites.Need.seed]
+			curveTables gives suites.Needs.create(0)
+		end 'work'
+	end 'needs'
 end 'Work'
 
 // Step is a step and what it does.
@@ -168,6 +177,25 @@ type Options
 	end 'parse'
 end 'Options'
 
+// wholeNeeds follows Gate.failure and suites.failureOf: the steps before the suites, the prelude and the lanes the host and
+// part kept, then the proof where this gate runs it. The focused-only steps belong to none of those lanes.
+function wholeNeeds(gate Gate, suite suites.Suite) returns suites.Needs
+	var needs = suites.Needs.create(0)
+	for s in before() 'before'
+		if gate.runsBeforeSuites(s) then needs.append(s.work.needs())
+	end 'before'
+	var lanes = StringArray.create(0)
+	lanes.push(suites.preludeLane.clone())
+	for phase in suite.phases() 'phases'
+		lanes.append(phase.clone())
+	end 'phases'
+	for s in suite.steps() 'steps'
+		if lanes.contains(s.lane) then needs.append(s.needs(gate.host))
+	end 'steps'
+	if gate.provesReproduction() then needs.append(chainStep().work.needs())
+	return needs
+end 'wholeNeeds'
+
 // run is the command `gate check`.
 export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
 	if args.contains(focusedFlag) then return runFocused(root, args: args, table: table)
@@ -187,6 +215,9 @@ export function run(root String, args StringArray, table hosts.Targets) returns 
 	end 'path'
 	var suite = suites.Suite.make(root, host: gate.host.clone(), compiler: compiler)
 	suite.testArgs = o.testArgs.clone()
+	try suites.requireNeeds(root, host: gate.host, needs: wholeNeeds(gate, suite: suite)) otherwise (error) 'missing'
+		return printCheckFailure(error.text())
+	end 'missing'
 	var times = suites.Times.create()
 	let verdict = gate.failure(suite, times: times)
 	times.printTable(sys.since(started), budget: suites.budgetOf(part, cap: o.cap))

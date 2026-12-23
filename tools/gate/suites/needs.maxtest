@@ -1,0 +1,24 @@
+test 'the gate reports both absent installs once with their commands before the steps'
+	let root = try sys.scratchDirectory("gate-needs-") otherwise panic("no scratch directory")
+	let host = Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Option.none)
+	var said = ""
+	try requireNeeds(root, host: host, needs: [Need.website, Need.extension, Need.website]) otherwise (error) 'refused'
+		said = error.text()
+	end 'refused'
+	sys.removeTree(root)
+	for directory in [websiteDirectory, extensionDirectory] 'directories'
+		if not said.contains(FilePath.joinedSpelling(directory, name: nodeModulesDirectory)) or said.split("run `npm ci` in {directory}/").count() != 2 then panic("expected one repair for {directory}: {said}")
+	end 'directories'
+end 'the gate reports both absent installs once with their commands before the steps'
+
+test 'foreign compilation alone needs neither WSL nor Wasmtime'
+	for limited in [true, false] 'limits'
+		let host = Host.of(windowsTarget, table: hosts.fixtureTargets(), hostOnly: limited, part: Option.none)
+		let debug = Step.make("debug", lane: debugInfoLane, work: Work.debugInfo)
+		if debug.needs(host).contains(Need.wsl) == limited then panic("wrong WSL need")
+		let specs = Step.make("specs", lane: wasmLane, work: Work.specsOnWasm)
+		if not specs.needs(host).contains(Need.wasmtime) then panic("specs lack Wasmtime")
+		let compile = Step.make("compile", lane: wasmLane, work: Work.corpusCompilesForWasm)
+		if compile.needs(host).count() != 0 then panic("compile needs a runtime")
+	end 'limits'
+end 'foreign compilation alone needs neither WSL nor Wasmtime'

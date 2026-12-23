@@ -50,7 +50,7 @@ export let partFlag = "--part="
 let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args...]"
 
 // The lanes.
-let preludeLane = "prelude"
+export let preludeLane = "prelude"
 
 let checksLane = "checks"
 
@@ -232,7 +232,7 @@ let windowsTarget = "x64-windows"
 
 let macOSTarget = "arm64-macos"
 
-let wslTarget = "x64-linux"
+export let wslTarget = "x64-linux"
 
 // Host is the system the suites run on, as the compiler names targets, and what it has to run another target's executables.
 export type Host
@@ -374,6 +374,56 @@ export type Step
 	export function focusedOnly() returns bool
 		return lane == focusedLane
 	end 'focusedOnly'
+
+	export function needs(host Host) returns Needs
+		return match work 'work'
+			realGit gives gitTestNeeds(host)
+			compilesTree(tree) gives treeNeeds(tree, host: host, lint: false)
+			lintsTree(tree) gives treeNeeds(tree, host: host, lint: true)
+			driverFiles gives [Need.release]
+			driverTasks gives driverNeeds(host)
+			tmpdirUnset gives Needs.create(0) if host.windows() else [Need.env]
+			duplicationLedger gives [Need.git]
+			sitePages gives [Need.git, Need.node, Need.website]
+			extensionTypes gives [Need.node, Need.extension]
+			debugInfo gives targetRunNeeds(host, t: wslTarget) if host.table.all.contains(wslTarget) else Needs.create(0)
+			selftestOn(t) gives targetRunNeeds(host, t: t)
+			corpusOn(t) gives targetRunNeeds(host, t: t)
+			behavioursOn(t) gives targetRunNeeds(host, t: t)
+			specsOnWasm gives [Need.bash, Need.wasmtime]
+			memcheck gives memcheckNeeds(host)
+			selftest or
+			corpus gives [Need.shell]
+			libraryTests or
+			libraryTestsCompile or
+			lintsDriverFiles or
+			lintsSupportFiles or
+			unwritableOutput or
+			layout or
+			samples or
+			singleLineIfs or
+			waitsLedger or
+			growsLinearly or
+			fuzz or
+			fuzzProofs or
+			fuzzServices or
+			fuzzWaits or
+			fuzzOwnership or
+			fuzzModules or
+			fuzzConcurrent or
+			benchmarksCompile or
+			examples or
+			selfForArm64 or
+			cache or
+			cacheRerun or
+			specs or
+			specsUnshared or
+			behaviours or
+			compilesFor or
+			stdlibCompilesFor or
+			corpusCompilesForWasm gives Needs.create(0)
+		end 'work'
+	end 'needs'
 end 'Step'
 
 export typealias Steps = Array with Step
@@ -531,19 +581,20 @@ export type Suite
 	end 'kept'
 
 	// perform does the work of a step.
-	function perform(mutates self, work Work) throws sys.Failure
+	function perform(mutates self, work Work, tools StepTools) throws sys.Failure
+		if tools.needs.contains(Need.wsl) then try specs.assertWsl()
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.compile(words("selftest"))
-			compilesTree(tree) then try self.compileTree(tree)
-			lintsTree(tree) then try self.lintTree(tree)
+			compilesTree(tree) then try self.compileTree(tree, tools: tools)
+			lintsTree(tree) then try self.lintTree(tree, tools: tools)
 			libraryTests then try self.testLibrary()
 			libraryTestsCompile then try self.compile(words("test {libraryUnit().root} --compile-only"))
-			driverFiles then try checkDriverFiles(self)
+			driverFiles then try checkDriverFiles(self, release: try tools.release(root))
 			lintsDriverFiles then try lintDriverFiles(self)
 			lintsSupportFiles then try lintSupportFiles(self)
-			driverTasks then try checkDriverTasks(self)
-			tmpdirUnset then try self.compilesWithoutTmpdir()
+			driverTasks then try checkDriverTasks(self, tools: tools)
+			tmpdirUnset then try self.compilesWithoutTmpdir(tools)
 			unwritableOutput then try self.refusesUnwritableOutput()
 			layout then try self.checkLayout()
 			samples then try checkSamples(root, compiler: compiler, env: env, documents: samples)
@@ -560,8 +611,8 @@ export type Suite
 			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
-			sitePages then try checkSitePages(root, website: websiteDirectory, node: nodeProgram)
-			extensionTypes then try checkExtensionTypes(root, directory: extensionDirectory, node: nodeProgram)
+			sitePages then try checkSitePages(root, website: tools.declared(Need.website).directory(), node: tools.declared(Need.node).program(host))
+			extensionTypes then try checkExtensionTypes(root, directory: tools.declared(Need.extension).directory(), node: tools.declared(Need.node).program(host))
 			selfForArm64 then try self.selfCompilesForArm64()
 			cache then try cachetest.run(root, compiler: compiler)
 			cacheRerun then try cachetest.rerun(root, compiler: compiler)
@@ -576,14 +627,15 @@ export type Suite
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
 			corpusCompilesForWasm then try self.compilesCorpusFor(wasmTarget, flags: StringArray.create(0))
-			specsOnWasm then try self.specsOnWasm()
-			memcheck then try Memcheck.run(self)
+			specsOnWasm then try self.specsOnWasm(tools)
+			memcheck then try Memcheck.run(self, tools: tools)
 		end 'work'
 	end 'perform'
 
 	// failureOfStep does the work of the step and gives its verdict.
 	export function failureOfStep(mutates self, s Step) returns sys.StepVerdict
-		try self.perform(s.work) otherwise (error) 'failed'
+		let tools = StepTools.make(s, host: host)
+		try self.perform(s.work, tools: tools) otherwise (error) 'failed'
 			return sys.StepVerdict.failed(error.text())
 		end 'failed'
 		return sys.StepVerdict.passed
@@ -631,21 +683,21 @@ export type Suite
 	end 'runTestFiles'
 
 	// compileTree does the work of the tree's own step.
-	function compileTree(tree Tree) throws sys.Failure
+	function compileTree(tree Tree, tools StepTools) throws sys.Failure
 		match tree.upkeep 'upkeep'
 			checked(flags) then try self.compile(tree.command(checkVerb, flags: flags))
 			checkedForEachTarget(flags) then try self.eachCheckedTarget(tree.command(checkVerb, flags: flags))
 			built then _ = try programs.program(root, compiler: compiler, source: tree.root)
 			tested then try self.compile(tree.command(testVerb, flags: StringArray.create(0)))
 			testedAndTimed then try timedTests(root, compiler: compiler, env: env, args: tree.command(testVerb, flags: StringArray.create(0)))
-			scripted then try compileScriptPrograms(self, verb: buildVerb)
+			scripted then try compileScriptPrograms(self, verb: buildVerb, bash: try tools.bash(root))
 		end 'upkeep'
 	end 'compileTree'
 
 	// lintTree does the work of the step that lints the tree.
-	function lintTree(tree Tree) throws sys.Failure
+	function lintTree(tree Tree, tools StepTools) throws sys.Failure
 		match tree.upkeep 'upkeep'
-			scripted then try compileScriptPrograms(self, verb: lintVerb)
+			scripted then try compileScriptPrograms(self, verb: lintVerb, bash: try tools.bash(root))
 			checked or
 			checkedForEachTarget or
 			built or
@@ -787,7 +839,7 @@ export type Suite
 	// compilesWithoutTmpdir runs a program with TMPDIR taken out of the environment, as a GitHub runner leaves it: the compiler
 	// must then use /tmp, as maxon does, and the run, which builds its executable there, must succeed and leave the compiler's
 	// directory in /tmp. Windows has no default for its TEMP, so it is not run there.
-	function compilesWithoutTmpdir() throws sys.Failure
+	function compilesWithoutTmpdir(tools StepTools) throws sys.Failure
 		if host.windows() 'windows'
 			skip("TMPDIR unset", why: "Windows names its directory of temporary files by TEMP, and has no default for it")
 			return
@@ -796,8 +848,9 @@ export type Suite
 		args.push(compiler.clone())
 		args.push("execute")
 		args.push(FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "run"), name: "a-function-with-no-statement-is-allowed.maxon"))
-		let out = try sys.ran(root, env: env, name: "env", args: args)
-		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText("env", args: args)} with TMPDIR unset: {out.ending}")
+		let program = tools.declared(Need.env).program(host)
+		let out = try sys.ran(root, env: env, name: program, args: args)
+		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(program, args: args)} with TMPDIR unset: {out.ending}")
 		if not Directory.isDirectory(try sys.pathOf("/tmp/minimaxon")) then throw sys.fail("with TMPDIR unset the compiler did not make its directory of temporary files in /tmp")
 	end 'compilesWithoutTmpdir'
 
@@ -889,8 +942,10 @@ export type Suite
 	// specsOnWasm is the wasm lane's step: the spec tests, compiled for wasm32-wasi and run by the vendored wasmtime, held to the
 	// tests of the target's own list (specs/passed.wasm32-wasi.txt). wasmtime is fetched first where vendor/ lacks it, which
 	// fetch-vendor.sh does nothing for where it has the pinned version.
-	function specsOnWasm() throws sys.Failure
-		_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: [fetchVendorScript, wasmtimeTool])
+	function specsOnWasm(tools StepTools) throws sys.Failure
+		tools.require(Need.wasmtime)
+		tools.require(Need.bash)
+		try fetchWasmtime(root)
 		try specs.requiredOn(root, compiler: compiler, target: wasmTarget)
 	end 'specsOnWasm'
 
@@ -960,8 +1015,8 @@ type OtherSelftest implements sys.DirectoryWork
 		let built = FilePath.joinedSpelling(root, name: "maxon")
 		let args = try compilers.Builder.make(suite.root).selfBuildArgs(suite.compiler, path: built, extra: words("--target={t}"))
 		try suite.compile(args)
-		if suite.host.windows() 'wsl'
-			try suite.quiet(Wsl.executable().displayName(), args: try wslProgram(suite, exe: try sys.absolute(suite.root, path: built), arguments: words("selftest")))
+		if runsUnderWsl(suite.host, t: t) 'wsl'
+			try suite.quiet(Need.wsl.program(suite.host), args: try wslProgram(suite, exe: try sys.absolute(suite.root, path: built), arguments: words("selftest")))
 			return
 		end 'wsl'
 		try suite.quiet(try sys.absolute(suite.root, path: built), args: words("selftest"))

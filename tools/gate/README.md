@@ -33,6 +33,16 @@ The gate: every command of the repository's checks, builds, renewals, regenerati
 
 ## How it runs
 
+Before the first step, `gate check` and `gate land` collect the needs of the steps they chose. A focused run leaves out a
+skipped step. A full check follows the host's lanes and the parts requested. A landing checks before regeneration and checks
+the resulting plan again, including when a rebase changes it. Each missing tool or stale install appears in one report with
+the command to fix it. For example, a change to `vscode-extension/package.json` in a fresh worktree can call for `npm ci`
+in both `website/` and `vscode-extension/`. A local run without Valgrind leaves memcheck to CI. A failed inquiry about
+main's CI verdict remains a note. The focused gate still leaves only `install-extension` to CI when VS Code is unreachable.
+
+When adding a step, name its external needs in its work's `needs` match. The suite step takes its tools from that row
+through `StepTools`. The checks and repair commands for a need live in `suites/needs.maxon`.
+
 `tools/gate.ps1` (Windows) and `tools/gate.sh` (Linux and macOS) at the repository's root start it: each builds `tools/gate/` with the host's seed
 into `bin/gate` when the content of what that build reads (the files of `tools/gate/`, `runtime/` and `stdlib/`, and the seed) is not
 what the executable's fingerprint (`bin/gate.fingerprint`, `bin/gate.exe.fingerprint`) keeps, which costs nothing measurable when no file was written since (a file written again as it was is no

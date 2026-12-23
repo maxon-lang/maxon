@@ -1,0 +1,95 @@
+type StepTools
+	var step as String
+	var needs as Needs
+
+	static function make(step Step, host Host) returns StepTools
+		return StepTools{step: step.name.clone(), needs: step.needs(host)}
+	end 'make'
+
+	function require(need Need)
+		if not needs.contains(need) then panic("{step} uses a tool it does not declare")
+	end 'require'
+
+	function declared(need Need) returns Need
+		self.require(need)
+		return need
+	end 'declared'
+
+	function release(root String) returns compilers.Release throws sys.Failure
+		self.require(Need.release)
+		return try compilers.installedRelease(root)
+	end 'release'
+
+	function bash(root String) returns String throws sys.Failure
+		self.require(Need.bash)
+		return try hosts.bashProgram(root)
+	end 'bash'
+end 'StepTools'
+
+function gitTestNeeds(host Host) returns Needs
+	if host.windows() then return [Need.git, Need.shell]
+	return [Need.git]
+end 'gitTestNeeds'
+
+function treeNeeds(tree Tree, host Host, lint bool) returns Needs
+	match tree.upkeep 'upkeep'
+		scripted then return [Need.bash]
+		testedAndTimed then return Needs.create(0) if lint else gateTestNeeds(host, files: StringArray.create(0))
+		checked or
+		checkedForEachTarget or
+		built then return Needs.create(0)
+		tested then return [Need.shell] if not lint and tree.root == serverTestsSource and host.windows() else Needs.create(0)
+	end 'upkeep'
+end 'treeNeeds'
+
+// The full gate runs all these files together. The focused gate asks for only the files it selected.
+export function testFileNeeds(host Host, files StringArray) returns Needs
+	var needs = gateTestNeeds(host, files: files)
+	let shell = files.contains("maxon-bin/ast/delivery.maxtest") if host.windows() else files.contains("maxon-bin/debugger/host_child.maxtest") or files.contains("maxon-bin/driver/runners.maxtest")
+	if shell then needs.push(Need.shell)
+	for file in files 'files'
+		if host.windows() and file.startsWith("{serverTestsSource}/") then needs.push(Need.shell)
+	end 'files'
+	return needs
+end 'testFileNeeds'
+
+function gateTestNeeds(host Host, files StringArray) returns Needs
+	var tools = Needs.create(0)
+	if files.count() == 0 or files.contains("tools/gate/main.maxtest") 'launcher'
+		tools.push(Need.shell)
+		tools.push(Need.git)
+		if not host.windows() then tools.push(Need.bash)
+		if host.windows() then tools.push(Need.powershellCore)
+	end 'launcher'
+	if files.count() == 0 or files.contains("tools/gate/sys/sys.maxtest") then tools.push(Need.shell)
+	if files.count() == 0 or files.contains("tools/gate/compilers/compilers.maxtest") then tools.push(Need.bash)
+	if files.count() == 0 or files.contains("tools/gate/suites/nodetool.maxtest") then tools.push(Need.node)
+	if files.count() == 0 or files.contains("tools/gate/check/check.maxtest") or files.contains("tools/gate/suites/targetunits.maxtest") then tools.push(Need.git)
+	if files.count() == 0 or files.contains("tools/gate/suites/driverfiles.maxtest") then tools.append([Need.git, Need.release, Need.node])
+	for file in words(realGitTests) 'git'
+		if files.contains(file) then tools.append(gitTestNeeds(host))
+	end 'git'
+	return tools
+end 'gateTestNeeds'
+
+function driverNeeds(host Host) returns Needs
+	if host.crossBuilt() then return Needs.create(0)
+	let shell = Need.systemPowerShell if host.windows() else Need.shell
+	return [Need.git, Need.bash, shell, Need.seed, Need.release, Need.node, Need.extension, Need.npm]
+end 'driverNeeds'
+
+function targetRunNeeds(host Host, t String) returns Needs
+	if runsUnderWsl(host, t: t) then return [Need.wsl]
+	return Needs.create(0)
+end 'targetRunNeeds'
+
+function memcheckNeeds(host Host) returns Needs
+	if host.target == wslTarget then return [Need.env, Need.valgrind]
+	var tools = targetRunNeeds(host, t: wslTarget)
+	if tools.contains(Need.wsl) then tools.push(Need.valgrind)
+	return tools
+end 'memcheckNeeds'
+
+function fetchWasmtime(root String) throws sys.Failure
+	_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: [fetchVendorScript, wasmtimeTool])
+end 'fetchWasmtime'

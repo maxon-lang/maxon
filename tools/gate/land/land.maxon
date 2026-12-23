@@ -185,9 +185,9 @@ type Landing
 		try self.requireAhead()
 		if not opts.gated 'ungated'
 			match try self.mainGain() 'main'
-				some(gain) then try self.regenerateFor(try self.rebaseOnto(gain))
+				some(gain) then try self.regenerateFor(try self.rebaseOnto(gain), over: GateOver.branch)
 				// A landing that stopped at the gate's sources left main's copy of the generated files whose conflicts it resolved.
-				none then try self.regenerateFor(check.rebasedPaths(repo.dir, own: try repo.changedPaths(try repo.mergeBase(), to: head), over: StringArray.create(0), resolved: StringArray.create(0)))
+				none then try self.regenerateFor(check.rebasedPaths(repo.dir, own: try repo.changedPaths(try repo.mergeBase(), to: head), over: StringArray.create(0), resolved: StringArray.create(0)), over: GateOver.branch)
 			end 'main'
 		end 'ungated'
 		let tip = try repo.tip()
@@ -503,9 +503,9 @@ type Landing
 	end 'rebaseOnto'
 
 	// regenerateFor writes the generated files again where the rebase calls for it, and puts them into the tip.
-	function regenerateFor(mutates self, rebased check.Rebased) throws sys.Failure
+	function regenerateFor(mutates self, rebased check.Rebased, over GateOver) throws sys.Failure
 		if not rebased.regenerates() then return
-		try self.regenerate() otherwise (error) 'unwritten'
+		try self.regenerate(over) otherwise (error) 'unwritten'
 			throw sys.fail("landing stopped at writing the generated files again after the rebase: {error.text()}")
 		end 'unwritten'
 		try self.commitRegenerated("the regeneration after the rebase")
@@ -543,8 +543,9 @@ type Landing
 	// recheckRebased writes the generated files again where the rebase calls for it, then runs the focused gate on the rebased tip
 	// over the paths the rebase calls for, puts what that wrote again into the tip too, and gives those paths.
 	function recheckRebased(mutates self, rebased check.Rebased) returns check.Rebased throws sys.Failure
-		try self.regenerateFor(rebased)
-		try self.focused(GateOver.rebase(rebased.clone())) otherwise (error) 'failed'
+		let over = GateOver.rebase(rebased.clone())
+		try self.regenerateFor(rebased, over: over)
+		try self.focused(over) otherwise (error) 'failed'
 			throw sys.fail("landing stopped at the focused gate on the rebased tip: {error.text()}")
 		end 'failed'
 		try self.commitRegenerated("the focused gate on the rebased tip")
@@ -574,7 +575,6 @@ type Landing
 		// The landing's own merge base, which its record is keyed by: the gate's default reads origin/main, which other worktrees move.
 		var since = try repo.mergeBase()
 		let held = try self.underMachine()
-		check.mainCINote(repo.dir)
 		var run = try over.run(repo.dir, since: since, table: table) otherwise (error) 'unchanged'
 			held.release()
 			throw error
@@ -620,22 +620,30 @@ type Landing
 
 	// regenerate writes the generated files again, as a rebase that calls for it does before its recheck (regenerates): the generators
 	// of tools/gen/, built by the seed, since the compiler of the sources is built from what they write.
-	function regenerate(mutates self) throws sys.Failure
+	function regenerate(mutates self, over GateOver) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(script) then try self.scripted("regenerate", failing: script.failing)
-			gate(table) then try self.regenerateGate(table)
+			gate(table) then try self.regenerateGate(table, over: over)
 		end 'checks'
 	end 'regenerate'
 
-	function regenerateGate(mutates self, table hosts.Targets) throws sys.Failure
+	function regenerateGate(mutates self, table hosts.Targets, over GateOver) throws sys.Failure
 		let held = try self.underMachine()
-		try programs.generate(repo.dir, table: table) otherwise (error) 'failed'
+		try self.checkedGeneration(over, table: table) otherwise (error) 'failed'
 			held.release()
 			throw error
 		end 'failed'
 		held.release()
 	end 'regenerateGate'
+
+	// The landing can run the generators before the focused gate. Check the needs of both before running either.
+	function checkedGeneration(over GateOver, table hosts.Targets) throws sys.Failure
+		var since = try repo.mergeBase()
+		var run = try over.run(repo.dir, since: since, table: table)
+		try check.beforeGeneration(run, since: since)
+		try programs.generate(repo.dir, table: table)
+	end 'checkedGeneration'
 
 	// scriptedGate is a scripted focused gate, which leaves to CI what a gate would for that answer about VS Code.
 	function scriptedGate(mutates self, over GateOver, script Script) throws sys.Failure

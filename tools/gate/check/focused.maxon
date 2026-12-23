@@ -583,7 +583,6 @@ end 'FocusedOptions'
 
 // runFocused is `gate check --focused`: the note of main's CI, then the steps that the paths that changed call for, each timed.
 function runFocused(root String, args StringArray, table hosts.Targets) returns ExitCode
-	mainCINote(root)
 	let verdict = try focusedFailure(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
@@ -641,27 +640,80 @@ function skippedLine(name String) returns String
 	return "skipped by {skipWord}: {name}"
 end 'skippedLine'
 
+// focusedNeeds includes git for the comparison and the pass record, and gh for the note of main's verdict.
+function focusedNeeds(steps Candidates, host suites.Host, selection Selection) returns suites.Needs
+	var needs = suites.Needs.create(0)
+	needs.push(suites.Need.git)
+	needs.push(suites.Need.gh)
+	for c in steps 'steps'
+		match c.doing 'doing'
+			gate(work) then needs.append(work.needs())
+			suite(s) then needs.append(s.needs(host))
+			cases(step) then needs.append(step.needs(host, selection: selection))
+		end 'doing'
+	end 'steps'
+	return needs
+end 'focusedNeeds'
+
+// NeedChecks lets a test of planning supply a host that has everything the steps need.
+enum NeedChecks
+	probe
+	supplied
+	beforeGeneration
+end 'NeedChecks'
+
+// beforeGeneration checks the landing's steps before it writes and amends the tip. The amended tree is planned afresh.
+export function beforeGeneration(mutates run Focused, since String) throws sys.Failure
+	_ = try plannedWith(run, since: since, checks: NeedChecks.beforeGeneration)
+end 'beforeGeneration'
+
 // planned chooses the steps of the run, and says what it runs and why, what it skips, what it does not run and what it leaves out,
 // among that the task of `driver tasks` whose VS Code cannot be had; it fails when the step that run.skip names is not one that the
 // run has, or when the probe of VS Code fails.
 export function planned(mutates run Focused, since String) returns Candidates throws sys.Failure
+	return try plannedWith(run, since: since, checks: NeedChecks.probe)
+end 'planned'
+
+function plannedWith(mutates run Focused, since String, checks NeedChecks) returns Candidates throws sys.Failure
 	var notNeeded = StringArray.create(0)
 	var leftOut = StringArray.create(0)
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
 	try requireSkippable(chosen, skip: run.skip)
+	var steps = Candidates.create(0)
+	for p in chosen 'steps'
+		if not run.skip.holds(p.candidate.name) then steps.push(p.candidate.clone())
+	end 'steps'
+	if checks != NeedChecks.supplied 'probe'
+		var needs = focusedNeeds(steps, host: run.suite.host, selection: run.selection)
+		if checks == NeedChecks.beforeGeneration then needs.append(Work.generators.needs())
+		var missing = suites.Missing.collect(run.root, host: run.suite.host, needs: needs)
+		if runsDriverTasks(steps) and not run.suite.host.crossBuilt() and not missing.absent.contains(suites.Need.node) and not missing.absent.contains(suites.Need.extension) 'driver'
+			try run.askVSCode() otherwise (error) 'probeFailed'
+				missing.refused = true
+				missing.lines.push(error.text())
+			end 'probeFailed'
+			if missing.refused 'refused'
+				match run.leftLine() 'left'
+					some(line) then missing.lines.push(line.clone())
+					none then break
+				end 'left'
+			end 'refused'
+		end 'driver'
+		if missing.refused or checks == NeedChecks.probe then try missing.require()
+		if checks == NeedChecks.beforeGeneration then return steps
+		if not missing.absent.contains(suites.Need.gh) then mainCINote(run.root)
+	end 'probe'
 	print("focused gate on {head(run.root)} since {shortRevision(since)}: {run.allPaths().count()} changed paths\n")
 	let width = nameWidth(run.candidates())
-	var steps = Candidates.create(0)
 	for p in chosen 'chosen'
 		if run.skip.holds(p.candidate.name) 'skipped'
 			print("  {skippedLine(p.candidate.name)}\n")
 			continue 'chosen'
 		end 'skipped'
 		print("{runLine(p, width: width)}\n")
-		steps.push(p.candidate.clone())
 	end 'chosen'
 	if runsDriverTasks(steps) 'driverTasks'
-		try run.askVSCode()
+		if checks == NeedChecks.supplied then try run.askVSCode()
 		match run.leftLine() 'left'
 			some(line) then print("  {line}\n")
 			none then break
@@ -672,7 +724,7 @@ export function planned(mutates run Focused, since String) returns Candidates th
 	end 'skipped'
 	print("left out, as CI runs them: {generalized(leftOut, targets: run.suite.host.table.all).joined(separator: ", ")}\n")
 	return steps
-end 'planned'
+end 'plannedWith'
 
 // focusedFailure runs the focused gate, and gives its verdict, or fails before it runs a step.
 function focusedFailure(root String, args StringArray, table hosts.Targets) returns sys.StepVerdict throws sys.Failure
@@ -732,7 +784,7 @@ end 'StatusSource'
 
 // mainCINote prints main's last decided CI verdict, and for a red one that it is a note and not a stop: a landing goes ahead on a
 // red main whose red has a known cause and an owner. A failure to ask is a note too.
-export function mainCINote(root String)
+function mainCINote(root String)
 	let commits = try gitHub(root, path: "repos/\{owner\}/\{repo\}/commits?sha=main&per_page={mainVerdictsRead}", jq: ".[].sha") otherwise (error) 'unlisted'
 		print(unknownVerdictNote(error.text()))
 		return
@@ -756,7 +808,7 @@ let gitHubDeadlineMs = 60000 as WaitDeadlineMs
 function gitHub(root String, path String, jq String) returns String throws sys.Failure
 	var args = StringArray.create(0)
 	args.append(["api", path.clone(), "--jq", jq.clone()])
-	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: "gh", args: args, deadline: gitHubDeadlineMs)
+	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: suites.ghProgram, args: args, deadline: gitHubDeadlineMs)
 	if not out.succeeded then throw sys.fail("gh api {path}: {out.ending}: {out.output.trim()}")
 	return out.standardOutput.clone()
 end 'gitHub'

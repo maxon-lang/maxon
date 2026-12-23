@@ -29,6 +29,15 @@ let noStopsMark = ", stopped 0, "
 
 let noErrorsMark = "ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)"
 
+function ranOnLinux(root String, host Host, env EnvMap, args StringArray) returns sys.Ran throws sys.Failure
+	if not host.windows() then return try sys.ran(root, env: env, name: Need.env.program(host), args: args)
+	return try sys.ran(root, env: env, name: Need.wsl.program(host), args: Wsl.distributionProgram(environmentProgram, arguments: args))
+end 'ranOnLinux'
+
+function valgrindVersion(root String, host Host) returns sys.Ran throws sys.Failure
+	return try ranOnLinux(root, host: host, env: specs.environment(), args: words(memcheckVersion))
+end 'valgrindVersion'
+
 type Memcheck implements sys.DirectoryWork
 	var suite as Suite
 
@@ -37,7 +46,7 @@ type Memcheck implements sys.DirectoryWork
 		try suite.compile(try compilers.buildArgs(suite.root, compiler: suite.compiler, path: exe, args: ["--target={wslTarget}", "--fast-preemption", memcheckProgram]))
 		var args = words(memcheckRun)
 		args.push(try self.linuxPath(exe))
-		let out = try self.ranOnLinux(args)
+		let out = try ranOnLinux(suite.root, host: suite.host, env: suite.env, args: args)
 		match memcheckProblem(out.output) 'problem'
 			some(problem) then throw sys.fail("{out.output}\n{memcheckStep}: {memcheckProgram}: {problem}")
 			none then break
@@ -50,34 +59,28 @@ type Memcheck implements sys.DirectoryWork
 		return try wslPath(path)
 	end 'linuxPath'
 
-	// ranOnLinux runs `env` with the arguments on the host, or under WSL on Windows.
-	function ranOnLinux(args StringArray) returns sys.Ran throws sys.Failure
-		if not suite.host.windows() then return try sys.ran(suite.root, env: suite.env, name: environmentProgram, args: args)
-		return try sys.ran(suite.root, env: suite.env, name: Wsl.executable().displayName(), args: Wsl.distributionProgram(environmentProgram, arguments: args))
-	end 'ranOnLinux'
-
-	static function run(suite Suite) throws sys.Failure
+	static function run(suite Suite, tools StepTools) throws sys.Failure
 		if suite.host.target != wslTarget 'other'
-			match try runsTarget(suite.host, t: wslTarget) 'why'
-				some(why) then skip(memcheckStep, why: why)
-				none then try Memcheck.runWithValgrind(suite)
-			end 'why'
-			return
-		end 'other'
-		try Memcheck.runWithValgrind(suite)
-	end 'run'
-
-	static function runWithValgrind(suite Suite) throws sys.Failure
-		var work = Memcheck{suite: suite.clone()}
-		let version = try work.ranOnLinux(words(memcheckVersion))
+			let why = try runsTarget(suite.host, t: wslTarget)
+			if why.isSome() 'skip'
+				skip(memcheckStep, why: why.unwrap())
+				return
+			end 'skip'
+			tools.require(Need.wsl)
+		end 'other' else 'native'
+			tools.require(Need.env)
+		end 'native'
+		tools.require(Need.valgrind)
+		let version = try valgrindVersion(suite.root, host: suite.host)
 		if version.exitedWith(programMissing) 'missing'
 			if (try Process.environmentVariable(continuousVariable) otherwise "") != "" then throw sys.fail("{memcheckStep}: valgrind is not installed, and CI's {wslTarget} lane installs it")
 			skip(memcheckStep, why: "valgrind is not installed{" in WSL's default distribution" if suite.host.windows() else ""}")
 			return
 		end 'missing'
 		if not version.succeeded then throw sys.fail("{version.output}\n{memcheckStep}: {memcheckVersion}: {version.endText()}")
+		var work = Memcheck{suite: suite.clone()}
 		try sys.inScratch("minimaxon-memcheck-", work: work)
-	end 'runWithValgrind'
+	end 'run'
 end 'Memcheck'
 
 // memcheckProblem is what keeps a run of the program under memcheck, which wrote output, from passing: a run in which no green
