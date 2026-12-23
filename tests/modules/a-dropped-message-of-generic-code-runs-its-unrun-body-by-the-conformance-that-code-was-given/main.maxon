@@ -1,0 +1,40 @@
+// Generic code of a module that sees no conformance sends and posts a message whose 'where' it was given a conformance for. A
+// stop drops both while the message ahead of each still runs, and each runs its unrun body by that conformance.
+// schedules: 6
+//> unrun
+//> token 1 ended
+//> unrun
+//> chip retired
+extension lib.Token implements lib.Named
+	export function retire(consumes self)
+		self.end()
+	end 'retire'
+end 'Token'
+
+extension lib.Chip implements lib.Named
+	export function retire(consumes self)
+		print("chip retired\n")
+	end 'retire'
+end 'Chip'
+
+function main() returns ExitCode
+	let tokens = spawn svc.Keeper.create(lib.Tag.make() as lib.Tag with lib.Token)
+	let chips = spawn svc.Keeper.create(lib.Tag.make() as lib.Tag with lib.Chip)
+	let begun = spawn svc.Gate.create()
+	let hasBegun = begun.stopped()
+	try tokens.hold(begun.handle) otherwise panic("a running service takes the send")
+	await hasBegun
+	begun.stop()
+	let again = spawn svc.Gate.create()
+	let hasBegunToo = again.stopped()
+	try chips.hold(again.handle) otherwise panic("a running service takes the send")
+	await hasBegunToo
+	again.stop()
+	mid.sends(tokens.handle, c: lib.Crate.make(lib.Token.make(1)))
+	mid.posts(chips.handle, c: lib.Crate.make(lib.Chip.make(2)))
+	tokens.stop()
+	chips.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

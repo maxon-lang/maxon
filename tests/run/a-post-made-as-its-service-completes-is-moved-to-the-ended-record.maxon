@@ -1,0 +1,55 @@
+// A posted `when` reads its service's record through a handle, which keeps nothing alive: the service may complete before the
+// `when` runs, and rt.service.postedHold moves such a record to the ended record. Here main posts to a service that another
+// service stops, so some posts come as their service completes.
+// schedules: 8
+//> main: end
+typealias Ids = int(0 to 1000000)
+
+service Over drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Over'
+
+service Target discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+	export function tick()
+	end 'tick'
+end 'Target'
+
+service Stopper drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function stops(to Target.handle, after Ids)
+		for _ in 0 upto after 'each'
+			Scheduler.yield()
+		end 'each'
+		to.requestStop()
+	end 'stops'
+end 'Stopper'
+
+function main() returns ExitCode
+	let o = spawn Over.create()
+	let over = o.handle
+	o.stop()
+	let stopper = spawn Stopper.create()
+	for round in 0 upto 40 'rounds'
+		let t = spawn Target.create()
+		let h = t.handle
+		try stopper.stops(h.clone(), after: round mod 7) otherwise panic("running")
+		for _ in 0 upto 30 'posts'
+			over.notifyStopped(h.post(Target.Message.tick))
+		end 'posts'
+		await h.stopped()
+		t.stop()
+	end 'rounds'
+	stopper.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

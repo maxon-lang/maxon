@@ -88,6 +88,10 @@ enum Fault
 	tokenEndedUnmade = 8
 	tokenMadeTwice = 9
 	stopReturnedEarly = 10
+	tickRanTwice = 11
+	barredTickRan = 12
+	unpostedTickRan = 13
+	owedTickDropped = 14
 end 'Fault'
 
 function reasonOf(fault Fault) returns String
@@ -102,6 +106,10 @@ function reasonOf(fault Fault) returns String
 		tokenEndedUnmade gives "a token of the door ended that was never made"
 		tokenMadeTwice gives "a token of the door was made twice"
 		stopReturnedEarly gives "a task's stop returned before the service had ended"
+		tickRanTwice gives "a posted message of the door ran twice"
+		barredTickRan gives "a posted message of the door ran that was cancelled or came behind the end of its service"
+		unpostedTickRan gives "a posted message of the door ran that was never posted"
+		owedTickDropped gives "a posted message of the door that was queued before the stop was made neither ran nor ran its unrun body"
 	end 'fault'
 end 'reasonOf'
 
@@ -603,6 +611,8 @@ enum Held
 	parcelOption
 	parcelList
 	parcelPair
+	posted
+	postedUnbodied
 end 'Held'
 
 // DoorPair is which two of the door's services a run knocks at.
@@ -617,6 +627,12 @@ let stopKinds = 4 as Amount
 let handleKinds = 2 as Amount
 
 let seenKinds = 5 as Amount
+
+// tickSources is how many ticks a door service is posted, one from each source, and tickSpan the distance from a tick to the
+// one that repeats it.
+let tickSources = 5 as Amount
+
+let tickSpan = 1000 as Amount
 
 // idsOfSender is how many tokens one of the senders of a service makes at most, and sendersOfService how many senders it has.
 let idsOfSender = 10 as Amount
@@ -644,9 +660,15 @@ service Book drains
 	var made as Tallies
 	var ends as Tallies
 	var seen as Tallies
+	// posts, runs, bars and owes are by the id of a tick: how often it was posted, ran, was found to be one that must not run
+	// and was found to be one that must.
+	var posts as Tallies
+	var runs as Tallies
+	var bars as Tallies
+	var owes as Tallies
 
 	static function create() returns Self
-		return Self{made: Tallies.create(0), ends: Tallies.create(0), seen: Tallies.create(0)}
+		return Self{made: Tallies.create(0), ends: Tallies.create(0), seen: Tallies.create(0), posts: Tallies.create(0), runs: Tallies.create(0), bars: Tallies.create(0), owes: Tallies.create(0)}
 	end 'create'
 
 	// makes counts a token as made and its message as sent, and ended its end and what its message was seen to come to.
@@ -664,6 +686,24 @@ service Book drains
 		bumpTally(self.seen, at: what)
 	end 'saw'
 
+	export function posted(mutates self, id Amount, what Amount)
+		bumpTally(self.posts, at: id)
+		bumpTally(self.seen, at: what)
+	end 'posted'
+
+	export function ran(mutates self, id Amount, what Amount)
+		bumpTally(self.runs, at: id)
+		bumpTally(self.seen, at: what)
+	end 'ran'
+
+	export function barred(mutates self, id Amount)
+		bumpTally(self.bars, at: id)
+	end 'barred'
+
+	export function owed(mutates self, id Amount)
+		bumpTally(self.owes, at: id)
+	end 'owed'
+
 	// verdict walks every id that was made or ended.
 	export function verdict() returns Fault
 		let ids = self.ends.count() if self.ends.count() > self.made.count() else self.made.count()
@@ -676,6 +716,15 @@ service Book drains
 			if times > 1 then return Fault.tokenEndedTwice
 			if makes == 1 and times == 0 then never = true
 		end 'ids'
+		for id in 0 upto self.runs.count() 'ticks'
+			let times = self.runs.get(id)
+			if times > 1 then return Fault.tickRanTwice
+			if times > 0 and (try self.bars.get(id) otherwise 0) > 0 then return Fault.barredTickRan
+			if times > 0 and (try self.posts.get(id) otherwise 0) == 0 then return Fault.unpostedTickRan
+		end 'ticks'
+		for (id, times) in self.owes.enumerated() 'owing'
+			if times > 0 and (try self.runs.get(id) otherwise 0) == 0 then return Fault.owedTickDropped
+		end 'owing'
 		return Fault.tokenNeverEnded if never else Fault.sound
 	end 'verdict'
 
@@ -710,21 +759,58 @@ type Notes
 	function saw(tag Amount, seen Seen)
 		self.over.notifyStopped(self.book.post(Book.Message.saw(caseOf(tag, seen: seen))))
 	end 'saw'
+
+	function posted(id Amount, tag Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.posted(id, what: caseOf(tag, seen: Seen.sent))))
+	end 'posted'
+
+	function barred(id Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.barred(id)))
+	end 'barred'
+
+	function owed(id Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.owed(id)))
+	end 'owed'
+
+	// ran counts the run of a tick, and gives whether its service's stop is asked for, where a tick then repeats it. Where the
+	// service asked for the stop itself, in a message that has ended, the repeat comes behind the end and must not run. A
+	// stop another party makes can be seen before its end is queued, so there the repeat may run.
+	function ran(id Amount, tag Amount, seen Seen, closed bool) returns bool
+		self.over.notifyStopped(self.book.post(Book.Message.ran(id, what: caseOf(tag, seen: seen))))
+		if closed 'repeats'
+			self.posted(nextTick(id), tag: tag)
+			if stopOf(tag) == DoorStop.bySelf then self.barred(nextTick(id))
+		end 'repeats'
+		return closed
+	end 'ran'
+
+	// atOnce has the runtime post message at once, which a watch of a service that has ended does.
+	function atOnce(consumes message PostedMessage)
+		self.over.notifyStopped(message)
+	end 'atOnce'
 end 'Notes'
 
 function caseOf(tag Amount, seen Seen) returns Amount
 	return try (tag * seenKinds + (seen.rawValue as Amount)) as Amount otherwise panic("services: a case past the cases")
 end 'caseOf'
 
+function stopOf(tag Amount) returns DoorStop
+	return try DoorStop.fromRawValue(tag / handleKinds mod stopKinds) otherwise panic("services: a case past the cases")
+end 'stopOf'
+
 // caseName spells the case that caseOf numbers at.
 function caseName(at Amount) returns String
 	let tag = at / seenKinds
 	let what = try Seen.fromRawValue(at mod seenKinds) otherwise panic("services: a case past the cases")
 	let via = try Via.fromRawValue(tag mod handleKinds) otherwise panic("services: a case past the cases")
-	let stop = try DoorStop.fromRawValue(tag / handleKinds mod stopKinds) otherwise panic("services: a case past the cases")
+	let stop = stopOf(tag)
 	let held = try Held.fromRawValue(tag / (stopKinds * handleKinds)) otherwise panic("services: a case past the cases")
 	return "{held}.{stop}.{via}.{what}"
 end 'caseName'
+
+function nextTick(id Amount) returns Amount
+	return try (id + tickSpan) as Amount otherwise panic("services: ticks posted behind the end of their service run, each posting the next, so it does not end")
+end 'nextTick'
 
 // Token is the door's linear value, and its destructor the one end it has.
 type Token
@@ -929,6 +1015,15 @@ service Vault discards implements Taker, Shelf with Parcel, Stoppable
 		self.notes.saw(tag, seen: Seen.unrun)
 	end 'dropped'
 
+	export function tick(id Amount, tag Amount)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick' unrun 'dropped'
+		_ = self.notes.ran(id, tag: tag, seen: Seen.unrun, closed: true)
+		self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+	end 'dropped'
+
 	export function stall()
 		sleep(1)
 	end 'stall'
@@ -982,6 +1077,15 @@ service Chest discards uses T implements Taker, Shelf with T, Stoppable where T 
 		self.notes.saw(tag, seen: Seen.unrun)
 	end 'dropped'
 
+	export function tick(id Amount, tag Amount)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick' unrun 'dropped'
+		_ = self.notes.ran(id, tag: tag, seen: Seen.unrun, closed: true)
+		self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+	end 'dropped'
+
 	export function stall()
 		sleep(1)
 	end 'stall'
@@ -1008,6 +1112,12 @@ service Locker discards implements Shelf with Parcel, Stoppable
 		return tag
 	end 'weigh'
 
+	export function tick(id Amount, tag Amount)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick'
+
 	export function stall()
 		sleep(1)
 	end 'stall'
@@ -1033,6 +1143,12 @@ service Bin discards uses T implements Shelf with T, Stoppable where T implement
 		self.notes.saw(tag, seen: Seen.handled)
 		return tag
 	end 'weigh'
+
+	export function tick(id Amount, tag Amount)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick'
 
 	export function stall()
 		sleep(1)
@@ -1088,9 +1204,10 @@ end 'Depot'
 service Keeper discards uses T implements Hoard with T, Stoppable
 	var depot as Depot.handle with T
 	var dropped as Depot.handle with T
+	var notes as Notes
 
-	static function create(depot Depot.handle with T, dropped Depot.handle with T) returns Self
-		return Self{depot: depot.clone(), dropped: dropped.clone()}
+	static function create(depot Depot.handle with T, dropped Depot.handle with T, consumes notes Notes) returns Self
+		return Self{depot: depot.clone(), dropped: dropped.clone(), notes: notes}
 	end 'create'
 
 	export function hand(consumes crate Crate with T)
@@ -1152,6 +1269,15 @@ service Keeper discards uses T implements Hoard with T, Stoppable
 	end 'backPair' unrun 'lost'
 		self.lose(Freight.pair(held))
 	end 'lost'
+
+	export function tick(id Amount, tag Amount)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick' unrun 'dropped'
+		_ = self.notes.ran(id, tag: tag, seen: Seen.unrun, closed: true)
+		self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+	end 'dropped'
 
 	export function stall()
 		sleep(1)
@@ -1266,6 +1392,77 @@ function asksByHandle(to Target)
 		parcelKeeper(h) then h.requestStop()
 	end 'service'
 end 'asksByHandle'
+
+// tickOf is a tick of the service to, as a message the runtime posts.
+function tickOf(to Target, id Amount, tag Amount) returns PostedMessage
+	return match to 'service'
+		vault(h) gives h.post(Vault.Message.tick(id, tag: tag))
+		chest(h) gives h.post(Chest.Message.tick(id, tag: tag))
+		locker(h) gives h.post(Locker.Message.tick(id, tag: tag))
+		bin(h) gives h.post(Bin.Message.tick(id, tag: tag))
+		tokenKeeper(h) gives h.post(Keeper.Message.tick(id, tag: tag))
+		parcelKeeper(h) gives h.post(Keeper.Message.tick(id, tag: tag))
+	end 'service'
+end 'tickOf'
+
+// owes posts a door service a tick just before its stop is made, by the party that makes it, so the tick is ahead of the
+// end: it is handled or, where the stop drops it, its unrun body runs. Where its kind has no unrun body, only a service that
+// drains owes it.
+function owes(to Target, drawn DoorStop, notes Notes)
+	let tag = tickTag(to, drawn: drawn)
+	let id = nextId(firstTick(to), after: 4)
+	notes.posted(id, tag: tag)
+	if not isUnbodied(to) then notes.owed(id)
+//drains 	if isUnbodied(to) then notes.owed(id)
+	notes.atOnce(tickOf(to, id: id, tag: tag))
+end 'owes'
+
+// isUnbodied is whether the tick of the door service to has no unrun body.
+function isUnbodied(to Target) returns bool
+	return match to 'service'
+		locker or
+		bin gives true
+		vault or
+		chest or
+		tokenKeeper or
+		parcelKeeper gives false
+	end 'service'
+end 'isUnbodied'
+
+function tickTag(to Target, drawn DoorStop) returns Amount
+	return tagAt(Held.postedUnbodied if isUnbodied(to) else Held.posted, stop: drawn, via: Via.own)
+end 'tickTag'
+
+function firstTick(to Target) returns Amount
+	return try (serviceOf(to) * tickSources) as Amount otherwise panic("services: a tick past the ids")
+end 'firstTick'
+
+// ticks posts a door service a tick from each source: a watched end, which posts it at once, a timer that is cancelled at
+// once, the service's own end, which posts it behind that end, and a timer, which it gives. Once the service has ended,
+// none may run.
+function ticks(to Target, face Stoppable.handle, drawn DoorStop, notes Notes, ended bool) returns Timer
+	let tag = tickTag(to, drawn: drawn)
+	let first = firstTick(to)
+	let atOnce = first
+	let cancelled = nextId(first, after: 1)
+	let behind = nextId(first, after: 2)
+	let timed = nextId(first, after: 3)
+	notes.posted(atOnce, tag: tag)
+	notes.posted(cancelled, tag: tag)
+	notes.posted(behind, tag: tag)
+	notes.posted(timed, tag: tag)
+	notes.barred(cancelled)
+	notes.barred(behind)
+	if ended 'late'
+		notes.barred(atOnce)
+		notes.barred(timed)
+	end 'late'
+	notes.atOnce(tickOf(to, id: atOnce, tag: tag))
+	let dropped = Timer.notifyAfter(1, message: tickOf(to, id: cancelled, tag: tag))
+	dropped.cancel()
+	face.notifyStopped(tickOf(to, id: behind, tag: tag))
+	return Timer.notifyAfter(1, message: tickOf(to, id: timed, tag: tag))
+end 'ticks'
 
 // casts sends a service every message with a value and no reply that it takes, through its own handle and each interface handle.
 function casts(to Target, drawn DoorStop, first Amount, notes Notes)
@@ -1743,8 +1940,9 @@ service Courier drains
 		return true
 	end 'carry'
 
-	export function stops(to Target, stop DoorStop, after Amount)
+	export function stops(to Target, stop DoorStop, after Amount, notes Notes)
 		yields(after)
+		owes(to, drawn: stop, notes: notes)
 		asksToStop(to, stop: stop)
 	end 'stops'
 end 'Courier'
@@ -1768,18 +1966,21 @@ function sendsValuesOnceCancelled(consumes to Target, drawn DoorStop, first Amou
 end 'sendsValuesOnceCancelled'
 
 // sendsFromTasks sends a door service every value from a coroutine, a dropped coroutine and main, and ends during, the
-// owner of a service that its owner stops among these sends and nothing else, after the yields.
-function sendsFromTasks(to Target, drawn DoorStop, base Amount, notes Notes, consumes during Owned, after Amount)
+// owner of a service that its owner stops among these sends and nothing else, after the yields. Where stopsIt, that is the
+// stop of the service, which owes its tick.
+function sendsFromTasks(to Target, drawn DoorStop, base Amount, notes Notes, consumes during Owned, after Amount, stopsIt bool)
 	let asking = async sendsAll(to, drawn: drawn, first: senderIds(base, sender: 1), notes: notes)
 	dropsSends(to.clone(), drawn: drawn, first: senderIds(base, sender: 2), notes: notes.clone())
 	yields(after)
+	if stopsIt then owes(to, drawn: drawn, notes: notes)
 	ends(during)
 	_ = sendsAll(to, drawn: drawn, first: senderIds(base, sender: 3), notes: notes)
 	_ = await asking
 end 'sendsFromTasks'
 
 // stopsAsDrawn stops a door service from main, by its owner's stop() or by asking it through a handle.
-function stopsAsDrawn(mutates held Owned, to Target, drawn DoorStop)
+function stopsAsDrawn(mutates held Owned, to Target, drawn DoorStop, notes Notes)
+	owes(to, drawn: drawn, notes: notes)
 	if drawn == DoorStop.byOwner 'owner'
 		ends(exchange(held, value: Owned.ended))
 		return
@@ -1800,11 +2001,13 @@ function knocks(consumes owned Owned, drawn DoorStop, timing DoorTiming, delay A
 	let face = faceOf(to)
 	let base = try (serviceOf(to) * sendersOfService * idsOfSender) as Amount otherwise panic("services: an id past the ids")
 	if timing == DoorTiming.early 'early'
-		stopsAsDrawn(held, to: to, drawn: drawn)
+		stopsAsDrawn(held, to: to, drawn: drawn, notes: notes)
 		await face.stopped()
+		let spent = ticks(to, face: face, drawn: drawn, notes: notes, ended: true)
 		let refused = try carrier.carry(to.clone(), drawn: drawn, first: senderIds(base, sender: 0), notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
 		_ = sendsAll(to, drawn: drawn, first: senderIds(base, sender: 3), notes: notes)
 		_ = await refused
+		spent.cancel()
 		ends(held)
 		return
 	end 'early'
@@ -1813,21 +2016,23 @@ function knocks(consumes owned Owned, drawn DoorStop, timing DoorTiming, delay A
 	end 'slowed'
 	let after = try (delay * yieldsPerDelay) as Amount otherwise panic("services: a delay past the most")
 	if timing == DoorTiming.midst and drawn != DoorStop.byOwner 'midst'
-		try stopper.stops(to.clone(), stop: drawn, after: after) otherwise panic("services: a courier is stopped only later")
+		try stopper.stops(to.clone(), stop: drawn, after: after, notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
 	end 'midst'
+	let armed = ticks(to, face: face, drawn: drawn, notes: notes, ended: false)
 	let carried = try carrier.carry(to.clone(), drawn: drawn, first: senderIds(base, sender: 0), notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
 	if timing == DoorTiming.late 'late'
 		_ = await carried
-		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: Owned.ended, after: 0)
-		stopsAsDrawn(held, to: to, drawn: drawn)
+		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: Owned.ended, after: 0, stopsIt: false)
+		stopsAsDrawn(held, to: to, drawn: drawn, notes: notes)
 	end 'late' else if drawn == DoorStop.byOwner 'owned'
-		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: exchange(held, value: Owned.ended), after: after)
+		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: exchange(held, value: Owned.ended), after: after, stopsIt: true)
 		_ = await carried
 	end 'owned' else 'asked'
-		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: Owned.ended, after: 0)
+		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: Owned.ended, after: 0, stopsIt: false)
 		_ = await carried
 	end 'asked'
 	await face.stopped()
+	armed.cancel()
 	ends(held)
 end 'knocks'
 
@@ -1852,7 +2057,7 @@ function door(stop DoorStop, timing DoorTiming, delay Amount, pair DoorPair, ove
 	var knocked = match pair 'pair'
 		plainTaker gives [Owned.vault(spawn Vault.create(notes.clone())), Owned.bin(spawn Bin.create("held", notes: notes.clone()))]
 		genericTaker gives [Owned.chest(spawn Chest.create("held", notes: notes.clone())), Owned.locker(spawn Locker.create(notes.clone()))]
-		keepers gives [Owned.tokenKeeper(spawn Keeper.create(tokenDepot.handle, dropped: tokensLost.handle)), Owned.parcelKeeper(spawn Keeper.create(parcelDepot.handle, dropped: parcelsLost.handle))]
+		keepers gives [Owned.tokenKeeper(spawn Keeper.create(tokenDepot.handle, dropped: tokensLost.handle, notes: notes.clone())), Owned.parcelKeeper(spawn Keeper.create(parcelDepot.handle, dropped: parcelsLost.handle, notes: notes.clone()))]
 	end 'pair'
 	for owned in knocked.drain() 'knocked'
 		knocks(owned, drawn: stop, timing: timing, delay: delay, notes: notes, carrier: carrier.handle, stopper: stopper.handle)

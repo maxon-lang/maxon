@@ -1,0 +1,104 @@
+// The services lane checks every conditioned program (fuzz.ConditionedProgram) before its send graphs, on the library it
+// shares among them: a program with no code it may be refused with must be accepted, and any other must be refused, with such
+// codes alone. It then runs a spread of the accepted ones under the interpreter, as many as the lane's --count and every one
+// where the lane runs every graph, so that a value that the code of one loses or ends twice is found.
+
+// ConditionedTally is how many conditioned programs the checker refused, and how many of those it accepted ran.
+type ConditionedTally
+	var refused as Count
+	var ran as Count
+
+	static function new() returns ConditionedTally
+		return ConditionedTally{refused: 0, ran: 0}
+	end 'new'
+end 'ConditionedTally'
+
+// conditionedFault is why what the checker made of a conditioned program fails the lane, or none.
+function conditionedFault(refusals fuzz.RefusalCodes, outcome GeneratedRun) returns Option with String
+	if outcome.syntaxFail then return Option.some("does not parse: {outcome.rejectedText}")
+	let codes = refusals.joined(separator: " or ")
+	if not outcome.rejected 'accepted'
+		if refusals.isEmpty() then return Option.none
+		return Option.some("is accepted, and must be refused with {codes}")
+	end 'accepted'
+	for code in outcome.rejectedCodes 'codes'
+		if refusals.contains(code) then continue 'codes'
+		if refusals.isEmpty() then return Option.some("is refused, and breaks nothing: {outcome.rejectedText}")
+		return Option.some("is refused with {code}, where it may be with {codes} alone: {outcome.rejectedText}")
+	end 'codes'
+	return Option.none
+end 'conditionedFault'
+
+// conditionedRunFault is why the run of a conditioned program that the checker accepted fails the lane, or none.
+function conditionedRunFault(options FuzzOptions, program fuzz.GeneratedProgram) returns Option with String
+	let outcome = runGenerated(program, lane: options.lane, schedules: 1, everySchedule: false, runs: true, given: options.base, pins: options.pins)
+	if outcome.rejected then return Option.some("is refused as it is built to run: {outcome.rejectedText}")
+	let broken = runFault(outcome, judged: outcome.oracleFailures)
+	if broken.isSome() then return broken
+	if outcome.timedOut or outcome.exitCode != 0 then return Option.some("ends with exit code {outcome.exitCode} where it should end clean")
+	return Option.none
+end 'conditionedRunFault'
+
+// conditionedCheck is what the check of one conditioned program says of it.
+function conditionedCheck(options FuzzOptions, program fuzz.GeneratedProgram, libraries FixLibraries) returns GeneratedRun
+	var found = checkedOnLibrary(options, program: program, libraries: libraries)
+	var outcome = GeneratedRun.new()
+	if found.count() > 0 then outcome.refuse(found)
+	return outcome
+end 'conditionedCheck'
+
+// conditionedReport names the program that fails the lane, with its files.
+function conditionedReport(program fuzz.ConditionedProgram, fault String) returns String
+	var text = "the program of {program.label} {fault}"
+	for file in program.program.files 'files'
+		text = "{text}\n// {file.path}\n{file.text}"
+	end 'files'
+	return text
+end 'conditionedReport'
+
+typealias ConditionedRuns = Array with GeneratedRun
+
+typealias ConditionedFaults = Array with String
+
+// conditionedLane checks every conditioned program and runs those the lane runs, and fails at the first, in their order, that
+// it faults.
+function conditionedLane(options FuzzOptions, mutates tally ConditionedTally) returns Option with String
+	let programs = fuzz.conditionedPrograms()
+	let libraries = hostLibraries(programs.count(), given: options.base)
+	var checks = ConditionedRuns.filled(programs.count(), value: GeneratedRun.new())
+	parallel (i, outcome) in checks.enumerated() 'checks'
+		let program = try programs.get(i) otherwise panic("fuzz: no conditioned program {i}")
+		outcome = conditionedCheck(options, program: program.program, libraries: libraries)
+	end 'checks'
+	var accepted = project.CountList.create(0)
+	for (i, outcome) in checks.enumerated() 'judged'
+		let program = try programs.get(i) otherwise panic("fuzz: no conditioned program {i}")
+		let fault = conditionedFault(program.refusals, outcome: outcome)
+		if fault.isSome() 'faulted'
+			var why = fault.clone().unwrap()
+			// What the run of a program that should have been refused does says what the refusal is for.
+			if not outcome.rejected 'accepted'
+				let ran = conditionedRunFault(options, program: program.program)
+				if ran.isSome() then why = "{why}, and its run {ran.clone().unwrap()}"
+			end 'accepted'
+			return Option.some(conditionedReport(program, fault: why))
+		end 'faulted'
+		if outcome.rejected 'rejected'
+			tally.refused = table.successor(tally.refused)
+		end 'rejected' else 'runnable'
+			accepted.push(i as Count)
+		end 'runnable'
+	end 'judged'
+	tally.ran = accepted.count() if options.count > accepted.count() else options.count
+	var faults = ConditionedFaults.filled(tally.ran, value: "")
+	parallel (k, fault) in faults.enumerated() 'runs'
+		let at = try accepted.get(try k * accepted.count() / tally.ran otherwise panic("fuzz: more programs than a word")) otherwise panic("fuzz: no accepted program {k}")
+		let program = try programs.get(at as ElementIndex) otherwise panic("fuzz: no conditioned program {at}")
+		let found = conditionedRunFault(options, program: program.program)
+		if found.isSome() then fault = conditionedReport(program, fault: found.clone().unwrap())
+	end 'runs'
+	for fault in faults 'faults'
+		if fault != "" then return Option.some(fault.clone())
+	end 'faults'
+	return Option.none
+end 'conditionedLane'

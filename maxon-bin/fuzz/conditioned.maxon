@@ -1,0 +1,284 @@
+// The conditioned programs of the services lane: a generic service whose factory or message has a 'where' on the type's
+// parameter that asks an interface, which some instances meet only where the conformance is seen. Each program is one way to
+// spawn it and reach it: the module that declares the conformance, the type argument, one that cannot be dropped or one that
+// can, the end the service declares, how the value is taken, which code spawns and which sends, posts or makes an interface
+// handle. What the checker must say of each follows from these, so the program carries the codes it may be refused with, and
+// one with none must be accepted.
+
+// Conformance is the module that declares that the type argument meets the interface.
+enum Conformance
+	typeModule
+	senderModule
+	nowhere
+end 'Conformance'
+
+enum ConditionedArgument
+	token = "Token"
+	chip = "Chip"
+end 'ConditionedArgument'
+
+enum ConditionedEnd
+	drains = "drains"
+	discards = "discards"
+end 'ConditionedEnd'
+
+// Taken is how the parameter takes the value: a 'consumes' one owns it, and another only lends it.
+enum Taken
+	consumed = "consumes "
+	lent = ""
+end 'Taken'
+
+// Conditioned is the declaration that has the 'where'.
+enum Conditioned
+	factory
+	message
+	// messageWithUnrun is a message with an unrun body, which only a discarding service has.
+	messageWithUnrun
+end 'Conditioned'
+
+// Spawner is the code that spawns the service: main, generic code of another module that asks the bound of its type
+// parameter, which main gives it a conformance for, or generic code of another module that asks nothing.
+enum Spawner
+	direct
+	bounded
+	unbounded
+end 'Spawner'
+
+// Reach is what is done with the service once spawned. A concrete send is made by another module at the type argument, which
+// sees the conformance only where the type's module declares it.
+enum Reach
+	spawnOnly
+	sendDirect
+	sendGeneric
+	sendConcrete
+	postDirect
+	postGeneric
+	throughHandle
+end 'Reach'
+
+export typealias RefusalCodes = Array with String
+
+// ConditionedProgram is one program, what it is, and the codes the checker may refuse it with: none for a program it accepts.
+export type ConditionedProgram
+	export var label as String
+	export var program as GeneratedProgram
+	export var refusals as RefusalCodes
+
+	static function make(consumes label String, consumes program GeneratedProgram, consumes refusals RefusalCodes) returns ConditionedProgram
+		return ConditionedProgram{label: label, program: program, refusals: refusals}
+	end 'make'
+end 'ConditionedProgram'
+
+export typealias ConditionedPrograms = Array with ConditionedProgram
+
+// Plan is the choices of one program.
+type Plan
+	var conformance as Conformance
+	var argument as ConditionedArgument
+	var ending as ConditionedEnd
+	var taken as Taken
+	var conditioned as Conditioned
+	var spawner as Spawner
+	var reach as Reach
+
+	static function make(conformance Conformance, argument ConditionedArgument, ending ConditionedEnd, taken Taken, conditioned Conditioned, spawner Spawner, reach Reach) returns Plan
+		return Plan{conformance: conformance, argument: argument, ending: ending, taken: taken, conditioned: conditioned, spawner: spawner, reach: reach}
+	end 'make'
+
+	// exists is whether the choices make a program: a factory's condition is judged at its spawn alone, and only a discarding
+	// service has an unrun body.
+	function exists() returns bool
+		if self.conditioned == Conditioned.factory then return self.reach == Reach.spawnOnly
+		return self.conditioned == Conditioned.message or self.ending == ConditionedEnd.discards
+	end 'exists'
+
+	// meets is whether the code of main meets the condition: it sees the conformance wherever one is declared.
+	function mainMeets() returns bool
+		return self.conformance != Conformance.nowhere
+	end 'mainMeets'
+
+	// othersSee is whether code of a module other than main sees the conformance with no bound that gives it one.
+	function othersSee() returns bool
+		return self.conformance == Conformance.typeModule
+	end 'othersSee'
+
+	// spawnMeets is whether the spawning code meets the condition.
+	function spawnMeets() returns bool
+		return match self.spawner 'spawner'
+			direct or
+			bounded gives self.mainMeets()
+			unbounded gives self.othersSee()
+		end 'spawner'
+	end 'spawnMeets'
+
+	// reachMeets is whether the code that sends or posts meets the condition, true where nothing does.
+	function reachMeets() returns bool
+		return match self.reach 'reach'
+			spawnOnly or
+			throughHandle gives true
+			sendDirect or
+			sendGeneric or
+			postDirect or
+			postGeneric gives self.mainMeets()
+			sendConcrete gives self.othersSee()
+		end 'reach'
+	end 'reachMeets'
+
+	function reaches() returns bool
+		return self.conditioned != Conditioned.factory and self.reach != Reach.spawnOnly and self.reach != Reach.throughHandle
+	end 'reaches'
+
+	function posts() returns bool
+		return self.reach == Reach.postDirect or self.reach == Reach.postGeneric
+	end 'posts'
+
+	// addKindRefusals adds what a code that meets the condition is refused for, of a value that cannot be dropped: a lent one
+	// is lost, and a discarding service's message without an unrun body loses it where a stop drops it.
+	function addKindRefusals(mutates codes RefusalCodes)
+		if self.argument != ConditionedArgument.token then return
+		if self.taken == Taken.lent then codes.push(diag.errLinearParamLent)
+		if self.conditioned == Conditioned.message and self.ending == ConditionedEnd.discards then codes.push(diag.errMissingUnrun)
+	end 'addKindRefusals'
+
+	function refusals() returns RefusalCodes
+		var codes = RefusalCodes.create(0)
+		// A factory's condition keeps it from no spawn, and what main gives generic code must meet that code's bound.
+		let boundUnmet = not self.mainMeets() and (self.spawner == Spawner.bounded or self.reach == Reach.sendGeneric or self.reach == Reach.postGeneric)
+		// A factory's condition is asked of the type argument the spawn writes, which a type parameter meets by its bound alone.
+		let factoryUnmet = self.conditioned == Conditioned.factory and (self.spawner == Spawner.unbounded or not self.spawnMeets())
+		if boundUnmet or factoryUnmet or (self.reaches() and not self.reachMeets()) then codes.push(diag.errBoundNotMet)
+		// A factory is a kind of every service that its spawn starts, whatever its condition asks.
+		if self.conditioned == Conditioned.factory 'factory'
+			self.addKindRefusals(codes)
+			return codes
+		end 'factory'
+		// A message whose condition the spawner does not meet is none of the service it spawns, and is judged where it is sent.
+		if self.spawnMeets() or (self.reaches() and self.reachMeets()) then self.addKindRefusals(codes)
+		if self.argument == ConditionedArgument.token and self.posts() and self.reachMeets() then codes.push(diag.errLinearPosted)
+		return codes
+	end 'refusals'
+
+	function label() returns String
+		return "{self.conditioned.name} of a service that {self.ending.rawValue}, {self.argument.rawValue} {self.taken.name}, conformance in {self.conformance.name}, spawned {self.spawner.name}, {self.reach.name}"
+	end 'label'
+
+	function library() returns String
+		var lines = StringList.create(0)
+		lines.push("export typealias Id = int(0 to 100)\n")
+		lines.push("export type Token\n\tlet id as Id\n\n\texport static function make(id Id) returns Self\n\t\treturn Self\{id: id\}\n\tend 'make'\n\n\texport function end(destructs self)\n\t\tprint(\"token \{self.id\} ended\\n\")\n\tend 'end'\nend 'Token'\n")
+		lines.push("export type Chip\n\tlet id as Id\n\n\texport static function make(id Id) returns Self\n\t\treturn Self\{id: id\}\n\tend 'make'\nend 'Chip'\n")
+		lines.push("export type Crate uses T\n\tvar item as T\n\n\texport static function make(consumes item T) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\n\n\texport function open(consumes self) returns T\n\t\treturn self.item\n\tend 'open'\nend 'Crate'\n")
+		lines.push("export type Tag uses T\n\texport static function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\nend 'Tag'\n")
+		lines.push("export interface Named requires service\n\tfunction retire(consumes self)\nend 'Named'\n")
+		lines.push("export interface Poked\n\tfunction poke()\nend 'Poked'\n")
+		if self.conformance == Conformance.typeModule then lines.push(self.conformanceText(""))
+		return lines.joined(separator: "\n")
+	end 'library'
+
+	function conformanceText(module String) returns String
+		let ends = "self.end()" if self.argument == ConditionedArgument.token else "print(\"chip retired\\n\")"
+		return "extension {module}{self.argument.rawValue} implements {module}Named\n\texport function retire(consumes self)\n\t\t{ends}\n\tend 'retire'\nend '{self.argument.rawValue}'\n"
+	end 'conformanceText'
+
+	// taking is the parameter that takes the crate.
+	function taking() returns String
+		return "{self.taken.rawValue}crate lib.Crate with T"
+	end 'taking'
+
+	// ending of a body that owns or is lent the crate.
+	function handles(said String) returns String
+		if self.taken == Taken.consumed then return "crate.open().retire()"
+		return "print(\"{said}\\n\")"
+	end 'handles'
+
+	function service() returns String
+		let condition = " where T implements lib.Named"
+		var text = "export service Keeper {self.ending.rawValue} uses T implements lib.Poked\n"
+		if self.conditioned == Conditioned.factory 'factory'
+			text = "{text}\texport static function create(consumes like lib.Tag with T, {self.taking()}) returns Self{condition}\n\t\t{self.handles("made")}\n\t\treturn Self\{\}\n\tend 'create'\n"
+		end 'factory' else 'plain'
+			text = "{text}\texport static function create(consumes like lib.Tag with T) returns Self\n\t\treturn Self\{\}\n\tend 'create'\n"
+		end 'plain'
+		text = "{text}\n\texport function poke()\n\t\tprint(\"poked\\n\")\n\tend 'poke'\n"
+		if self.conditioned != Conditioned.factory 'message'
+			text = "{text}\n\texport function take({self.taking()}){condition}\n\t\t{self.handles("took")}\n\tend 'take'"
+			if self.conditioned == Conditioned.messageWithUnrun then text = "{text} unrun 'dropped'\n\t\tcrate.open().retire()\n\tend 'dropped'"
+			text = "{text}\n"
+		end 'message'
+		return "{text}end 'Keeper'\n"
+	end 'service'
+
+	function crateOf(number Count) returns String
+		return "lib.Crate.make(lib.{self.argument.rawValue}.make({number}))"
+	end 'crateOf'
+
+	// middle is the generic code, and the concrete code, of a module that declares no conformance.
+	function middle() returns String
+		let made = self.argument.rawValue
+		let factory = self.conditioned == Conditioned.factory
+		let bound = " where W implements lib.Named"
+		let parameter = ", consumes c lib.Crate with W" if factory else ""
+		let passed = ", crate: c" if factory else ""
+		var text = ""
+		if self.spawner != Spawner.direct 'spawns'
+			text = "export function spawns(consumes like lib.Tag with W{parameter}) uses W returns svc.Keeper.owner with W{bound.clone() if self.spawner == Spawner.bounded else ""}\n\treturn spawn svc.Keeper.create(like{passed})\nend 'spawns'\n\n"
+		end 'spawns'
+		if self.reach == Reach.sendGeneric then text = "{text}export function sends(h svc.Keeper.handle with W, consumes c lib.Crate with W) uses W{bound}\n\ttry h.take(c) otherwise panic(\"a running service takes the send\")\nend 'sends'\n"
+		if self.reach == Reach.sendConcrete then text = "{text}export function sends(h svc.Keeper.handle with lib.{made}, consumes c lib.Crate with lib.{made})\n\ttry h.take(c) otherwise panic(\"a running service takes the send\")\nend 'sends'\n"
+		if self.reach == Reach.postGeneric then text = "{text}export function posts(h svc.Keeper.handle with W, consumes c lib.Crate with W) uses W{bound}\n\th.post(svc.Keeper.Message.take(c)).cancel()\nend 'posts'\n"
+		return text
+	end 'middle'
+
+	function reachLines() returns String
+		return match self.reach 'reach'
+			spawnOnly gives ""
+			sendDirect gives "\ttry k.take({self.crateOf(2)}) otherwise panic(\"a running service takes the send\")\n"
+			sendGeneric or
+			sendConcrete gives "\tmid.sends(k.handle, c: {self.crateOf(2)})\n"
+			postDirect gives "\tk.handle.post(svc.Keeper.Message.take({self.crateOf(2)})).cancel()\n"
+			postGeneric gives "\tmid.posts(k.handle, c: {self.crateOf(2)})\n"
+			throughHandle gives "\tlet poked = k.handle as lib.Poked.handle\n\ttry poked.poke() otherwise panic(\"a running service takes the send\")\n"
+		end 'reach'
+	end 'reachLines'
+
+	function mainModule() returns String
+		let passed = ", crate: {self.crateOf(1)}" if self.conditioned == Conditioned.factory else ""
+		let given = ", c: {self.crateOf(1)}" if self.conditioned == Conditioned.factory else ""
+		let like = "lib.Tag.make() as lib.Tag with lib.{self.argument.rawValue}"
+		let spawned = "spawn svc.Keeper.create({like}{passed})" if self.spawner == Spawner.direct else "mid.spawns({like}{given})"
+		let declared = self.conformanceText("lib.") if self.conformance == Conformance.senderModule else ""
+		return "{declared}\nfunction main() returns ExitCode\n\tlet k = {spawned}\n{self.reachLines()}\tk.stop()\n\treturn 0\nend 'main'\n"
+	end 'mainModule'
+
+	function written() returns ConditionedProgram
+		var files = GeneratedFileList.create(0)
+		files.push(GeneratedFile.make("main.maxon", text: self.mainModule()))
+		files.push(GeneratedFile.make("lib/lib.maxon", text: self.library()))
+		files.push(GeneratedFile.make("svc/svc.maxon", text: self.service()))
+		let middle = self.middle()
+		if middle != "" then files.push(GeneratedFile.make("mid/mid.maxon", text: middle))
+		return ConditionedProgram.make(self.label(), program: GeneratedProgram.make(files), refusals: self.refusals())
+	end 'written'
+end 'Plan'
+
+// conditionedPrograms are every conditioned program.
+export function conditionedPrograms() returns ConditionedPrograms
+	var programs = ConditionedPrograms.create(0)
+	for conformance in Conformance.allCases 'conformances'
+		for argument in ConditionedArgument.allCases 'arguments'
+			for ending in ConditionedEnd.allCases 'endings'
+				for taken in Taken.allCases 'takens'
+					for conditioned in Conditioned.allCases 'conditions'
+						for spawner in Spawner.allCases 'spawners'
+							for reach in Reach.allCases 'reaches'
+								let plan = Plan.make(conformance, argument: argument, ending: ending, taken: taken, conditioned: conditioned, spawner: spawner, reach: reach)
+								if plan.exists() then programs.push(plan.written())
+							end 'reaches'
+						end 'spawners'
+					end 'conditions'
+				end 'takens'
+			end 'endings'
+		end 'arguments'
+	end 'conformances'
+	return programs
+end 'conditionedPrograms'

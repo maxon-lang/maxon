@@ -17,6 +17,9 @@
 // services. No oracle counts the calls of a destructor, so the program counts the ends of its tokens and exits with a code of
 // its own; the lane counts what was seen of the door's messages, those of sends that raced a stop apart, fails a run whose
 // counts do not add up, and fails when a case never was seen (DoorTally).
+//
+// Before the graphs the lane checks its conditioned programs, of services whose 'where' keeps a kind from some instances
+// (fuzzconditioned.maxon).
 
 // laneServices is how many services a send graph has at most, which the program's standard input lays out.
 let laneServices = 4 as Count
@@ -94,6 +97,8 @@ enum DoorHeldCase
 	parcelOption = "a Parcel in an Option of T"
 	parcelList = "a Parcel in an Array of T"
 	parcelPair = "a Parcel in a tuple of T"
+	posted = "a posted message with an unrun body"
+	postedUnbodied = "a posted message with no unrun body"
 end 'DoorHeldCase'
 
 // A message that was sent is handled, or its unrun body ran, or its send was refused, or else a stop dropped it.
@@ -127,7 +132,9 @@ function doorReaches(held DoorHeldCase, via DoorViaCase) returns bool
 		tokenNested or
 		tokenOption or
 		tokenList or
-		tokenPair gives via == DoorViaCase.own
+		tokenPair or
+		posted or
+		postedUnbodied gives via == DoorViaCase.own
 	end 'held'
 end 'doorReaches'
 
@@ -222,6 +229,16 @@ type DoorKind
 		return Self{held: held, stop: stop, via: via}
 	end 'make'
 
+	// isPosted is whether the kind is of messages the runtime posts, which no send refuses and no sender accounts for.
+	function isPosted() returns bool
+		return self.held == DoorHeldCase.posted or self.held == DoorHeldCase.postedUnbodied
+	end 'isPosted'
+
+	// hasUnrun is whether the message of the kind has an unrun body in the discarding copy.
+	function hasUnrun() returns bool
+		return self.held != DoorHeldCase.unbodied and self.held != DoorHeldCase.postedUnbodied
+	end 'hasUnrun'
+
 	function text() returns String
 		return "a stop by {self.stop.rawValue} of a service sent to through {self.via.rawValue} with {self.held.rawValue}"
 	end 'text'
@@ -286,7 +303,7 @@ type DoorTally
 
 	// unaccounted says why the counts of one run do not add up, or gives none. A message is handled, or runs its unrun body, or
 	// its send is refused, or a stop drops it: a draining service drops none, and a discarding one drops those alone whose
-	// message has no unrun body.
+	// message has no unrun body. A posted message is dropped too where it was cancelled or came behind its service's end.
 	function unaccounted(ending DoorEndCase, run project.CountList) returns Option with String
 		for kind in doorKinds() 'kinds'
 			let sent = self.countIn(run, kind: kind, seen: DoorSeenCase.sent)
@@ -295,8 +312,8 @@ type DoorTally
 			let found = "of the {sent} messages sent under {kind.text()} to a service declared {ending.name}"
 			if answered > sent then return Option.some("{found}, {answered} were handled, ran an unrun body or were refused")
 			let dropped = sent - answered
-			let mayDrop = ending == DoorEndCase.discards and kind.held == DoorHeldCase.unbodied
-			let mayRunUnrun = ending == DoorEndCase.discards and kind.held != DoorHeldCase.unbodied
+			let mayDrop = kind.isPosted() or (ending == DoorEndCase.discards and not kind.hasUnrun())
+			let mayRunUnrun = ending == DoorEndCase.discards and kind.hasUnrun()
 			if dropped > 0 and not mayDrop then return Option.some("{found}, {dropped} were neither handled, nor ran an unrun body, nor were refused")
 			if unrun > 0 and not mayRunUnrun then return Option.some("{found}, {unrun} ran an unrun body, which their message has none of")
 		end 'kinds'
@@ -336,10 +353,15 @@ type DoorTally
 			for kind in doorKinds() 'kinds'
 				let under = "under {kind.text()}, the service declared {ending.name}"
 				if self.seen(ending, kind: kind, what: DoorSeenCase.handled) == 0 then return Option.some("a message handled {under}")
+				if kind.isPosted() 'posted'
+					let bodied = ending == DoorEndCase.discards and kind.hasUnrun()
+					if bodied and self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return Option.some("an unrun body run {under}")
+					continue 'kinds'
+				end 'posted'
 				if self.seen(ending, kind: kind, what: DoorSeenCase.stopped) == 0 then return Option.some("a send refused as stopped {under}")
 				if self.seen(ending, kind: kind, what: DoorSeenCase.cancelled) == 0 then return Option.some("a send refused as cancelled {under}")
 				if ending == DoorEndCase.discards 'discarding'
-					if kind.held == DoorHeldCase.unbodied 'unbodied'
+					if not kind.hasUnrun() 'unbodied'
 						if self.dropped(ending, kind: kind) == 0 then return Option.some("a queued message dropped {under}")
 					end 'unbodied' else 'bodied'
 						if self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return Option.some("an unrun body run {under}")
@@ -589,6 +611,12 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 		end 'refused'
 		copies.push(LaneCopy.make(ending, project: p, generated: generated))
 	end 'copies'
+	var conditioned = ConditionedTally.new()
+	let conditionedFaulted = conditionedLane(options, tally: conditioned)
+	if conditionedFaulted.isSome() 'conditioned'
+		printError("fuzz --services: {conditionedFaulted.unwrap()}\n")
+		return diagnosticsExitCode
+	end 'conditioned'
 	let graphs = sendGraphs()
 	let last = graphs.count() if options.count > graphs.count() else options.count
 	var runs = 0 as Count
@@ -636,6 +664,6 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 		printError("fuzz --services: {unseen.unwrap()} was never seen in {runs} runs of {last} send graphs; the door's messages were{door.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'unseen'
-	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\n")
+	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; {conditioned.refused} conditioned programs were refused as they must be and {conditioned.ran} of the others ran clean; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\n")
 	return 0
 end 'servicesLane'

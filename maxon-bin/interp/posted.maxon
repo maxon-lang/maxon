@@ -400,11 +400,25 @@ end 'timerDue'
 // makePosted is a `when` that gives its record: the record of a posted message to its service, which is not
 // queued, and which takes its count on the service at rt.service.postedNew.
 function makePosted(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = try behaviourService(vm, f: f, x: x)
+	let svc = try postedService(vm, f: f, x: x)
 	let b = try addBehaviour(vm, f: f, x: x, svc: svc)
 	vm.posted.made(b, svc: svc)
 	vm.setNum(x.dst, n: try b as ir.Word otherwise panic("interp: a behaviour past a word"))
 end 'makePosted'
+
+// postedService is the service that a posted record's `when` names. rt.service.record read it through a handle, which keeps
+// nothing alive, so it may have completed and been freed since: rt.service.postedHold, which follows, compares the handle and
+// moves such a record to the ended record. A service is freed only once it has completed (keepsRecord), so a freed service is
+// the one freed object the `when` may name.
+function postedService(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
+	let o = vm.ref(ir.whenServiceRecord(f, x: x))
+	if o != 0 and vm.h.oFreedFlagAt(o) and vm.h.oKindAt(o) == kindService 'completed'
+		vm.tracking = true
+		vm.concurrent = true
+		return o
+	end 'completed'
+	return try behaviourService(vm, f: f, x: x)
+end 'postedService'
 
 // recordArg is the posted record an entry is given as its argument i.
 function recordArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count

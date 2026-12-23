@@ -690,7 +690,7 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
 	if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then return
 	let info = callInfoAt(p, module: module, node: site)
-	noteServiceRuns(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	noteServiceRuns(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
 		requireShareable(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
 		return
@@ -1360,13 +1360,13 @@ function noteInstance(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	noteFound(p, ms: ms, module: module, site: site, target: target.unwrap(), source: source, found: found, errs: errs)
 end 'noteInstance'
 
-// noteUnboundCall notes the instance that the call info runs at site, whose types are bound already: a call that no code of
-// the source writes, as a send stub's send or a generic service's finish. The use at site has those types by source.
-function noteUnboundCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
-	let unbound = ast.TypeIDList.create(0)
-	let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: info, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs)
+// noteUnwrittenCall notes the instance that the call info runs at site where no code of the source writes the call, as a send
+// stub's send or a generic service's finish: its types are those of the code at site, whose bindings are bound. The use at
+// site has those types by source.
+function noteUnwrittenCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: info, bindParams: bound.params, bindArgs: bound.args, bindWitnesses: bound.witnesses, errs: errs)
 	noteInstance(p, ms: ms, module: module, site: site, target: target, source: source, found: found, errs: errs)
-end 'noteUnboundCall'
+end 'noteUnwrittenCall'
 
 // noteFound notes target, which the use at site of module runs at the type arguments it has by source: the instance, and what it
 // runs itself where it is a stub or is copied into its calls. A target that is refused is none of those found, so that each use of
@@ -1397,11 +1397,13 @@ function noteStub(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleI
 		// A send stub runs its message, at the instance of a generic service its handle names, and the instances of the message's
 		// generic policies, as a send through the service's own handle does; a stop's stub and a send's may end the state.
 		let stateTy = ast.serviceState(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy)
-		noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+		// A stub is of a concrete state, so nothing of the code at site is bound in it.
+		let bound = TypeBindings.unbound()
+		noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, written: stateTy, bound: bound, source: source, found: found, errs: errs)
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sends).intrinsic != ast.Intrinsic.intrNone then return
 		let send = stubSend(p, ms: ms, stub: target)
-		noteUnboundCall(p, ms: ms, module: module, site: site, info: send, source: source, found: found, errs: errs)
-		noteSendRuns(p, ms: ms, module: module, site: site, handler: sends, stateTy: stateTy, source: source, found: found, errs: errs)
+		noteUnwrittenCall(p, ms: ms, module: module, site: site, info: send, bound: bound, source: source, found: found, errs: errs)
+		noteSendRuns(p, ms: ms, module: module, site: site, handler: sends, stateTy: stateTy, written: stateTy, bound: bound, source: source, found: found, errs: errs)
 		return
 	end 'stub'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).adapts != ast.noFunc then noteAdapter(p, ms: ms, module: module, site: site, stub: target, source: source, found: found, errs: errs)

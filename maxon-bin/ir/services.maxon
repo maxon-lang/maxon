@@ -367,18 +367,20 @@ end 'policyMethodOf'
 // noteServiceRuns notes what the call info at site runs besides the function it names, where it acts on a service or spawns
 // one: a send, the methods of its type's generic policies; a post, the handlers that the posted message may run; and any of
 // them, the finish of a generic service's state.
-function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList)
+function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let written = actedOn(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs)
 	if written == ast.noType then return
 	let acted = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
 	let stateTy = holderOf(p, ms: ms, t: acted)
 	let source = TypeSource.value(written)
+	let asWritten = holderOf(p, ms: ms, t: written)
+	let bound = TypeBindings.make(bindParams.clone(), args: bindArgs.clone(), witnesses: bindWitnesses.clone())
 	if info.kind == ast.CallKind.callSend 'send'
-		noteSendRuns(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, source: source, found: found, errs: errs)
+		noteSendRuns(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, written: asWritten, bound: bound, source: source, found: found, errs: errs)
 		if ast.whereTurnsOnModule(p, ms: ms, kind: info.fn) and ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then requireSentLinears(p, ms: ms, module: module, site: site, kind: info.fn, stateTy: stateTy, errs: errs)
 	end 'send'
-	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, info: info, stateTy: stateTy, source: source, found: found, errs: errs)
-	noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, info: info, stateTy: stateTy, written: asWritten, bound: bound, source: source, found: found, errs: errs)
+	noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, written: asWritten, bound: bound, source: source, found: found, errs: errs)
 end 'noteServiceRuns'
 
 // requireSentLinears is check.requireSentLinears of a send in generic code, at site, at the instance stateTy of its service.
@@ -404,38 +406,40 @@ end 'actedOn'
 
 // noteStateFinish notes the instance of the finish of the state type stateTy of a generic service, which the code that spawns,
 // stops or runs a message of the service calls or registers. The use at site has the state's type arguments by source.
-function noteStateFinish(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+function noteStateFinish(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return
 	let finish = declaredFinish(p, ms: ms, stateTy: stateTy)
 	if finish == ast.noFunc then return
-	noteStateCall(p, ms: ms, module: module, site: site, method: finish, stateTy: stateTy, source: source, found: found, errs: errs)
+	noteStateCall(p, ms: ms, module: module, site: site, method: finish, written: written, bound: bound, source: source, found: found, errs: errs)
 end 'noteStateFinish'
 
-// noteStateCall notes the instance of method, of the state type stateTy of a service, that the use at site runs.
-function noteStateCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
-	let info = instanceCall(p, ms: ms, method: method, stateTy: stateTy)
-	noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs)
+// noteStateCall notes the instance of method, of a service's state type, that the use at site runs: written is that type as the
+// code at site writes it and bound what that code's type parameters are bound to, so that the method's 'where' is met by the
+// conformances the code was given, as a call it writes meets it.
+function noteStateCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	let info = instanceCall(p, ms: ms, method: method, stateTy: written)
+	noteUnwrittenCall(p, ms: ms, module: module, site: site, info: info, bound: bound, source: source, found: found, errs: errs)
 end 'noteStateCall'
 
 // noteSendRuns notes what a send of the message handler, to the service of stateTy, runs besides the message: the hooks of
 // its generic policies (notePolicies), and at a generic service the instance of its unrun body, which the behaviour the send
 // queues calls where the service's end drops the message (dropUnhandled).
-function noteSendRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+function noteSendRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	notePolicies(p, ms: ms, module: module, site: site, handler: handler, stateTy: stateTy, found: found, errs: errs)
 	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return
-	noteUnrunCall(p, ms: ms, module: module, site: site, handler: handler, stateTy: stateTy, source: source, found: found, errs: errs)
+	noteUnrunCall(p, ms: ms, module: module, site: site, handler: handler, written: written, bound: bound, source: source, found: found, errs: errs)
 end 'noteSendRuns'
 
 // noteUnrunCall notes the unrun body of the message handler, where it has one, as the call that a drop of the message makes.
-function noteUnrunCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+function noteUnrunCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler)
-	if unrun.isSome() then noteStateCall(p, ms: ms, module: module, site: site, method: unrun.unwrap(), stateTy: stateTy, source: source, found: found, errs: errs)
+	if unrun.isSome() then noteStateCall(p, ms: ms, module: module, site: site, method: unrun.unwrap(), written: written, bound: bound, source: source, found: found, errs: errs)
 end 'noteUnrunCall'
 
 // notePostedHandlers notes the handlers that the behaviour of a message posted to the service of stateTy may call, which is
 // made where the post is (lowerPostedBody): those of the kinds the post info at site may name. Each is held to E3968 at the
 // instance, which the check left to it where the instance names a type parameter.
-function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, stateTy ast.TypeID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
 	let messages = messageUnionAt(p, ms: ms, stateTy: stateTy)
 	let question = ast.LinearQuestion.certainAt(ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs))
@@ -443,8 +447,8 @@ function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module di
 	var lost = false
 	for posted in postedCases(p, ms: ms, module: module, message: info.orderedAt(0), decl: decl, messages: messages) 'cases'
 		let method = postedMethod(p, ms: ms, decl: decl, kind: posted.kind)
-		noteStateCall(p, ms: ms, module: module, site: site, method: method, stateTy: stateTy, source: source, found: found, errs: errs)
-		noteUnrunCall(p, ms: ms, module: module, site: site, handler: method, stateTy: stateTy, source: source, found: found, errs: errs)
+		noteStateCall(p, ms: ms, module: module, site: site, method: method, written: written, bound: bound, source: source, found: found, errs: errs)
+		noteUnrunCall(p, ms: ms, module: module, site: site, handler: method, written: written, bound: bound, source: source, found: found, errs: errs)
 		if lost then continue 'cases'
 		let linear = ast.firstLost(p, ms: ms, search: search, kind: method, question: question)
 		if not linear.isSome() then continue 'cases'
@@ -645,7 +649,10 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var args = RegList.create(0)
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: factory)
 	let from = ArgumentSource.make(first, pendingBoxTy: boxTy)
-	let unhandled = Unhandled.make(first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), ends: ends)
+	let stateTy = ast.serviceState(ms.types, reads: p.types, t: handleTy)
+	// A factory has no unrun body, and its call no receiver.
+	let written = stateTy if factory else ast.serviceState(ms.types, reads: p.types, t: c.info.receiverTy)
+	let unhandled = Unhandled.make(first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: stateTy, written: written, ends: ends)
 	if sheds 'shedding'
 		startShedding(inner, l: l, p: p, ms: ms, c: c, state: state, unhandled: unhandled, stops: stops)
 	end 'shedding' else if stops 'stopping'
@@ -1162,11 +1169,13 @@ type Unhandled
 	var cell as bool
 	// stateTy is the state type of the service, at whose instance the message's arguments and reply are.
 	var stateTy as ast.TypeID
+	// written is stateTy as the code of the send writes it, by which the unrun body is called (noteStateCall).
+	var written as ast.TypeID
 	// ends is the state type whose drop the end of the message may be (endsState), or noType.
 	var ends as ast.TypeID
 
-	static function make(first Count, pendingSlot Count, cellIndex Count, cell bool, stateTy ast.TypeID, ends ast.TypeID) returns Self
-		return Self{first: first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: stateTy, ends: ends}
+	static function make(first Count, pendingSlot Count, cellIndex Count, cell bool, stateTy ast.TypeID, written ast.TypeID, ends ast.TypeID) returns Self
+		return Self{first: first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: stateTy, written: written, ends: ends}
 	end 'make'
 end 'Unhandled'
 
@@ -1368,7 +1377,7 @@ end 'dropArguments'
 // runUnrun calls unrun, the unrun body of the message handler, which is not handled since its service was stopped at once,
 // with the state and the message's arguments, which it takes over.
 function runUnrun(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, unrun ast.FuncID, state Reg, unhandled Unhandled)
-	let target = instanceCallee(inner, p: p, ms: ms, method: unrun, stateTy: unhandled.stateTy)
+	let target = instanceCallee(inner, p: p, ms: ms, method: unrun, stateTy: unhandled.written)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
 	var box = noReg
 	var boxTy = ast.noType
@@ -1442,6 +1451,8 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let isDropped = compare(inner, op: CmpOp.cmpNe, a: status, b: zero, unsigned: false)
 	branch(inner, cond: isDropped, ifTrue: dropped, ifFalse: run, next: dropped)
 	let cases = postedCases(p, ms: ms, module: l.module, message: c.info.orderedAt(0), decl: decl, messages: messages)
+	// The handlers and unrun bodies are called by the state type as the post writes it (noteStateCall).
+	let written = ast.serviceState(ms.types, reads: p.types, t: c.info.receiverTy)
 	var unruns = PostedUnruns.create(0)
 	for posted in cases 'bodies'
 		let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: postedMethod(p, ms: ms, decl: decl, kind: posted.kind))
@@ -1455,7 +1466,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		branch(inner, cond: isUnrun, ifTrue: unrun, ifFalse: drop, next: unrun)
 		let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
 		for each in unruns 'call'
-			postedCaseCall(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: each.index, method: each.body, tag: tag, state: stateReg, box: box, zero: zero)
+			postedCaseCall(inner, l: l, p: p, ms: ms, written: written, messages: messages, caseIndex: each.index, method: each.body, tag: tag, state: stateReg, box: box, zero: zero)
 		end 'call'
 		inner.b.terminate(inner.cur, t: newJump(drop))
 		inner.cur = drop
@@ -1465,7 +1476,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	inner.cur = run
 	let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
 	for posted in cases 'cases'
-		postedCaseCall(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: posted.index, method: postedMethod(p, ms: ms, decl: decl, kind: posted.kind), tag: tag, state: stateReg, box: box, zero: zero)
+		postedCaseCall(inner, l: l, p: p, ms: ms, written: written, messages: messages, caseIndex: posted.index, method: postedMethod(p, ms: ms, decl: decl, kind: posted.kind), tag: tag, state: stateReg, box: box, zero: zero)
 	end 'cases'
 	// A tag that names none of them is no value the post makes.
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
@@ -1484,22 +1495,22 @@ end 'postedKind'
 
 // postedCaseCall calls method, the handler or the unrun body of the kind of the case caseIndex of the union, where tag is that
 // case's, and returns from the behaviour; it goes on in a new block for any other tag.
-function postedCaseCall(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, tag Reg, state Reg, box Reg, zero Reg)
+function postedCaseCall(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, written ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, tag Reg, state Reg, box Reg, zero Reg)
 	let calls = inner.b.newBlock()
 	let next = inner.b.newBlock()
 	let tagged = try caseIndex as Word otherwise panic("ir: a case of a message union past a word")
 	let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: tagged, unsigned: false)
 	branch(inner, cond: isCase, ifTrue: calls, ifFalse: next, next: calls)
-	postedHandler(inner, l: l, p: p, ms: ms, stateTy: stateTy, messages: messages, caseIndex: caseIndex, method: method, state: state, box: box)
+	postedHandler(inner, l: l, p: p, ms: ms, written: written, messages: messages, caseIndex: caseIndex, method: method, state: state, box: box)
 	inner.b.terminate(inner.cur, t: newRet(zero))
 	inner.cur = next
 end 'postedCaseCall'
 
 // postedHandler calls method, the handler or the unrun body of the message of the case caseIndex of the union, of the service of
-// stateTy, with the arguments the case's box holds, which move out of it before it is dropped, and the state. An unrun body owns
+// the state type written, with the arguments the case's box holds, which move out of it before it is dropped, and the state. An unrun body owns
 // every argument it is given, so none is dropped after it.
-function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, state Reg, box Reg)
-	let handler = instanceCallee(inner, p: p, ms: ms, method: method, stateTy: stateTy)
+function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, written ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, state Reg, box Reg)
+	let handler = instanceCallee(inner, p: p, ms: ms, method: method, stateTy: written)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	var args = RegList.create(0)
 	for j in 0 upto fn.params.count() 'params'
