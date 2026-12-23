@@ -1369,6 +1369,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 13:34:49 | f36a770f | A stack wipe's depth counts only the callee chains that can come back | 381437 | 6563 | 7620 | 7543 | 17152100 | 1552.9 | 1621.9 | eric-pc x64-windows | C2 +12.7% since a255eb91, Cached +32.0% since c1b215c0, Peak MB +2.9% since 9fc50c13, Lint +12.8% since d7941d06, Instructions +1.56% since d7941d06 | 5132 | 91225 | 0.6 | 2.2 | 0.7 | 18582 | — | 191667050064 (index 101.538519, f6e2e2f3) |
 | 2026-12-23 13:38:45 | 5a60df44 | A generic service never loses a value that cannot be dropped | 382074 | 6519 | 7739 | 7713 | 17174244 | 1536.6 | 1601.4 | eric-pc x64-windows | busy machine | 5473 | 91227 | 5.6 | 6.2 | 1.2 | 18862 | — | 191987569148 (index 101.591931, f36a770f) |
 | 2026-12-23 13:57:48 | a2d4201d | A read of a node costs what it did, and a compile that digests no places makes no anchors | 382096 | 7350 | 7894 | 7622 | 17435940 | 1569.6 | 1643.9 | eric-pc x64-windows | C2 +13.7% since a255eb91, Cached +33.0% since c1b215c0, Peak MB +3.9% since 9fc50c13, Lint +11.3% since d7941d06 | 5178 | 91227 | 2.3 | 2.1 | 0.9 | 18352 | — | 190003469342 (index 99.861597, f36a770f) |
+| 2026-12-23 14:20:15 | 079ee7d7 | Build a fresh clone on arm64 Linux with the existing seed | 383440 | 6538 | 7784 | 7748 | 17564708 | 1552.9 | 1622.8 | eric-pc x64-windows | C2 +15.2% since a255eb91, Cached +31.9% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +11.1% since d7941d06 | 5149 | 91227 | 0.5 | 1.7 | 0.6 | 18370 | — | 190386832988 (index 99.340336, a2d4201d) |
 
 ## Accepted rises
 
@@ -1897,6 +1898,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 13:34:49 | f36a770f | eric-pc x64-windows | 6 | 84935806 | 11300.5 | 13562 | 1216.6 | 2.021 | 2.16 | 1.84 | — | 62115963 | 2.026 |
 | 2026-12-23 13:38:45 | 5a60df44 | eric-pc x64-windows | 6 | 84937163 | 11300.8 | 13625 | 1216.7 | 2.021 | 2.02 | 1.82 | — | 62116494 | 2.026 |
 | 2026-12-23 13:57:48 | a2d4201d | eric-pc x64-windows | 6 | 84471809 | 11280.0 | 13281 | 1209.9 | 2.021 | 2.05 | 1.80 | — | 62249133 | 2.026 |
+| 2026-12-23 14:20:15 | 079ee7d7 | eric-pc x64-windows | 6 | 84349162 | 11215.4 | 13421 | 1213.3 | 2.021 | 2.44 | 1.87 | — | 62249133 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
