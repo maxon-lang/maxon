@@ -1,0 +1,24 @@
+// SIGQUIT is blocked while the handler of the preemption signal runs (initPreemption). The two often come together, since the monitor
+// asks a thread that spins about once a slice, and a SIGQUIT that stopped the handler would find the signal's stack: the dump could not
+// list the calls of the green thread that runs on that very thread, and would say of it that it had not stopped.
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the preemption signal's action blocks SIGQUIT and no other signal
+
+#if os(macOS)
+	// macosSigactionMaskOffset is where a struct sigaction holds the signals blocked while the handler runs, 32 bits before its flags.
+	let macosSigactionMaskOffset = 8 as Count
+#endif
+
+function main() returns ExitCode
+	sleepMs(0)
+	let action = __Raw.frameBuffer(sigactionBytes)
+	if failed(signalActionReadResult(preemptionSignal, found: action)) then panic("the preemption signal's action could not be read")
+	#if os(macOS)
+		let blocked = __Raw.loadWord32(action, offset: macosSigactionMaskOffset)
+	#else
+		let blocked = __Raw.loadWord(action, offset: linuxSigactionMaskOffset)
+	#endif
+	if blocked != signalSetBit(dumpSignal) then panic("the preemption signal's action blocks {blocked}")
+	print("the preemption signal's action blocks SIGQUIT and no other signal\n")
+	return 0
+end 'main'

@@ -386,3 +386,12 @@ test 'only a return into a stop of the monitor names the stopped instruction its
 	let out = probeRun("placed", source: placedProbe, sanitizes: false, options: "")
 	if target.exitCodeOf(out.status) != 0 then panic("panic trace: a call is placed wrong, exit {target.exitCodeOf(out.status)}: {out.stderr}")
 end 'only a return into a stop of the monitor names the stopped instruction itself'
+
+// changedReturn is a test of the runtime that panics under a function whose return the runtime has changed (stopAtReturn), as an ask
+// of the monitor's does that lands in a call it makes.
+let changedReturn = "function main() returns ExitCode\n\tsleepMs(0)\n\treturn 0 if changed(1) == 1 else 1\nend 'main'\n\nfunction changed(n Count) returns Count\n\tlet own = __Raw.framePointer()\n\tlet context = __Raw.threadContext()\n\tlet framed = __Raw.wrappingAdd(__Raw.codeAddress(\"parallelRunUpTo\"), right: 4)\n\tlet link = __Raw.frameBuffer(8)\n\t__Raw.storeWord(link, offset: 0, value: framed)\n\tif not stopAtReturn(context, g: greenCurrent(), instruction: framed, stackPointer: own, framePointer: own, link: link) then return 3\n\treturn __Raw.wrappingAdd(failing(n), right: n)\nend 'changed'\n\nfunction failing(n Count) returns Count\n\tif n == 1 then panic(\"failed\")\n\treturn n\nend 'failing'\n"
+
+test 'a panic under a changed return lists the caller it was to'
+	let run = runtimeTraced("changed-return", source: changedReturn)
+	requireInOrderWithout(run.named, parts: ["::failing at ", "::changed at ", "::main at "], left: "returnPreempt", what: "changed-return")
+end 'a panic under a changed return lists the caller it was to'

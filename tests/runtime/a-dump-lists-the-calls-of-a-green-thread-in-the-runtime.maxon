@@ -1,0 +1,72 @@
+// The dump lists the calls of a green thread that runs in the runtime's code as the world is frozen: the ask of the freeze has it stop as
+// its call returns (stopAtReturn). One in a call into the system, which no ask ends, is listed as in it. main asks this program for its own
+// dump, through SIGQUIT on Linux and macOS and through the dump's event on Windows, once one green thread compares two long texts
+// again and again and another sleeps for good in a blocking call. The case gives both their ids.
+// with: runtime/watches
+// with: runtime/rounds
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: id 1002: 0x
+// expect-stderr: running, id 1003: running on another thread, in a call into the system, its stack unavailable
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+let testComparingId = 1002 as Count
+
+let testInCallId = 1003 as Count
+
+let testTextBytes = 1048576 as Count
+
+// The words main and the green threads share: how many are at their place, and one that nobody sets.
+let testPlacedOffset = 0 as Count
+
+let testNeverOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let words = alloc(testWordsBytes)
+	__Raw.storeWord(words, offset: testPlacedOffset, value: 0)
+	__Raw.storeWord(words, offset: testNeverOffset, value: unset)
+	testStart(__Raw.codeAddress("testInCall"), id: testInCallId, words: words)
+	testStart(__Raw.codeAddress("testComparing"), id: testComparingId, words: words)
+	awaitCount(words, offset: testPlacedOffset, count: 2)
+	if not askDump(osProcessId()) then panic("the program could not ask itself for its dump")
+	while true 'dumped'
+		freezeWait()
+	end 'dumped'
+	panic("the program outlived its dump")
+end 'main'
+
+function testStart(code Count, id Count, words Count)
+	let g = greenSpawn(code)
+	__Raw.storeWord(g, offset: greenIdOffset, value: id)
+	greenSetArgument(g, index: 0, value: words)
+	greenReady(g)
+end 'testStart'
+
+function testInCall(g Count) returns Count
+	let words = greenArgument(g, index: 0)
+	enterBlocking()
+	countTold(words, offset: testPlacedOffset)
+	sleepUntil(schedulerOfThread(), record: words, offset: testNeverOffset, bits: set, value: set)
+	exitBlocking()
+	return 0
+end 'testInCall'
+
+function testComparing(g Count) returns Count
+	var text = "abcdefgh"
+	while text.byteLength() < testTextBytes 'grows'
+		text = "{text}{text}"
+	end 'grows'
+	let other = "{text.sliceBytes(0, endPos: testTextBytes - 1)}!"
+	countTold(greenArgument(g, index: 0), offset: testPlacedOffset)
+	var differed = 0 as Count
+	while true 'compare'
+		if text != other then differed = __Raw.wrappingAdd(differed, right: 1)
+		if differed == 0 then break 'compare'
+	end 'compare'
+	return 0
+end 'testComparing'

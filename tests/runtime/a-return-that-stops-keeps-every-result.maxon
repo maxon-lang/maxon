@@ -1,0 +1,137 @@
+// A green thread that is stopped as a call returns (rt.returnPreempt) goes on with everything that the call gives and everything that its
+// caller holds: a word, a String's two words, a float, an error or its absence, and the integers and floats that the caller keeps in
+// registers across the call. Every kind of result is given by a function that has its own return changed, so that each return stops,
+// and another green thread for each processor, which gives way again and again, puts other values in the registers meanwhile. Then the runtime's
+// own calls give theirs while a thread of the test's asks the green thread to stop, wherever it is, until many returns have been changed.
+// with: runtime/watches
+// with: runtime/threads
+// with: runtime/lots
+// with: runtime/returns
+// unsupported-targets: wasm32-wasi
+//> every return gave its result, and each stopped its caller
+//> the runtime's calls gave theirs over many changed returns
+
+let testRounds = 100 as Count
+
+// testChanged is how many returns are changed as the runtime's calls run.
+let testChanged = 200 as Count
+
+let testTextWords = 512 as Count
+
+enum TestError implements Error
+	refused
+end 'TestError'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let ending = alloc(wordBytes)
+	__Raw.storeWord(ending, offset: 0, value: unset)
+	let spinners = lotStarted(__Raw.codeAddress("testSpinner"), argument: ending, count: procCount(scheduler))
+	let stops = stopsTaken()
+	for i in 1 to testRounds 'rounds'
+		testRound(i)
+	end 'rounds'
+	let taken = __Raw.wrappingSub(stopsTaken(), right: stops)
+	if taken < testRounds * 5 then panic("{testRounds} rounds of 5 changed returns took {taken} stops")
+	print("every return gave its result, and each stopped its caller\n")
+	testRuntimeCalls()
+	print("the runtime's calls gave theirs over many changed returns\n")
+	__Raw.storeRelease(ending, offset: 0, value: set)
+	_ = lotAwaited(spinners, count: procCount(scheduler))
+	free(ending)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// testRound keeps more integers and floats over each call than the convention has registers for.
+function testRound(i Count)
+	let a = testPlus(i, n: 1)
+	let b = testPlus(i, n: 2)
+	let c = testPlus(i, n: 3)
+	let d = testPlus(i, n: 4)
+	let e = testPlus(i, n: 5)
+	let f = testPlus(i, n: 6)
+	let half = 0.5 * i
+	let r = half + 1.0
+	let s = half + 2.0
+	let t = half + 3.0
+	let u = half + 4.0
+	let v = half + 5.0
+	let w = half + 6.0
+	let word = testWord(i)
+	let text = testText(i)
+	let real = testFloat(half)
+	let failed = testThrown(i, fails: true)
+	let given = testThrown(i, fails: false)
+	if word != __Raw.wrappingAdd(i, right: 7) then panic("a word came back as {word} in round {i}")
+	if text != "round {i}" then panic("a String came back as {text} in round {i}")
+	if real != half * 3.0 then panic("a float came back as {real} in round {i}")
+	if failed != 0 or given != i then panic("a call that throws gave {failed}, and one that does not {given}, in round {i}")
+	if a != testPlus(i, n: 1) or b != testPlus(i, n: 2) or c != testPlus(i, n: 3) or d != testPlus(i, n: 4) or e != testPlus(i, n: 5) or f != testPlus(i, n: 6) then panic("an integer of the caller changed in round {i}")
+	if r != half + 1.0 or s != half + 2.0 or t != half + 3.0 or u != half + 4.0 or v != half + 5.0 or w != half + 6.0 then panic("a float of the caller changed in round {i}")
+end 'testRound'
+
+function testPlus(i Count, n Count) returns Count
+	return __Raw.wrappingAdd(i, right: n)
+end 'testPlus'
+
+function testWord(i Count) returns Count
+	stopAsReturned(__Raw.framePointer())
+	return __Raw.wrappingAdd(i, right: 7)
+end 'testWord'
+
+function testText(i Count) returns String
+	let text = "round {i}"
+	stopAsReturned(__Raw.framePointer())
+	return text
+end 'testText'
+
+function testFloat(half FullRangeFloat) returns FullRangeFloat
+	stopAsReturned(__Raw.framePointer())
+	return half * 3.0
+end 'testFloat'
+
+function testThrown(i Count, fails bool) returns Count
+	return try testMayThrow(i, fails: fails) otherwise 0
+end 'testThrown'
+
+function testMayThrow(i Count, fails bool) returns Count throws TestError
+	stopAsReturned(__Raw.framePointer())
+	if fails then throw TestError.refused
+	return i
+end 'testMayThrow'
+
+// testRuntimeCalls compares, joins and hashes texts, in calls that take most of the time, until testChanged returns have been changed.
+function testRuntimeCalls()
+	var text = "a text of a few words, "
+	while text.byteLength() < testTextWords * wordBytes 'grows'
+		text = "{text}{text}"
+	end 'grows'
+	let same = "{text.sliceBytes(0, endPos: 1)}{text.sliceBytes(1, endPos: text.byteLength())}"
+	let other = "{text.sliceBytes(0, endPos: __Raw.wrappingSub(text.byteLength(), right: 1))}!"
+	let hashed = hashText(text, seed: 1)
+	let counts = countsKept()
+	let asks = asksBegun(greenCurrent())
+	while __Raw.loadAcquire(counts, offset: preemptCountArmedOffset) < testChanged 'changed'
+		if text != same then panic("two texts that are the same were not equal")
+		if text == other then panic("two texts that differ were equal")
+		if hashText(same, seed: 1) != hashed then panic("one text gave two hashes")
+		let joined = "{other}{same}"
+		if joined.byteLength() != other.byteLength() + same.byteLength() or not joined.endsWith(same) or not joined.startsWith(other) then panic("two texts were joined to another")
+	end 'changed'
+	asksEnded(asks)
+	countsLeft()
+end 'testRuntimeCalls'
+
+function testSpinner(g Count) returns Count
+	let ending = greenArgument(g, index: 0)
+	var n = 0 as Count
+	var x = 0.0 as FullRangeFloat
+	while __Raw.loadAcquire(ending, offset: 0) == unset 'spin'
+		n = __Raw.wrappingAdd(n, right: 3)
+		x = x + 0.25
+		greenYield()
+	end 'spin'
+	return 0 if x >= 0.0 and n != 1 else 1
+end 'testSpinner'

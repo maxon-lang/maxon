@@ -750,8 +750,8 @@ end 'runnableAgain'
 // readyYielded is the ready of the member of a strand that a yield hands the strand to (strandYield), which runs in the
 // yielder's place: as requeue puts a yielder, it goes to the global run queue, never to runnext, so it starts a slice of its
 // own behind what waits on the processor. Through runnext it would run on the yielder's slice (runqGet), and two members
-// that yield to each other in the runtime's code, where no stop lands, would pass one slice back and forth for good while
-// the processor's queue, which may hold what they wait for, never ran.
+// that yield to each other would pass one slice back and forth until the monitor's ask ended it, while the processor's
+// queue, which may hold what they wait for, did not run.
 function readyYielded(context Count, g Count)
 	if markReady(g) then queueGlobal(context, g: g)
 end 'readyYielded'
@@ -774,8 +774,10 @@ end 'queueGlobal'
 // publication could finish and wake an awaitAny that then finds it finished and this one not, though this one finished
 // first in the strand's order. Its waiter, a member of the strand, cannot take the record before the strand is handed on.
 // A root gives the strand up in greenMain, since its waiter may be of another strand and free its record at once; it is
-// the last of its strand to finish, so no member sees the order.
+// the last of its strand to finish, so no member sees the order. The program's frames have all returned, so no return of theirs is still
+// changed (stopAtReturn): one would be a frame left without returning, and its word is the next green thread's stack.
 function finished(context Count, g Count)
+	if __Raw.loadWord(g, offset: greenReturnSlotOffset) != noReturnSlot then panic("a green thread finished with a changed return on its stack")
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
@@ -1142,7 +1144,7 @@ end 'blockingCallHold'
 // exitBlocking is Go's exitsyscall: the thread takes its processor back when the monitor did not take it, or else an idle
 // one, or else the green thread goes to the global run queue and the thread stops until it is handed a processor. A green
 // thread that goes on with a processor takes an ask that came during the call (honourAsk): the ask's signal found the thread
-// in the call and stopped nothing (stopFinding), as Go's exitsyscall leaves gp.preempt set for the next prologue to take.
+// in the call and changed nothing (stopFinding), as Go's exitsyscall leaves gp.preempt set for the next prologue to take.
 function exitBlocking()
 	let context = __Raw.threadContext()
 	let entered = __Raw.loadWord(context, offset: contextSyscallOffset)
@@ -1227,9 +1229,10 @@ end 'procTakenBack'
 
 // asyncPreempted is the code rt.asyncPreempt calls (contextPreemptCodeOffset), on the stack of the green thread the
 // monitor stopped, once every register is saved: Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global
-// run queue, and returns into rt.asyncPreempt when it runs again, perhaps on another thread.
+// run queue, and returns into rt.asyncPreempt when it runs again, perhaps on another thread. A green thread also comes here from a
+// return that the ask changed (stopAtReturn), after a park or a call's end may have taken the ask, so the ask is looked at again.
 function asyncPreempted(context Count)
-	stopAsked(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
+	honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 end 'asyncPreempted'
 
 // stopAsked is Go's gopreempt_m: the running green thread g, which the monitor asked to stop, goes to the global run queue.
@@ -1245,8 +1248,7 @@ end 'stopAsked'
 // nanotime and walltime are, with no entersyscall: a clock never waits, and a bracket around its read would count as a call
 // that may block (Scheduler.counters().syscalls) and offer the processor to the monitor for a call that ends before it could
 // take it. Each takes the stop that an ask came for here, after the read, where the thread holds nothing of it, and the
-// reading is what the program gets. The monitor's ask lands only between two calls, since the runtime's code is never
-// stopped (stopFinding), so a program that makes such a call over and over takes the ask here. Off a green thread it does
+// reading is what the program gets, so an ask is taken by the read it comes during. Off a green thread it does
 // nothing; a program without the scheduler links a routine that does nothing in its place (maxon-bin/ir/linkswaps.maxon),
 // since a stop switches to the scheduler.
 function preemptionPoint()
@@ -1257,10 +1259,10 @@ function preemptionPoint()
 end 'preemptionPoint'
 
 // honourAsk is the check of a message's start (serviceStart), of a blocking call's return (exitBlocking), of a clock's read
-// (preemptionPoint) and of a park's return (parkGreen), as Go's function prologue checks g.preempt: a green thread the monitor
-// asked to stop stops there. Messages, and green threads that ready one another through runnext (a sleeper's timer and what it
-// waits for), run almost wholly in the runtime's code, where no asynchronous stop lands, on a slice they inherit (runqGet), so
-// without the check their slice would never end and the processor's queue behind them would never run.
+// (preemptionPoint), of a park's return (parkGreen) and of rt.asyncPreempt (asyncPreempted), as Go's function prologue checks
+// g.preempt: a green thread the monitor asked to stop stops there. Messages, and green threads that ready one another through runnext
+// (a sleeper's timer and what it waits for), run almost wholly in the runtime's code on a slice they inherit (runqGet) and may each
+// end before an ask reaches them, so without the check their slice would never end and the processor's queue behind them would never run.
 function honourAsk(context Count, g Count)
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return
 	if stopHeldOff(context) then return
@@ -1280,19 +1282,24 @@ end 'stopHeldOff'
 // that the monitor asked to stop, it is not in a call into the system, no stop is held off (stopHeldOff), the instruction is of
 // the code that the link marks preemptible (the program's, never the runtime's, a routine, the stub or a DLL's), and the stack pointer is within the green thread's stack, at least asyncPreemptStackBytes above
 // its guard page, Go's isAsyncSafePoint's test of asyncPreemptStack: rt.asyncPreempt's frame and the code it calls go below it.
+// It is preemptCountArmedOffset where the instruction alone is in the way: the green thread may then stop at a return (stopAtReturn),
+// whatever locks it holds, since the return looks at them again (honourAsk).
 function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return preemptCountUnaskedOffset
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
-	if stopHeldOff(context) then return preemptCountUnsafeOffset
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
 	if stack == noStack then return preemptCountUnsafeOffset
-	let lowest = pooledStackFloor(stack)
-	let roomy = stackPointer >= __Raw.wrappingAdd(lowest, right: asyncPreemptStackBytes)
-	if not roomy or stackPointer > __Raw.loadWord(stack, offset: pooledStackHighOffset) then return preemptCountUnsafeOffset
-	if not preemptibleAt(instruction) then return preemptCountUnsafeOffset
+	if stackPointer < pooledStackFloor(stack) or stackPointer > __Raw.loadWord(stack, offset: pooledStackHighOffset) then return preemptCountUnsafeOffset
+	if not preemptibleAt(instruction) then return preemptCountArmedOffset
+	if stopHeldOff(context) or not stopHasRoom(stack, stackPointer: stackPointer) then return preemptCountUnsafeOffset
 	return preemptCountStoppedOffset
 end 'stopFinding'
+
+// stopHasRoom is whether a stack has the room of a stop, asyncPreemptStackBytes, between its guard and a stack pointer.
+function stopHasRoom(stack Count, stackPointer Count) returns bool
+	return stackPointer >= __Raw.wrappingAdd(pooledStackFloor(stack), right: asyncPreemptStackBytes)
+end 'stopHasRoom'
 
 // countStop counts what a stop of a thread found and how long it took, from start on the clock of the stopping thread,
 // while the counts of preemption are on.
@@ -1383,6 +1390,142 @@ function resumeAt(pc Count, sp Count)
 	#endif
 	__Raw.storeWord(pc, offset: 0, value: __Raw.asyncPreemptAddress())
 end 'resumeAt'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// noSavedLink is where a stop keeps the link register of the code it stopped on x64, which has none.
+	let noSavedLink = 0 as Count
+
+	// stopAtReturn has a green thread that the monitor asked to stop, and that was found in code where it may not (stopFinding), stop as
+	// the runtime returns to the program: it changes the nearest return into the program's code to go to rt.returnPreempt, which takes the
+	// ask there, and says whether it did. The stopped code is given by its instruction, its stack pointer, its frame pointer and where its
+	// link register is saved. Go's isAsyncSafePoint refuses such a stop too, but its preemptone has poisoned the stack guard, so that the
+	// next prologue takes the ask; no prologue looks here.
+	//
+	// Only a word that is certainly a live return is written. Where a routine has given its frame back before it jumps on to another, and
+	// in the prologues and epilogues of arm64, the frame pointer is the caller's, and the return found is one further out, which is as
+	// good to stop at; the next ask changes the nearer one. A return that is opaque ends the search: it is rt.returnPreempt's where the
+	// nearest is changed already, and rt.asyncPreempt's where a stop is being taken, whose own record holds the address it resumes and
+	// no return.
+	//
+	// Code of the system may hold anything in the frame pointer, so a thread in it is followed from the record of the call it is in
+	// (contextSystemRecordOffset), and not at all without one.
+	function stopAtReturn(context Count, g Count, instruction Count, stackPointer Count, framePointer Count, link Count) returns bool
+		var row = codeRowAt(instruction)
+		var place = noReturnSlot
+		var frame = framePointer
+		var low = stackPointer
+		if (row and codeRowKindMask) == codeOutside 'system'
+			let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+			row = codeRowAt(__Raw.loadWord(record, offset: systemRecordPcOffset))
+			frame = __Raw.loadWord(record, offset: systemRecordFpOffset)
+			low = __Raw.loadWord(record, offset: systemRecordSpOffset)
+		end 'system' else 'image'
+			#if arch(arm64)
+				if codeKindAt(__Raw.loadWord(link, offset: 0)) == codeOpaque then return false
+				if (row and codeRowKindMask) == codeLeaf or __Raw.loadWord32(instruction, offset: 0) == arm64Return then place = link
+			#else
+				place = x64OwnReturn(row, instruction: instruction, stackPointer: stackPointer)
+			#endif
+		end 'image'
+		if (row and codeRowKindMask) == codeOpaque or (row and codeRowKindMask) == codeOutside then return false
+		let stack = __Raw.loadWord(g, offset: greenStackOffset)
+		let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
+		while true 'returns'
+			if place == noReturnSlot 'record'
+				place = __Raw.wrappingAdd(frame, right: frameReturnOffset)
+				if not nextFrameRecord(frame, low: low, high: high) then return false
+			end 'record'
+			let returned = __Raw.loadWord(place, offset: 0)
+			let kind = codeKindAt(returned)
+			if kind == codeProgram 'program'
+				// The stack pointer that the return leaves, or on arm64 one below it.
+				let left = stackPointer if place == link else __Raw.wrappingAdd(place, right: wordBytes)
+				if not stopHasRoom(stack, stackPointer: left) then return false
+				if __Raw.loadWord(g, offset: greenReturnSlotOffset) != noReturnSlot and not returnPutBack(g, frame: frame, low: low, high: high) then return false
+				// In this order, so that who stops the thread or walks its stack between two of them finds what every return
+				// into rt.returnPreempt was.
+				__Raw.storeRelease(g, offset: greenReturnToOffset, value: returned)
+				__Raw.storeRelease(g, offset: greenReturnSlotOffset, value: returnSlotLink if place == link else place)
+				__Raw.storeRelease(place, offset: 0, value: __Raw.returnPreemptAddress())
+				return true
+			end 'program'
+			if kind == codeOpaque or kind == codeOutside then return false
+			place = noReturnSlot
+		end 'returns'
+		return false
+	end 'stopAtReturn'
+
+	// returnPutBack gives the changed return of a green thread its own address back, and says whether it found it: in the frame records
+	// from frame out, above the return that is changed in its place. It is looked for, and not taken to be where it was changed: on arm64
+	// a routine that gives its frame back and jumps on to another carries its return there, and the word it lay in is dead. One that is
+	// not found is nearer than the return found, and stays.
+	function returnPutBack(g Count, frame Count, low Count, high Count) returns bool
+		var next = frame
+		var least = low
+		while true 'records'
+			let place = __Raw.wrappingAdd(next, right: frameReturnOffset)
+			if not nextFrameRecord(next, low: least, high: high) then return false
+			if __Raw.loadWord(place, offset: 0) != __Raw.returnPreemptAddress() then continue 'records'
+			__Raw.storeRelease(place, offset: 0, value: __Raw.loadWord(g, offset: greenReturnToOffset))
+			return true
+		end 'records'
+		return false
+	end 'returnPutBack'
+
+	#if not arch(arm64)
+		// x64PushFirst and x64PopFirst are the opcodes of a push and a pop of the first of eight registers, the others' following it, and
+		// x64HighRegister goes before either for r8 and up.
+		let x64PushFirst = 0x50 as Count
+
+		let x64PopFirst = 0x58 as Count
+
+		let x64LowRegisters = 8 as Count
+
+		let x64HighRegister = 0x41 as Byte
+
+		// x64PointFrame is mov rbp, rsp, which follows push rbp in every prologue that makes a frame, under the mask of its bytes.
+		let x64PointFrame = 0xE58948 as Count
+
+		let x64PointFrameMask = 0xFFFFFF as Count
+
+		// x64OwnReturn is the address of the word that holds the return of the function an instruction is in, whose row of the map is
+		// given, or noReturnSlot where the chain of frame records tells it. The chain would not do before a function has its record: in one
+		// that rt.asyncPreempt calls it starts at the address of the stopped code, which is no return, and in one that the handler of a
+		// Windows exception calls, at whatever the system left in rbp.
+		function x64OwnReturn(row Count, instruction Count, stackPointer Count) returns Count
+			let code = __Raw.loadByte(instruction, offset: 0)
+			if code == x64Return or code == x64PushFrame then return stackPointer
+			if (row and codeRowKindMask) != codeLeaf 'framed'
+				if (__Raw.loadWord32(instruction, offset: 0) and x64PointFrameMask) != x64PointFrame then return noReturnSlot
+				return __Raw.wrappingAdd(stackPointer, right: wordBytes)
+			end 'framed'
+			let map = __Raw.codeMapAddress()
+			let start = __Raw.wrappingAdd(__Raw.wrappingSub(map, right: __Raw.loadWord(map, offset: codeMapCodeBelowOffset)), right: row shr codeRowStartShift)
+			var pushed = (row shr codeRowPushesShift) and codeRowPushesMask
+			if __Raw.wrappingSub(instruction, right: start) < ((row shr codeRowPrologueShift) and codeRowPrologueMask) 'pushing'
+				pushed = __Raw.wrappingSub(pushed, right: x64StackMovesFrom(instruction, first: x64PushFirst))
+			end 'pushing' else 'pushed'
+				let popping = x64StackMovesFrom(instruction, first: x64PopFirst)
+				if popping != 0 then pushed = popping
+			end 'pushed'
+			return __Raw.wrappingAdd(stackPointer, right: frameWordsBytes(pushed))
+		end 'x64OwnReturn'
+
+		// x64StackMovesFrom is how many pushes, or pops, by the first one's opcode, stand one after the other from an instruction on.
+		function x64StackMovesFrom(instruction Count, first Count) returns Count
+			var at = instruction
+			var moves = 0 as Count
+			while true 'moves'
+				let high = __Raw.loadByte(at, offset: 0) == x64HighRegister
+				if high then at = __Raw.wrappingAdd(at, right: 1)
+				if __Raw.wrappingSub(__Raw.loadByte(at, offset: 0) as Count, right: first) >= x64LowRegisters then return moves
+				at = __Raw.wrappingAdd(at, right: 1)
+				moves = __Raw.wrappingAdd(moves, right: 1)
+			end 'moves'
+			return moves
+		end 'x64StackMovesFrom'
+	#endif
+#endif
 
 #if os(Windows)
 	// stackFirstCommitBytes is what a new stack commits at its top, a page, as the executable's header has the system commit

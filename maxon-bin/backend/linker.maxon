@@ -930,19 +930,21 @@ function writeTraceFacts(mutates data ByteArray, at Count, links LinkUnitList, s
 	let listing = codeTarget(symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
 	writeFactBelow(data, at: at, word: traceFactsListingOffset, record: record, address: target.sum(image.textRva, b: codeOffset(links, t: listing)))
 	mxdbg.stampBuildId(data, at: target.sum(at, b: traceFactsBuildIdOffset), buildId: buildId)
-	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'
-		some(stub) then writePreemptRange(data, at: at, links: links, stub: stub, textRva: image.textRva, record: record)
-		none then return
-	end 'stub'
+	writeStubRange(data, at: at, entry: ir.Rt.rtAsyncPreempt, startWord: traceFactsPreemptStartOffset, endWord: traceFactsPreemptEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
+	writeStubRange(data, at: at, entry: ir.Rt.rtReturnPreempt, startWord: traceFactsReturnStartOffset, endWord: traceFactsReturnEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
 end 'writeTraceFacts'
 
-// writePreemptRange writes where rt.asyncPreempt, the section that stub is in, starts and ends.
-function writePreemptRange(mutates data ByteArray, at Count, links LinkUnitList, stub LinkTarget, textRva Count, record Count)
+// writeStubRange writes in two words of the trace facts where a routine of the entry stub's starts and ends, and nothing in a link that
+// leaves it out.
+function writeStubRange(mutates data ByteArray, at Count, entry ir.Rt, startWord Count, endWord Count, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, textRva Count, record Count)
+	let live = liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry))
+	if not live.isSome() then return
+	let stub = live.unwrap()
 	let start = target.sum(textRva, b: codeOffset(links, t: stub))
 	let finish = target.sum(start, b: (try links.get(stub.unit) otherwise panic("links: index out of range")).sectionLength(stub.part))
-	writeFactBelow(data, at: at, word: traceFactsPreemptStartOffset, record: record, address: start)
-	writeFactBelow(data, at: at, word: traceFactsPreemptEndOffset, record: record, address: finish)
-end 'writePreemptRange'
+	writeFactBelow(data, at: at, word: startWord, record: record, address: start)
+	writeFactBelow(data, at: at, word: endWord, record: record, address: finish)
+end 'writeStubRange'
 
 // writeFactBelow writes the word of the record of the trace facts, which is at an offset of data and an address of the image,
 // that says how far below the record an address of the code is.
