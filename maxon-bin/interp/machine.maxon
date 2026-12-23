@@ -644,14 +644,27 @@ function requireHandedOn(mutates vm Vm, src ir.Reg, verb String) throws Halt
 	end 'owned'
 end 'requireHandedOn'
 
-// lentByCaller is whether the function that runs was lent the object o itself: the statement of its caller that made o holds
-// it, in no place, and drops it once it has read what the call lends. An argument the function owns is its own to drop.
+// lentByCaller is whether the function that runs was lent the object o, itself or as a part of what an argument lends
+// (lendsPart): the statement of its caller that made o holds it, in no place, and drops it once it has read what the call
+// lends. An argument the function owns is its own to drop.
 function lentByCaller(vm Vm, o Count) returns bool
 	for i in 0 upto vm.prog.fnParamsAt(vm.curFn) 'params'
-		if vm.paramRef(i) == o and not ownsArgument(vm.prog, callee: vm.curFn, i: i) then return true
+		if lendsPart(vm, record: vm.paramRef(i), o: o) and not ownsArgument(vm.prog, callee: vm.curFn, i: i) then return true
 	end 'params'
 	return false
 end 'lentByCaller'
+
+// lendsPart is whether record is the object o, or lends it: the frame area of a lent tuple and the frame box of an interface
+// value own none of the values they hold, so what one lends may have no owner in any place, at any depth.
+function lendsPart(vm Vm, record Count, o Count) returns bool
+	if record == o then return true
+	if record == 0 or vm.h.oStampsAt(record) == 0 or vm.h.oFreedFlagAt(record) then return false
+	for i in 0 upto vm.h.oSizeAt(record) 'words'
+		let c = vm.h.field(record, i: i)
+		if vm.h.cellWords.lentAt(c) and lendsPart(vm, record: vm.h.refOf(c), o: o) then return true
+	end 'words'
+	return false
+end 'lendsPart'
 
 // requireLent is a violation unless the managed register src holds a live value that an owner or the caller holds, which a
 // function that lends its result gives the caller to read.

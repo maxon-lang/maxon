@@ -1707,6 +1707,56 @@ function nestedArea(mutates b Fn, outer Count, inner Count) returns ir.Reg
 	return namedArea(b, box: outer, words: 1)
 end 'nestedArea'
 
+// partLender is a function that lends the box in the innermost area of the nested area it is given, or one that it makes
+// itself where makes says so.
+function partLender(mutates p ast.Project, makes bool) returns ir.IrFunction
+	var f = Fn.new(p, name: "part", convs: convs1(ast.Convention.convLet))
+	let outer = f.param(0, kind: ir.IrKind.kindManaged)
+	let inner = innerOf(f, obj: outer)
+	var part = innerOf(f, obj: inner)
+	if makes then part = f.alloc(1)
+	var fn = f.ret(part)
+	fn.lendsResult = true
+	return fn
+end 'partLender'
+
+// lendPart runs main with a call of partLender, given a nested area that lends a box which only a register of main holds.
+// main reads the word of what the call lent and drops the box, which it drops before the call where early says so.
+function lendPart(makes bool, early bool) returns Outcome
+	var p = ir.irProject()
+	let callee = partLender(p, makes: makes)
+	var b = Fn.main(p)
+	let inner = areaBoxes(b, words: 2)
+	let outer = areaBoxes(b, words: 1)
+	let made = b.alloc(1)
+	putNumber(b, obj: made, offset: 0, n: 5)
+	let held = namedArea(b, box: inner, words: 2)
+	putInArea(b, obj: held, offset: 0, src: made)
+	putNumber(b, obj: held, offset: secondWord, n: 2)
+	let into = namedArea(b, box: outer, words: 1)
+	putInArea(b, obj: into, offset: 0, src: held)
+	let nested = namedArea(b, box: outer, words: 1)
+	if early then b.drop(made)
+	let lent = b.reg(ir.IrKind.kindManaged)
+	let call = b.b.call(lent, target: callee.decl, args: ir.regs1(nested), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+	b.emit(call)
+	_ = numberAt(b, obj: lent, offset: 0)
+	if not early then b.drop(made)
+	return runAlone(p, main: b.idle(), other: callee)
+end 'lendPart'
+
+test 'a part of a lent tuple that the statement of the caller holds is lent'
+	expectClean("part lent by the statement", out: lendPart(false, early: false), exit: 0)
+end 'a part of a lent tuple that the statement of the caller holds is lent'
+
+test 'a part of a lent tuple is not lent once it is freed'
+	expectViolation("freed part", out: lendPart(false, early: true), kind: "use after free", fragments: says("is lent after it was freed", b: "", c: "", d: ""))
+end 'a part of a lent tuple is not lent once it is freed'
+
+test 'a value that no argument lends a part of is not lent'
+	expectViolation("unheld part", out: lendPart(true, early: false), kind: "ownership", fragments: says("lends", b: "which nothing owns", c: "", d: ""))
+end 'a value that no argument lends a part of is not lent'
+
 // filler is a function that stores 7 in the area it is given, after it sleeps ms milliseconds where that is not 0.
 function filler(mutates p ast.Project, ms ir.Word, nested bool) returns ir.IrFunction
 	var f = Fn.new(p, name: "fill", convs: convs1(ast.Convention.convLet))

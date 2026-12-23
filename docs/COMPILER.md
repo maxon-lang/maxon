@@ -5345,8 +5345,9 @@ runtime each implement the entries. The element is always visible in the call:
   neither it nor its caller drops (`IrFunction.lendsResult`), and the value of a scalar. It is not an address, which a
   byte of a packed array and a `let` parameter do not have beyond the call. A call of it is an ordinary call that
   returns a word; the caller reads through the box as through a `let` parameter, and the optimizer and the register
-  allocator see nothing new. The interpreter holds such a return to giving a live value that an owner still holds, where
-  any other return must give one that nothing owns.
+  allocator see nothing new. The interpreter holds such a return to giving a live value that an owner still holds, or
+  one that the function was lent, itself or as a part of a lent tuple or interface value (`interp.lentByCaller`), which a
+  temporary of the caller's statement may be; any other return must give one that nothing owns.
 - An entry that is given an index, a key or a slot key that names nothing traps. The queries that cannot miss
   (`rt.<primitive>.len`) are what lowering tests before it calls an entry
   that would trap, failing with the operation's error when the test fails (see "Primitives" in SUBSET.md).

@@ -386,6 +386,8 @@ release's version as its heading when the release is cut.
 - A value that a `var` bound to a borrowed result was given in a loop (`x = try rows.get(9) otherwise lent()`, where `lent`
   lends its own default) leaked where a later pass left by a `return`, a `throw`, a `break` or a `continue` written above
   that statement.
+- `maxon interp` stopped a program with a memory-model violation where a function lent a part of a tuple that another call
+  lent out of a temporary: `print("{pairItems(lentPair(made(4), d: 7)).count()}")`.
 
 ## 0.7.0 — 2026-12-23
 
