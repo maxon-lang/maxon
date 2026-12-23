@@ -8,6 +8,9 @@
 // so every variable a loop names is wanted in a register at once. Code outside a loop has no such limit. A loop's bound is no
 // constant, which would have the loop unrolled.
 //
+// The loops of `twoLoops` have no call and are as wide as the registers of each target let a loop be by itself, so they are
+// written once for each architecture.
+//
 // `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
 //
 // The integers stay far below 2^24, which the fold keeps. The floats start as whole numbers from 0 and below
@@ -20,6 +23,7 @@ export enum PressureFamily
 	mixed
 	rotation
 	divided
+	twoLoops
 end 'PressureFamily'
 
 // WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
@@ -45,13 +49,14 @@ let dividedLoopsLeast = 3 as Count
 
 let dividedLoopsExtra = 3 as Count
 
-// A turnover makes a few variables ahead of its choice and ends a few after it. The counts are this low because with one or
-// two more ended, E5001 refuses some rows of loops of which each alone fits the registers of x64.
+// A turnover makes a few variables ahead of its choice and ends a few after it.
 let madeLeast = 2 as Count
 
 let madeExtra = 2 as Count
 
-let endedCount = 3 as Count
+let endedLeast = 3 as Count
+
+let endedExtra = 3 as Count
 
 // heldChance is how often a program with integers has a pair of held nests among its nests.
 let heldChance = 60 as Count
@@ -129,6 +134,28 @@ let evenChance = 50 as Count
 let largerCalleeChance = 45 as Count
 
 let stayingCalleeChance = 20 as Count
+
+// The registers of each class that a loop may hold values in.
+let x64GeneralRegisters = 14 as Count
+
+let arm64GeneralRegisters = 25 as Count
+
+let x64FloatRegisters = 16 as Count
+
+let arm64FloatRegisters = 32 as Count
+
+// A hot loop holds its counter and its bound beside its variables.
+let loopOwnRegisters = 2 as Count
+
+// slackExtra is how far below the widest loop that fits a loop of two may be.
+let slackExtra = 3 as Count
+
+let pairsLeast = 1 as Count
+
+let pairsExtra = 2 as Count
+
+// onlyReadChance is how often one of two loops reads a variable and does not assign it.
+let onlyReadChance = 25 as Count
 
 // sweptChance is how often the outermost loop of a nest names every variable.
 let sweptChance = 40 as Count
@@ -354,7 +381,8 @@ type Pressure
 			mixed gives self.rng.chance(evenChance)
 			general or
 			rotation or
-			divided gives false
+			divided or
+			twoLoops gives false
 		end 'family'
 	end 'floatTurn'
 
@@ -687,6 +715,7 @@ type Pressure
 	// division, that is rare.
 	function turnover(mutates self, read Reads, counter String)
 		let madeCount = self.rng.atLeast(madeLeast, extra: madeExtra)
+		let endedCount = self.rng.atLeast(endedLeast, extra: endedExtra)
 		let drawn = self.some(read.ints, k: read.ints.count())
 		var live = ints.names(ringSlice(drawn, from: 0, count: madeCount))
 		let ended = ints.names(ringSlice(drawn, from: madeCount, count: endedCount))
@@ -710,11 +739,15 @@ type Pressure
 		var names = StringList.create(0)
 		for i in 0 upto count 'each'
 			let name = "{prefix}{i}"
-			self.line("{keyword} {name} = (s {kwXor} {self.rng.pick(initialBound)}) {kwAs} {typeName}")
+			self.declaration(keyword, name: name, typeName: typeName)
 			names.push(name.clone())
 		end 'each'
 		return names
 	end 'declared'
+
+	function declaration(mutates self, keyword String, name String, typeName String)
+		self.line("{keyword} {name} = (s {kwXor} {self.rng.pick(initialBound)}) {kwAs} {typeName}")
+	end 'declaration'
 
 	// mix gives the accumulators each of the values in turn, with a call after every few and after the last.
 	function mix(mutates self, into StringList, values StringList)
@@ -748,7 +781,7 @@ type Pressure
 		for name in carried 'fold'
 			steps.push("h{n} {kwXor} {name}")
 		end 'fold'
-		printedFold(out, total: "h{n}", zero: "0 {kwAs} Count", steps: steps)
+		printedFold(out, depth: indent, total: "h{n}", zero: "0 {kwAs} Count", steps: steps)
 	end 'held'
 
 	// heldPair is a join of every variable, a held nest that reads none of them and one that reads them all, so that the
@@ -844,9 +877,13 @@ type Pressure
 	function finish(mutates self)
 		let unwritten = Reads.make(self.unwritten(ints), floats: self.unwritten(floats))
 		if unwritten.ints.count() > 0 or unwritten.floats.count() > 0 then self.wide(unwritten)
-		if ints.count > 0 then printedFold(out, total: "t", zero: "0 {kwAs} Count", steps: ints.foldSteps(false))
-		if floats.count > 0 then printedFold(out, total: "tf", zero: "0.0 {kwAs} FullRangeFloat", steps: floats.foldSteps(true))
+		self.folds()
 	end 'finish'
+
+	function folds(mutates self)
+		if ints.count > 0 then printedFold(out, depth: indent, total: "t", zero: "0 {kwAs} Count", steps: ints.foldSteps(false))
+		if floats.count > 0 then printedFold(out, depth: indent, total: "tf", zero: "0.0 {kwAs} FullRangeFloat", steps: floats.foldSteps(true))
+	end 'folds'
 
 	function unwritten(bank Bank) returns project.CountList
 		var left = project.CountList.create(0)
@@ -913,12 +950,154 @@ type Pressure
 		return list.joined(separator: ", ")
 	end 'parameters'
 
+	// otherThan is one of the names but `name`.
+	function otherThan(mutates self, name String, names StringList) returns String
+		var others = StringList.create(0)
+		for each in names 'names'
+			if each != name then others.push(each.clone())
+		end 'names'
+		return self.any(others)
+	end 'otherThan'
+
+	// step gives a variable a value made of itself and another. The arithmetic holds a value of its own beside them only where the
+	// loop has a register to spare.
+	function step(mutates self, into String, other String, isFloat bool, spare bool)
+		var value = ""
+		if isFloat 'float'
+			let form = chosen(self.rng, from: FloatForm.allCases if spare else [FloatForm.difference, FloatForm.greater, FloatForm.lesser])
+			value = self.floatArithmetic(form, b: into, c: other)
+		end 'float' else if spare 'int'
+			let form = chosen(self.rng, from: IntForm.allCases)
+			value = self.intArithmetic(form, b: into, c: other)
+		end 'int' else 'bits'
+			let op = kwXor if self.rng.chance(xorChance) else kwOr
+			value = "{into} {op} {other}"
+		end 'bits'
+		self.line("{self.assigned(into, isFloat: isFloat)} = {value}")
+	end 'step'
+
+	// hotLoop is a loop that names every one of the names, assigns `handed` and calls nothing.
+	function hotLoop(mutates self, names StringList, handed String, isFloat bool, spare bool)
+		let counter = "i{self.number()}"
+		let label = self.open("{kwFor} {counter} {kwIn} 0 {kwUpto} s", letter: "l")
+		for name in names 'each'
+			let other = self.otherThan(name, names: names)
+			if name != handed and self.rng.chance(onlyReadChance) 'read'
+				self.step(other, other: name, isFloat: isFloat, spare: spare)
+			end 'read' else 'assigned'
+				self.step(name, other: other, isFloat: isFloat, spare: spare)
+			end 'assigned'
+		end 'each'
+		if self.rng.chance(evenChance) 'guard'
+			let compared = self.comparison(names)
+			let guard = self.open("{kwIf} {compared}", letter: "g")
+			let into = self.any(names)
+			let other = self.otherThan(into, names: names)
+			self.step(into, other: other, isFloat: isFloat, spare: spare)
+			self.close(guard)
+		end 'guard'
+		self.close(label)
+	end 'hotLoop'
+
+	// loopWidth is how many variables a hot loop names: about as many as fit the registers beside what the loop itself holds.
+	function loopWidth(mutates self, registers Count, isFloat bool, spare bool) returns Count
+		var taken = self.rng.atLeast(0 if isFloat else loopOwnRegisters, extra: slackExtra)
+		if spare then taken = table.successor(taken)
+		return try registers - taken otherwise panic("fuzz: a hot loop of no variables")
+	end 'loopWidth'
+
+	// loopPair is two hot loops, one after the other, in a function that runs them once and in one that runs them in a loop. Each
+	// loop fits the registers by itself. Both name more variables than that together, and the second reads at least one that the
+	// first assigns.
+	function loopPair(mutates self, name String, isFloat bool, registers Count)
+		let spareFirst = self.rng.chance(evenChance)
+		let spareSecond = self.rng.chance(evenChance)
+		let firstCount = self.loopWidth(registers, isFloat: isFloat, spare: spareFirst)
+		let secondCount = self.loopWidth(registers, isFloat: isFloat, spare: spareSecond)
+		let count = self.rng.atLeast(table.successor(max(firstCount, secondCount)), extra: table.predecessor(min(firstCount, secondCount)))
+		if isFloat then floats = Bank.make("f", count: count)
+		if not isFloat then ints = Bank.make("v", count: count)
+		let order = self.some(table.placesUpTo(count), k: count)
+		let firstPlaces = ringSlice(order, from: 0, count: firstCount)
+		let secondFrom = try count - secondCount otherwise panic("fuzz: a hot loop past its variables")
+		let secondPlaces = ringSlice(order, from: secondFrom, count: secondCount)
+		let first = floats.names(firstPlaces) if isFloat else ints.names(firstPlaces)
+		let second = floats.names(secondPlaces) if isFloat else ints.names(secondPlaces)
+		let handed = (try first.get(table.predecessor(firstCount)) otherwise panic("fuzz: a hot loop of no variables")).clone()
+		let depth = indent
+		let written = exchange(out, value: StringList.create(0))
+		indent = 0
+		self.hotLoop(first, handed: handed, isFloat: isFloat, spare: spareFirst)
+		self.hotLoop(second, handed: handed, isFloat: isFloat, spare: spareSecond)
+		let loops = exchange(out, value: written)
+		indent = depth
+		self.pairFunction(name, loops: loops, inRounds: false)
+		self.pairFunction("{name}Rounds", loops: loops, inRounds: true)
+		floats = Bank.make("f", count: 0)
+		ints = Bank.make("v", count: 0)
+	end 'loopPair'
+
+	function pairFunction(mutates self, name String, loops StringList, inRounds bool)
+		self.line("{kwFunction} {name}(s Count)")
+		indent = table.successor(indent)
+		for i in 0 upto ints.count 'ints'
+			let held = ints.name(i)
+			self.declaration(kwVar if ints.written.has(held) else kwLet, name: held, typeName: "Count")
+		end 'ints'
+		for i in 0 upto floats.count 'floats'
+			let held = floats.name(i)
+			self.declaration(kwVar if floats.written.has(held) else kwLet, name: held, typeName: "FullRangeFloat")
+		end 'floats'
+		var label = ""
+		if inRounds then label = self.open("{kwFor} r{self.number()} {kwIn} 0 {kwUpto} s", letter: "l")
+		for each in loops 'loops'
+			self.line(each)
+		end 'loops'
+		if inRounds then self.close(label)
+		self.folds()
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'pairFunction'
+
+	// pairs writes the functions of the loops, for each architecture as wide as its registers let them be, and gives their names.
+	function pairs(mutates self) returns StringList
+		var names = StringList.create(0)
+		indent = 0
+		for _ in 0 upto self.rng.atLeast(pairsLeast, extra: pairsExtra) 'each'
+			let isFloat = self.rng.chance(evenChance)
+			let name = "crowdPair{self.number()}"
+			self.line("#if arch(arm64)")
+			indent = 1
+			self.loopPair(name, isFloat: isFloat, registers: arm64FloatRegisters if isFloat else arm64GeneralRegisters)
+			indent = 0
+			self.line("#else")
+			indent = 1
+			self.loopPair(name, isFloat: isFloat, registers: x64FloatRegisters if isFloat else x64GeneralRegisters)
+			indent = 0
+			self.line("#endif")
+			out.push("")
+			names.push(name.clone())
+			names.push("{name}Rounds")
+		end 'each'
+		indent = 1
+		return names
+	end 'pairs'
+
 	function lines(mutates self) returns StringList
 		var all = self.callees()
-		openCrowd(out)
-		self.declare()
-		self.nests()
-		self.finish()
+		if family == PressureFamily.twoLoops 'pairs'
+			let names = self.pairs()
+			openCrowd(out)
+			for name in names 'calls'
+				self.line("{name}(s)")
+			end 'calls'
+		end 'pairs' else 'nests'
+			openCrowd(out)
+			self.declare()
+			self.nests()
+			self.finish()
+		end 'nests'
 		closeCrowd(out)
 		all.append(out.clone())
 		return all
@@ -928,7 +1107,8 @@ end 'Pressure'
 function intVariables(mutates rng Rand, family PressureFamily) returns Count
 	return match family 'family'
 		general gives drawWidth(rng, tiers: WidthTier.allCases)
-		floats gives 0
+		floats or
+		twoLoops gives 0
 		mixed or
 		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
@@ -941,7 +1121,8 @@ function floatVariables(mutates rng Rand, family PressureFamily) returns Count
 		mixed gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		general or
 		rotation or
-		divided gives 0
+		divided or
+		twoLoops gives 0
 	end 'family'
 end 'floatVariables'
 

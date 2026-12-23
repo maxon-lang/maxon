@@ -6247,16 +6247,21 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/fuzz/crowd.maxon`). On most seeds it is one loop that carries and reads more values than x64 has registers for
   and calls a leaf. On one seed in three it is a shape of register pressure instead (`maxon-bin/fuzz/pressure.maxon`) of one
   family: `general` (integers), `floats`, `mixed` (both), `rotation` (values turned round and given to several variables,
-  in nests of which later ones name what earlier ones leave idle) or `divided` (integers, in loops whose last block ends a
+  in nests of which later ones name what earlier ones leave idle), `divided` (integers, in loops whose last block ends a
   few values before a division and makes them anew after it, so that around it values leave their registers, which the
-  loop's branch wants them back in). A shape holds from about a dozen to a few dozen variables
+  loop's branch wants them back in) or `twoLoops`, on one in six of these seeds. A shape of `twoLoops` is functions of two hot loops one
+  after the other, of integers or of floats, and the same two inside a third loop. Neither calls anything, each names about as
+  many variables as the registers of the target's architecture let a loop name by itself, so that the shape is written once
+  for each architecture, both name more than that together, and the second reads one that the first assigned. Each of the two
+  compiles by itself, so a refusal of such a shape for its registers (E5001) is a fault of the compiler, and `--native` counts it
+  as a failure. A shape of another family holds from about a dozen to a few dozen variables
   of a class in nests of loops, where the outermost loop of some nests names every variable, with guarded blocks that assign
   many of them, one value copied to several ahead of such a block, `match`, divisions and shifts by variables, `break` and
   `continue` in the innermost loop of a nest, and
   calls: of leaves, of a function with a loop and many arguments and of one that stays a call. Many shapes with integers also
   have two nests in a row that hold about twenty constants each across an inner loop, of which only the second reads the
   shape's variables, so that it takes out of its loop again what the first left in memory. A shape ends in a printed fold of
-  every variable. A shape is legal on every target (E5001 refuses none): between two calls of a loop's body it names
+  every variable. Such a shape is legal on every target (E5001 refuses none): between two calls of a loop's body it names
   few variables, and the others are in memory across the calls; and a loop that holds another is not left
   early, since its `continue` would carry every variable to the next trip with no call on the way. Its floats are whole
   numbers from 0, so that each result is exact in the interpreter and on every target.
