@@ -787,17 +787,23 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   built-in's lend lies in its receiver alone, so its index lends nothing). The place may be a frozen value
   that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
   the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
-  (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A local, a match
-  binding, the variable of a for, a value made in the function (a call, a literal, a string with parts, a conditional),
-  a `consumes` or `sets` parameter, and a place that would be boxed to be an interface it returns are `E3926`. A miss
-  inside, such as an index out of range, traps as it does anywhere. It may be a method, generic, exported and called
-  from another module, and added by an extension. It may be the `current()` of a for, which lends each element to the
-  variable (see "Primitives"). It may throw: a failure leaves before any place is lent, since the lend is the `return`
-  and nothing runs after it, so a `try` around the call gives the place only where it is lent (a `try` block, an argument,
-  propagation, a handler that leaves, `otherwise panic(...)`), and a scalar read out of it takes a value fallback
-  (`try p.counter() otherwise 0`). The checker refuses it as a function value, since a function type and a closure have
-  no syntax for a borrowed result (`E9000`: pass a closure that clones the place), and as the `init` of
-  `Type from "text"`, which takes a value of its own from what it calls (`E9000`: declare it `returns T`).
+  (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A binding of a
+  `match` that does not consume its subject owns nothing, it stands for a part of the subject, so it, a field of it or an
+  element of it is returned exactly where a place of the subject could be, however deep the matches nest: `some(w) then
+  return w.name` is legal where the subject is a field of `self` or a `let` or `mutates` parameter, and `E3926` where it is
+  a local. A local, the variable of a for, a binding of `match consumes`, a value made in the function (a call, a literal,
+  a string with parts, a conditional), a `consumes` or `sets` parameter, and a place that would be boxed to be an interface
+  it returns are `E3926`. A `mutates self` method lends through a binding only where the binding is written `mutates`, and
+  lends what lies behind the payload, a field or an element of it; the payload itself only where its type names no type
+  parameter and is held in place (`E3926`: a union may hold any other payload in a form with no place of the payload's
+  type, a tagged word or a niche). A miss inside, such as an index out of range, traps as it does anywhere. It may be a
+  method, generic, exported and called from another module, and added by an extension. It may be the `current()` of a for,
+  which lends each element to the variable (see "Primitives"). It may throw: a failure leaves before any place is lent,
+  since the lend is the `return` and nothing runs after it, so a `try` around the call gives the place only where it is
+  lent (a `try` block, an argument, propagation, a handler that leaves, `otherwise panic(...)`), and a scalar read out of
+  it takes a value fallback (`try p.counter() otherwise 0`). The checker refuses it as a function value, since a function
+  type and a closure have no syntax for a borrowed result (`E9000`: pass a closure that clones the place), and as the
+  `init` of `Type from "text"`, which takes a value of its own from what it calls (`E9000`: declare it `returns T`).
 - **A requirement can lend a place.** `function label() returns borrowed String` in an interface is met by a method that
   lends one, and by one that gives a value only where the requirement's receiver is `let` and the value is a scalar that
   is not a float, the one kind whose borrow and value are the same word (`check.borrowIsValue`; `E3016` for any other: a call

@@ -490,3 +490,95 @@ service Depot
 		return n
 	end 'keep'
 end 'Depot'
+
+// Dot, Line and Stock are what the unions of a function that returns what a match binds carry (returned.maxon), made from
+// pick: Line is held in place and Stock in a box.
+type Dot
+	export var x as Tag
+	export var y as Tag
+
+	static function make(pick Tag) returns Dot
+		return Dot{x: pick, y: pick / 2}
+	end 'make'
+end 'Dot'
+
+type Line
+	export var from as Dot
+	export var to as Dot
+
+	static function make(pick Tag) returns Line
+		return Line{from: Dot.make(pick / 3), to: Dot.make(pick)}
+	end 'make'
+end 'Line'
+
+type Stock
+	export var name as String
+	export var count as Tag
+	export var items as Texts
+
+	static function make(pick Tag) returns Stock
+		return Stock{name: textOf(pick, what: "stock"), count: pick, items: textsOf(pick)}
+	end 'make'
+end 'Stock'
+
+function shownDot(d Dot) returns String
+	return "{d.x},{d.y}"
+end 'shownDot'
+
+function shownLine(l Line) returns String
+	return "{shownDot(l.from)} {shownDot(l.to)}"
+end 'shownLine'
+
+function shownStock(s Stock) returns String
+	return "{s.name} {s.count} {s.items.joined(separator: ",")}"
+end 'shownStock'
+
+typealias Junk = int(i64.min to i64.max)
+
+// trample writes over the stack that the calls before it used, with a frame of values that live past a call at each depth.
+function trample(n Level, seed Junk) returns Junk
+	var a = seed xor 0x1111111111111111
+	var b = seed xor 0x2222222222222222
+	var c = seed xor 0x3333333333333333
+	var d = seed xor 0x4444444444444444
+	var e = seed xor 0x5555555555555555
+	var f = seed xor 0x6666666666666666
+	var g = seed xor 0x7777777777777777
+	var h = seed xor 0x0123456789abcdef
+	var under = seed
+	if n > 0 then under = trample(n - 1, seed: seed xor (n as Junk))
+	a = a xor under
+	b = b xor a
+	c = c xor b
+	d = d xor c
+	e = e xor d
+	f = f xor e
+	g = g xor f
+	h = h xor g
+	return (a xor b) mod 1000003 + (c xor d) mod 1000033 + (e xor f) mod 1000037 + (g xor h) mod 1000039
+end 'trample'
+
+typealias Stocks = Array with Stock
+
+// churn takes blocks of the sizes that the unions' payloads lie in, and frees some of them, so that what was freed before it
+// holds other bytes.
+function churn()
+	var kept = Stocks.create(0)
+	for i in 0 upto 6 'rounds'
+		kept.push(Stock.make(i + 800))
+		if i mod 3 == 0 then kept.clear()
+	end 'rounds'
+	print("{kept.count()}\n")
+end 'churn'
+
+// overwrite writes over the free stack and the free heap.
+function overwrite()
+	churn()
+	print("{trample(12, seed: 99) != 0}\n")
+end 'overwrite'
+
+// overwritten writes value through a place that was lent before the stack and the freed heap are written over.
+function overwritten(mutates place T, consumes value T) uses T where T implements Droppable
+	overwrite()
+	place = value
+end 'overwritten'

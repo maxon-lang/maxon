@@ -1,0 +1,434 @@
+// The cases of the ownership generator (ownership.maxon) whose function returns as borrowed what a match binds, or a place
+// inside it, to be read or to be changed. The union is declared by the case, one form for each way a union with a payload is
+// held, and lies where the function may lend it or where it does not outlast the function. The caller writes over the stack and
+// the freed heap between the lend and its use, so that a borrow of what is gone reads other bytes.
+
+// PayloadForm is how the union whose payload is returned is held.
+enum PayloadForm
+	stringed = "a union held as its String"
+	nulled = "a union held as its record's address"
+	tagged = "a union held as a tagged word"
+	niche = "a union held as its scalar"
+	boxed = "a union in a box of several payloads"
+	inPlace = "a union of a record held in place"
+end 'PayloadForm'
+
+// PayloadType is the type of what a case of the union carries, and of a place in it.
+enum PayloadType
+	text = "String"
+	stock = "Stock"
+	texts = "Texts"
+	tag = "Tag"
+	line = "Line"
+	dot = "Dot"
+end 'PayloadType'
+
+// PayloadSelected is the place in the payload that the function returns.
+enum PayloadSelected
+	itself = "the payload itself"
+	name = "a String field of the payload"
+	count = "a scalar field of the payload"
+	item = "an element of a field of the payload"
+	element = "an element of the payload"
+	farEnd = "a record field of the payload"
+	farRow = "a scalar field of a field of the payload"
+end 'PayloadSelected'
+
+// PayloadSubject is where the union that the function matches lies.
+enum PayloadSubject
+	field = "in a field of self"
+	letParameter = "in a let parameter"
+	mutatesParameter = "in a mutates parameter"
+	selfUnion = "as self"
+	local = "in a local"
+	consumesParameter = "in a consumes parameter"
+	made = "made in the function"
+	consumed = "in a local, matched with match consumes"
+end 'PayloadSubject'
+
+typealias PayloadTypes = Array with PayloadType
+
+typealias PayloadSubjects = Array with PayloadSubject
+
+// PayloadSpot is a place in a payload that a case may return.
+type PayloadSpot
+	var carried as PayloadType
+	var selected as PayloadSelected
+
+	static function make(carried PayloadType, selected PayloadSelected) returns PayloadSpot
+		return PayloadSpot{carried: carried, selected: selected}
+	end 'make'
+
+	function scalar() returns bool
+		return self.returned() == PayloadType.tag
+	end 'scalar'
+
+	function returned() returns PayloadType
+		return match selected 'selected'
+			itself gives carried
+			name or
+			item or
+			element gives PayloadType.text
+			count or
+			farRow gives PayloadType.tag
+			farEnd gives PayloadType.dot
+		end 'selected'
+	end 'returned'
+
+	// of is the place, selected from the payload at e.
+	function of(e String) returns String
+		return match selected 'selected'
+			itself gives e.clone()
+			name gives "{e}.name"
+			count gives "{e}.count"
+			item gives tried("{e}.items.get(1)", fallback: panicking("no item"))
+			element gives tried("{e}.get(1)", fallback: panicking("no element"))
+			farEnd gives "{e}.to"
+			farRow gives "{e}.to.y"
+		end 'selected'
+	end 'of'
+end 'PayloadSpot'
+
+typealias PayloadSpots = Array with PayloadSpot
+
+// payloadValue is a value of the type made of the number from, its Strings named by what.
+function payloadValue(t PayloadType, what String, from String) returns String
+	return match t 'type'
+		text gives made(what, from: from)
+		stock gives "Stock.make({from})"
+		texts gives "textsOf({from})"
+		tag gives "digestText({made(what, from: from)})"
+		line gives "Line.make({from})"
+		dot gives "Dot.make({from})"
+	end 'type'
+end 'payloadValue'
+
+// shownValue is a String of what the value at e holds, one the reader owns.
+function shownValue(t PayloadType, e String) returns String
+	return match t 'type'
+		text gives "({e}).clone()"
+		stock gives "shownStock({e})"
+		texts gives "({e}).joined(separator: \",\")"
+		tag gives quoted(braced(e))
+		line gives "shownLine({e})"
+		dot gives "shownDot({e})"
+	end 'type'
+end 'shownValue'
+
+function carriedBy(form PayloadForm) returns PayloadTypes
+	return match form 'form'
+		stringed gives [PayloadType.text]
+		nulled gives [PayloadType.stock]
+		tagged gives [PayloadType.stock, PayloadType.texts]
+		niche gives [PayloadType.tag]
+		boxed gives [PayloadType.text, PayloadType.stock, PayloadType.tag]
+		inPlace gives [PayloadType.line]
+	end 'form'
+end 'carriedBy'
+
+function selectionsOf(carried PayloadType) returns Array with PayloadSelected
+	return match carried 'carried'
+		text or
+		tag or
+		dot gives [PayloadSelected.itself]
+		stock gives [PayloadSelected.itself, PayloadSelected.name, PayloadSelected.count, PayloadSelected.item]
+		texts gives [PayloadSelected.itself, PayloadSelected.element]
+		line gives [PayloadSelected.itself, PayloadSelected.farEnd, PayloadSelected.farRow]
+	end 'carried'
+end 'selectionsOf'
+
+// lentItselfBreaks is whether the payload itself, lent to be changed, is a slot of the callee's frame: the union holds a
+// scalar with a niche or a tagged word, neither of which has a place of the payload's type.
+function lentItselfBreaks(form PayloadForm) returns bool
+	return match form 'form'
+		tagged or
+		niche gives true
+		stringed or
+		nulled or
+		boxed or
+		inPlace gives false
+	end 'form'
+end 'lentItselfBreaks'
+
+// drawsItself is whether a form's payload itself is drawn lent to be changed: where the union has no place of it, and where
+// it is a record held in place, which may be lent. Of the other forms it is refused and would break nothing.
+function drawsItself(form PayloadForm) returns bool
+	return lentItselfBreaks(form) or form == PayloadForm.inPlace
+end 'drawsItself'
+
+function payloadSpots(form PayloadForm, changed bool) returns PayloadSpots
+	var spots = PayloadSpots.create(0)
+	for carried in carriedBy(form) 'carried'
+		for selected in selectionsOf(carried) 'selections'
+			if changed and selected == PayloadSelected.itself and not drawsItself(form) then continue 'selections'
+			spots.push(PayloadSpot.make(carried, selected: selected))
+		end 'selections'
+	end 'carried'
+	return spots
+end 'payloadSpots'
+
+// payloadSubjects is where the union of a case may lie. A method that lends to be changed lends what lies in self alone, and a
+// scalar read out of what does not outlast the function is a copy, which breaks nothing.
+function payloadSubjects(spot PayloadSpot, changed bool) returns PayloadSubjects
+	if changed then return [PayloadSubject.field, PayloadSubject.selfUnion, PayloadSubject.local]
+	if spot.scalar() then return [PayloadSubject.field, PayloadSubject.letParameter, PayloadSubject.mutatesParameter, PayloadSubject.selfUnion]
+	return PayloadSubject.allCases
+end 'payloadSubjects'
+
+// outlived is whether the union ends with the function, so that nothing of it may be lent.
+function outlived(subject PayloadSubject) returns bool
+	return match subject 'subject'
+		field or
+		letParameter or
+		mutatesParameter or
+		selfUnion gives false
+		local or
+		consumesParameter or
+		made or
+		consumed gives true
+	end 'subject'
+end 'outlived'
+
+// PayloadCase is what was drawn for a case, and the names it declares.
+type PayloadCase
+	var form as PayloadForm
+	var spot as PayloadSpot
+	var subject as PayloadSubject
+	var changed as bool
+	var calm as bool
+	var subjectType as String
+	var holder as String
+	var lender as String
+
+	static function draw(mutates rng Rand, number Count, calm bool) returns PayloadCase
+		let form = chosen(rng, from: PayloadForm.allCases)
+		var changed = rng.chance(halfTheTime)
+		// A union held as its String has nothing to lend to be changed but the String.
+		if form == PayloadForm.stringed then changed = false
+		let spot = chosen(rng, from: payloadSpots(form, changed: changed))
+		let subject = chosen(rng, from: payloadSubjects(spot, changed: changed))
+		return PayloadCase{form: form, spot: spot, subject: subject, changed: changed, calm: calm, subjectType: "Own{number}Held", holder: "Own{number}Holder", lender: caseHelper(number)}
+	end 'draw'
+
+	// itselfLost is whether the case lends to be changed a payload that the union has no place of.
+	function itselfLost() returns bool
+		return changed and spot.selected == PayloadSelected.itself and lentItselfBreaks(form)
+	end 'itselfLost'
+
+	function held() returns bool
+		return subject == PayloadSubject.field or (changed and subject == PayloadSubject.local)
+	end 'held'
+
+	function caseName() returns String
+		return match form 'form'
+			stringed or
+			nulled or
+			niche or
+			inPlace gives "some"
+			tagged gives "stock" if spot.carried == PayloadType.stock else "texts"
+			boxed gives "all"
+		end 'form'
+	end 'caseName'
+
+	// pattern is the pattern of the case that carries the returned place, binding it as binding says.
+	function pattern(binding String) returns String
+		if form != PayloadForm.boxed then return "{self.caseName()}({binding})"
+		return match spot.carried 'carried'
+			text gives "all({binding}, _, _)"
+			stock gives "all(_, {binding}, _)"
+			tag gives "all(_, _, {binding})"
+			texts or
+			line or
+			dot gives panic("fuzz: a boxed union carries no {spot.carried.rawValue}")
+		end 'carried'
+	end 'pattern'
+
+	// others are the patterns of the cases that do not carry it.
+	function others() returns StringList
+		if form != PayloadForm.tagged then return ["empty"]
+		if spot.carried == PayloadType.stock then return ["texts(_)", "empty"]
+		return ["stock(_)", "empty"]
+	end 'others'
+
+	// value is the union made of the number from.
+	function value(from String) returns String
+		var payload = payloadValue(spot.carried, what: "held", from: from)
+		if form == PayloadForm.boxed then payload = "{payloadValue(PayloadType.text, what: "held", from: from)}, v: {payloadValue(PayloadType.stock, what: "held", from: from)}, n: {payloadValue(PayloadType.tag, what: "held", from: from)}"
+		return "{subjectType}.{self.caseName()}({payload})"
+	end 'value'
+
+	function cases() returns StringList
+		return match form 'form'
+			stringed gives ["some(v String)", "empty"]
+			nulled gives ["some(v Stock)", "empty"]
+			tagged gives ["stock(v Stock)", "texts(v Texts)", "empty"]
+			niche gives ["some(v Tag)", "empty"]
+			boxed gives ["all(s String, v Stock, n Tag)", "empty"]
+			inPlace gives ["some(v Line)", "empty"]
+		end 'form'
+	end 'cases'
+
+	// returning is the statement that returns the place from the binding w.
+	function returning() returns String
+		return "{kwReturn} {copiedIf(spot.of("w"), calm: calm)}"
+	end 'returning'
+
+	// matched is the match of the union at subjectText, whose arm that binds the payload returns the place.
+	function matched(subjectText String) returns StringList
+		let binding = "{kwMutates} w" if changed else "w"
+		var arms = ["{self.pattern(binding)} {kwThen} {self.returning()}"]
+		for other in self.others() 'others'
+			arms.push("{other} {kwThen} {panicking("another case")}")
+		end 'others'
+		let consuming = "{kwConsumes} " if subject == PayloadSubject.consumed else ""
+		return labelled("{kwMatch} {consuming}{subjectText}", label: "held", body: arms)
+	end 'matched'
+
+	// lending is a function or a method named name that takes parameters, which declares what setup does and returns the place
+	// from a match of subjectText.
+	function lending(name String, parameters String, setup StringList, subjectText String) returns StringList
+		let borrowed = "" if calm else "{kwBorrowed} "
+		return block("{kwFunction} {name}({parameters}) {kwReturns} {borrowed}{spot.returned().rawValue}", label: name, body: joined(setup, after: self.matched(subjectText)))
+	end 'lending'
+
+	// nowMethod shows what the place holds in the union at subjectText.
+	function nowMethod(subjectText String) returns StringList
+		var arms = ["{self.pattern("v")} {kwGives} {shownValue(spot.returned(), e: spot.of("v"))}"]
+		for other in self.others() 'others'
+			arms.push("{other} {kwGives} {quoted("another case")}")
+		end 'others'
+		var body = labelled("{kwReturn} {kwMatch} {subjectText}", label: "shown", body: arms)
+		return block("{kwFunction} now() {kwReturns} String", label: "now", body: body)
+	end 'nowMethod'
+
+	// methodParameters are the parameters of the lending method: a local's value is made of a number that the caller gives.
+	function methodParameters() returns String
+		if not changed then return ""
+		if subject == PayloadSubject.local then return "{kwMutates} {kwSelf}, pick Tag"
+		return "{kwMutates} {kwSelf}"
+	end 'methodParameters'
+
+	function localSetup() returns StringList
+		return ["{introducer(changed)} u = {self.value("pick")}"]
+	end 'localSetup'
+
+	// declarations are the union, the type that holds it where one does, and the function that lends where no type has it.
+	function declarations() returns Blocks
+		var unionBody = self.cases()
+		if subject == PayloadSubject.selfUnion 'self'
+			unionBody.push("")
+			unionBody.append(self.lending("lent", parameters: self.methodParameters(), setup: StringList.create(0), subjectText: kwSelf))
+			if changed then unionBody.append(joined([""], after: self.nowMethod(kwSelf)))
+		end 'self'
+		var out = Blocks.create(0)
+		out.push(block("{kwUnion} {subjectType}", label: subjectType, body: unionBody))
+		if self.held() then out.push(self.holderType())
+		let parameters = match subject 'parameters'
+			letParameter gives "u {subjectType}"
+			mutatesParameter gives "{kwMutates} u {subjectType}"
+			consumesParameter gives "{kwConsumes} u {subjectType}"
+			made gives "pick Tag"
+			consumed gives "pick Tag"
+			local gives "pick Tag"
+			field or
+			selfUnion gives ""
+		end 'parameters'
+		if parameters == "" or self.held() then return out
+		let setup = self.localSetup() if subject == PayloadSubject.local or subject == PayloadSubject.consumed else StringList.create(0)
+		let subjectText = self.value("pick") if subject == PayloadSubject.made else "u"
+		out.push(self.lending(lender, parameters: parameters, setup: setup, subjectText: subjectText))
+		return out
+	end 'declarations'
+
+	function holderType() returns StringList
+		var body = ["{kwExport} {kwVar} held {kwAs} {subjectType}"]
+		body.push("")
+		body.append(block("{kwStatic} {kwFunction} make({kwConsumes} held {subjectType}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("held: held")}"]))
+		body.push("")
+		let local = subject == PayloadSubject.local
+		let setup = self.localSetup() if local else StringList.create(0)
+		body.append(self.lending("lent", parameters: self.methodParameters(), setup: setup, subjectText: "u" if local else "held"))
+		if changed then body.append(joined([""], after: self.nowMethod("held")))
+		return block("{kwType} {holder}", label: holder, body: body)
+	end 'holderType'
+
+	// receiver is the variable of the caller that holds the union, or none where the function holds it itself.
+	function receiver() returns String
+		if self.held() then return "h"
+		return match subject 'subject'
+			letParameter or
+			mutatesParameter or
+			selfUnion gives "u"
+			field or
+			local or
+			consumesParameter or
+			made or
+			consumed gives ""
+		end 'subject'
+	end 'receiver'
+
+	function call() returns String
+		let name = self.receiver()
+		if self.held() then return "{name}.lent(pick)" if changed and subject == PayloadSubject.local else "{name}.lent()"
+		return match subject 'subject'
+			selfUnion gives "{name}.lent()"
+			letParameter or
+			mutatesParameter gives "{lender}({name})"
+			consumesParameter gives "{lender}({self.value("pick")})"
+			field or
+			local or
+			made or
+			consumed gives "{lender}(pick)"
+		end 'subject'
+	end 'call'
+
+	// emptied is the statement by which the caller ends the case the union holds, after a scalar was read out of it.
+	function emptied() returns String
+		let place = "h.held" if self.held() else "u"
+		return "{place} = {subjectType}.empty"
+	end 'emptied'
+end 'PayloadCase'
+
+// payloadReturnedCase returns what a match binds, or a place inside it, as borrowed: E3926 where the union ends with the
+// function, or where the payload itself is lent to be changed and the union has no place of it. The caller reads what it was
+// lent after the stack and the freed heap are written over, and writes through a lend to be changed. A scalar is a copy,
+// which the caller may read after the union it came from is emptied. Calmed, the function returns a copy.
+function payloadReturnedCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let c = PayloadCase.draw(rng, number: number, calm: calm)
+	let spot = c.spot.clone()
+	let receiver = c.receiver()
+	let emptied = not c.changed and spot.scalar() and receiver != "" and d.changes
+	var body = StringList.create(0)
+	if receiver != "" 'held'
+		let made = c.value("pick")
+		let value = "{c.holder}.make({made})" if c.held() else made.clone()
+		body.push("{introducer(c.changed or emptied or c.subject == PayloadSubject.mutatesParameter)} {receiver} = {value}")
+	end 'held'
+	let returned = spot.returned()
+	body.push("{kwLet} wanted = {payloadValue(spot.carried, what: "held", from: "pick")}")
+	body.push("{kwLet} r = {c.call()}")
+	if emptied then body.push(c.emptied())
+	body.push("overwrite()")
+	body.push("mustRead({shownValue(returned, e: "r")}, want: {shownValue(returned, e: spot.of("wanted"))})")
+	if c.changed 'write'
+		let written = payloadValue(returned, what: "written", from: "900")
+		if calm 'copy'
+			body.push("{kwVar} w = {c.call()}")
+			body.push("overwritten(w, value: {written})")
+			body.push("mustRead({shownValue(returned, e: "w")}, want: {shownValue(returned, e: written)})")
+		end 'copy' else 'lent'
+			body.push("overwritten({c.call()}, value: {written})")
+			body.push("mustRead({receiver}.now(), want: {shownValue(returned, e: written)})")
+		end 'lent'
+	end 'write'
+	let use = "lent to be changed" if c.changed else "lent to be read"
+	let after = ", the union emptied after the read" if emptied else ""
+	var out = CaseText.make(body, facts: "{c.form.rawValue} {c.subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use}{after}")
+	out.helpers = c.declarations()
+	let ruled = outlived(c.subject) or c.itselfLost()
+	// A tagged word's payload lent to be changed is an address that the callee never takes.
+	let shown = movedKinds() if c.itselfLost() and c.form == PayloadForm.tagged else staleKinds()
+	out.judged(ruled, broken: ruled, code: diag.errBorrowedReturn, shown: shown)
+	return out
+end 'payloadReturnedCase'
