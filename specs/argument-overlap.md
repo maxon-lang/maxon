@@ -909,3 +909,202 @@ b b
 a+
 b+
 ```
+
+<!-- test: error.self-used-beside-a-mutating-closure-that-changes-it -->
+A mutating closure that lives changes `self` whenever it is called, so nothing else uses `self`, whole or a part of it,
+written out or by a bare field: an argument, a place that a call lends, the subject of a `match`, what a `for` walks, or
+what another closure reads.
+```maxon
+typealias Turns = int(0 to 1000)
+
+typealias Change = function() returns Turns mutates captures
+
+typealias Ports = Array with Port
+
+typealias Label = function() returns String
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: "{name} which is long enough for the heap"}
+	end 'create'
+end 'Port'
+
+function show(mutates change Change, p Port) returns Turns
+	let n = change()
+	print("{p.name}\n")
+	return n
+end 'show'
+
+function showHost(mutates change Change, host Host) returns Turns
+	return show(change, p: host.port)
+end 'showHost'
+
+function readAfter(mutates change Change, label Label) returns Turns
+	let n = change()
+	print("{label()}\n")
+	return n
+end 'readAfter'
+
+union Slot
+	held(p Port)
+	empty
+end 'Slot'
+
+type Host
+	export var port as Port
+	export var slot as Slot
+	export var ports as Ports
+
+	static function create() returns Self
+		return Self{port: Port.create("first"), slot: Slot.held(Port.create("slot")), ports: [Port.create("element")]}
+	end 'create'
+
+	function renew(mutates self) returns Turns
+		self.port = Port.create("second")
+		self.slot = Slot.empty
+		self.ports = [Port.create("another")]
+		return 1
+	end 'renew'
+
+	function lend() returns borrowed Port
+		return self.port
+	end 'lend'
+
+	function part(mutates self) returns Turns
+		return show(function() gives self.renew(), p: self.port)
+	end 'part'
+
+	function bare(mutates self) returns Turns
+		return show(function() gives self.renew(), p: port)
+	end 'bare'
+
+	function whole(mutates self) returns Turns
+		return showHost(function() gives self.renew(), host: self)
+	end 'whole'
+
+	function bound(mutates self) returns Turns
+		var change = (function() gives self.renew()) as Change
+		return show(change, p: self.port)
+	end 'bound'
+
+	function lent(mutates self) returns Turns
+		return show(function() gives self.renew(), p: self.lend())
+	end 'lent'
+
+	function matched(mutates self) returns Turns
+		var change = (function() gives self.renew()) as Change
+		return match self.slot 'm'
+			held(p) gives show(change, p: p)
+			empty gives 0
+		end 'm'
+	end 'matched'
+
+	function walked(mutates self) returns Turns
+		var change = (function() gives self.renew()) as Change
+		var sum = 0 as Turns
+		for p in self.ports 'ports'
+			sum = show(change, p: p)
+		end 'ports'
+		return sum
+	end 'walked'
+
+	function nested(mutates self) returns Turns
+		return readAfter(function() gives self.renew(), label: function() gives "{self.port.name}")
+	end 'nested'
+end 'Host'
+
+function main() returns ExitCode
+	var host = Host.create()
+	print("{host.part()} {host.bare()} {host.whole()} {host.bound()}\n")
+	print("{host.lent()} {host.matched()} {host.walked()} {host.nested()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:60:49: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:64:49: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:68:56: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:73:26: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:77:49: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:82:16: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:91:12: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:98:77: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+```
+
+<!-- test: self-used-beside-a-closure-that-reads-it -->
+A closure that only reads `self` lies beside any other read of it, and `self` is free again once a mutating closure's call
+is over.
+```maxon
+typealias Turns = int(0 to 1000)
+
+typealias Change = function() returns Turns mutates captures
+
+typealias Label = function() returns String
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: "{name}"}
+	end 'create'
+end 'Port'
+
+function reads(label Label, p Port) returns String
+	return "{label()} {p.name}"
+end 'reads'
+
+function readsBoth(label Label, other Label) returns String
+	return "{label()} {other()}"
+end 'readsBoth'
+
+function run(mutates change Change) returns Turns
+	return change()
+end 'run'
+
+type Host
+	export var port as Port
+
+	static function create() returns Self
+		return Self{port: Port.create("first")}
+	end 'create'
+
+	function renew(mutates self) returns Turns
+		self.port = Port.create("second")
+		return 1
+	end 'renew'
+
+	function label() returns String
+		return "{self.port.name}"
+	end 'label'
+
+	function read(mutates self) returns String
+		let bound = function() gives self.label()
+		return "{bound()} {self.port.name} {reads(bound, p: port)} {reads(function() gives port.name.clone(), p: self.port)}"
+	end 'read'
+
+	function both(mutates self) returns String
+		return readsBoth(function() gives self.label(), other: function() gives self.port.name.clone())
+	end 'both'
+
+	function after(mutates self) returns String
+		let n = run(function() gives self.renew())
+		return "{n} {self.port.name}"
+	end 'after'
+end 'Host'
+
+function main() returns ExitCode
+	var host = Host.create()
+	print("{host.read()}\n{host.both()}\n{host.after()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+first first first first first first
+first first
+1 second
+```

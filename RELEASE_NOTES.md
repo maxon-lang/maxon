@@ -167,6 +167,9 @@ it, so its first build with this release reports none of the changes below. `max
   `try` declares; passing it on past a local is `E3927`.
   Fix: keep the record or value in a local that lives as long as the result, or store a copy (`toArray()`); leave the error
   unnamed (`otherwise 'h'`) where the handler does not read it, or declare what it borrows outside the `try`.
+- While a mutating closure that changes `self` lives, nothing else uses `self` written out, whole or a part of it (`E3186`),
+  as it was for a bare field and for a `mutates` parameter: `show(function() gives self.renew(), p: self.port)`.
+  Fix: read what the call needs into a `let` before the closure is made (`self.port.clone()`), or end the closure first.
 - Views, temporaries and the parts of a literal are held as places are. A place lent through a view argument
   (`firstOf(names.slice(..))`) holds the array, so changing it while the result is used is `E3186`; so is a later argument
   that changes what an earlier view or `self.firstName()` holds (`show(names.slice(..), w: wipe(names))`), and a later part
