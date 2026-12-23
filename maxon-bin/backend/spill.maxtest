@@ -48,7 +48,7 @@ end 'spillUnder'
 function spillOn(label String, mutates fn MirFunction, mutates s Spiller, rule HotLoops) returns SpillResult
 	let result = spillFunction(fn, s: s, rule: rule)
 	if result.refusals.count() > 0 'refused'
-		panic("{label}: refused with E5001: {pressureRefusalMessage(result.refusals.get(0), place: label, target: "x64")}")
+		panic("{label}: refused with E5001: {pressureRefusalMessage(result.refusals.get(0), place: label, target: ast.archName(fn.arch))}")
 	end 'refused'
 	return result
 end 'spillOn'
@@ -134,6 +134,11 @@ end 'mirIdleValues'
 // coldEvery is the bit of the counter that sends an iteration through the cold block.
 let coldEvery = 4
 
+// mirColdBit is the bit of the counter that sends an iteration through a cold block.
+function mirColdBit(mutates fn MirFunction, counter MReg) returns MReg
+	return mirDef(fn, form: chooseAndRegImm(coldEvery), b: counter, c: noMReg, imm: coldEvery as FullRangeInt)
+end 'mirColdBit'
+
 // loopExpected is what the loop of a shape returns, worked out directly.
 function loopExpected(shape LoopShape) returns ExitCode
 	var a = accStarts(shape.accs)
@@ -201,7 +206,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 			try through.set(1, value: try current.get(0) otherwise panic("current: index out of range")) otherwise panic("through: index out of range")
 			mirJump(fn, target: header, args: through)
 		end 'hotCall' else 'cold'
-			let bit = mirDef(fn, form: chooseAndRegImm(coldEvery), b: i, c: noMReg, imm: coldEvery as FullRangeInt)
+			let bit = mirColdBit(fn, counter: i)
 			mirBranchOnZero(fn, value: bit, cond: MCond.notEqual, target: cold)
 			mirJump(fn, target: header, args: through)
 		end 'cold'
@@ -424,7 +429,7 @@ function mirDoorLoop(symbol String, shape DoorShape) returns MirFunction
 	let head = CountedEntry.enter(fn, target: header, args: args)
 	let i = head.counter
 	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: 2 as MBlockID)
-	let bit = mirDef(fn, form: chooseAndRegImm(coldEvery), b: i, c: noMReg, imm: coldEvery as FullRangeInt)
+	let bit = mirColdBit(fn, counter: i)
 	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: coldFirst, other: between)
 	var current = head.accs.clone()
 	for j in 0 upto shape.accs 'update'
@@ -1530,3 +1535,518 @@ test 'a panic message of interpolated calls compiles'
 	expectCount("bracket", what: "report", got: bracketReport("x", b: 1, c: "y", d: 3, e: "z", why: ""), want: 3)
 	expectCount("bracket", what: "spread", got: bracketSpread(1, b: 2, c: 3, d: 4, e: 5, f: 6, why: ""), want: 6)
 end 'a panic message of interpolated calls compiles'
+
+// The tests of stacked arguments: a hot loop whose body computes values from its counter and passes them all to one call,
+// which adds them to the sum the loop carries.
+
+// stackedBody is the block of the body of these loops.
+let stackedBody = 2 as Count
+
+// StackedShape is what such a loop computes and passes: values from its counter, in xmm registers where floats, and the
+// indexes of those that the call takes, in the order of its arguments. stores writes an x64 call's stacked arguments at the
+// stack pointer, as a host call does, where it pushes them. avx2 gives the loop the forms of level avx2. readBefore adds every value to the sum ahead of the call, and
+// readAfter past it.
+type StackedShape
+	var values as Count
+	var floats as bool
+	var args as project.CountList
+	var stores as bool
+	var avx2 as bool
+	var readBefore as bool
+	var readAfter as bool
+
+	static function make(values Count, floats bool) returns StackedShape
+		var args = project.CountList.create(0)
+		for j in 0 upto values 'args'
+			args.push(j)
+		end 'args'
+		return StackedShape{values: values, floats: floats, args: args, stores: false, avx2: false, readBefore: false, readAfter: false}
+	end 'make'
+end 'StackedShape'
+
+// mirConvert writes into dst the value converted by the form of fn's target.
+function mirConvert(mutates fn MirFunction, dst MReg, value MReg, x64 X64Form, arm64 Arm64Form) returns MReg
+	fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: dst, b: value, c: noMReg, aux: 0, imm: 0))
+	return dst
+end 'mirConvert'
+
+// mirFloatOf is a word converted to a float, mirWordOf the word of a float.
+function mirFloatOf(mutates fn MirFunction, value MReg) returns MReg
+	let d = mirXmm(fn)
+	return mirConvert(fn, dst: d, value: value, x64: X64Form.cvtsi2sdRegReg, arm64: Arm64Form.scvtf)
+end 'mirFloatOf'
+
+function mirWordOf(mutates fn MirFunction, value MReg) returns MReg
+	let d = mirGpr(fn)
+	return mirConvert(fn, dst: d, value: value, x64: X64Form.cvttsd2siRegReg, arm64: Arm64Form.fcvtzs)
+end 'mirWordOf'
+
+function mirArgPlaces(arch ast.TargetArch, count Count, floats bool) returns project.CountList
+	var classes = BoolList.create(0)
+	for _ in 0 upto count 'args'
+		classes.push(floats)
+	end 'args'
+	var places = project.CountList.create(0)
+	_ = placeArgs(arch, floats: classes, places: places)
+	return places
+end 'mirArgPlaces'
+
+function mirStackDisp(arch ast.TargetArch, place Count) returns Imm32
+	return imm32Of(try stackSlotOf(arch, place: place) * wordBytes otherwise panic("a test argument past memory"))
+end 'mirStackDisp'
+
+// mirStackedCall calls symbol with args, passing them as selection does: those past the registers on the stack first,
+// pushed right to left on x64, or stored at the stack pointer, then the others copied into their registers. It gives the
+// result.
+function mirStackedCall(mutates fn MirFunction, symbol String, args MRegList, floats bool, stores bool) returns MReg
+	let places = mirArgPlaces(fn.arch, count: args.count(), floats: floats)
+	let pushes = fn.arch == ast.TargetArch.x64 and not stores
+	var stacked = 0 as Count
+	var i = args.count()
+	while i > 0 'stack'
+		i = i - 1
+		let place = table.itemAt(places, at: i)
+		if not isStackPlace(fn.arch, place: place) then continue 'stack'
+		var v = table.itemAt(args, at: i)
+		stacked = table.successor(stacked)
+		if fn.arch == ast.TargetArch.arm64 'arm64'
+			let form = Arm64Form.strDOff if floats else Arm64Form.str64Off
+			fn.emit(newArm64Target(form, a: v, b: arm64PhysReg(target.Arm64Register.sp), c: noMReg, aux: mirStackDisp(fn.arch, place: place), imm: 0))
+			continue 'stack'
+		end 'arm64'
+		if floats then v = mirDef(fn, form: X64Form.movqRegXmm, b: v, c: noMReg, imm: 0)
+		if pushes 'push'
+			mirOp(fn, form: X64Form.pushReg, a: v, b: noMReg, c: noMReg, imm: 0)
+		end 'push' else 'store'
+			fn.emit(newX64Target(X64Form.storeBaseDispReg, a: x64PhysReg(rsp), b: v, c: noMReg, aux: mirStackDisp(fn.arch, place: place), imm: 0))
+		end 'store'
+	end 'stack'
+	let bytes = try stacked * wordBytes otherwise panic("a test argument past memory")
+	fn.noteBelowFrame(bytes)
+	var argRegs = 0 as RegMask
+	for k in 0 upto args.count() 'registers'
+		let place = table.itemAt(places, at: k)
+		if isStackPlace(fn.arch, place: place) then continue 'registers'
+		let number = try place as target.RegNum otherwise panic("a place past the register file")
+		fn.emit(newCopy(physOfNumber(number), src: table.itemAt(args, at: k)))
+		argRegs = argRegs or regBit(number)
+	end 'registers'
+	let callee = fn.addSymbol(symbol, addend: 0)
+	let result = mirGpr(fn)
+	match fn.arch 'arch'
+		x64 then fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: argRegs))
+		arm64 then fn.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: argRegs))
+		wasm32 then panic("backend: wasm32 has no mirStackedCall")
+	end 'arch'
+	fn.emit(newCopy(result, src: physOfNumber(internalResult(fn.arch, float: false))))
+	if pushes and bytes > 0 'pop'
+		let sp = x64PhysReg(rsp)
+		let taken = imm32Of(bytes)
+		mirOp(fn, form: chooseAddRegImm(taken), a: sp, b: sp, c: noMReg, imm: taken as FullRangeInt)
+	end 'pop'
+	return result
+end 'mirStackedCall'
+
+let mirStackedSymbol = "mir.stacked"
+
+// mirStackedCallee gives the fold h = 2h + argument of its count arguments, floats or words, in their order.
+function mirStackedCallee(count Count, floats bool) returns MirFunction
+	var fn = newTestMir(mirStackedSymbol, arch: ast.TargetArch.x64)
+	let places = mirArgPlaces(fn.arch, count: count, floats: floats)
+	var inRegisters = MRegList.create(0)
+	for k in 0 upto count 'registers'
+		let place = table.itemAt(places, at: k)
+		if isStackPlace(fn.arch, place: place) then continue 'registers'
+		let v = mirXmm(fn) if floats else mirGpr(fn)
+		fn.emit(newCopy(v, src: physOfNumber(try place as target.RegNum otherwise panic("a place past the register file"))))
+		inRegisters.push(v)
+	end 'registers'
+	var h = mirConst(fn, value: 0)
+	var next = 0 as Count
+	for k in 0 upto count 'args'
+		let place = table.itemAt(places, at: k)
+		var word = noMReg
+		if isStackPlace(fn.arch, place: place) 'stack'
+			word = mirGpr(fn)
+			fn.emit(newX64Target(X64Form.loadRegBaseDisp, a: word, b: x64PhysReg(target.X64Register.rbp), c: noMReg, aux: paramDisp(place), imm: 0))
+			if floats 'float'
+				let x = mirXmm(fn)
+				mirOp(fn, form: X64Form.movqXmmReg, a: x, b: word, c: noMReg, imm: 0)
+				word = mirWordOf(fn, value: x)
+			end 'float'
+		end 'stack' else 'register'
+			word = table.itemAt(inRegisters, at: next)
+			next = table.successor(next)
+			if floats then word = mirWordOf(fn, value: word)
+		end 'register'
+		let doubled = mirAdd(fn, left: h, right: h)
+		h = mirAdd(fn, left: doubled, right: word)
+	end 'args'
+	mirReturn(fn, value: h)
+	fn.endBlock()
+	return fn
+end 'mirStackedCallee'
+
+// mirStackedLoop builds the loop of a shape, and gives in values the registers it computes.
+function mirStackedLoop(symbol String, arch ast.TargetArch, shape StackedShape, mutates values MRegList) returns MirFunction
+	var fn = newTestMir(symbol, arch: arch)
+	let start = mirConst(fn, value: 0)
+	let head = mirCountedFrom(fn, header: 1, body: stackedBody as MBlockID, exit: 3, accs: MRegList from [start])
+	let sum = table.itemAt(head.accs, at: 0)
+	values.clear()
+	for j in 0 upto shape.values 'values'
+		let word = mirAddImm(fn, left: head.counter, imm: try (j + 1) as Imm32 otherwise panic("a step past 32 bits"))
+		values.push(mirFloatOf(fn, value: word) if shape.floats else word)
+	end 'values'
+	var total = sum
+	if shape.readBefore then total = mirSum(fn, first: total, values: values)
+	var args = MRegList.create(0)
+	for k in 0 upto shape.args.count() 'args'
+		args.push(table.itemAt(values, at: table.itemAt(shape.args, at: k)))
+	end 'args'
+	let result = mirStackedCall(fn, symbol: mirStackedSymbol, args: args, floats: shape.floats, stores: shape.stores)
+	total = mirAdd(fn, left: total, right: result)
+	if shape.readAfter then total = mirSum(fn, first: total, values: values)
+	mirStepBack(fn, header: 1, counter: head.counter, carried: MRegList from [total])
+	mirReturnMasked(fn, value: sum)
+	fn.endBlock()
+	if shape.avx2 then vexify(fn)
+	return fn
+end 'mirStackedLoop'
+
+// stackedValue is the value j that iteration i of a stacked loop computes.
+function stackedValue(i Count, j Count) returns FullRangeInt
+	let value = try i + j + 1 otherwise panic("a test value past a count")
+	return try value as FullRangeInt otherwise panic("a test value past 64 bits")
+end 'stackedValue'
+
+function stackedExpected(shape StackedShape) returns ExitCode
+	var sum = 0 as FullRangeInt
+	for i in 0 upto spillIterations 'iterations'
+		var h = 0 as FullRangeInt
+		for k in 0 upto shape.args.count() 'args'
+			h = wrapAdd(wrapAdd(h, b: h), b: stackedValue(i, j: table.itemAt(shape.args, at: k)))
+		end 'args'
+		var all = 0 as FullRangeInt
+		for j in 0 upto shape.values 'values'
+			all = wrapAdd(all, b: stackedValue(i, j: j))
+		end 'values'
+		if shape.readBefore then sum = wrapAdd(sum, b: all)
+		sum = wrapAdd(sum, b: h)
+		if shape.readAfter then sum = wrapAdd(sum, b: all)
+	end 'iterations'
+	return exitOf(sum)
+end 'stackedExpected'
+
+// spillStackedLoop builds a shape's loop for a target and spills it, and requires stores stores and reloads reloads, all
+// in the loop's body: none is hoisted out of it.
+function spillStackedLoop(label String, symbol String, target ast.Target, shape StackedShape, stores Count, reloads Count, mutates values MRegList) returns MirFunction
+	var fn = mirStackedLoop(symbol, arch: target.arch, shape: shape, values: values)
+	let result = spillUnder(label, fn: fn, convs: Conventions.make(target), rule: HotLoops.refuse)
+	expectSpillCode(label, fn: fn, spills: stores, reloads: reloads, hotSpills: stores, hotReloads: reloads, restores: 0)
+	expectCount(label, what: "stores counted", got: result.stores, want: stores)
+	expectCount(label, what: "constants made again", got: result.remats, want: 0)
+	expectCount(label, what: "reloads in the loop's body", got: reloadsIn(fn, b: stackedBody), want: reloads)
+	return fn
+end 'spillStackedLoop'
+
+// runStackedLoop is spillStackedLoop for x64, then runs the loop, which calls mirStackedCallee.
+function runStackedLoop(mutates p ast.Project, label String, shape StackedShape, stores Count, reloads Count, mutates values MRegList)
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	let symbol = ast.funcLinkName(p, fid: entry)
+	var fns = [spillStackedLoop(label, symbol: symbol, target: ast.Target.windowsX64(), shape: shape, stores: stores, reloads: reloads, values: values)]
+	fns.push(mirStackedCallee(shape.args.count(), floats: shape.floats))
+	runSpilledMir(p, fns: fns, entry: entry, name: "minimaxon_spill_{label}.exe", expectedCode: stackedExpected(shape))
+end 'runStackedLoop'
+
+// stackedValues is how many values the loops of these tests pass, more than either class of either target holds.
+let stackedValues = 40
+
+// overWith is how many values must leave a register of a class where extra more values than stackedValues are in them.
+function overWith(arch ast.TargetArch, class RegClass, extra Count) returns Count
+	return try stackedValues + extra - fullPool(arch, class: class) otherwise panic("a pool past the values")
+end 'overWith'
+
+// expectWaitingStored runs the x64 loop of the shape pushed and spills that of other, which passes the same values by other
+// instructions. In each, the values past the registers that extra others of their class leave are stored once and reloaded once.
+function expectWaitingStored(label String, pushed StackedShape, other StackedShape, extra Count)
+	var p = x64Project()
+	var values = MRegList.create(0)
+	let gone = overWith(ast.TargetArch.x64, class: RegClass.xmm if pushed.floats else RegClass.gpr, extra: extra)
+	runStackedLoop(p, label: label, shape: pushed, stores: gone, reloads: gone, values: values)
+	let second = "{label}other"
+	_ = spillStackedLoop(second, symbol: second, target: ast.Target.windowsX64(), shape: other, stores: gone, reloads: gone, values: values)
+end 'expectWaitingStored'
+
+test 'stacked arguments are stored once and reloaded for their push'
+	// The counter and the sum are live ahead of the call with the values.
+	var stored = StackedShape.make(stackedValues, floats: false)
+	stored.stores = true
+	expectWaitingStored("stacked", pushed: StackedShape.make(stackedValues, floats: false), other: stored, extra: 2)
+end 'stacked arguments are stored once and reloaded for their push'
+
+// keptWords is how many general registers an x64 call keeps.
+let keptWords = 5
+
+test 'stacked arguments also read after the call are not refused'
+	// Of the counter, the sum and the values, tier 3 stores those the call keeps no register for and reloads each past it.
+	// The counter then dies where the last value is defined, so one value fewer waits out of a register for its push.
+	var p = x64Project()
+	var values = MRegList.create(0)
+	var shape = StackedShape.make(stackedValues, floats: false)
+	shape.readAfter = true
+	let atCall = try stackedValues + 2 - keptWords otherwise panic("a call that keeps every value")
+	let pushed = overWith(ast.TargetArch.x64, class: RegClass.gpr, extra: 1)
+	runStackedLoop(p, label: "stackedafter", shape: shape, stores: atCall, reloads: addCounts(atCall, b: pushed), values: values)
+end 'stacked arguments also read after the call are not refused'
+
+test 'stacked arguments in xmm registers are reloaded for the move that pushes them'
+	var twins = StackedShape.make(stackedValues, floats: true)
+	twins.avx2 = true
+	expectWaitingStored("stackedfloat", pushed: StackedShape.make(stackedValues, floats: true), other: twins, extra: 0)
+end 'stacked arguments in xmm registers are reloaded for the move that pushes them'
+
+test 'stacked arguments that arm64 stores at the stack pointer are reloaded for their store'
+	let linux = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	var values = MRegList.create(0)
+	for floats in BoolList from [false, true] 'classes'
+		let class = RegClass.xmm if floats else RegClass.gpr
+		// The counter and the sum are general registers, so they count against the words alone.
+		let gone = overWith(ast.TargetArch.arm64, class: class, extra: 0 if floats else 2)
+		let label = "arm64floats" if floats else "arm64words"
+		_ = spillStackedLoop(label, symbol: label, target: linux, shape: StackedShape.make(stackedValues, floats: floats), stores: gone, reloads: gone, values: values)
+	end 'classes'
+end 'stacked arguments that arm64 stores at the stack pointer are reloaded for their store'
+
+// expectSlotCode requires the value in value to be stored times times and reloaded as often, in fn's spill code.
+function expectSlotCode(label String, fn MirFunction, value MReg, stores Count, reloads Count)
+	var stored = 0 as Count
+	var slots = project.CountList.create(0)
+	for k in 0 upto fn.instrs.count() 'spills'
+		if fn.instrAt(k).kind == MKind.spill and fn.instrAt(k).a == value 'spill'
+			stored = table.successor(stored)
+			slots.push(spillSlotOf(fn.instrAt(k)) as Count)
+		end 'spill'
+	end 'spills'
+	var read = 0 as Count
+	for k in 0 upto fn.instrs.count() 'reloads'
+		if fn.instrAt(k).kind == MKind.reload and slots.contains(spillSlotOf(fn.instrAt(k)) as Count) then read = table.successor(read)
+	end 'reloads'
+	expectCount(label, what: "stores of the value", got: stored, want: stores)
+	expectCount(label, what: "reloads of the value", got: read, want: reloads)
+end 'expectSlotCode'
+
+test 'a value pushed twice is reloaded once, and one also copied to an argument register is kept'
+	// The values past the registers, with the first pushed again, the farthest, and the seventh twice. The first keeps its
+	// register for the copy.
+	var p = x64Project()
+	var values = MRegList.create(0)
+	var shape = StackedShape.make(stackedValues, floats: false)
+	shape.args.insert(6, value: 0)
+	shape.args.insert(8, value: 6)
+	let gone = overWith(ast.TargetArch.x64, class: RegClass.gpr, extra: 2)
+	runStackedLoop(p, label: "stackedtwice", shape: shape, stores: gone, reloads: gone, values: values)
+	let fn = spillStackedLoop("twice", symbol: "twice", target: ast.Target.windowsX64(), shape: shape, stores: gone, reloads: gone, values: values)
+	expectSlotCode("first", fn: fn, value: table.itemAt(values, at: 0), stores: 0, reloads: 0)
+	expectSlotCode("seventh", fn: fn, value: table.itemAt(values, at: 6), stores: 1, reloads: 1)
+end 'a value pushed twice is reloaded once, and one also copied to an argument register is kept'
+
+test 'stacked arguments that ordinary code reads ahead of the call are still refused'
+	var values = MRegList.create(0)
+	var shape = StackedShape.make(stackedValues, floats: false)
+	shape.readBefore = true
+	var fn = mirStackedLoop("before", arch: ast.TargetArch.x64, shape: shape, values: values)
+	var s = Spiller.new(ast.Target.windowsX64())
+	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
+	expectCount("before", what: "refusals", got: result.refusals.count(), want: 1)
+	expectCount("before", what: "registers held at the worst point", got: result.refusals.get(0).held, want: addCounts(stackedValues, b: 2))
+end 'stacked arguments that ordinary code reads ahead of the call are still refused'
+
+function stackedScale(values Count) returns SpillResult
+	var registers = MRegList.create(0)
+	var fn = mirStackedLoop("stackedscale", arch: ast.TargetArch.x64, shape: StackedShape.make(values, floats: false), values: registers)
+	return spillUnder("stackedscale", fn: fn, convs: Conventions.make(ast.Target.windowsX64()), rule: HotLoops.spill)
+end 'stackedScale'
+
+test 'the sweep of stacked arguments stays near linear'
+	let small = stackedScale(crowdSize)
+	let large = stackedScale(crowdSize * 2)
+	expectNearLinear("picking the victims", small: small.victimSteps, large: large.victimSteps)
+	expectCount("stackedscale", what: "rounds of twice as many values", got: large.rounds, want: small.rounds)
+end 'the sweep of stacked arguments stays near linear'
+
+// keptFloats is how many xmm registers an x64 call keeps, and so how many floats the loops of the tests below carry, and
+// pushedFloats how many float arguments their call takes, one past those in registers.
+let keptFloats = 10
+
+let pushedFloats = 7
+
+// mirCarriedLoop carries keptFloats floats round a loop whose body computes pushedFloats arguments for a call and adds its
+// result to each. With otherArm, the call is in one arm of a branch, and the other reads the last argument instead.
+function mirCarriedLoop(otherArm bool) returns MirFunction
+	var fn = newTestMir("carried", arch: ast.TargetArch.x64)
+	var args = MRegList from [mirConst(fn, value: 0)]
+	for j in 0 upto keptFloats 'start'
+		let start = mirConst(fn, value: stackedValue(0, j: j))
+		args.push(mirFloatOf(fn, value: start))
+	end 'start'
+	mirJump(fn, target: 1, args: args)
+	_ = fn.startBlock()
+	let counter = fn.addParam(RegClass.gpr)
+	var accs = MRegList.create(0)
+	for _ in 0 upto keptFloats 'params'
+		accs.push(fn.addParam(RegClass.xmm))
+	end 'params'
+	let other = 4 as MBlockID
+	let join = 5 as MBlockID
+	let exit = 6 as MBlockID if otherArm else 3 as MBlockID
+	mirSplitOnImm(fn, value: counter, imm: spillIterations, cond: MCond.greaterEqual, target: exit, other: stackedBody as MBlockID)
+	var passed = MRegList.create(0)
+	for j in 0 upto pushedFloats 'passed'
+		let word = mirAddImm(fn, left: counter, imm: j as Imm32)
+		passed.push(mirFloatOf(fn, value: word))
+	end 'passed'
+	if otherArm 'branch'
+		let bit = mirColdBit(fn, counter: counter)
+		mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.equal, target: other, other: 3)
+	end 'branch'
+	var result = mirStackedCall(fn, symbol: mirStackedSymbol, args: passed, floats: true, stores: false)
+	if otherArm 'arms'
+		mirJump(fn, target: join, args: MRegList from [result])
+		_ = fn.startBlock()
+		let read = mirWordOf(fn, value: table.itemAt(passed, at: pushedFloats - 1))
+		mirJump(fn, target: join, args: MRegList from [read])
+		_ = fn.startBlock()
+		result = fn.addParam(RegClass.gpr)
+	end 'arms'
+	let added = mirFloatOf(fn, value: result)
+	var carried = MRegList.create(0)
+	for acc in accs 'update'
+		carried.push(mirXmmDef(fn, form: X64Form.addsdRegReg, b: acc, c: added))
+	end 'update'
+	mirStepBack(fn, header: 1, counter: counter, carried: carried)
+	var total = mirConst(fn, value: 0)
+	for acc in accs 'total'
+		let word = mirWordOf(fn, value: acc)
+		total = mirAdd(fn, left: total, right: word)
+	end 'total'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirCarriedLoop'
+
+// expectCarriedRefused requires a carried loop to be refused, one over x64's sixteen xmm registers, with no spill code
+// written for it: every carried value crosses the call in a register the call keeps.
+function expectCarriedRefused(label String, mutates fn MirFunction)
+	var s = Spiller.new(ast.Target.windowsX64())
+	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
+	expectCount(label, what: "refusals", got: result.refusals.count(), want: 1)
+	let refusal = try result.refusals.get(0) otherwise panic("{label}: no refusal")
+	expectCount(label, what: "registers held at the worst point", got: refusal.held, want: 17)
+	expectCount(label, what: "registers available", got: refusal.available, want: 16)
+	expectSpillCode(label, fn: fn, spills: 0, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 0)
+end 'expectCarriedRefused'
+
+test 'ten floats carried across a call of seven float arguments are refused with nothing spilled'
+	// The seventh argument dies at the move that pushes it, so it crosses no call.
+	var fn = mirCarriedLoop(false)
+	expectCarriedRefused("carried", fn: fn)
+end 'ten floats carried across a call of seven float arguments are refused with nothing spilled'
+
+test 'ten floats carried across a call whose pushed argument only the other arm reads again are refused'
+	// The seventh argument dies at its move in the arm that calls, and its next read in the layout, past the call, is on
+	// the other arm's path.
+	var fn = mirCarriedLoop(true)
+	expectCarriedRefused("carriedarm", fn: fn)
+end 'ten floats carried across a call whose pushed argument only the other arm reads again are refused'
+
+// armValues is how many values the loop of mirArmsLoop passes on the stack, which fit x64 where they are computed, and
+// armRegisters how many more the arm that calls computes for the argument registers.
+let armValues = 9
+
+let armRegisters = 6
+
+let armRegisterBase = 20
+
+// mirArmsLoop carries a sum round a loop whose body computes armValues values from its counter and branches: one arm calls
+// with armRegisters values of its own and then those, and the other adds those up. callFirst says which of the two arms is
+// the block that comes first after the branch.
+function mirArmsLoop(symbol String, callFirst bool) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let start = mirConst(fn, value: 0)
+	let first = 3 as MBlockID
+	let second = 4 as MBlockID
+	let join = 5 as MBlockID
+	let head = mirCountedFrom(fn, header: 1, body: stackedBody as MBlockID, exit: 6, accs: MRegList from [start])
+	let sum = table.itemAt(head.accs, at: 0)
+	var values = MRegList.create(0)
+	for j in 0 upto armValues 'values'
+		values.push(mirAddImm(fn, left: head.counter, imm: (j + 1) as Imm32))
+	end 'values'
+	let bit = mirColdBit(fn, counter: head.counter)
+	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.equal, target: second, other: first)
+	for arm in 0 upto 2 'arms'
+		var result = noMReg
+		if (arm == 0) == callFirst 'call'
+			var args = MRegList.create(0)
+			for j in 0 upto armRegisters 'registers'
+				args.push(mirAddImm(fn, left: head.counter, imm: (armRegisterBase + j) as Imm32))
+			end 'registers'
+			for value in values 'passed'
+				args.push(value)
+			end 'passed'
+			result = mirStackedCall(fn, symbol: mirStackedSymbol, args: args, floats: false, stores: false)
+		end 'call' else 'read'
+			let zero = mirConst(fn, value: 0)
+			result = mirSum(fn, first: zero, values: values)
+		end 'read'
+		mirJump(fn, target: join, args: MRegList from [result])
+		_ = fn.startBlock()
+	end 'arms'
+	let added = fn.addParam(RegClass.gpr)
+	let total = mirAdd(fn, left: sum, right: added)
+	mirStepBack(fn, header: 1, counter: head.counter, carried: MRegList from [total])
+	mirReturnMasked(fn, value: sum)
+	fn.endBlock()
+	return fn
+end 'mirArmsLoop'
+
+// armsExpected is what mirArmsLoop returns: an iteration whose cold bit is clear takes the second arm.
+function armsExpected(callFirst bool) returns ExitCode
+	var sum = 0 as FullRangeInt
+	for i in 0 upto spillIterations 'iterations'
+		let takesSecond = (i / coldEvery) mod 2 == 0
+		var all = 0 as FullRangeInt
+		if takesSecond != callFirst 'call'
+			for j in 0 upto armRegisters 'registers'
+				all = wrapAdd(wrapAdd(all, b: all), b: stackedValue(i, j: armRegisterBase + j - 1))
+			end 'registers'
+			for j in 0 upto armValues 'passed'
+				all = wrapAdd(wrapAdd(all, b: all), b: stackedValue(i, j: j))
+			end 'passed'
+		end 'call' else 'read'
+			for j in 0 upto armValues 'added'
+				all = wrapAdd(all, b: stackedValue(i, j: j))
+			end 'added'
+		end 'read'
+		sum = wrapAdd(sum, b: all)
+	end 'iterations'
+	return exitOf(sum)
+end 'armsExpected'
+
+test 'stacked arguments that only the other arm reads are stored and reloaded, whichever arm comes first'
+	// In the arm that calls, the counter, the sum, the values and the arm's own are three over x64's registers, and no path
+	// from there reaches the other arm's read of a value.
+	var p = x64Project()
+	for callFirst in BoolList from [true, false] 'orders'
+		let entry = addFunction(p, name: "main", errTy: ast.noType)
+		var fn = mirArmsLoop(ast.funcLinkName(p, fid: entry), callFirst: callFirst)
+		let label = "armsfirst" if callFirst else "armslast"
+		let gone = try armValues + armRegisters + 2 - fullPool(ast.TargetArch.x64, class: RegClass.gpr) otherwise panic("a pool past the values")
+		_ = spillUnder(label, fn: fn, convs: Conventions.make(ast.Target.windowsX64()), rule: HotLoops.refuse)
+		expectSpillCode(label, fn: fn, spills: gone, reloads: gone, hotSpills: gone, hotReloads: gone, restores: 0)
+		var fns = [fn]
+		fns.push(mirStackedCallee(armRegisters + armValues, floats: false))
+		runSpilledMir(p, fns: fns, entry: entry, name: "minimaxon_spill_{label}.exe", expectedCode: armsExpected(callFirst))
+	end 'orders'
+end 'stacked arguments that only the other arm reads are stored and reloaded, whichever arm comes first'

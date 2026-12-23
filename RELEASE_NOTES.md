@@ -263,6 +263,10 @@ it, so its first build with this release reports none of the changes below. `max
   a change through it is `E3943` or `E3102`. While a closure that reads the variable lives, replacing the element is `E3186`.
   Fix: read what the call needs into a `let` before the loop or pass a `.clone()`; change the element after the last use of
   the `let`, or before the closure is made; await the coroutine first.
+- A loop that needs more registers than the target has, at a point before a call where a value is read for the last time,
+  is `E5001`. It compiled, with a store and a load on each pass for a value held across the call, which the call keeps a
+  register for. A loop on x64 that carries ten floats across a call of seven float arguments is one.
+  Fix: hold values that the loop carries in an array that the loop indexes, as the message says.
 
 #### Tables and keys
 

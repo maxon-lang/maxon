@@ -14,9 +14,12 @@
 //    out of a loop, or kept for a later computation merged into it) is split, which reloads it before its uses in the
 //    loop: the program as written computed it there, so the loop is no worse than it, and an optimization that does not
 //    fit is undone in that loop alone;
-// 5. the E5001 test: a point of a loop's hot path still over its class's whole pool is refused, unless the caller
-//    knows that the loop as the program wrote it fits (E5001 and the optimizations), which then goes on to 6;
-// 6. at every point still over the registers free there (a call keeps only the callee-saved ones, a division or a
+// 5. on a hot path over its class's whole pool, a value that waits only to be stored as a stacked argument is stored at
+//    its definition and reloaded for it: the convention passes it in memory whatever the program does, so it is no
+//    reason to refuse;
+// 6. the E5001 test: a point of a loop's hot path still over its class's whole pool is refused, unless the caller
+//    knows that the loop as the program wrote it fits (E5001 and the optimizations), which then goes on to 7;
+// 7. at every point still over the registers free there (a call keeps only the callee-saved ones, a division or a
 //    variable shift fixes rax, rdx or rcx, and code outside hot loops may simply hold too many values), values are
 //    spilled by farthest next use, constants first; in a cold block, a value live across a call, or one its loop's hot
 //    path reads, is bracketed instead: stored before the point and restored into its own register after it, so the hot
@@ -47,6 +50,10 @@ enum Relief
 	// (MirFunction.lengthened), which the program as written did not hold: a reload in the loop stands for the
 	// computation the optimizer took out of it, so it is no reason to refuse a loop either.
 	lengthened
+	// stacked: in a hot block, at a point over the class's whole pool, split the values whose every hot use still ahead
+	// stores them (onlyStackedAhead, which says what is ahead) as an argument that the call's convention passes on the
+	// stack. The convention puts them in memory whatever the program does, so they are no reason to refuse a loop either.
+	stacked
 	// all: spill whatever the tiers allow, against the registers free at the point, in every block.
 	all
 end 'Relief'
@@ -108,6 +115,57 @@ type SpillResult
 		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, liveSteps: 0, enterSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0}
 	end 'new'
 end 'SpillResult'
+
+// ValueUses is some of the uses of each value: their positions, a value's in one run in ascending order, and the set of
+// the blocks that hold them, by their places in the reverse postorder.
+type ValueUses
+	var starts as project.CountList
+	var ends as project.CountList
+	var blocks as project.CountList
+	var positions as project.CountList
+
+	static function new() returns ValueUses
+		return ValueUses{starts: project.CountList.create(0), ends: project.CountList.create(0), blocks: project.CountList.create(0), positions: project.CountList.create(0)}
+	end 'new'
+
+	function clear(mutates self)
+		starts.clear()
+		ends.clear()
+		blocks.clear()
+		positions.clear()
+	end 'clear'
+
+	// open starts the uses of the next value.
+	function open(mutates self)
+		starts.push(positions.count())
+		ends.push(positions.count())
+		blocks.push(emptySet)
+	end 'open'
+
+	// add notes a use of the value last opened, past its others, in the block at place.
+	function add(mutates self, at Count, place Count, mutates sets SharedSets)
+		let v = table.predecessor(starts.count())
+		positions.push(at)
+		table.setItemAt(ends, at: v, value: positions.count())
+		let holding = sets.plus(table.itemAt(blocks, at: v), number: place)
+		table.setItemAt(blocks, at: v, value: holding)
+	end 'add'
+
+	function any(v Count) returns bool
+		return table.itemAt(ends, at: v) > table.itemAt(starts, at: v)
+	end 'any'
+
+	// isAhead is whether a path from the position at, in a block that ends at endAt and from whose end it reaches the blocks
+	// of reached, meets a use of v. The layout is the reverse postorder, which every path with no edge back goes down, so
+	// where v has no use at at or past it, none is ahead and the sets are not asked.
+	function isAhead(v Count, at Count, endAt Count, reached Count, mutates sets SharedSets) returns bool
+		let past = table.itemAt(ends, at: v)
+		let next = firstAtLeast(positions, from: table.itemAt(starts, at: v), to: past, value: at)
+		if next == past then return false
+		if table.itemAt(positions, at: next) < endAt then return true
+		return sets.common(table.itemAt(blocks, at: v), b: reached) != emptySet
+	end 'isAhead'
+end 'ValueUses'
 
 // Spiller is the state of spilling, reused from one function to the next so that its arrays keep their capacity.
 type Spiller
@@ -239,6 +297,11 @@ type Spiller
 	var takeable as Count
 	var takeableFor as Relief
 	var takeableRound as Count
+	// What findStacked finds of each value a stacked store names, its stacked stores and its other uses on a hot path; and
+	// for the block the sweep of stacked arguments is in, the blocks that a path from its end reaches with no edge back.
+	var stackedUses as ValueUses
+	var otherUses as ValueUses
+	var reachedPast as Count
 	var movable as MRegList
 	var movableAt as IndexList
 	var movableCount as project.CountList
@@ -298,7 +361,7 @@ type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), blockSets: SharedSets.new(), onwardBits: project.CountList.create(0), onwardRest: project.CountList.create(0), pastBits: 0, pastRest: emptySet, onwardFound: false, readers: project.CountList.create(0), passed: project.CountList.create(0), anyPassed: false, hoistedInto: BoolList.create(0), usesLeft: project.CountList.create(0), movedTo: IndexList.create(0), usesMet: project.CountList.create(0), standing: project.CountList.create(0), left: project.CountList.create(0), leftKnown: BoolList.create(0), leftFrom: project.CountList.create(0), leftTo: project.CountList.create(0), climb: project.CountList.create(0), listed: project.CountList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deletedTurn: project.CountList.create(0), turn: 0, insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), bracketLast: project.CountList.create(0), bracketBefore: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: KeyHeap.new(), sweeping: Relief.all, takeable: emptySet, takeableFor: Relief.all, takeableRound: 0, movable: MRegList.create(0), movableAt: IndexList.create(0), movableCount: project.CountList.create(0), victimHeap: KeyHeap.new(), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, entries: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off(), notesFlags: false, selectedFlags: FlagEvents.none()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), blockSets: SharedSets.new(), onwardBits: project.CountList.create(0), onwardRest: project.CountList.create(0), pastBits: 0, pastRest: emptySet, onwardFound: false, readers: project.CountList.create(0), passed: project.CountList.create(0), anyPassed: false, hoistedInto: BoolList.create(0), usesLeft: project.CountList.create(0), movedTo: IndexList.create(0), usesMet: project.CountList.create(0), standing: project.CountList.create(0), left: project.CountList.create(0), leftKnown: BoolList.create(0), leftFrom: project.CountList.create(0), leftTo: project.CountList.create(0), climb: project.CountList.create(0), listed: project.CountList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deletedTurn: project.CountList.create(0), turn: 0, insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), bracketLast: project.CountList.create(0), bracketBefore: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: KeyHeap.new(), sweeping: Relief.all, takeable: emptySet, takeableFor: Relief.all, takeableRound: 0, stackedUses: ValueUses.new(), otherUses: ValueUses.new(), reachedPast: emptySet, movable: MRegList.create(0), movableAt: IndexList.create(0), movableCount: project.CountList.create(0), victimHeap: KeyHeap.new(), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, entries: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off(), notesFlags: false, selectedFlags: FlagEvents.none()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -956,8 +1019,7 @@ type Spiller
 			let around = self.loopAround(cutBlock, defBlock: countOfIndex(lv.defBlockAt(v)))
 			if not onwardFound then self.findOnward()
 			if around == ir.noLoop 'point'
-				self.onwardPast(cutBlock)
-				reached = self.onwardSet(cutBlock, bits: pastBits, rest: pastRest)
+				reached = self.reachedFromEnd(cutBlock)
 			end 'point' else 'loop'
 				reached = self.onwardFrom(graph.loops.headerAt(countOfIndex(around)))
 			end 'loop'
@@ -998,6 +1060,19 @@ type Spiller
 		return around
 	end 'loopAround'
 
+	// onlyStackedAhead is whether r, at the point k of the block b that ends at endAt, waits only to be stored as a stacked
+	// argument: a stacked store of its value is ahead and no other use of it on a hot path, and r is defined inside every
+	// loop around b. A use is ahead where a path from the point meets it with no edge back. No edge back is enough: r is
+	// defined inside every loop around b, so a path round a back edge passes the definition before it meets a use. A value
+	// from outside such a loop is live across the loop's call, which Relief.calls limits. A piece that the round made is
+	// judged by the value whose uses it took.
+	function onlyStackedAhead(mutates self, r MReg, b Count, k Count, endAt Count) returns bool
+		if self.loopAround(b, defBlock: self.defBlockOf(r)) != ir.noLoop then return false
+		let owner = table.itemAt(madeOwner, at: vregIndex(r))
+		if not stackedUses.isAhead(owner, at: k, endAt: endAt, reached: reachedPast, sets: blockSets) then return false
+		return not otherUses.isAhead(owner, at: k, endAt: endAt, reached: reachedPast, sets: blockSets)
+	end 'onlyStackedAhead'
+
 	function findOnward(mutates self)
 		onwardFound = true
 		blockSets.start(graph.graph.order.count())
@@ -1030,6 +1105,12 @@ type Spiller
 			end 'far'
 		end 'succs'
 	end 'onwardPast'
+
+	// reachedFromEnd is the set of the blocks that a path from the end of block b reaches with no edge back.
+	function reachedFromEnd(mutates self, b Count) returns Count
+		self.onwardPast(b)
+		return self.onwardSet(b, bits: pastBits, rest: pastRest)
+	end 'reachedFromEnd'
 
 	// onwardFrom is the set of the blocks that a path from the start of block b reaches with no edge back.
 	function onwardFrom(mutates self, b Count) returns Count
@@ -1533,6 +1614,7 @@ function spillFunction(mutates fn MirFunction, mutates s Spiller, rule HotLoops)
 	sweepRounds(fn, s: s, relief: Relief.constants)
 	sweepRounds(fn, s: s, relief: Relief.calls)
 	if fn.lengthened.count() > 0 then sweepRounds(fn, s: s, relief: Relief.lengthened)
+	sweepRounds(fn, s: s, relief: Relief.stacked)
 	if rule != HotLoops.spill 'test'
 		s.analyze(fn)
 		var over = BoolList.create(fn.blocks.count())
@@ -1549,11 +1631,11 @@ end 'spillFunction'
 
 // sweepRounds sweeps the blocks until a round changes nothing.
 //
-// The rounds of the reliefs that may take only some values (constants, calls, lengthened) end by construction. Call an
-// instruction plain when it is no definition from nothing (a reload or a constant made again), and measure a function
-// by U, its values never stored to their slots, and C, the sum over its virtual registers of the plain instructions
-// each is live across. Such a round changes something only by splits, and every split lowers (U, C) in lexicographic
-// order: it stores a value not stored before, which lowers U, or else it adds no plain instruction, and the victim is
+// The rounds of the reliefs that may take only some values (constants, calls, lengthened, stacked) end by construction.
+// Call an instruction plain when it is no definition from nothing (a reload or a constant made again), and measure a
+// function by U, its values never stored to their slots, and C, the sum over its virtual registers of the plain
+// instructions each is live across. Such a round changes something only by splits, and every split lowers (U, C) in
+// lexicographic order: it stores a value not stored before, which lowers U, or else it adds no plain instruction, and the victim is
 // live across the first plain instruction from its point on (leavesPlain) and no longer is after it: its old register
 // keeps only the uses before the cut, and each reload, or constant made again, stands before the first use it serves,
 // past that instruction, and lives only where the victim lived. Where the cut stands ahead of the victim's own store,
@@ -1583,7 +1665,8 @@ function sweepRounds(mutates fn MirFunction, mutates s Spiller, relief Relief)
 			if relief == Relief.all and s.graph.comesBackAt(b) and s.liveTouched(b) then continue 'blocks'
 			let needs = match relief 'relief'
 				constants or
-				lengthened gives s.graph.isHot(b) and s.overPool(b)
+				lengthened or
+				stacked gives s.graph.isHot(b) and s.overPool(b)
 				calls gives s.graph.isHot(b) and not s.blockFitAt(b)
 				all gives not s.blockFitAt(b)
 			end 'relief'
@@ -1766,6 +1849,11 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	s.bracketCloses.clear()
 	// The values are judged by block: one split on one path is read in its register on another.
 	enterStanding(fn, s: s, b: b)
+	// After enterStanding, whose first call of a round finds the sets that this one reads.
+	if relief == Relief.stacked 'past'
+		let reached = s.reachedFromEnd(b)
+		s.reachedPast = reached
+	end 'past'
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
 		let r = fn.paramOf(fn.blockAt(b), i: p)
 		enterDefined(fn, s: s, r: r, b: b, after: first)
@@ -1811,8 +1899,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 				cursor = cursor + 1
 			end 'past'
 			try s.sCursor.set(at, value: cursor) otherwise panic("Spiller.sCursor: an index past the end")
-			let further = cursor < s.lv.usesOf.rowEnd(owner) and s.entryAt(cursor) < endAt
-			if not further and not s.sOutAt(at) 'dies'
+			if not readsOn(s, j: at, endAt: endAt) 'dies'
 				let c = classIndex(fn.classAt(v))
 				let dyingCountValue = table.successor(s.dyingCountAt(c))
 				try s.dyingCount.set(c, value: dyingCountValue) otherwise panic("Spiller.dyingCount: an index past the end")
@@ -1872,7 +1959,13 @@ end 'callsAhead'
 // those in its set, and counts the others that stand where the block starts, which a loop over its pool may hold in every
 // block: it lists such a one where the block reads it (listCounted).
 function takesSome(s Spiller) returns bool
-	return s.sweeping == Relief.constants or s.sweeping == Relief.lengthened
+	return match s.sweeping 'relief'
+		constants or
+		lengthened or
+		stacked gives true
+		calls or
+		all gives false
+	end 'relief'
 end 'takesSome'
 
 // enterStanding puts the values that stand where block b starts in registers.
@@ -1910,17 +2003,50 @@ end 'listCounted'
 function findTakeable(fn MirFunction, mutates s Spiller)
 	s.takeableFor = s.sweeping
 	s.takeableRound = s.result.rounds
+	if s.sweeping == Relief.stacked then findStacked(fn, s: s)
 	s.takeable = emptySet
 	for number in 0 upto s.lv.valueOf.count() 'numbers'
 		if mayTake(fn, s: s, r: vregAt(table.itemAt(s.lv.valueOf, at: number))) then s.takeable = s.lv.live.plus(s.takeable, number: number)
 	end 'numbers'
 end 'findTakeable'
 
+// findStacked finds what onlyStackedAhead reads. A value's own store after its definition is not among its other uses,
+// and the uses of a value that no stacked store names are not looked for.
+function findStacked(fn MirFunction, mutates s Spiller)
+	if not s.onwardFound then s.findOnward()
+	let values = s.lv.vregCount()
+	var named = BoolList.create(values, zeroed: true)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		match stackedArgumentOf(fn, k: k) 'stored'
+			some(r) then table.setItemAt(named, at: vregIndex(r), value: true)
+			none then continue 'instrs'
+		end 'stored'
+	end 'instrs'
+	s.stackedUses.clear()
+	s.otherUses.clear()
+	for v in 0 upto values 'values'
+		s.stackedUses.open()
+		s.otherUses.open()
+		if not table.itemAt(named, at: v) then continue 'values'
+		for e in s.lv.usesOf.rowStart(v) upto s.lv.usesOf.rowEnd(v) 'uses'
+			let at = s.entryAt(e)
+			let b = s.graph.blockAtAt(at)
+			let place = s.graph.graph.rpoAt(b)
+			if stackedArgumentOf(fn, k: at).holds(vregAt(v)) 'stacked'
+				s.stackedUses.add(at, place: place, sets: s.blockSets)
+			end 'stacked' else if not s.graph.coldAt(b) and not s.storesOwn(fn, k: at, r: vregAt(v)) 'other'
+				s.otherUses.add(at, place: place, sets: s.blockSets)
+			end 'other'
+		end 'uses'
+	end 'values'
+end 'findStacked'
+
 // fitsUnder is whether the i-th instruction of the block the scan holds fits what the relief measures against.
 function fitsUnder(fn MirFunction, s Spiller, i Count, relief Relief) returns bool
 	return match relief 'relief'
 		constants or
-		lengthened gives s.scan.demandAt(i, c: 0) <= s.scan.poolAt(0) and s.scan.demandAt(i, c: 1) <= s.scan.poolAt(1)
+		lengthened or
+		stacked gives s.scan.demandAt(i, c: 0) <= s.scan.poolAt(0) and s.scan.demandAt(i, c: 1) <= s.scan.poolAt(1)
 		calls gives s.scan.demandAt(i, c: 0) <= s.scan.poolAt(0) and s.scan.demandAt(i, c: 1) <= s.scan.poolAt(1) and (not isCallInstr(fn.instrAt(addCounts(s.scan.first, b: i))) or s.scan.fitsAt(i))
 		all gives s.scan.fitsAt(i)
 	end 'relief'
@@ -1953,6 +2079,7 @@ function mayTake(fn MirFunction, s Spiller, r MReg) returns bool
 	return match s.sweeping 'relief'
 		constants gives s.isConstant(r)
 		lengthened gives isLengthened(fn, s: s, r: r)
+		stacked gives s.stackedUses.any(table.itemAt(s.madeOwner, at: vregIndex(r)))
 		calls or
 		all gives true
 	end 'relief'
@@ -2024,7 +2151,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 	if relief == Relief.calls and not call 'beforeCall'
 		callAfter = nextClobberingCall(fn, s: s, b: b, from: k if before else table.successor(k), c: c)
 		if callAfter == noDistance then return
-		crossing = crossingCall(fn, s: s, c: c, callAt: callAfter)
+		crossing = crossingCall(fn, s: s, c: c, callAt: callAfter, endAt: fn.blockAt(b).endAt)
 		keptByCall = maskCount(keptBy(fn.instrAt(callAfter), convs: s.convs) and allocatable(fn.arch, class: classAt(c)))
 	end 'beforeCall'
 	let class = classAt(c)
@@ -2054,7 +2181,8 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 			match relief 'relief'
 				constants or
 				calls or
-				lengthened then return
+				lengthened or
+				stacked then return
 				all then panic("backend: {addCounts(held, b: need)} values of class {classDescription(class)} need registers at instruction {k} of block {b}, where {free} are free, and none can leave them there")
 			end 'relief'
 		end 'none'
@@ -2104,16 +2232,23 @@ function isCallInstr(x MInstr) returns bool
 	return x.kind == MKind.target and isCall(x.form)
 end 'isCallInstr'
 
-// crossingCall is how many values of class c in registers at the point the sweep is at are next read past the
-// instruction at callAt.
-function crossingCall(fn MirFunction, s Spiller, c Count, callAt Count) returns Count
+// crossingCall is how many values of class c in registers at the point the sweep is at, in the block that ends at endAt,
+// are live past the point and next read past the instruction at callAt. A value that dies here crosses no call, though
+// its next use in the layout may be past one, in another arm of a branch.
+function crossingCall(fn MirFunction, s Spiller, c Count, callAt Count, endAt Count) returns Count
 	var n = 0 as Count
 	for j in 0 upto s.sReg.count() 'members'
 		let v = vregIndex(s.sReg.get(j))
-		if classIndex(fn.classAt(v)) == c and not s.fwdOutAt(v) and nextUseOf(s, j: j) > callAt then n = table.successor(n)
+		if classIndex(fn.classAt(v)) != c or s.fwdOutAt(v) then continue 'members'
+		if nextUseOf(s, j: j) > callAt and readsOn(s, j: j, endAt: endAt) then n = table.successor(n)
 	end 'members'
 	return n
 end 'crossingCall'
+
+// readsOn is whether the j-th value in registers is read further down the block that ends at endAt, or leaves it.
+function readsOn(s Spiller, j Count, endAt Count) returns bool
+	return nextUseOf(s, j: j) < endAt or s.sOutAt(j)
+end 'readsOn'
 
 // nextUseOf is where the j-th value in registers is next read, or noDistance where the layout does not show it.
 function nextUseOf(s Spiller, j Count) returns Count
@@ -2196,10 +2331,12 @@ end 'leavesPlain'
 // the one whose next use is farthest, the lowest register on a tie. A reload hoisted to the block's end stays, and so
 // does, in a cold block of a loop, a value the loop's hot path reads while another value can go. Where only constants,
 // or only the values the optimizer lengthened, may go (mayTake), one read by the next instruction stays: made again or
-// reloaded, it would stand at the same point. Under a relief that may take only some values, a value also stays where
-// the split would not take it out of a register at the first plain instruction from the point on (leavesPlain): it would
-// only move within a run of definitions from nothing, which needs as many registers in any order (sweepRounds). Under
-// every relief a value stays that waits for its own store with only stores before it (waitsForStore).
+// reloaded, it would stand at the same point. Under Relief.stacked only a value that waits to be stored as a stacked
+// argument goes (onlyStackedAhead), one that the next instruction stores among them, so that one register serves all
+// that are stored one after another. Under a relief that may take only some values, a value also stays where the split
+// would not take it out of a register at the first plain instruction from the point on (leavesPlain): it would only move
+// within a run of definitions from nothing, which needs as many registers in any order (sweepRounds). Under every relief
+// a value stays that waits for its own store with only stores before it (waitsForStore).
 //
 // One heap serves every value that one call of makeRoom takes out, since nothing that keeps a value here or ranks it
 // changes while that call takes others out. A split moves no cursor and puts no value in registers. It stores at most its
@@ -2212,7 +2349,7 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 	let plain = s.plainFromAt(try k - fn.blockAt(b).first otherwise panic("backend: a point before its block"))
 	for m in 0 upto s.movable.count() 'members'
 		s.result.victimSteps = table.successor(s.result.victimSteps)
-		let r = s.movable.get(m)
+		let r = try s.movable.get(m) otherwise panic("Spiller.movable: an index past the end")
 		let v = vregIndex(r)
 		if classIndex(fn.classAt(v)) != c or s.readStampAt(v) == s.readMark or s.fwdOutAt(v) then continue 'members'
 		let j = countOfIndex(s.inSAt(v))
@@ -2235,6 +2372,7 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 			continue 'members'
 		end 'adjacent'
 		if callAfter != noDistance and distance <= callAfter then continue 'members'
+		if relief == Relief.stacked and not s.onlyStackedAhead(r, b: b, k: k, endAt: fn.blockAt(b).endAt) then continue 'members'
 		if s.waitsForStore(fn, r: r, k: k, next: distance) then continue 'members'
 		if relief != Relief.all and not leavesPlain(fn, s: s, b: b, k: k, r: r, distance: distance, plain: plain) then continue 'members'
 		s.victimHeap.push(victimKey(tier, distance: distance), minor: v)

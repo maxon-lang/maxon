@@ -24,8 +24,8 @@ For each function, `selectFunction` (`maxon-bin/backend/isel.maxon`) runs:
    - **Spilling (`spillFunction`, `maxon-bin/backend/spill.maxon`):** `prepareBlocks` (RPO, splits critical
      edges and multi-successor edges with arguments, inserts loop preheaders, computes loop depths and cold
      blocks in `liveness.maxon`) -> `paramsToMemory` -> `loopTier` -> `sweepRounds` (`constants`, `calls`,
-     and `lengthened` when `fn.lengthened` is non-empty) -> `E5001` hot-loop check (`refuseHotLoops`, when
-     `rule != HotLoops.spill`) -> `sweepRounds(all)` (when unrefused and `rule != HotLoops.test`) -> sets
+     `lengthened` when `fn.lengthened` is non-empty, and `stacked`) -> `E5001` hot-loop check (`refuseHotLoops`,
+     when `rule != HotLoops.spill`) -> `sweepRounds(all)` (when unrefused and `rule != HotLoops.test`) -> sets
      `fn.spillSlots`.
    - **Pressure verification (`--verify-ir`):** `verifyPressureUnder` (`maxon-bin/backend/pressure.maxon`).
    - **Colouring (`colourFunction`, `maxon-bin/backend/regalloc.maxon`):** `s.analyze` -> `c.start` ->
@@ -73,14 +73,22 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   removes webs reducing excess most (ties broken by fewest `readsInLoop`), and formats `PressureRefusal` at
   the function's declaration. `selectOrRefuse` (`isel.maxon`) re-tests the unoptimized IR if an optimized hot
   loop triggers `E5001`, so optimization-induced pressure spills instead of refusing compilation.
+  A value that only waits to be stored as a stacked argument is not part of the working set: at a point of a hot
+  block over its pool, `Relief.stacked` splits each value defined inside the loop whose every hot use still ahead,
+  one that a path from the point reaches with no edge back, puts it in an argument that the call's convention
+  passes on the stack (`stackedArgumentOf` in `machine.maxon`), storing it after its definition and reloading it
+  for that push or store: right before it, or in the preheader of an inner loop that holds the push but not the
+  definition. The arguments that go in registers do count. So on x64 a loop that carries ten floats across a call with seven or more float
+  arguments is refused, one xmm register over whatever the number of arguments: the call keeps ten registers,
+  six arguments go in the other six, and the value that the next is pushed from needs one more.
 
 ## Liveness, spilling and rematerialization
 
 `Liveness` (`maxon-bin/backend/liveness.maxon`) walks backward from uses to definitions with no fixpoint
 (`compute`) and updates incrementally across spill rounds (`recompute` over `moved` + `touched`).
 
-`spillFunction` (`maxon-bin/backend/spill.maxon`) runs up to six ordered stages (`loopTier`, `Relief.constants`,
-`Relief.calls`, `Relief.lengthened` when `fn.lengthened` is non-empty, `refuseHotLoops` when
+`spillFunction` (`maxon-bin/backend/spill.maxon`) runs up to seven ordered stages (`loopTier`, `Relief.constants`,
+`Relief.calls`, `Relief.lengthened` when `fn.lengthened` is non-empty, `Relief.stacked`, `refuseHotLoops` when
 `rule != HotLoops.spill`, and `Relief.all` when unrefused and `rule != HotLoops.test`) with dirty-block
 skipping and a safety cap `roundLimit(fn) = fn.blocks.count() + 64`. Victims are ranked by tier
 (`tierConstant`, `tierStored`, `tierPlain`, `tierHotInLoop`), breaking ties by farthest next use.

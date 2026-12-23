@@ -1694,7 +1694,7 @@ The compiler reports it as:
 
 ### E5001 — `registerPressure`
 
-A loop holds more values at once than the target has registers of their class, so a load or store would land in the loop.
+A loop holds more values at once than the target has registers of their class, so a load or store would land in the loop. It counts what the loop needs in registers at one point: what it carries from one round to the next, what it reads from outside, and what it has computed and has yet to use. It does not count what is in memory whatever the program does: a value held across a call past the registers the call keeps, and an argument that the call passes on the stack, while it only waits for the call (computing and storing such an argument still takes a register, for one argument at a time). Make the loop hold fewer of the others, for example by keeping them in an array that the loop indexes.
 
 The compiler reports it as:
 

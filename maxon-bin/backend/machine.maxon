@@ -539,6 +539,39 @@ function isRematerializable(x MInstr) returns bool
 	end 'kind'
 end 'isRematerializable'
 
+// stackedArgumentOf is the virtual register that the instruction at k of fn stores as an argument that its call's
+// convention passes on the stack, or none where it is no such store.
+function stackedArgumentOf(fn MirFunction, k Count) returns Option with MReg
+	return match fn.arch 'arch'
+		x64 gives x64StackedArgument(fn, k: k)
+		arm64 gives arm64StackedArgument(fn.instrAt(k))
+		wasm32 gives panic("backend: wasm32 has no stackedArgumentOf")
+	end 'arch'
+end 'stackedArgumentOf'
+
+// x64 pushes a general register alone, so the move of a float into one, right before the store that reads it
+// (legalizeTarget), stores the float.
+function x64StackedArgument(fn MirFunction, k Count) returns Option with MReg
+	let x = fn.instrAt(k)
+	if isX64Form(x, form: X64Form.movqRegXmm) or isX64Form(x, form: X64Form.vmovqRegXmm) 'moved'
+		if x64StackStore(fn.instrAt(table.successor(k))).holds(x.a) then return Option.some(x.b)
+	end 'moved'
+	return x64StackStore(x)
+end 'x64StackedArgument'
+
+// x64StackStore is the virtual register that x pushes, or stores at the stack pointer as a host call's stack words are.
+function x64StackStore(x MInstr) returns Option with MReg
+	if isX64Form(x, form: X64Form.pushReg) and isVirtual(x.a) then return Option.some(x.a)
+	if isX64Form(x, form: X64Form.storeBaseDispReg) and x.a == x64PhysReg(rsp) and isVirtual(x.b) then return Option.some(x.b)
+	return Option.none
+end 'x64StackStore'
+
+// The base is tested for the stack pointer and never the value stored, since the zero register has the same number.
+function arm64StackedArgument(x MInstr) returns Option with MReg
+	if arm64StoresWordAtOffset(x) and x.b == arm64PhysReg(target.Arm64Register.sp) and isVirtual(x.a) then return Option.some(x.a)
+	return Option.none
+end 'arm64StackedArgument'
+
 // exchangeForm is the form of which three exchange two registers of a class in a function at a level: the exclusive or of the
 // class, which at level avx2 is its twin where it has one, so that a function at that level writes no legacy SSE instruction, and
 // which in a function that holds a 256-bit vector (wide) is the twin's counterpart on the whole ymm register, since the registers

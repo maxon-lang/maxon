@@ -4600,8 +4600,9 @@ what a later pass such as reference counting or an optimization changes.
   20, code motion 45, elimination 40), which the emit stage of the compiler they build gives back
   in part; the instruction selection's push also reads an array's length once when the index is that length.
 - **E5001 and the optimizations.** E5001 is a property of the program as written: a hot loop that needs more registers
-  than the target has with its calls as calls. A function compiles in one of two ways, optimized or refused with E5001,
-  and an optimization never makes a loop fail: with a call, the values live across it were in memory across it (the call
+  than the target has with its calls as calls. An argument that the call's convention passes on the stack is not counted
+  while it only waits for its call (tier 5 of "Liveness, spilling and E5001"). A function compiles in one of two ways,
+  optimized or refused with E5001, and an optimization never makes a loop fail: with a call, the values live across it were in memory across it (the call
   tier of spilling), across a copy of a leaf or an expanded primitive they are not, a value moved out of a loop or merged
   with one before it lives across the loop, and a rule of `pressure.rules` holds one more value than the division it
   replaces. Maxon checks a pressure budget only for its wrapper and called-once rules and none for leaves. Here two steps
@@ -4629,8 +4630,7 @@ what a later pass such as reference counting or an optimization changes.
   is a loop whose copies of a leaf need more registers than the loop with its calls, and so is a loop of the `main` of
   `tests/run/array-methods.maxon`, which holds fifteen values once its element reads are expanded, and the loops of
   `tests/run/a-loop-at-the-pools-edge-divides-by-a-constant.maxon`, which fit with the division and not with its
-  multiply: each is spilled where the source form fits. On `maxon-bin`, tier 4 reloads values in the loops of seven
-  functions, and no function needs its source form.
+  multiply: each is spilled where the source form fits. `maxon-bin` has such functions too: `--timings` counts them.
 - Every slot and register is `scalar` or `managed`, so a pass can find every reference to a heap object.
 - Checks are explicit, and only the ones the range analysis could not rule out are there (see "Checked arithmetic" in SUBSET.md): a range
   check, a divisor that may be 0 and a shift count that may be negative are each a `guard` with its bound, an index of an
@@ -6737,14 +6737,24 @@ into an x64 Linux executable and not run.
   point are made again before their uses, but one the next instruction reads, which would be made again at the same point;
   (3) on a hot path, the values live across a call past the registers of their class its convention keeps are spilled
   at the call, or at a point over the whole pool before the call where their next use is past it (a later call in the
-  loop, by the layout) while more of them are in registers than the call keeps: they are in memory across the call
+  loop, by the layout) while more of them are in registers than the call keeps. A value is counted there when it is not read
+  again before the call and is live past the point, read further down the block or leaving it: one that the instruction
+  at the point reads for the last time is not. Those spilled are in memory across the call
   whatever the program does, so that spill code costs nothing the call does not and is no reason to refuse; (4) on a hot
   path, at a point over its class's whole pool, the values the optimizer made live there (`MirFunction.lengthened`, from
   `ir.IrFunction.lengthened`: moved out of a loop by code motion, or kept by elimination for a later computation merged
   into it) are split, farthest next use first, which reloads them before their uses in the loop: the program as written
   computed each there, so a hoist or a merge that does not fit is undone in that loop alone and no reason to refuse; (5)
-  the E5001 test, which the caller may skip (`HotLoops.spill`) where it knows that the loop as the program wrote it fits
-  (see "E5001 and the optimizations"), or ask for alone (`HotLoops.test`); (6) everywhere, a point still over its free registers spills by
+  on a hot path, at a point over its class's whole pool, a value that waits only to be stored as a stacked argument
+  (`stackedArgumentOf`) is split, farthest next use first, stored after its definition and reloaded for the push or the
+  store, right before it or in the preheader of an inner loop that holds it but not the definition: every hot use of it
+  that is ahead, one that a path from the point reaches with no edge back (`onlyStackedAhead`), cold blocks' uses aside,
+  puts it in an argument that the call's convention passes on the stack (a push or a store at `rsp` on x64, a float by
+  way of the move to a general register before its push, and a store at `sp` on arm64), and it is defined inside every loop around the point, since one from
+  outside is live across the loop's call, which (3) limits. The convention passes it in memory whatever the program
+  does, so it is no reason to refuse; (6) the E5001 test, which the caller may skip (`HotLoops.spill`) where it knows
+  that the loop as the program wrote it fits (see "E5001 and the optimizations"), or ask for alone (`HotLoops.test`);
+  (7) everywhere, a point still over its free registers spills by
   farthest next use, constants first, then values already stored or defined outside the loop; in a cold block, a value
   live across a call, or one the loop's hot path reads, is bracketed instead: stored before the point and restored into
   its own register after it, which lends its register to the instructions between, so the hot path keeps it. A bracket
@@ -6753,10 +6763,10 @@ into an x64 Linux executable and not run.
   point leaves in its fixed registers has been taken (a call's results); in a cold block that comes back it stands where no physical register
   holds a value still to be read, so never among a call's argument copies, the call and the copies of its results, and a value read before
   that place is not chosen. A split of a value takes back the brackets of it that the round has made in such blocks, but those before its cut
-  in the cut's own block, and in (6) such a block into which a value split in the round is live waits for the next round.
+  in the cut's own block, and in (7) such a block into which a value split in the round is live waits for the next round.
 - **A split** stores the value once, after its definition, and gives each use the cut reaches a reload (or the constant
   made again), one per block and stretch of uses, hoisted to the preheader of every loop that holds neither the cut nor
-  the definition. In (6) it is not hoisted into a loop that takes in more values of its class than the class has
+  the definition. In (7) it is not hoisted into a loop that takes in more values of its class than the class has
   registers (the values live into its header and the header's parameters, which are what the end of its preheader holds):
   such a loop reloads inside it. A reload defines a new value that
   dominates its uses, so the function stays SSA with no new parameter. The work is in rounds of analysis and one
@@ -6770,8 +6780,8 @@ into an x64 Linux executable and not run.
   where a block starts among those left at the end of the block that dominates it (`findStanding`). A split of a reload
   within the sweep's block hands the uses further down to the new piece at once, and the sweep renames each where it
   comes to it (`settleReads`). The known limit: the sweeps
-  of constants, calls and lengthened values end by construction (the measure (U, C) that `sweepRounds` in `spill.maxon`
-  writes out), while `Relief.all` and its brackets end only by the bound on rounds, `roundLimit` (the block count plus
+  of constants, calls, lengthened values and stacked arguments end by construction (the measure (U, C) that
+  `sweepRounds` in `spill.maxon` writes out), while `Relief.all` and its brackets end only by the bound on rounds, `roundLimit` (the block count plus
   64), past which the compile stops as an internal error naming the function. No relief takes a value that waits for its
   own store after its definition with only stores before it (`waitsForStore`): the split would put that store ahead of the
   others, with as many values live at it, and the parameters of a full block would take turns for ever.
@@ -6782,7 +6792,7 @@ into an x64 Linux executable and not run.
   a loop defines and reads after it is in a slot of its own and, if it is passed on to a memory parameter, in that one too.
 - **E5001** (`refuseHotLoops`, a `PressureRefusal` per loop nest and class, which the emit stage reports as a compile error
   at the function's declaration, since the IR keeps no place of a loop, and an instance's at its generic's): after tiers 1
-  to 4, a point of a loop's hot path over its class's whole pool. It names the loop,
+  to 5, a point of a loop's hot path over its class's whole pool. It names the loop,
   the target, the class's register count, the registers over at the worst point, and how many of the source's variables
   (values joined by edges) must leave the loop: found by taking out, one at a time, the variable that relieves the most
   excess, where a variable out of registers still needs one at each instruction that reads or writes it. That can be
