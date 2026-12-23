@@ -1388,6 +1388,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 20:05:19 | 07287796 | A program that a run starts has the terminal of the one that started it, and execute and run end as their program does | 397083 | 6990 | 8482 | 8282 | 18379812 | 1610.8 | 1686.8 | eric-pc x64-windows | C2 +19.3% since 6bdddc27, Cached +39.1% since cf5def37, Peak MB +3.0% since 9fc50c13, Lint +132.4% since f6d02133 | 5604 | 92902 | 1.2 | 1.1 | 1.5 | 39679 | — | 199848441815 (index 99.984933, per 1000 lines) |
 | 2026-12-23 20:26:18 | 8f23a138 | Keep local changes to extension methods out of their callers' checks | 397125 | 7033 | 8185 | 8086 | 18380324 | 1608.5 | 1684.0 | eric-pc x64-windows | C2 +16.5% since 6bdddc27, Cached +40.4% since cf5def37, Peak MB +2.8% since 9fc50c13, Lint +14.0% since f6d02133 | 5660 | 92902 | 0.4 | 0.7 | 0.6 | 19459 | — | 199861243278 (index 99.998206, 07287796) |
 | 2026-12-23 20:29:40 | 39e0903f | The fuzzer writes the shapes of the holes that were mended with a test alone | 398142 | 7666 | 8877 | 8428 | 18506916 | 1610.8 | 1686.3 | eric-pc x64-windows | C2 +21.2% since 6bdddc27, Cached +37.5% since cf5def37, Peak MB +2.7% since 9fc50c13, Lint +12.9% since f6d02133 | 5552 | 92902 | 1.4 | 2.0 | 1.8 | 19314 | — | 200844573968 (index 100.023241, 8f23a138) |
+| 2026-12-23 20:32:39 | 9d8e9441 | No text from outside reaches an HTTP head unchecked; small maps vary by seed, and the gate draws its seeds | 398219 | 7048 | 8575 | 8375 | 18517860 | 1622.6 | 1702.2 | eric-pc x64-windows | busy machine | 5712 | 93027 | 11.7 | 2.3 | 1.5 | 19663 | — | 200976581968 (index 100.044440, 39e0903f) |
 
 ## Accepted rises
 
@@ -1935,6 +1936,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 20:05:19 | 07287796 | eric-pc x64-windows | 6 | 89395619 | 11464.1 | 13296 | 1212.4 | 2.020 | 2.07 | 1.81 | — | 64447902 | 2.025 |
 | 2026-12-23 20:26:18 | 8f23a138 | eric-pc x64-windows | 6 | 89395619 | 11464.1 | 13609 | 1210.9 | 2.020 | 2.21 | 1.86 | — | 64447902 | 2.025 |
 | 2026-12-23 20:29:40 | 39e0903f | eric-pc x64-windows | 6 | 89395619 | 11464.1 | 13656 | 1210.9 | 2.020 | 2.01 | 1.81 | — | 64447902 | 2.025 |
+| 2026-12-23 20:32:39 | 9d8e9441 | eric-pc x64-windows | 6 | 89396587 | 11464.2 | 13812 | 1207.3 | 2.020 | 2.02 | 1.82 | — | 64448483 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
