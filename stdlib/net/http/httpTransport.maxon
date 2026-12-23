@@ -24,16 +24,25 @@ end 'HttpTransportLink'
 
 type HttpTransport implements stream.ByteSource
 	var link as HttpTransportLink
+	// When the read deadline was set and what it was, 0 for none. The socket ends a read that waits past it, and readSome one
+	// that need not wait, so a peer that always has more to send holds no read past the deadline either.
+	var readDeadlineFrom as InstantMs
+	var readDeadlineMs as net.SocketDeadlineMs
 
 	export static function plain(consumes connection net.TcpClient) returns HttpTransport
-		return HttpTransport{link: HttpTransportLink.plain(connection)}
+		return HttpTransport.over(HttpTransportLink.plain(connection))
 	end 'plain'
 
 	export static function secure(consumes stream tls.TlsStream) returns HttpTransport
-		return HttpTransport{link: HttpTransportLink.secure(stream)}
+		return HttpTransport.over(HttpTransportLink.secure(stream))
 	end 'secure'
 
+	static function over(consumes link HttpTransportLink) returns HttpTransport
+		return HttpTransport{link: link, readDeadlineFrom: 0, readDeadlineMs: net.NoDeadlineMs}
+	end 'over'
+
 	export function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		if net.deadlinePassed(self.readDeadlineFrom, deadlineMs: self.readDeadlineMs) then throw stream.StreamError.timedOut
 		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
 			plain(connection) then return try plainReadSome(connection, most: most)
 			secure(stream) then return try secureReadSome(stream, most: most)
@@ -50,6 +59,8 @@ type HttpTransport implements stream.ByteSource
 	end 'send'
 
 	export function setReadDeadline(mutates self, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		self.readDeadlineFrom = Clock.nowMs()
+		self.readDeadlineMs = milliseconds
 		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
 			plain(connection) then try plainReadDeadline(connection, milliseconds: milliseconds)
 			secure(stream) then try secureReadDeadline(stream, milliseconds: milliseconds)

@@ -192,13 +192,15 @@ end 'HttpResponseStatus'
 // The fields of a response's head as it is read: the headers its caller is given, and what they say of its body.
 type ResponseFields implements FieldSink
 	var headers as HttpHeaders
+	var count as Count
 	var facts as FieldFacts
 
 	static function none() returns ResponseFields
-		return ResponseFields{headers: HttpHeaders.create(), facts: FieldFacts.none()}
+		return ResponseFields{headers: HttpHeaders.create(), count: 0, facts: FieldFacts.none()}
 	end 'none'
 
 	function keep(mutates self, bytes ByteArray, line Count, nameEnd Count, valueStart Count, valueEnd Count)
+		self.count = try self.count + 1 otherwise panic("ResponseFields: more lines than a count holds")
 		let known = knownFieldOf(bytes, start: line, upTo: nameEnd)
 		noteField(self.facts, bytes: bytes, known: known, valueStart: valueStart, valueEnd: valueEnd)
 		// A length repeated is one length: noteField refuses another value.
@@ -207,23 +209,23 @@ type ResponseFields implements FieldSink
 	end 'keep'
 
 	function lines() returns Count
-		return self.headers.fields.count()
+		return self.count
 	end 'lines'
 end 'ResponseFields'
 
 // httpResponseStatusOf reads a response's head, given without the empty line that ends it, by the rules the server reads a
-// request's by, but for a folded line, which a client joins to the one before it (RFC 9112 §5.2).
+// request's by, a folded line refused among them: joined to the line before it, it would be another field to a reader that
+// does not join it. The server's cap on fields holds too.
 function httpResponseStatusOf(head String) returns HttpResponseStatus throws HttpError
-	var bytes = "{head}{HeadBlockTerminator}".toByteArray()
+	let bytes = "{head}{HeadBlockTerminator}".toByteArray()
 	let lineEnd = lineEndFrom(bytes, at: 0)
 	if not endsInCrlf(bytes, line: 0, lineEnd: lineEnd) then throw HttpError.invalidResponse
 	let lineStop = try lineEnd - 1 otherwise panic("httpResponseStatusOf: the line ends in CRLF")
 	let (code, reason, minor) = try statusLineOf(bytes, stop: lineStop)
 	var line = try lineEnd + 1 otherwise panic("out of range")
-	unfoldFields(bytes, from: line)
 	var fields = ResponseFields.none()
 	let size = bytes.count()
-	let section = readFieldSection(bytes, line: line, capFrom: 0, maxHead: size, maxFields: size, fields: fields)
+	let section = readFieldSection(bytes, line: line, capFrom: 0, maxHead: size, maxFields: DefaultMaxHeaderCount, fields: fields)
 	// Chunked in HTTP/1.0, which has no codings, is a framing that cannot be trusted (RFC 9112 §6.1).
 	if section != RequestPart.whole or fields.facts.malformed or (minor == 0 and fields.facts.transferEncodings > 0) 'unread'
 		throw HttpError.invalidResponse
@@ -261,27 +263,6 @@ function statusLineOf(bytes ByteArray, stop Count) returns (StatusNumber, String
 	let reason = try bytes.slice(reasonStart as ElementIndex, endIndex: stop as ElementIndex) otherwise panic("statusLineOf: the reason lies in the line")
 	return (code, String.from(reason), minor)
 end 'statusLineOf'
-
-// unfoldFields joins each folded line (obs-fold) of the field lines from `from` to the line before it with one space, in
-// place. A first line that starts with whitespace has none before it, and stays for the field reader to refuse.
-function unfoldFields(mutates bytes ByteArray, from Count)
-	let count = bytes.count()
-	var kept = from
-	var at = from
-	while at < count 'each'
-		let b = bytes.get(at)
-		let next = at + 2
-		if b == CarriageReturn and isCrlfAt(bytes, at: at) and next < count and isWhitespace(bytes.get(next)) 'fold'
-			at = pastWhitespace(bytes, at: next)
-			try bytes.set(kept, value: Space) otherwise panic("bytes: index out of range")
-		end 'fold' else 'kept'
-			if kept != at then try bytes.set(kept, value: b) otherwise panic("bytes: index out of range")
-			at = at + 1
-		end 'kept'
-		kept = try kept + 1 otherwise panic("out of range")
-	end 'each'
-	bytes.truncate(kept as ElementIndex)
-end 'unfoldFields'
 
 function isToken(text String) returns bool
 	if text.isEmpty() then return false

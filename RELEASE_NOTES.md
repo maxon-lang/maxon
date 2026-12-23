@@ -376,6 +376,10 @@ release's version as its heading when the release is cut.
   with both a `Content-Length` and a `Transfer-Encoding`, a transfer coding other than one `chunked`, `chunked` in HTTP/1.0, a
   status line that is not HTTP/1.x's or whose reason holds a control byte, or a malformed chunk extension or trailer.
   Fix: have the server send one framing, `Content-Length` or `Transfer-Encoding: chunked`, as RFC 9112 section 6 gives it.
+- `HttpClient` throws `HttpError.invalidResponse` for a header that a server folds over more than one line, which it joined
+  before, for a head or a trailer section of more than 100 field lines, and for interim responses and a head of more than 64 KiB
+  together.
+  Fix: have the server write each header on one line, and send fewer or shorter ones.
 - `HttpServer` answers 400 to an absolute-form request target whose authority is not a host and an optional port, such as one
   with a user name.
   Fix: send the target without the user name, and credentials in `Authorization`.
@@ -412,6 +416,8 @@ release's version as its heading when the release is cut.
 
 - On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count
   the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
+- `HttpClientLimits.timeoutMs` ends an exchange also where the server never stops sending, and so does the read deadline of a
+  `TlsStream` a read whose records carry no data.
 - `HttpExchange.respondFile` sends exactly the length that its head states where the file changes while it is sent, and ends the
   connection where the file no longer has that many bytes. A file whose size the system gives as 0, as those of Linux's `/proc`,
   is answered with an empty body: read such a file and answer with `respondWith`.

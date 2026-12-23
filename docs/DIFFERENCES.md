@@ -3044,11 +3044,16 @@
 - **The HTTP client reads a response by the rules the server reads a request by**, where maxon's client is lenient. Each of
   these is `invalidResponse` (RFC 9112 §2.2, §4, §6.1, §6.3, §7.1): a status line that is not HTTP/1.x's, or whose reason
   holds a control byte; a `Content-Length` beside a `Transfer-Encoding`; a coding other than one `chunked`, whose bytes the
-  client would hand on still coded; `chunked` in HTTP/1.0; and a chunk extension or a trailer line outside its grammar. Where
+  client would hand on still coded; `chunked` in HTTP/1.0; a folded field line; and a chunk extension or a trailer line
+  outside its grammar. A response's heads, the interim ones and the final one together, are at most 64 KiB, and a head and a
+  trailer section at most the 100 lines the server takes. Where
   the client reads what the server refuses, the message still has one reading: a `Content-Length` sent twice with one value is
-  that length, a folded line is joined with a space (§5.2), an empty member of a `Transfer-Encoding` list is passed over
+  that length, an empty member of a `Transfer-Encoding` list is passed over
   (RFC 9110 §5.6.1), a status line may leave out its reason, and up to four empty lines before it are skipped. A response to
-  a HEAD, a 204 and a 304 end at their heads whatever their fields say.
+  a HEAD, a 204 and a 304 end at their heads whatever their fields say. **The refused fold is a deviation**: as the authors
+  remember RFC 9112 §5.2, not checked against its text, a user agent is to replace a fold with spaces. A reader that joins the
+  lines and one that does not see different fields, which may be the ones that say where the body ends, so one rule serves
+  both sides.
 - **Every line of an HTTP head has one writer** (`stdlib/net/http/headWriter.maxon`), a request's, a response's and an
   answer's, which takes values only: an `HttpMethod`, an `HttpRequestTarget` (a URL's path and query, visible ASCII), a
   `StatusCode`, an `HttpFieldName` and an `HttpFieldValue`. The predicate that makes each is the one the parser reads it by.

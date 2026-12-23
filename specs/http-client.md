@@ -1168,8 +1168,8 @@ Set-Cookie: b=2\r\n
 A response is read by the rules the server reads a request by, so no two readers take its fields or its end two ways: a
 status line that is not HTTP/1.x's or whose reason holds a control byte, a `Content-Length` beside a `Transfer-Encoding`,
 two lengths that differ or a list of them, a coding other than one `chunked`, `chunked` in HTTP/1.0, a line that ends in a
-bare CR or LF, and a chunk's extension or a trailer outside its grammar are each `invalidResponse` (RFC 9112 §2.2, §4, §6.1,
-§6.3, §7.1). A length sent twice with one value, a folded field line and a missing reason have one reading, and are read.
+bare CR or LF, a folded field line, and a chunk's extension or a trailer outside its grammar are each `invalidResponse` (RFC
+9112 §2.2, §4, §5.2, §6.1, §6.3, §7.1). A length sent twice with one value and a missing reason have one reading, and are read.
 ```maxon
 let RequestBytes = 4096
 
@@ -1249,13 +1249,84 @@ chunked, then an unknown coding: invalidResponse
 chunked twice: invalidResponse
 chunked in HTTP/1.0: invalidResponse
 a bare LF in a field: invalidResponse
-a fold: 200 [OK] [hi]
+a fold: invalidResponse
 a fold in a length: invalidResponse
 a bare LF in an extension: invalidResponse
 an extension with no name: invalidResponse
 a trailer: 200 [OK] [hi]
 a trailer with no colon: invalidResponse
 a bare LF in a trailer: invalidResponse
+```
+
+<!-- test: http-client.a-head-is-read-within-its-bounds -->
+<!-- procs: 1 -->
+A response's head has at most the 100 field lines that `HttpServer` takes of a request, and so has its trailer section, and
+the interim heads before it share its 64 KiB: a response past one of these is `invalidResponse`. The fields that came under
+one name keep the order they came in.
+```maxon
+let RequestBytes = 4096
+
+let Ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+
+function answer(mutates listener TcpListener, reply String)
+	var conn = try listener.accept() otherwise panic("the client connects")
+	_ = try conn.readSome(RequestBytes) otherwise panic("the client sends its request")
+	_ = try conn.send(reply) otherwise 0
+	try conn.close() otherwise ignore
+end 'answer'
+
+function reading(mutates listener TcpListener, reply String) returns String
+	let port = listener.port()
+	let peer = async answer(listener, reply: reply)
+	let response = try HttpClient.get("http://127.0.0.1:{port}/") otherwise (e) 'refused'
+		await peer
+		return e.name
+	end 'refused'
+	await peer
+	let one = try response.header("x-1") otherwise "none"
+	return "{response.statusCode().number()} [{response.body()}] names: {response.headers().names().count()}, x-1: {one}"
+end 'reading'
+
+// lines is `count` field lines under seven names in turn, each with its number for its value.
+function lines(count Count) returns String
+	var text = ""
+	for i in 0 upto count 'eachLine'
+		text = "{text}X-{i mod 7}: {i}\r\n"
+	end 'eachLine'
+	return text
+end 'lines'
+
+function interim(bytes Count) returns String
+	var pad = "x"
+	while pad.byteLength() < bytes 'pad'
+		pad = "{pad}{pad}"
+	end 'pad'
+	return "HTTP/1.1 103 Early Hints\r\nX-Pad: {pad}\r\n\r\n"
+end 'interim'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let chunks = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n"
+	print("100 lines: {reading(listener, reply: "{Ok}{lines(99)}\r\nhi")}\n")
+	print("101 lines: {reading(listener, reply: "{Ok}{lines(100)}\r\nhi")}\n")
+	print("100 trailer lines: {reading(listener, reply: "{chunks}{lines(100)}\r\n")}\n")
+	print("101 trailer lines: {reading(listener, reply: "{chunks}{lines(101)}\r\n")}\n")
+	print("an interim head of 32 KiB: {reading(listener, reply: "{interim(32768)}{Ok}\r\nhi")}\n")
+	print("two of them: {reading(listener, reply: "{interim(32768)}{interim(32768)}{Ok}\r\nhi")}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+100 lines: 200 [hi] names: 8, x-1: 1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92
+101 lines: invalidResponse
+100 trailer lines: 200 [hi] names: 1, x-1: none
+101 trailer lines: invalidResponse
+an interim head of 32 KiB: 200 [hi] names: 1, x-1: none
+two of them: invalidResponse
 ```
 
 <!-- test: http-client.conflicting-repeated-singleton-headers-are-refused -->
@@ -1320,7 +1391,7 @@ let NoBreakSpaceSpelling = "<nbsp>"
 function main() returns ExitCode
 	print("space-before-colon={verdict("HTTP/1.1 200 OK\r\nX-Bad : 1\r\n\r\n")}\n")
 	print("folded={unfolded("HTTP/1.1 200 OK\r\nX-Folded: a\r\n b\r\n\t c\r\n\r\n")}\n")
-	print("folded-keeps-a-no-break-space={unfolded("HTTP/1.1 200 OK\r\nX-Folded: a\r\n  b \r\n\r\n")}\n")
+	print("keeps-a-no-break-space={unfolded("HTTP/1.1 200 OK\r\nX-Folded: a  b \r\n\r\n")}\n")
 	print("folded-with-nothing-to-continue={unfolded("HTTP/1.1 200 OK\r\n b\r\n\r\n")}\n")
 	print("control={verdict("HTTP/1.1 200 OK\r\nX-Ctl: a\x01b\r\n\r\n")}\n")
 	print("host-twice={verdict("HTTP/1.1 200 OK\r\nHost: a\r\nHost: b\r\n\r\n")}\n")
@@ -1330,8 +1401,8 @@ end 'main'
 ```
 ```stdout
 space-before-colon=invalidResponse
-folded=accepted x-folded=[a b c]
-folded-keeps-a-no-break-space=accepted x-folded=[a <nbsp>b<nbsp>]
+folded=invalidResponse
+keeps-a-no-break-space=accepted x-folded=[a <nbsp>b<nbsp>]
 folded-with-nothing-to-continue=invalidResponse
 control=invalidResponse
 host-twice=accepted host=a, b

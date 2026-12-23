@@ -5911,13 +5911,14 @@ A response body is `Content-Length` bytes, or a `Transfer-Encoding: chunked` one
 extension after `;` is ignored, and the trailer section is discarded), or is read until the server closes the
 connection where the response has neither. A response to `HEAD`, and a `204` or `304`,
 ends at its head. Interim `1xx` responses before the final one are skipped, at most 8 of them.
-`HttpError.invalidResponse` is thrown for a `101 Switching Protocols`, a response head over 64 KiB, a body over 1 TiB
+`HttpError.invalidResponse` is thrown for a `101 Switching Protocols`, response heads over 64 KiB, the interim ones and the
+final one together, a head or a trailer section of more than 100 field lines, a body over 1 TiB
 (`HttpLargestBodyBytes`), a connection that closes before the body is complete, and a response that two readers could
 end at two places: one with both a `Content-Length` and a `Transfer-Encoding`, two lengths that differ, a coding other
 than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's, or a chunk line or trailer that is malformed.
 
 Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole exchange from
-connect to the last body byte, and throws `HttpError.timedOut` when it passes. A body longer than
+connect to the last body byte, and throws `HttpError.timedOut` when it passes, also where the server never stops sending. A body longer than
 `HttpClientLimits.maxBodyBytes` throws `HttpError.bodyTooLarge`, however it is framed; the default is
 `HttpBodyCap.unbounded`.
 
@@ -6198,8 +6199,8 @@ A header that arrives more than once is read as one, its values joined by `, ` i
 `Content-Length` repeated with a different value is malformed, and a repeat of the same value reads as one.
 A request with more than one `Host` line is malformed.
 
-A response line that opens with a space or tab continues the header above it (obsolete line folding), and
-`HttpClient` joins the two with one space. In a request that line is malformed.
+A line that opens with a space or tab, which once continued the header above it (obsolete line folding), is malformed in a
+response as in a request.
 
 A `Host` header set with `HttpRequest.setHeader` is sent as set, and is a host and an optional port alone: the URL's
 authority supplies `Host` only when the caller set none.
@@ -6329,6 +6330,7 @@ than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` on
 where any of it came with the head, however the reads split what came. The target is handed to
 the handler as it was sent, in `exchange.request.target()`. An absolute-form target (`http://example.com/a`) names the request's
 host itself (RFC 9112 section 3.2.2): the value of the head's `Host` is then the target's authority, whatever `Host` came.
+An HTTP/1.0 request with such a target may carry no `Host`, and its head then has none: the host is in `target()` alone.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
 HTTP/1.1 requires exactly one `Host` field. HTTP/1.0 permits it to be absent. The value must contain a nonempty

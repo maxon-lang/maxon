@@ -1,0 +1,60 @@
+// The certificate is the one of the https run tests.
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+// Inside the certificates' windows: 2027-01-01T00:00:00Z.
+let verificationTime = 1798761600
+
+// More records than one read of the socket takes, each with no data in it.
+let EmptyRecords = 4000
+
+function sendEmptyRecords(mutates listener TlsListener) returns bool
+	var stream = try listener.accept() otherwise return false
+	try stream.handshake() otherwise 'unshaken'
+		stream.close()
+		return false
+	end 'unshaken'
+	for _ in 0 upto EmptyRecords 'records'
+		try stream.connection.seal(ByteArray.create(0)) otherwise panic("a record with no data is sealed")
+	end 'records'
+	try stream.connection.seal("data".toByteArray()) otherwise panic("a record is sealed")
+	try stream.flush() otherwise panic("the records are sent")
+	stream.close()
+	return true
+end 'sendEmptyRecords'
+
+function readOf(mutates client TlsStream) returns String
+	let bytes = try client.readSome(16) otherwise (e) 'unread'
+		return e.name
+	end 'unread'
+	return String.from(bytes)
+end 'readOf'
+
+// readAfter reads once `waitMs` have passed since a read deadline of `deadlineMs` was set, with every record already sent.
+function readAfter(deadlineMs net.SocketDeadlineMs, waitMs sleep.Milliseconds) returns String
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise panic("the test's identity")
+	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: TlsServerOptions.create(identity)) otherwise panic("a listener")
+	var options = TlsClientOptions.create()
+	options.setVerificationTime(verificationTime)
+	let own = (try identity.chain.get(0) otherwise panic("the identity has a certificate")).clone()
+	try options.setTrustedRoots(RootCertificates from [own]) otherwise panic("the test's root")
+	try options.setServerName("localhost") otherwise panic("the test's server name")
+	let port = listener.port()
+	let sending = async sendEmptyRecords(listener)
+	var client = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise panic("a session")
+	if not await sending then panic("the records were sent")
+	try client.setReadDeadline(deadlineMs) otherwise panic("the client is open")
+	sleep.sleep(waitMs)
+	let read = readOf(client)
+	client.close()
+	listener.close()
+	return read
+end 'readAfter'
+
+test 'A read past its deadline ends at records that carry no data'
+	let inTime = readAfter(0, waitMs: 20)
+	if inTime != "data" then panic("a read with no deadline: {inTime}")
+	let late = readAfter(5, waitMs: 50)
+	if late != "timedOut" then panic("a read past its deadline: {late}")
+end 'A read past its deadline ends at records that carry no data'

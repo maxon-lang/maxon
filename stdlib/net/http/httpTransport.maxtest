@@ -1,0 +1,23 @@
+function sendAndHold(mutates listener net.TcpListener) returns bool
+	var connection = try listener.accept() otherwise return false
+	_ = try connection.send("more") otherwise 0
+	let ended = try connection.readSome(16) otherwise ByteArray.create(0)
+	try connection.close() otherwise ignore
+	return ended.isEmpty()
+end 'sendAndHold'
+
+test 'A read past its deadline ends though bytes wait to be read'
+	var listener = try net.TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let port = listener.port()
+	let peer = async sendAndHold(listener)
+	var transport = HttpTransport.plain(try net.TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection"))
+	let first = try transport.readSome(2) otherwise panic("a read with no deadline is given what came")
+	try transport.setReadDeadline(5) otherwise panic("the connection is open")
+	sleep.sleep(50)
+	// The other two bytes came with the first two, so this read need not wait.
+	let late = try transport.readSome(2) otherwise ByteArray.create(0)
+	transport.close()
+	if not await peer then panic("the client leaves")
+	try listener.close() otherwise ignore
+	if String.from(first) != "mo" or not late.isEmpty() then panic("read [{String.from(first)}] and past the deadline [{String.from(late)}]")
+end 'A read past its deadline ends though bytes wait to be read'

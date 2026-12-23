@@ -45,10 +45,10 @@ public type HttpHeaders
 		let named = try HttpFieldName.of(name)
 		let held = (try hostValueOf(value)) if named.equals(HttpFieldName.host) else (try HttpFieldValue.of(value))
 		_ = self.remove(name)
-		self.hold(named, value: held)
+		placeField(self.fields, field: HttpField.of(named, value: held))
 	end 'set'
 
-	// hold places a field, beside those of its name.
+	// hold places a field of a head that is read, beside those of its name.
 	function hold(mutates self, consumes name HttpFieldName, consumes value HttpFieldValue)
 		placeField(self.fields, field: HttpField.of(name, value: value))
 	end 'hold'
@@ -56,38 +56,31 @@ public type HttpHeaders
 	/// Get a field's value by name, the values of one that came more than once joined by `, `, and those of `Set-Cookie`, whose
 	/// own text holds commas, by a line feed. Throws if not present.
 	public function get(name String) returns String throws HttpError
+		let first = firstOf(self.fields, text: name)
+		let past = pastOf(self.fields, text: name)
+		if first == past then throw HttpError.invalidResponse
 		var joined = ""
-		var seen = false
-		for field in self.fields 'eachField'
-			if not field.isNamed(name) then continue
+		for at in first upto past 'eachLine'
+			let field = try self.fields.get(at) otherwise panic("HttpHeaders.get: a field of the name")
 			let separator = RepeatedLineSeparator if field.name.equals(HttpFieldName.setCookie) else RepeatedListSeparator
-			joined = "{joined}{separator}{field.value.value()}" if seen else field.value.value()
-			seen = true
-		end 'eachField'
-		if not seen then throw HttpError.invalidResponse
+			joined = field.value.value() if at == first else "{joined}{separator}{field.value.value()}"
+		end 'eachLine'
 		return joined
 	end 'get'
 
 	/// Check if a header is present.
 	public function has(name String) returns bool
-		for field in self.fields 'eachField'
-			if field.isNamed(name) then return true
-		end 'eachField'
-		return false
+		return firstOf(self.fields, text: name) < pastOf(self.fields, text: name)
 	end 'has'
 
 	/// Remove the field of a name, in any case; true when there was one.
 	public function remove(mutates self, name String) returns bool
-		var removed = false
-		var at = self.fields.count()
-		while at > 0 'eachField'
-			at = at - 1
-			let field = try self.fields.get(at) otherwise panic("HttpHeaders.remove: a field before the last")
-			if not field.isNamed(name) then continue
-			_ = try self.fields.remove(at) otherwise panic("HttpHeaders.remove: a field before the last")
-			removed = true
-		end 'eachField'
-		return removed
+		let first = firstOf(self.fields, text: name)
+		let past = pastOf(self.fields, text: name)
+		for _ in first upto past 'eachLine'
+			_ = try self.fields.remove(first as ElementIndex) otherwise panic("HttpHeaders.remove: a field of the name")
+		end 'eachLine'
+		return first < past
 	end 'remove'
 
 	/// The names of the fields, in lower case and in name order.
@@ -501,8 +494,11 @@ function exceedsCap(cap HttpBodyCap, bodyBytes BytePos) returns bool
 end 'exceedsCap'
 
 function receiveResponse(mutates inbound HttpTransportReader, method HttpMethod, cap HttpBodyCap) returns HttpResponse throws HttpError
+	// The cap is of all the heads together, so the interim ones a peer sends first buy it no more.
+	var headBytesLeft = MaxResponseHeadBytes as BytePos
 	for _ in 0 to MostInterimResponses 'eachHead'
-		let head = try readResponseHead(inbound)
+		let head = try readResponseHead(inbound, cap: headBytesLeft)
+		headBytesLeft = try headBytesLeft - head.byteLength() otherwise panic("receiveResponse: a head read within the cap")
 		match try httpResponseStatusOf(head) 'status'
 			final(response, facts) then return try withFramedBody(inbound, response: response, facts: facts, method: method, cap: cap)
 			interim then continue
@@ -511,8 +507,8 @@ function receiveResponse(mutates inbound HttpTransportReader, method HttpMethod,
 	throw HttpError.invalidResponse
 end 'receiveResponse'
 
-function readResponseHead(mutates inbound HttpTransportReader) returns String throws HttpError
-	let read = try httpReadHead(inbound, cap: MaxResponseHeadBytes) otherwise (cause) 'readFailed'
+function readResponseHead(mutates inbound HttpTransportReader, cap BytePos) returns String throws HttpError
+	let read = try httpReadHead(inbound, cap: cap as stream.LineCap) otherwise (cause) 'readFailed'
 		throw clientReadFault(cause)
 	end 'readFailed'
 	return try clientTextOf(read)
@@ -589,13 +585,15 @@ function readChunkedBody(mutates inbound HttpTransportReader, cap HttpBodyCap) r
 end 'readChunkedBody'
 
 // discardTrailerSection reads the trailer fields after the last chunk and drops them, each held to a field line's grammar as
-// the server holds a request's.
+// the server holds a request's, and to its cap on them.
 function discardTrailerSection(mutates inbound HttpTransportReader) throws HttpError
 	var trailerBytes = 0 as BytePos
+	var fields = 0 as Count
 	var line = try readWireLine(inbound)
 	while line.count() > HttpLineBreak.byteLength() 'eachTrailerField'
 		trailerBytes = try trailerBytes + line.count() otherwise panic("out of range")
-		if trailerBytes > MaxResponseHeadBytes then throw HttpError.invalidResponse
+		if trailerBytes > MaxResponseHeadBytes or fields == DefaultMaxHeaderCount then throw HttpError.invalidResponse
+		fields = try fields + 1 otherwise panic("discardTrailerSection: past the cap")
 		match fieldLineOf(line, line: 0, lineEnd: line.count() - 1) 'field'
 			field then line = try readWireLine(inbound)
 			malformed then throw HttpError.invalidResponse

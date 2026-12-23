@@ -285,6 +285,41 @@ public union HttpFieldName implements core.Equatable, core.Hashable, InitableFro
 		end 'n'
 	end 'matchesAt'
 
+	// orderTo is where the name stands beside `text` in a head's order (compareFieldNames), read in place.
+	function orderTo(text String) returns core.Ordering
+		return match self 'n'
+			custom(spelled) gives compareFieldNames(spelled.text, other: text)
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			connection or
+			contentDisposition or
+			contentEncoding or
+			contentLength or
+			contentType or
+			cookie or
+			date or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			transferEncoding or
+			userAgent or
+			vary or
+			xForwardedFor gives compareFieldNames(self.name(), other: text)
+		end 'n'
+	end 'orderTo'
+
 	// writeTo writes the name as it is sent at the end of `out`.
 	function writeTo(mutates out ByteArray)
 		match self 'n'
@@ -522,26 +557,40 @@ type HttpField
 	static function of(consumes name HttpFieldName, consumes value HttpFieldValue) returns HttpField
 		return HttpField{name: name, value: value}
 	end 'of'
-
-	// isNamed is whether the field's name is `spelled`, in any case.
-	function isNamed(spelled String) returns bool
-		return sameName(self.name.name(), other: spelled)
-	end 'isNamed'
 end 'HttpField'
 
 typealias HttpFieldList = Array with HttpField
 
-// placeField keeps the fields in the order they are sent in, so writing a head neither sorts nor allocates: a field goes
-// after every one whose name does not come after its own.
+// A list of fields is kept in the order they are sent in (compareFieldNames), those of one name in the order they came, so that
+// writing a head neither sorts nor allocates, and the fields of a name, and the place of a new one, are found by halving.
+//
+// firstOf is where the fields of the name `text` start in a list, and pastOf where they end: where one would be placed.
+function firstOf(fields HttpFieldList, text String) returns Count
+	return boundOf(fields, text: text, pastEqual: false)
+end 'firstOf'
+
+function pastOf(fields HttpFieldList, text String) returns Count
+	return boundOf(fields, text: text, pastEqual: true)
+end 'pastOf'
+
+function boundOf(fields HttpFieldList, text String, pastEqual bool) returns Count
+	var low = 0 as Count
+	var high = fields.count() as Count
+	while low < high 'halving'
+		let middle = low + (high - low) / 2
+		let order = (try fields.get(middle) otherwise panic("boundOf: the middle lies in the list")).name.orderTo(text)
+		if order == core.Ordering.lessThan or (pastEqual and order == core.Ordering.equalTo) 'after'
+			low = middle + 1
+		end 'after' else 'before'
+			high = middle
+		end 'before'
+	end 'halving'
+	return low
+end 'boundOf'
+
 function placeField(mutates fields HttpFieldList, consumes field HttpField)
-	let name = field.name.name()
-	var at = fields.count()
-	while at > 0 'earlier'
-		let before = try fields.get(at - 1) otherwise panic("placeField: a field before the last")
-		if compareFieldNames(before.name.name(), other: name) != core.Ordering.greaterThan then break 'earlier'
-		at = at - 1
-	end 'earlier'
-	fields.insert(at, value: field)
+	let at = pastOf(fields, text: field.name.name())
+	fields.insert(at as ElementIndex, value: field)
 end 'placeField'
 
 // compareFieldNames is the order a head's fields are written in, by name, as Go's `Header.Write` sorts them: by the names'
