@@ -282,8 +282,9 @@ restores the margin does.
 `verdict` or has another shape of it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow
 appears, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
 `actions/download-artifact@v7`, the Node 24 releases), when an `upload-artifact` step does not overwrite, as a re-run of its job
-meets the artifact its first attempt kept, and when a lane of a run could not be mapped to its one job: a job whose `name:` is
-an expression, or whose `timeout-minutes:` is not a number, or a name that another job's lanes begin with.
+meets the artifact its first attempt kept, when a script that a workflow or an action runs by its path (`./<path>.sh`) is not
+executable in git, and when a lane of a run could not be mapped to its one job: a job whose `name:` is an expression, or whose
+`timeout-minutes:` is not a number, or a name that another job's lanes begin with.
 
 An undecided verdict is `pending` while `.github/workflows/ci-rerun.yml` will still re-run its lanes, and `error` once it will not.
 `ci-rerun.yml` starts when a run of any other workflow ends (`workflow_run`, whose list names each), and re-runs the failed jobs of

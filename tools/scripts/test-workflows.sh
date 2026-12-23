@@ -3,7 +3,8 @@
 # Holds every workflow of .github/workflows/ to the rule of docs/COMPILER.md, "Continuous integration": each workflow with runs
 # of its own is named in the list of the one workflow_run workflow (ci-rerun.yml) and ends in the job `verdict`, the same lines
 # everywhere, each lane a run of it can have maps to one job, whose time limit the verdict weighs it against, and every action
-# is pinned at one version. A workflow that only another calls (workflow_call) has no run of its own and is neither. It reads the
+# is pinned at one version. A script that a workflow or an action runs by its path (`./<path>.sh`) is executable in git, since a
+# runner refuses it otherwise. A workflow that only another calls (workflow_call) has no run of its own and is neither. It reads the
 # files through tools/scripts/lib/workflow-facts.sh, the verdict's own reader; a layout it cannot read fails, naming the file. Run
 # on the repository's workflows, it also runs itself on workflows that must be refused.
 #
@@ -104,6 +105,17 @@ check_lanes() {
 	done <<<"$lanes"
 }
 
+# The mode is git's, as a checkout on Windows has none of its own.
+check_executables() {
+	local file="$1" script mode
+	while IFS= read -r script; do
+		[ -n "$script" ] || continue
+		mode="$(git ls-files -s -- "$script" | cut -d' ' -f1)"
+		[ "$mode" = 100755 ] \
+			|| fail "$file runs ./$script, which is not an executable file in git (mode ${mode:-none}): git update-index --chmod=+x $script"
+	done <<<"$(grep -v '^ *#' "$file" | grep -oE '(^|[^A-Za-z0-9_.])\./[A-Za-z0-9_/.-]+\.sh' | sed 's#^.*\./##' | sort -u)"
+}
+
 # Runs this script on a directory of <workflow name> with <jobs>, before its job verdict, and a workflow_run workflow listing it;
 # the run must fail, saying <refusal>.
 expect_refused() {
@@ -135,6 +147,13 @@ if [ $# -eq 0 ]; then
 
 	expect_refused "a cap with no line that gives it" "is the matrix cap, and no line of the workflow gives it as cap=<minutes>" \
 		"$(printf '%s\n' "  build:" "    runs-on: ubuntu-latest" "    timeout-minutes: \${{ fromJSON(matrix.cap) }}")"
+
+	expect_refused "a script that git has as no executable" "runs ./tools/scripts/lib/seed.sh, which is not an executable file in git (mode 100644)" \
+		"$(printf '%s\n' "  build:" "    runs-on: ubuntu-latest" "    steps:" "      - run: ./tools/scripts/lib/seed.sh")"
+
+	for action in .github/actions/*/action.yml; do
+		check_executables "$action"
+	done
 
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
 	gate_cap="$(sed -n 's/^ *cap=\([0-9][0-9]*\)[ ]*$/\1/p' .github/workflows/ci.yml)"
@@ -168,6 +187,7 @@ for file in "${files[@]}"; do
 	[ -n "$triggers" ] || fail "$file has no event under on:"
 	[ -n "$jobs" ] || fail "$file has no job under jobs:"
 	pins="$pins$(field uses <<<"$file_facts")"$'\n'
+	check_executables "$file"
 
 	while IFS=' ' read -r line overwrites; do
 		[ "$overwrites" != no ] || fail "$file:$line: the upload-artifact step has no 'overwrite: true', so a re-run of its job fails on the artifact its first attempt kept"
