@@ -796,10 +796,10 @@ in match arms with E2049. Every single-statement `try` form (bare propagation,
 ### 5.8 Break and Continue
 
 ```
-break_stmt    = 'break' [ LABEL ]   (* LABEL must NOT name the innermost
-                                       enclosing loop or match; that's E2048 *)
+break_stmt    = 'break' [ LABEL ]   (* leaves a loop or match statement; a match
+                                       expression is never its target *)
 
-continue_stmt = 'continue' [ LABEL ] (* same E2048 rule as `break` *)
+continue_stmt = 'continue' [ LABEL ] (* repeats a loop *)
 ```
 
 ### 5.9 Throw

@@ -1,0 +1,116 @@
+// A bare `break` in an arm of a match expression leaves a loop or a match statement inside the arm, and one in its
+// subject leaves the loop around it.
+typealias Count = int(0 to 1000)
+
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+union Note
+	text(s String)
+	none
+end 'Note'
+
+function words(tag String) returns Words
+	var w = Words.create(0)
+	w.push("{tag}-one")
+	w.push("{tag}-two")
+	return w
+end 'words'
+
+function risky(fail bool, tag String) returns String throws Boom
+	if fail then throw Boom.bang
+	return "risky-{tag}"
+end 'risky'
+
+function riskyNote(fail bool, tag String) returns Note throws Boom
+	if fail then throw Boom.bang
+	return Note.text("note-{tag}")
+end 'riskyNote'
+
+function take(tag String, consumes w Words, s String)
+	print("{tag} {w.count()} {try w.get(1) otherwise "none"} {s}\n")
+end 'take'
+
+function inTheHandler(fail bool)
+	var seen = Words.create(0)
+	for k in 0 upto 3 'each'
+		let tag = "h{k}"
+		take(tag, w: words(tag), s: match k 'which'
+			1 gives try risky(fail, tag: tag) otherwise 'failed'
+				for part in words("part-{k}") 'parts'
+					if part == "part-{k}-two" then break
+					seen.push(part.clone())
+				end 'parts'
+				for i in 0 upto 5 'counted'
+					let item = "{tag}-{i}"
+					if i == 2 then break
+					seen.push(item)
+				end 'counted'
+				match "{tag}-{seen.count()}" 'sized'
+					"h1-3" then break
+					default then seen.push("{tag}-more")
+				end 'sized'
+				print("failed {seen.count()}\n")
+				continue 'each'
+			end 'failed'
+			default gives "gave-{k}"
+		end 'which')
+	end 'each'
+	print("handler {seen.count()}\n")
+end 'inTheHandler'
+
+function inTheSubject(stop Count)
+	var got = Words.create(0)
+	for k in 0 upto 4 'each'
+		let tag = "s{k}"
+		take(tag, w: words(tag), s: match (try risky(k == stop, tag: tag) otherwise break) 'which'
+			"risky-s0" gives "first"
+			default gives "later"
+		end 'which')
+		got.push(tag)
+	end 'each'
+	print("subject {got.count()}\n")
+end 'inTheSubject'
+
+function inAUnionSubject(stop Count)
+	var i = 0 as Count
+	while i < 4 'each'
+		take("u{i}", w: words("u{i}"), s: match (try riskyNote(i == stop, tag: "u{i}") otherwise break) 'which'
+			text(s) gives s.clone()
+			none gives "none"
+		end 'which')
+		i = i + 1
+	end 'each'
+	print("union {i}\n")
+end 'inAUnionSubject'
+
+function main() returns ExitCode
+	inTheHandler(false)
+	inTheHandler(true)
+	inTheSubject(2)
+	inTheSubject(9)
+	inAUnionSubject(1)
+	return 0
+end 'main'
+
+//> h0 2 h0-two gave-0
+//> h1 2 h1-two risky-h1
+//> h2 2 h2-two gave-2
+//> handler 0
+//> h0 2 h0-two gave-0
+//> failed 3
+//> h2 2 h2-two gave-2
+//> handler 3
+//> s0 2 s0-two first
+//> s1 2 s1-two later
+//> subject 2
+//> s0 2 s0-two first
+//> s1 2 s1-two later
+//> s2 2 s2-two later
+//> s3 2 s3-two later
+//> subject 4
+//> u0 2 u0-two note-u0
+//> union 1

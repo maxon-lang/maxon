@@ -245,6 +245,10 @@ it, so its first build with this release reports none of the changes below. `max
   and `parallel` change it where the body changes the variable. A `match consumes` arm that reads what the moved field lent,
   and a failure handler that reads what was lent by a value already moved into an earlier argument, are refused too.
   Fix: bind it again after the change (first in the body), or bind a `.clone()` before the loop, `match` or call.
+- A `break` that would leave a match expression (`let w = match k 'which'`, whose arms `gives` a value) is `E2001`, bare or
+  naming the match's label: the match had no value then, and the program read one that was never written.
+  Fix: give a value in its place (`otherwise words("none")`), name the loop to leave (`break 'each'`), or write the match as
+  a statement that assigns a `var`.
 - A `for` is held to what the written calls of `createIterator()`, `current()` and `advance()` are. A `createIterator()`
   that takes `mutates self` needs a changeable collection, so a `let`, a `let` parameter or a field of one is `E2013`
   (through an interface too); so does a bound whose `createIterator()` returns a borrowed cursor without taking

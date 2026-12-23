@@ -1,0 +1,180 @@
+// A `break` or `continue` out of a match expression to a loop or a match statement around it drops what the expression
+// had in flight: the arguments before it, its subject and the payloads its arm holds.
+typealias Count = int(0 to 1000)
+
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+union Note
+	text(s String)
+	none
+end 'Note'
+
+function words(tag String) returns Words
+	var w = Words.create(0)
+	w.push("{tag}-one")
+	w.push("{tag}-two")
+	return w
+end 'words'
+
+function name(k Count) returns String
+	return "name-{k}"
+end 'name'
+
+function note(k Count) returns Note
+	return Note.text("note-{k}")
+end 'note'
+
+function risky(fail bool, tag String) returns String throws Boom
+	if fail then throw Boom.bang
+	return "risky-{tag}"
+end 'risky'
+
+function riskyWords(fail bool, tag String) returns Words throws Boom
+	if fail then throw Boom.bang
+	return words(tag)
+end 'riskyWords'
+
+function take(tag String, consumes w Words, s String)
+	print("{tag} {w.count()} {try w.get(1) otherwise "none"} {s}\n")
+end 'take'
+
+function join(consumes w Words, s String) returns String
+	return "{try w.get(0) otherwise "none"}+{s}"
+end 'join'
+
+function breaksOnTheArgument(last Count)
+	var kept = words("kept")
+	for k in 0 upto 4 'each'
+		let tag = "pass-{k}"
+		take(tag, w: words(tag), s: match name(k) 'which'
+			"name-2" gives try risky(k == last, tag: tag) otherwise break 'each'
+			default gives "other-{k}"
+		end 'which')
+		kept.push(tag)
+	end 'each'
+	print("broke {kept.count()}\n")
+end 'breaksOnTheArgument'
+
+function breaksUnderAPayload(last Count)
+	var i = 0 as Count
+	while i < 3 'each'
+		let got = match note(i) 'kind'
+			text(s) gives join(words(s), s: try risky(i == last, tag: s) otherwise break 'each')
+			none gives name(i)
+		end 'kind'
+		print("{got}\n")
+		i = i + 1
+	end 'each'
+	print("borrowed {i}\n")
+end 'breaksUnderAPayload'
+
+function breaksUnderATakenPayload(last Count)
+	var i = 0 as Count
+	while i < 3 'each'
+		let got = match consumes note(i) 'kind'
+			text(s) gives join(words(s), s: try risky(i == last, tag: s) otherwise break 'each')
+			none gives name(i)
+		end 'kind'
+		print("{got}\n")
+		i = i + 1
+	end 'each'
+	print("taken {i}\n")
+end 'breaksUnderATakenPayload'
+
+function breaksFromANestedOne(last Count)
+	for k in 0 upto 3 'each'
+		take("nest", w: words("nest-{k}"), s: match name(k) 'outer'
+			"name-9" gives "no"
+			default gives join(words(name(k)), s: match note(k) 'inner'
+				text(s) gives join(try riskyWords(k == last, tag: s) otherwise break 'each', s: s)
+				none gives name(k)
+			end 'inner')
+		end 'outer')
+	end 'each'
+	print("nested\n")
+end 'breaksFromANestedOne'
+
+function continues()
+	for k in 0 upto 5 'each'
+		take("c", w: words("c{k}"), s: match name(k) 'which'
+			"name-1" gives try risky(true, tag: "a") otherwise continue
+			"name-3" gives try risky(true, tag: "b") otherwise continue 'each'
+			default gives "kept-{k}"
+		end 'which')
+	end 'each'
+	print("continued\n")
+end 'continues'
+
+function continuesTheOuterLoop()
+	for i in 0 upto 2 'rows'
+		for k in 0 upto 3 'cols'
+			take("g", w: words("g{i}{k}"), s: match name(k) 'which'
+				"name-1" gives try risky(true, tag: "g") otherwise continue 'rows'
+				default gives "cell-{k}"
+			end 'which')
+		end 'cols'
+	end 'rows'
+	var i = 0 as Count
+	while i < 3 'each'
+		i = i + 1
+		let got = join(words("w{i}"), s: match name(i) 'which'
+			"name-2" gives try risky(true, tag: "w") otherwise continue
+			default gives "while-{i}"
+		end 'which')
+		print("{got}\n")
+	end 'each'
+end 'continuesTheOuterLoop'
+
+function leavesTheStatement(k Count)
+	var got = name(k)
+	match k 's'
+		0 then print("zero\n")
+		default then got = join(words("s{k}"), s: match name(k) 'which'
+			"name-1" gives try risky(true, tag: "s") otherwise break 's'
+			default gives "gave-{k}"
+		end 'which')
+	end 's'
+	print("after {got}\n")
+end 'leavesTheStatement'
+
+function main() returns ExitCode
+	breaksOnTheArgument(2)
+	breaksOnTheArgument(9)
+	breaksUnderAPayload(1)
+	breaksUnderATakenPayload(1)
+	breaksFromANestedOne(1)
+	continues()
+	continuesTheOuterLoop()
+	leavesTheStatement(1)
+	leavesTheStatement(2)
+	return 0
+end 'main'
+
+//> pass-0 2 pass-0-two other-0
+//> pass-1 2 pass-1-two other-1
+//> broke 4
+//> pass-0 2 pass-0-two other-0
+//> pass-1 2 pass-1-two other-1
+//> pass-2 2 pass-2-two risky-pass-2
+//> pass-3 2 pass-3-two other-3
+//> broke 6
+//> note-0-one+risky-note-0
+//> borrowed 1
+//> note-0-one+risky-note-0
+//> taken 1
+//> nest 2 nest-0-two name-0-one+note-0-one+note-0
+//> nested
+//> c 2 c0-two kept-0
+//> c 2 c2-two kept-2
+//> c 2 c4-two kept-4
+//> continued
+//> g 2 g00-two cell-0
+//> g 2 g10-two cell-0
+//> w1-one+while-1
+//> w3-one+while-3
+//> after name-1
+//> after s2-one+gave-2

@@ -543,7 +543,7 @@ function checkWhile(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'badCond'
 	let invariant = ast.whileStmtInvariant(ms.tree(), id: s)
 	if invariant != 0 and not requireBool(c, p: p, ms: ms, e: invariant, keyword: "requires", errs: errs) then return
-	pushBlock(c, label: ast.whileStmtLabel(ms.tree(), id: s).clone(), isLoop: true, node: s)
+	pushBlock(c, label: ast.whileStmtLabel(ms.tree(), id: s).clone(), isLoop: true, givesValue: false, node: s)
 	checkBlock(c, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), errs: errs)
 	popBlock(c)
 end 'checkWhile'
@@ -655,7 +655,7 @@ function checkForBodyOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'checkForBodyOf'
 
 function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID)
-	pushBlock(c, label: ast.forStmtLabel(ms.tree(), id: s).clone(), isLoop: true, node: s)
+	pushBlock(c, label: ast.forStmtLabel(ms.tree(), id: s).clone(), isLoop: true, givesValue: false, node: s)
 	if ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
 		let top = table.predecessor(c.blocks.count())
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).isParallel = true
@@ -1960,14 +1960,18 @@ function resolveJump(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID,
 		i = i - 1
 		let frame = c.blockAt(i).clone()
 		if label == "" 'unlabelled'
-			if isBreak or frame.isLoop then return Option.some(frame.node)
-			continue 'blocks'
-		end 'unlabelled'
-		if frame.label != label then continue 'blocks'
-		if not isBreak and not frame.isLoop 'notLoop'
-			failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "'continue' names '{label}', which is not a loop", errs: errs)
+			if not isBreak and not frame.isLoop then continue 'blocks'
+		end 'unlabelled' else 'labelled'
+			if frame.label != label then continue 'blocks'
+			if not isBreak and not frame.isLoop 'notLoop'
+				failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "'continue' names '{label}', which is not a loop", errs: errs)
+				return Option.none
+			end 'notLoop'
+		end 'labelled'
+		if frame.givesValue and isBreak 'valueless'
+			refuseValuelessBreak(c, p: p, ms: ms, s: s, at: i, errs: errs)
 			return Option.none
-		end 'notLoop'
+		end 'valueless'
 		return Option.some(frame.node)
 	end 'blocks'
 	if label == "" 'noLoop'
@@ -1977,6 +1981,23 @@ function resolveJump(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID,
 	failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "no enclosing loop or match is labelled '{label}'", errs: errs)
 	return Option.none
 end 'resolveJump'
+
+// refuseValuelessBreak is the error of a break that would leave the match expression whose block is at 'at'. The fix it
+// offers is one that every place takes: a parallel loop takes no break (refuseParallelJump), and a default no return.
+function refuseValuelessBreak(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, at Count, mutates errs diag.ErrorList)
+	var fix = "give a value here, or stop with 'panic'"
+	var i = at
+	while i > 0 'outer'
+		i = i - 1
+		if c.blockAt(i).givesValue then continue 'outer'
+		if not c.blockAt(i).isParallel 'named'
+			let target = c.blockAt(i).label.clone()
+			fix = "write \"break '{target}'\" to leave '{target}', or give a value here"
+		end 'named'
+		break 'outer'
+	end 'outer'
+	failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "this 'break' would leave the match expression '{c.blockAt(at).label}' without a value: {fix}", errs: errs)
+end 'refuseValuelessBreak'
 
 // catching: beginCatching and endCatching surround code whose failures a try catches, whose handler names the error or not, and
 // give the errors they fail with.

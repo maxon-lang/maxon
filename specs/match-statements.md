@@ -296,7 +296,8 @@ while condition 'loop'
 end 'loop'
 ```
 
-`break` is not allowed in match expressions (with `gives`), since every arm must produce a value.
+A match expression (with `gives`) is no target of `break`, since every arm must produce a value or leave.
+A labelled `break` may leave a loop or match statement around it.
 
 ## Rules
 
@@ -1924,6 +1925,287 @@ end 'main'
 ```
 ```exitcode
 32
+```
+
+A match expression is no target of a `break`: the match would have no value. Here the message names the loop
+around it.
+
+<!-- test: match-break.expression-otherwise-break -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function main() returns ExitCode
+	for k in 0 upto 3 'each'
+		let w = match k 'which'
+			1 gives try risky() otherwise break
+			default gives 2
+		end 'which'
+		print("{w}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-otherwise-break.maxon:15:34: this 'break' would leave the match expression 'which' without a value: write "break 'each'" to leave 'each', or give a value here
+```
+
+Naming the match expression in the `break` is refused as the bare one is.
+
+<!-- test: match-break.expression-named-by-its-break -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function main() returns ExitCode
+	for k in 0 upto 3 'each'
+		let w = match k 'which'
+			1 gives try risky() otherwise break 'which'
+			default gives 2
+		end 'which'
+		print("{w}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-named-by-its-break.maxon:15:34: this 'break' would leave the match expression 'which' without a value: write "break 'each'" to leave 'each', or give a value here
+```
+
+<!-- test: match-break.expression-break-in-a-handler-block -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function main() returns ExitCode
+	for k in 0 upto 3 'each'
+		let w = match k 'which'
+			1 gives try risky() otherwise 'failed'
+				break
+			end 'failed'
+			default gives 2
+		end 'which'
+		print("{w}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-break-in-a-handler-block.maxon:16:5: this 'break' would leave the match expression 'which' without a value: write "break 'each'" to leave 'each', or give a value here
+```
+
+A loop inside the handler is no way out of the expression either: a `break` that names the match from it is
+refused, and the loop it names is the one around the match.
+
+<!-- test: match-break.expression-named-from-a-loop-in-a-handler -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function main() returns ExitCode
+	for k in 0 upto 3 'each'
+		let w = match k 'which'
+			1 gives try risky() otherwise 'failed'
+				for i in 0 upto 3 'inner'
+					if i == 1 then break 'which'
+				end 'inner'
+				return 1
+			end 'failed'
+			default gives 2
+		end 'which'
+		print("{w}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-named-from-a-loop-in-a-handler.maxon:17:21: this 'break' would leave the match expression 'which' without a value: write "break 'each'" to leave 'each', or give a value here
+```
+
+With no loop or match statement around the expression there is nothing to name.
+
+<!-- test: match-break.expression-with-no-loop-around -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function pick(k Count) returns Count
+	let w = match k 'which'
+		1 gives try risky() otherwise break
+		default gives 2
+	end 'which'
+	return w
+end 'pick'
+
+function main() returns ExitCode
+	print("{pick(1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-with-no-loop-around.maxon:14:33: this 'break' would leave the match expression 'which' without a value: give a value here, or stop with 'panic'
+```
+
+A `parallel` loop takes neither a `break` nor a `return`, so the message offers neither.
+
+<!-- test: match-break.expression-in-a-parallel-loop -->
+```maxon
+typealias Count = int(0 to 1000)
+
+typealias Counts = Array with Count
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function main() returns ExitCode
+	var counts = Counts.filled(3, value: 1)
+	parallel x in counts 'each'
+		x = match x 'which'
+			1 gives try risky() otherwise break
+			default gives 2
+		end 'which'
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-in-a-parallel-loop.maxon:18:34: this 'break' would leave the match expression 'which' without a value: give a value here, or stop with 'panic'
+```
+
+The match expression a `break` names may be one further out than the arm it stands in.
+
+<!-- test: match-break.expression-around-another -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function main() returns ExitCode
+	for k in 0 upto 3 'each'
+		let w = match k 'outer'
+			1 gives match k 'inner'
+				1 gives try risky() otherwise break 'outer'
+				default gives 3
+			end 'inner'
+			default gives 2
+		end 'outer'
+		print("{w}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-around-another.maxon:16:35: this 'break' would leave the match expression 'outer' without a value: write "break 'each'" to leave 'each', or give a value here
+```
+
+<!-- test: match-break.expression-returned -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function pick(k Count) returns Count
+	while k < 3 'again'
+		return match k 'which'
+			1 gives try risky() otherwise break
+			default gives 2
+		end 'which'
+	end 'again'
+	return 0
+end 'pick'
+
+function main() returns ExitCode
+	print("{pick(1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-returned.maxon:15:34: this 'break' would leave the match expression 'which' without a value: write "break 'again'" to leave 'again', or give a value here
+```
+
+A match statement around the expression is named as a loop is.
+
+<!-- test: match-break.expression-as-an-argument -->
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function risky() returns Count throws Boom
+	throw Boom.bang
+end 'risky'
+
+function show(n Count)
+	print("{n}\n")
+end 'show'
+
+function main() returns ExitCode
+	match 1 'check'
+		1 then show(match 1 'which'
+			1 gives try risky() otherwise break
+			default gives 2
+		end 'which')
+		default then show(0)
+	end 'check'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2001: specs/match-statements/match-break.expression-as-an-argument.maxon:19:34: this 'break' would leave the match expression 'which' without a value: write "break 'check'" to leave 'check', or give a value here
 ```
 
 ### Default Throws on Non-Enum Match
