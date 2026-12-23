@@ -4,7 +4,7 @@ The gate that says the multi-core runtime **truly works** before the compiler de
 **x64-windows**.
 
 The runtime the compiler emits into every compiled binary has a heap per thread, whose fast path takes
-no lock, with a list of remote frees per heap that other threads push batches onto (`runtime/heap.maxon`),
+no lock, with a central record that threads give batches of freed slots to and take them from (`runtime/heap.maxon`),
 plus a green-thread scheduler that spawns worker OS threads (Ms) on demand. Those cross-P paths have no coverage anywhere else:
 a spec case is a Maxon program the harness compiles and runs once, and everything here is a **sweep**
 across processor counts, a repetition count, or a latency — readings a single case cannot take.
@@ -173,7 +173,7 @@ These still prove determinism, leak-freedom and single-shard allocator churn. �
 COVERS A CROSS-P FREE**, and none should be read as doing so.
 
 - **`alloc-torture.maxon`** — hundreds of tasks, each handed a managed `StringArray` the spawn site
-  increfs and the async trampoline finally decrefs. Written to drive the remote-free push from the
+  increfs and the async trampoline finally decrefs. Written to drive the free of another thread's box from the
   allocate side. A `--debugstream` build logs one `alloc-task` event a task and prints `tasks=`, which
   `validate.sh`'s traced check counts.
 - **`remote-free-torture.maxon`** — the same subject from the allocate-then-sleep side: a green
@@ -210,7 +210,7 @@ row from it, not from this prose. `pin-matrix.sh` agrees by construction: its `e
 `min(N, HOST_CPUS)` and its `default` row is `HOST_CPUS` itself.
 
 ⚠ **NO READING COUNTS A CROSS-THREAD FREE.** `HeapStats` reads only what the heap counts
-(`docs/DIFFERENCES.md`), so a run that drives the remote-free road shows that it was driven, not that
+(`docs/DIFFERENCES.md`), so a run that frees on another thread shows that it was driven, not that
 it was taken.
 
 ## The three checks

@@ -226,8 +226,8 @@
 # TABLE. `service-torture` moves 4,800 freshly built heap `String`s across to
 # twelve services and `service-fanin-torture` moves 4,800 the other way — in both,
 # a record allocated on the M that built it is RELEASED on whichever M ran its
-# handler, which is the remote-free push these two were written for. No library
-# surface counts that push (`HeapStats` reads only what the heap counts), so their
+# handler, which is the cross-thread free these two were written for. No library
+# surface counts that free (`HeapStats` reads only what the heap counts), so their
 # rows show the road was driven, not that it was taken.
 #
 # ⭐⭐ syscall-stack-torture IS THE ONLY ONE THAT PUTS TWO Ms INSIDE THE SYSCALL

@@ -1,6 +1,6 @@
 ---
 title: Memory Allocator
-description: The runtime heap — per-thread heaps, the page heap, remote frees, scavenging and the zeroing contract.
+description: The runtime heap — per-thread heaps, the page heap, the central record, scavenging and the zeroing contract.
 sidebar:
   order: 4
 ---
@@ -16,12 +16,13 @@ allocator code.
    `lock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`), freeing (`pageFree`), and
    in-place extension (`pageExtend`).
 2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 1024-byte-aligned heap record
-   (`heapAlignBytes = 1024`, `heapRecordBytes = 2592`) reachable from `contextHeapOffset`. Every allocated
-   box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `heapRecordAddress | sampledBit | classKey`:
+   (`heapAlignBytes = 1024`, `heapRecordBytes = 2448`) reachable from `contextHeapOffset`. Every allocated
+   box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `centralRecordAddress | sampledBit | classKey`:
    the key in the low 9 bits (`heapKeyMask = 0x1F8`, `heapLargeKey = 504` for large runs), whose lowest bit, which
    no key has, marks an array that is the runtime's own (`heapScaffoldBit = 1`, the log's scratch bytes), the heap
-   profile's mark above it (`heapSampledBit = 0x200`), and the record's address above both (`heapRecordMask`), which
-   is why the record is aligned to 1024 bytes.
+   profile's mark above it (`heapSampledBit = 0x200`), and above both (`heapRecordMask`) the address of the process's
+   central record (`pagesCentralOffset`), which is why a record is aligned to 1024 bytes. The header names no thread, and
+   no reuse of a slot writes it: `boxCapacity` finds the class's size by it.
 
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
 `allocUncounted`, `free`, and `freeUncounted`.
@@ -34,23 +35,25 @@ Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc
   holds at most two batches of the class (`batchBytes = 16384` of slots, 2 to 256 of them): a free into a full
   stack first moves the oldest batch to the page heap's central record (`spillBatch`, under
   `pagesCentralLockOffset`), as Go's `mcache` returns a span to its `mcentral`. When a class stack is empty
-  (`classMiss`), the thread drains its remote free list (`takeRemote`), then takes a batch from the central record
-  (`takeCentral`, which writes its own heap into each slot's header), or carves from a per-heap bump chunk (`firstChunkBytes = 16384` doubling up to `chunkBytes = 1048576`) backed by
+  (`classMiss`), the thread takes a batch from the central record (`takeCentral`), or carves from a per-heap bump chunk (`firstChunkBytes = 16384` doubling up to `chunkBytes = 1048576`) backed by
   `pageAlloc`.
 - **Large boxes (`> 8192` bytes).** Allocated as whole-page runs via `allocLarge` (`runtime/heap.maxon`),
   backed by `pageAlloc` (`runtime/pages.maxon`).
   Freed runs up to `largeKeptBytes` (512 KiB) are cached per thread in 32 slots (`heapLargeSlotsOffset`),
   and growable buffers can extend in place via `growInPlace` / `pageExtend`.
 
-## Owning-thread and remote frees
+## A free slot has no owner
 
-- **Owning thread.** `free` and `freeUncounted` compare the box header's masked heap address against the
-  current thread's heap. Matching frees run `freeOwned` with no lock and no atomic, pushing onto the class's
-  free stack (growing the stack via `freeFull` when full).
-- **Remote thread.** Small boxes freed on another thread go to `freeOther`, which batches up to
-  `remoteBatchBoxes` (64) boxes for one owner and flushes the batch onto the owner's `heapRemoteOffset` list
-  with a single compare-and-swap (`flushBatch`). The owner drains the whole list with one `atomicExchange`
-  in `takeRemote`. Remote large frees are placed in the freeing thread's kept large-run cache.
+- **Any thread.** `free` and `freeUncounted` push the box onto the class's stack of the thread that runs them
+  (`freeOwned`), with no lock and no atomic, whichever thread carved the slot; a full stack grows or spills a batch
+  (`freeFull`). A large box's run goes to that thread's kept runs. A thread that has no heap yet makes one first
+  (`freeFirst`).
+- **From one thread to another.** Slots move only through the central record, a batch for each hold of its lock: the
+  boxes of a service's messages, allocated by the senders and freed where the service runs, come back to the senders so.
+- **A thread that stops.** Before a thread joins the scheduler's idle list (`stopThread`), it gives the central record
+  every slot on its stacks if it has spilled since it last did (`flushSpilled`), so that what an idle thread freed is there
+  for the others, as Go's `mcache.releaseAll` flushes a processor's spans. One that has not spilled keeps at most two
+  batches of each class. `HeapStats.scavenge()` flushes the calling thread's stacks whether or not it has spilled.
 
 ## Scavenging
 
@@ -109,6 +112,7 @@ profiled form (`ir.heapProfileSwaps`), so no other build carries a branch of the
 
 `HeapStats` reads per-heap plain counters (`heapAllocsOffset`, `heapFreesOffset`, `heapAllocBytesOffset`).
 Under `--count-allocations`, `liveBoxes()` (`runtime/heap.maxon`) runs after `quiesceForCount` parks all
-worker threads and sums `heapOutOffset` minus stacked, remote, and batched slots across all thread heaps. When the sum is not 0,
-`checkLeaks` writes each of those figures per heap from the same functions (`heapStackedSlots`, `heapRemoteSlots`) after the
-count's line.
+worker threads and sums `heapOutOffset` minus stacked slots (`heapStackedSlots`) across all thread heaps. A heap's `heapOutOffset` counts the
+slots it carves and takes from the central record, less those it gives to it, so the slots on the central record are in no
+heap's figure, and one heap's figure is below 0 where its thread freed what others allocated. When the sum is not 0,
+`checkLeaks` writes those figures per heap after the count's line.

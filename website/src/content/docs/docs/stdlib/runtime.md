@@ -410,7 +410,7 @@ halts the run with the reason `heapCounts` (exit 6). Run a program that reads th
 | `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, the sum of the heaps' counts. Each figure only rises, so two readings bracket a phase while other threads allocate. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
-`scavenge()` gives the running thread's kept runs of large values back to the page heap, then hands the
+`scavenge()` gives the slots the running thread freed to every thread's use and its kept runs of large values back to the page heap, then hands the
 operating system the physical pages of every group of free pages (the system's page, at least 16 KB) that was free at the release pass
 before as well, whether that pass was an earlier call or one the runtime ran itself. The first call after a
 population is dropped can answer 0 and the second answers the bytes; a page reused in between stays committed.

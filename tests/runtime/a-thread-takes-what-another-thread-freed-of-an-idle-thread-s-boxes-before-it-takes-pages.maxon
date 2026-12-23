@@ -1,0 +1,107 @@
+// A freed small box goes on the class stack of the thread that frees it, whoever carved it, and past two batches of a class to
+// the central record, so what a thread frees of an idle thread's boxes serves the next thread that allocates them. Three threads
+// do the three jobs, each stopped on the idle list before the next starts: the first allocates about 50 MB of boxes of four
+// classes, the second frees them all, and the third allocates the same again, while the page heap's pages in use grow by less
+// than a twentieth.
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> three threads did the three jobs: true
+//> the second allocation grew the pages in use by less than a twentieth: true
+
+// A round of the four box sizes is 13856 bytes of slots, so the rounds are about 50 MB.
+let testRounds = 3600 as Count
+
+let testRoundBoxes = 4 as Count
+
+let testBoxes = testRounds * testRoundBoxes
+
+// The record the threads share with main: the boxes, one word each, and the pages in use around the third thread's allocation.
+let tableOffset = 0 as Count
+
+let beforeOffset = 8 as Count
+
+let afterOffset = 16 as Count
+
+let recordBytes = 24 as Count
+
+// The grown pages are fewer than the pages before over this.
+let growthDivisor = 20 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let record = alloc(recordBytes)
+	let table = alloc(testBoxes * wordBytes)
+	__Raw.storeWord(record, offset: tableOffset, value: table)
+	let first = runOnThread(scheduler, code: __Raw.codeAddress("allocates"), record: record)
+	let second = runOnThread(scheduler, code: __Raw.codeAddress("frees"), record: record)
+	let third = runOnThread(scheduler, code: __Raw.codeAddress("allocatesAgain"), record: record)
+	let before = __Raw.loadWord(record, offset: beforeOffset)
+	let after = __Raw.loadWord(record, offset: afterOffset)
+	freeBoxes(table)
+	free(table)
+	free(record)
+	let context = __Raw.threadContext()
+	let apart = first != second and second != third and first != third and first != context and second != context and third != context
+	print("three threads did the three jobs: {apart}\n")
+	print("the second allocation grew the pages in use by less than a twentieth: {after < __Raw.wrappingAdd(before, right: before / growthDivisor)}\n")
+	write(standardErrorStream, text: "pages in use before the second allocation {before}, after it {after}\n")
+	return 0
+end 'main'
+
+// runOnThread starts a thread that runs a job, and sleeps until it has stopped on the idle list, where it runs nothing.
+function runOnThread(scheduler Count, code Count, record Count) returns Count
+	let thread = startTestThread(scheduler, code: code, argument: record)
+	awaitStopped(thread)
+	return thread
+end 'runOnThread'
+
+function allocates(context Count) returns Count
+	setThreadIdentity(context)
+	allocateBoxes(__Raw.loadWord(testThreadArgument(context), offset: tableOffset))
+	endTestThread(context)
+	return 0
+end 'allocates'
+
+function frees(context Count) returns Count
+	setThreadIdentity(context)
+	freeBoxes(__Raw.loadWord(testThreadArgument(context), offset: tableOffset))
+	endTestThread(context)
+	return 0
+end 'frees'
+
+function allocatesAgain(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let pages = runningPages()
+	__Raw.storeWord(record, offset: beforeOffset, value: __Raw.loadWord(pages, offset: pagesInUseOffset))
+	allocateBoxes(__Raw.loadWord(record, offset: tableOffset))
+	__Raw.storeWord(record, offset: afterOffset, value: __Raw.loadWord(pages, offset: pagesInUseOffset))
+	endTestThread(context)
+	return 0
+end 'allocatesAgain'
+
+function testBoxBytes(box Count) returns Count
+	return match box mod testRoundBoxes 'size'
+		0 gives 512 as Count
+		1 gives 1024 as Count
+		2 gives 4096 as Count
+		default gives 8192 as Count
+	end 'size'
+end 'testBoxBytes'
+
+function allocateBoxes(table Count)
+	for i in 0 upto testBoxes 'boxes'
+		__Raw.storeWord(table, offset: i * wordBytes, value: allocUnzeroed(testBoxBytes(i)))
+	end 'boxes'
+end 'allocateBoxes'
+
+function freeBoxes(table Count)
+	for i in 0 upto testBoxes 'boxes'
+		free(__Raw.loadWord(table, offset: i * wordBytes))
+	end 'boxes'
+end 'freeBoxes'
+
+// unsupported-targets: wasm32-wasi

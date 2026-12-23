@@ -1,0 +1,175 @@
+// A thread that has spilled into the central record gives it the rest of its free slots as it stops, before it is on the idle
+// list, where the leak check reads its heap. Two threads spill and stop while two others spill into the central record and take
+// from it; a third stops while those two wait, and is held at its park, where it is on the list and main finds its stacks empty.
+// A last one stops as main returns, and the leak check, which waits for every thread to be on the list, reads its heap. No box
+// is handed to two places, each holds what its place wrote until it is freed, the live boxes are the ones held, and no free
+// slot is held or free twice.
+// with: runtime/calls
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> the threads that spilled gave their slots up as they stopped
+//> no box was handed out twice, and the live boxes are the ones held
+// model-harness: processors 1 2 3 4, steps 3462175
+
+// The parties that start together: the first two stop, the others churn.
+let parties = 4 as Count
+
+let stoppers = 2 as Count
+
+// The one that stops while the churners wait has the places after theirs.
+let lateFirst = parties * partyPlaces
+
+let partyPlaces = 16 as Count
+
+let places = (parties + 1) * partyPlaces
+
+let rounds = 3 as Count
+
+// A stopper holds the boxes of every ninth of its places, one of each size.
+let keptStep = 9 as Count
+
+// The record the threads share with main: the gate the parties start at, the gate the churners stop at, how many churners have
+// ended their rounds and the frees made through the counted door.
+let goOffset = 0 as Count
+
+let endOffset = 8 as Count
+
+let churnedOffset = 16 as Count
+
+let freesOffset = 24 as Count
+
+let sharedBytes = 32 as Count
+
+// The record of one party, its thread's argument: the shared record, the table and its first place.
+let partySharedOffset = 0 as Count
+
+let partyTableOffset = 8 as Count
+
+let partyFirstOffset = 16 as Count
+
+let partyBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let shared = alloc(sharedBytes)
+	let table = alloc(places * wordBytes)
+	let records = alloc((parties + 1) * partyBytes)
+	let threads = alloc(parties * wordBytes)
+	for index in 0 upto parties + 1 'records'
+		let record = __Raw.wrappingAdd(records, right: index * partyBytes)
+		__Raw.storeWord(record, offset: partySharedOffset, value: shared)
+		__Raw.storeWord(record, offset: partyTableOffset, value: table)
+		__Raw.storeWord(record, offset: partyFirstOffset, value: index * partyPlaces)
+	end 'records'
+	let liveBefore = liveBoxes()
+	let freesBefore = heapProcessFrees()
+	for index in 0 upto parties 'start'
+		let code = __Raw.codeAddress("stopper") if index < stoppers else __Raw.codeAddress("churner")
+		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: code, argument: __Raw.wrappingAdd(records, right: index * partyBytes)))
+	end 'start'
+	__Raw.storeRelease(shared, offset: goOffset, value: set)
+	testStateChanged(scheduler)
+	awaitCount(shared, offset: churnedOffset, count: parties - stoppers)
+	for index in 0 upto stoppers 'stopped'
+		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+	end 'stopped'
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	requireAccounted(table, places: places, liveBefore: liveBefore, taken: 0, freesBefore: freesBefore, frees: frees, when: "once the stoppers had stopped")
+	// The hold keeps the late one from anything after its push onto the idle list. A thread held so never runs a green thread, so
+	// main is not preempted meanwhile, whose wake of a stopped thread would take it.
+	testHoldsChange(scheduler, clear: 0, add: testHoldPark or testHoldNoPreempt)
+	let late = startTestThread(scheduler, code: __Raw.codeAddress("stopper"), argument: __Raw.wrappingAdd(records, right: parties * partyBytes))
+	awaitStopped(late)
+	let stacked = heapStackedSlots(__Raw.loadWord(late, offset: contextHeapOffset))
+	if stacked != 0 then panic("a thread that had spilled is on the idle list with {stacked} free slots on its stacks")
+	requireAccounted(table, places: places, liveBefore: liveBefore, taken: 0, freesBefore: freesBefore, frees: frees, when: "as a thread that had spilled stopped")
+	testHoldsChange(scheduler, clear: testHoldPark or testHoldNoPreempt or testParkHeld, add: 0)
+	__Raw.storeRelease(shared, offset: endOffset, value: set)
+	testStateChanged(scheduler)
+	for index in stoppers upto parties 'ended'
+		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+	end 'ended'
+	requireAccounted(table, places: places, liveBefore: liveBefore, taken: 0, freesBefore: freesBefore, frees: frees, when: "once every party had stopped")
+	for place in 0 upto places 'drop'
+		if __Raw.loadWord(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
+	end 'drop'
+	free(threads)
+	free(records)
+	free(table)
+	free(shared)
+	print("the threads that spilled gave their slots up as they stopped\n")
+	print("no box was handed out twice, and the live boxes are the ones held\n")
+	// The leaver's table and count are kept, since main does not wait for it.
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("leaver"), argument: keep((partyPlaces + 1) * wordBytes))
+	return 0
+end 'main'
+
+// stopper takes a box at each of its places, frees all but a few, which spills, and stops.
+function stopper(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let shared = __Raw.loadWord(record, offset: partySharedOffset)
+	let table = __Raw.loadWord(record, offset: partyTableOffset)
+	let first = __Raw.loadWord(record, offset: partyFirstOffset)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	for at in 0 upto partyPlaces 'take'
+		takeBox(table, places: places, place: __Raw.wrappingAdd(first, right: at))
+	end 'take'
+	for at in 0 upto partyPlaces 'drop'
+		if at mod keptStep != 0 then dropBox(table, place: __Raw.wrappingAdd(first, right: at), frees: frees)
+	end 'drop'
+	requireSpilled(context)
+	endTestThread(context)
+	return 0
+end 'stopper'
+
+// churner takes and frees a box at each of its places, over and over, then waits for main and stops.
+function churner(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let shared = __Raw.loadWord(record, offset: partySharedOffset)
+	let table = __Raw.loadWord(record, offset: partyTableOffset)
+	let first = __Raw.loadWord(record, offset: partyFirstOffset)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	for _ in 0 upto rounds 'rounds'
+		for at in 0 upto partyPlaces 'take'
+			takeBox(table, places: places, place: __Raw.wrappingAdd(first, right: at))
+		end 'take'
+		for at in 0 upto partyPlaces 'drop'
+			dropBox(table, place: __Raw.wrappingAdd(first, right: at), frees: frees)
+		end 'drop'
+	end 'rounds'
+	requireSpilled(context)
+	countTold(shared, offset: churnedOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: endOffset))
+	endTestThread(context)
+	return 0
+end 'churner'
+
+// leaver takes and frees a box at each place of a table of its own, the word after it counting its frees, and stops.
+function leaver(context Count) returns Count
+	setThreadIdentity(context)
+	let table = testThreadArgument(context)
+	let frees = __Raw.wrappingAdd(table, right: partyPlaces * wordBytes)
+	for at in 0 upto partyPlaces 'take'
+		takeBox(table, places: partyPlaces, place: at)
+	end 'take'
+	for at in 0 upto partyPlaces 'drop'
+		dropBox(table, place: at, frees: frees)
+	end 'drop'
+	requireSpilled(context)
+	endTestThread(context)
+	return 0
+end 'leaver'
+
+// requireSpilled panics unless the thread has given a batch to the central record, without which its stop would give nothing.
+function requireSpilled(context Count)
+	if __Raw.loadWord(__Raw.loadWord(context, offset: contextHeapOffset), offset: heapSpilledOffset) == unset then panic("a thread of the test stops without having spilled")
+end 'requireSpilled'
+
+// unsupported-targets: wasm32-wasi

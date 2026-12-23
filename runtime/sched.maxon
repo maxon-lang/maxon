@@ -1000,6 +1000,8 @@ end 'startIdle'
 // that readies the quiesce waiter, the thread leaves the list again and runs it.
 function stopThread(context Count) returns bool
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	// Before the push onto the idle list, which publishes the heap's counts to quiesceForCount.
+	flushSpilled(__Raw.loadWord(context, offset: contextHeapOffset))
 	lock(scheduler, offset: schedLockOffset)
 	if drainEnded(context, scheduler: scheduler) 'ended'
 		unlock(scheduler, offset: schedLockOffset)
@@ -2697,8 +2699,8 @@ end 'requestedWorkers'
 // its kept runs and waiting, touches no word heapLive reads), so the lock that takes it off is its acknowledgement, a full
 // barrier that publishes those changes. Taken off, it waits for good, since only a thread that took it off the list hands it
 // a processor or wakes it (takeThreadFor, letHandGo, startPinned for a pinned one, and none is pinned). The monitor is no
-// thread of the list; liveBoxes walks its heap too (firstHeapThread), it allocates and frees no heap box (only keep() runs
-// on it, through the shared page heap, so its heap stays noHeap), and with nothing left it readies, wakes and starts nothing.
+// thread of the list; liveBoxes walks its heap too (firstHeapThread), it frees a heap box only as it takes events, which it
+// ends before the drain's end is decided, and with nothing left it readies, wakes and starts nothing.
 //
 // The wait ends because every other thread reaches the idle list once the drain has ended with every processor idle and
 // mainRun has found no behaviour or green thread live (nothingLeft), and since the drain's end is decided no thread is given a processor

@@ -1,0 +1,116 @@
+// A thread with no heap yet makes one at its first free, by free and by freeUncounted alike, and the box goes on its stack and
+// its counts. Main makes boxes for four threads that free them as the first thing their heaps do, while two more allocate and
+// free the same two classes, a batch of each a few slots, so that every thread spills into the central record and takes from
+// it. Each then takes and frees boxes of its own and keeps a third of the last. No box is handed to two places, each holds what
+// its place wrote until it is freed, and at the end the live boxes are the ones held.
+// with: runtime/calls
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> four threads freed with no heap, and every free was counted
+//> no box was handed out twice, and the live boxes are the ones held
+// model-harness: processors 1 2 3 4, steps 5608581
+
+let freers = 4 as Count
+
+let parties = 6 as Count
+
+let partyPlaces = 16 as Count
+
+let places = parties * partyPlaces
+
+// The places whose boxes main makes, those of the freers, which come first.
+let givenPlaces = freers * partyPlaces
+
+let rounds = 2 as Count
+
+// Every third place of a party holds its box at the party's end.
+let keptStep = 3 as Count
+
+// The record the threads share with main: the gate they start at and the frees they made through the counted door.
+let goOffset = 0 as Count
+
+let freesOffset = 8 as Count
+
+let sharedBytes = 16 as Count
+
+// The record of one party, its thread's argument: the shared record, the table, its first place and how far past it a freer
+// starts, two places for the odd ones, whose first free is then of an uncounted box.
+let partySharedOffset = 0 as Count
+
+let partyTableOffset = 8 as Count
+
+let partyFirstOffset = 16 as Count
+
+let partyStartOffset = 24 as Count
+
+let partyBytes = 32 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let shared = alloc(sharedBytes)
+	let table = alloc(places * wordBytes)
+	let records = alloc(parties * partyBytes)
+	let threads = alloc(parties * wordBytes)
+	for place in 0 upto givenPlaces 'give'
+		takeBox(table, places: places, place: place)
+	end 'give'
+	let liveBefore = liveBoxes()
+	let freesBefore = heapProcessFrees()
+	for index in 0 upto parties 'start'
+		let record = __Raw.wrappingAdd(records, right: index * partyBytes)
+		__Raw.storeWord(record, offset: partySharedOffset, value: shared)
+		__Raw.storeWord(record, offset: partyTableOffset, value: table)
+		__Raw.storeWord(record, offset: partyFirstOffset, value: index * partyPlaces)
+		__Raw.storeWord(record, offset: partyStartOffset, value: (index mod 2) * 2)
+		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("party"), argument: record))
+	end 'start'
+	__Raw.storeRelease(shared, offset: goOffset, value: set)
+	testStateChanged(scheduler)
+	for index in 0 upto parties 'stopped'
+		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+	end 'stopped'
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	requireAccounted(table, places: places, liveBefore: liveBefore, taken: givenPlaces, freesBefore: freesBefore, frees: frees, when: "once every party had stopped")
+	for place in 0 upto places 'drop'
+		if __Raw.loadWord(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
+	end 'drop'
+	free(threads)
+	free(records)
+	free(table)
+	free(shared)
+	print("four threads freed with no heap, and every free was counted\n")
+	print("no box was handed out twice, and the live boxes are the ones held\n")
+	return 0
+end 'main'
+
+function party(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let shared = __Raw.loadWord(record, offset: partySharedOffset)
+	let table = __Raw.loadWord(record, offset: partyTableOffset)
+	let first = __Raw.loadWord(record, offset: partyFirstOffset)
+	let start = __Raw.loadWord(record, offset: partyStartOffset)
+	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	if first < givenPlaces 'freer'
+		if __Raw.loadWord(context, offset: contextHeapOffset) != noHeap then panic("a freeing thread had a heap before its first free")
+		for at in 0 upto partyPlaces 'given'
+			dropBox(table, place: __Raw.wrappingAdd(first, right: __Raw.wrappingAdd(at, right: start) mod partyPlaces), frees: frees)
+		end 'given'
+	end 'freer'
+	for round in 0 upto rounds 'rounds'
+		for at in 0 upto partyPlaces 'take'
+			takeBox(table, places: places, place: __Raw.wrappingAdd(first, right: at))
+		end 'take'
+		for at in 0 upto partyPlaces 'drop'
+			if round + 1 < rounds or at mod keptStep != 0 then dropBox(table, place: __Raw.wrappingAdd(first, right: at), frees: frees)
+		end 'drop'
+	end 'rounds'
+	endTestThread(context)
+	return 0
+end 'party'
+
+// unsupported-targets: wasm32-wasi

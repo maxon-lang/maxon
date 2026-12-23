@@ -9,7 +9,7 @@
 # frame is a COROUTINE of the green thread that called it — published to that thread's own queue,
 # never to a P ring — so `alloc-torture`'s tasks never leave `main`'s strand and can witness neither
 # a second worker nor a cross-thread free. `service-torture` and `service-fanin-torture` `spawn` real green threads
-# and move tens of thousands of heap `String`s between Ms, which IS the remote-free push.
+# and move tens of thousands of heap `String`s between Ms, which IS the free of another thread's box.
 #
 # ⇒ checks 1 and 3 span both kinds; check 2 belongs to the service programs alone.
 #

@@ -5810,22 +5810,19 @@ nothing.
   so `runtime::alloc` and `runtime::free` take no lock and write no word that another thread writes (the process heap's lock
   serialized the workers, and its calls were about 40% of a build). A box of up to 8 KB is a slot of a size class (one per
   word up to 256 bytes, then four per power of two up to 8 KB), carved from chunks of the page heap that the heap's classes
-  share (16 KB doubling to 1 MB), and a larger box is a run of the page heap of its own. A word before every box holds its heap's
-  record, aligned to 1024 bytes, plus its class's key and, between them, the heap profile's mark of a sampled box, so `free`
-  (which skips 0) finds both from the box alone and pushes the
+  share (16 KB doubling to 1 MB), and a larger box is a run of the page heap of its own. A word before every box holds the address of the
+  process's central record, aligned to 1024 bytes, plus its class's key and, between them, the heap profile's mark of a sampled box, so `free`
+  (which skips 0) finds the class from the box alone and pushes the
   box's address on the class's stack, which `alloc` pops and zeroes; the stacks are apart from the slots, so an alloc reads
-  nothing of a slot that may have left the cache. A behaviour may free what another worker allocated: a box of another heap
-  goes on that heap's list of remote frees, linked through the dead box, and the owner takes the whole list with one
-  exchange when a class of its runs out, as mimalloc's thread-free list works; only the owner takes, and takes everything,
-  so no push meets a box taken and pushed again. A class's stack holds at most two batches (16 KB of slots, 2 to 256 of
+  nothing of a slot that may have left the cache. A behaviour may free what another worker allocated: a free slot has no
+  owner, and goes on the stack of the worker that frees it, as Go's sweep gives a span to the processor that swept it, so that
+  nothing freed waits for an idle worker to look at it. A class's stack holds at most two batches (16 KB of slots, 2 to 256 of
   them): a free into a full stack moves its oldest batch to the page heap's central record under one lock, and a class
-  that runs out takes a batch from there before it carves, writing its own heap into each slot's header (Go's
+  that runs out takes a batch from there before it carves (Go's
   `mcache.refill` and `mcentral.uncacheSpan`, tcmalloc's transfer cache), so the slots that one worker freed serve every
-  other worker instead of waiting in the heap of the one that freed them. A build given `--poison-freed` fills each box at its door, `free` or
-  `freeUncounted`, with `0x3F` over its whole capacity before any list links it (`rt.poisonFreedFill`, Go's `clobberfree`),
-  and the owner puts a box it takes from its list back in its class without passing a door again. The freeing thread gathers up to 64 boxes of one owner and pushes them with
-  one compare-exchange, as snmalloc batches its remote frees, since a service's messages are allocated by the sender and freed
-  by every worker that runs them, and a push per box had them all fight for the owner's word. A mask over the address would
+  other worker, the boxes of a service's messages their senders again. A worker that stops for want of work after it spilled
+  gives the central record all it holds (`flushSpilled`, Go's `mcache.releaseAll`). A build given `--poison-freed` fills each box at its door, `free` or
+  `freeUncounted`, with `0x3F` over its whole capacity before any stack holds it (`rt.poisonFreedFill`, Go's `clobberfree`). A mask over the address would
   save the header word, but the page heap's runs are not aligned to a chunk's size, so a large box would carry up to a chunk
   of padding or every free a lookup in a map of the address space. A freed large box's run is kept by the freeing thread's
   heap (up to 32 runs and 512 KB, the 64 pages of Go's per-processor page cache, the one kept longest given back to the page heap first to make room, and all of them when the

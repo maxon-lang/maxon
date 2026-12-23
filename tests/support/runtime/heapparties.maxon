@@ -1,0 +1,136 @@
+// What the tests of the heap whose parties are threads share: the wait for a thread's stop on the idle list, and the boxes the
+// parties hold, in a table of one word for each place a box may be held at. A place gives its box's size, one of two whose batch
+// is a few slots, and the pair of doors it is made and freed by. A box is filled whole with a word of its place, checked whole
+// before it is freed, and no two places hold one address.
+
+// The sizes of the boxes of the even places and of the odd ones, classes of which a batch is 3 slots and 2.
+let evenPlaceBytes = 5000 as Count
+
+let oddPlaceBytes = 7000 as Count
+
+// A place's word is this with the place in its low bytes.
+let placePattern = 0x5AB0C5AB00000000 as Count
+
+// The most slots that requireFreeSlotsApart meets on the class stacks.
+let mostFreeSlots = 1024 as Count
+
+// awaitStopped sleeps, keeping its processor, until a thread has stopped on the idle list. It takes the lock that the thread
+// was listed under, so that the caller reads what the thread wrote before its stop. The caller is pinned from before the thread
+// started: a stopped thread is woken where there is work for a processor, and the caller, run on the thread it waits for, would
+// wait for itself.
+export function awaitStopped(thread Count)
+	if schedPinDepth() == 0 then panic("a green thread that is not pinned waits for a thread's stop")
+	watchOnThread(__Raw.codeAddress("hasStopped"), argument: thread)
+	let scheduler = schedulerOfThread()
+	lock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
+end 'awaitStopped'
+
+function hasStopped(thread Count) returns Count
+	return __Raw.loadAcquire(thread, offset: contextStoppedOffset)
+end 'hasStopped'
+
+export function placeBytes(place Count) returns Count
+	return evenPlaceBytes if place mod 2 == 0 else oddPlaceBytes
+end 'placeBytes'
+
+// placeCounted is whether the box of a place is made by alloc and freed by free, and else by the uncounted doors: two places
+// of each in turn.
+export function placeCounted(place Count) returns bool
+	return place mod 4 < 2
+end 'placeCounted'
+
+// takeBox makes the box of a place, keeps its address, and panics where another place holds it. The address is kept with a
+// full barrier before the other places are read, so of two parties handed one box at once at least one sees the other.
+export function takeBox(table Count, places Count, place Count)
+	let box = alloc(placeBytes(place)) if placeCounted(place) else allocUncounted(placeBytes(place))
+	_ = __Raw.atomicExchange(table, offset: shiftedUp(place, bits: wordBytesShift), value: box)
+	for other in 0 upto places 'others'
+		if other != place and __Raw.loadAcquire(table, offset: shiftedUp(other, bits: wordBytesShift)) == box then panic("the box at {box} was handed out to place {place} while place {other} holds it")
+	end 'others'
+	fillWords(box, bytes: placeBytes(place), word: __Raw.wrappingAdd(placePattern, right: place))
+end 'takeBox'
+
+// dropBox frees the box of a place, after it has found every word of it as the place left it, and adds the free to the word at
+// frees where the counted door made it.
+export function dropBox(table Count, place Count, frees Count)
+	let box = __Raw.loadWord(table, offset: shiftedUp(place, bits: wordBytesShift))
+	let pattern = __Raw.wrappingAdd(placePattern, right: place)
+	var at = 0 as Count
+	while at < placeBytes(place) 'words'
+		let word = __Raw.loadWord(box, offset: at)
+		if word != pattern then panic("the box at {box} of place {place} holds {word} at byte {at}, which its place did not write")
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	_ = __Raw.atomicExchange(table, offset: shiftedUp(place, bits: wordBytesShift), value: noBox)
+	if placeCounted(place) 'counted'
+		free(box)
+		_ = __Raw.atomicAdd(frees, offset: 0, value: 1)
+	end 'counted' else 'uncounted'
+		freeUncounted(box)
+	end 'uncounted'
+end 'dropBox'
+
+// heldBoxes is how many of the places hold a box.
+export function heldBoxes(table Count, places Count) returns Count
+	var held = 0 as Count
+	for place in 0 upto places 'places'
+		if __Raw.loadAcquire(table, offset: shiftedUp(place, bits: wordBytesShift)) != noBox then held = __Raw.wrappingAdd(held, right: 1)
+	end 'places'
+	return held
+end 'heldBoxes'
+
+// requireAccounted panics, naming when, unless the live boxes are those of liveBefore less the taken ones the places no longer
+// hold, the process counted as many frees since freesBefore as the word at frees holds, and no free slot is held or free twice.
+// taken is how many places held a box at the reading of liveBefore. No thread may allocate or free meanwhile.
+export function requireAccounted(table Count, places Count, liveBefore Count, taken Count, freesBefore Count, frees Count, when String)
+	let live = liveBoxes()
+	let expected = __Raw.wrappingAdd(__Raw.wrappingSub(liveBefore, right: taken), right: heldBoxes(table, places: places))
+	if live != expected then panic("{when}: {live} boxes are live, where the boxes held make {expected}")
+	let counted = __Raw.wrappingSub(heapProcessFrees(), right: freesBefore)
+	let made = __Raw.loadAcquire(frees, offset: 0)
+	if counted != made then panic("{when}: the process counted {counted} frees of {made}")
+	requireFreeSlotsApart(table, places: places)
+end 'requireAccounted'
+
+// requireFreeSlotsApart panics where a slot on a class stack, of a thread's heap or of the central record, is a place's box or
+// is on the stacks twice: either is a slot that two allocs will be given.
+function requireFreeSlotsApart(table Count, places Count)
+	let seen = keep(mostFreeSlots * wordBytes)
+	var found = 0 as Count
+	let context = __Raw.threadContext()
+	var owner = firstHeapOwner(context)
+	while owner != noThread 'owners'
+		let heap = __Raw.loadWord(owner, offset: contextHeapOffset)
+		if heap != noHeap then found = gatherFreeSlots(heap, table: table, places: places, seen: seen, found: found)
+		owner = nextHeapOwner(context, owner: owner)
+	end 'owners'
+	let central = __Raw.loadWord(runningPages(), offset: pagesCentralOffset)
+	_ = gatherFreeSlots(central, table: table, places: places, seen: seen, found: found)
+	unkeep(seen, bytes: mostFreeSlots * wordBytes)
+end 'requireFreeSlotsApart'
+
+// gatherFreeSlots adds the slots on the stacks of a heap's record to those seen, and gives how many are seen.
+function gatherFreeSlots(record Count, table Count, places Count, seen Count, found Count) returns Count
+	var total = found
+	var key = 0 as Count
+	while key <= lastKey 'classes'
+		let top = __Raw.loadWord(record, offset: key)
+		var at = __Raw.wrappingAdd(stackBase(record, key: key), right: wordBytes)
+		while at <= top 'slots'
+			let slot = __Raw.loadWord(at, offset: 0)
+			for place in 0 upto places 'places'
+				if __Raw.loadWord(table, offset: shiftedUp(place, bits: wordBytesShift)) == slot then panic("the box at {slot} of place {place} is on a class stack while the place holds it")
+			end 'places'
+			for other in 0 upto total 'seen'
+				if __Raw.loadWord(seen, offset: shiftedUp(other, bits: wordBytesShift)) == slot then panic("the slot at {slot} is on the class stacks twice")
+			end 'seen'
+			if total == mostFreeSlots then panic("more free slots than the test counts")
+			__Raw.storeWord(seen, offset: shiftedUp(total, bits: wordBytesShift), value: slot)
+			total = __Raw.wrappingAdd(total, right: 1)
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'slots'
+		key = __Raw.wrappingAdd(key, right: classStepBytes)
+	end 'classes'
+	return total
+end 'gatherFreeSlots'

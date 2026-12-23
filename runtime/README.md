@@ -444,7 +444,7 @@ goroutine's is. Where it differs from Go, and why:
   green thread does; a member that parks gives the strand up inside `park`, so every wait of the runtime is one of the
   strand's.
 - **The heap stays the thread's (the M's), not the processor's.** A green thread allocates from the heap of the thread it
-  runs on and may free on another, through the heap's list of boxes other threads freed. That is sound because runtime
+  runs on and may free on another, whose heap the slot then belongs to. That is sound because runtime
   code is never stopped, so an allocation ends on the thread it began on. The page heap behind the heaps (`pages.maxon`) is
   one for the process under a lock, as Go's mheap is, and the heaps' kept large runs play the part of Go's per-processor
   page cache, so the threads meet at the lock only on a chunk, a large box that no kept run serves, or a stack of a class. A
@@ -452,7 +452,7 @@ goroutine's is. Where it differs from Go, and why:
   at a time (a thread takes one only from the idle list or by a hand-off, under the lock, or back from a blocking call by a
   compare-exchange the monitor's retake races), but a thread in a blocking call, one stopped with no processor, and the
   monitor hold none, and allocate (the monitor never does); the threads can outnumber the processors (a hand-off starts
-  one); a thread's remote frees wait until it allocates again; and the leak check sums every thread's heap (`liveBoxes`
+  one); and the leak check sums every thread's heap (`liveBoxes`
   walks `schedAllThreadsOffset`), which a per-processor heap must replace with a sum over the processors and the threads
   that hold none.
 - **A debugger reads the green threads through the ABI table, never a copy.** Every word it reads is a row of

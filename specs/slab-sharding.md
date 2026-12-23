@@ -11,14 +11,14 @@ category: system
 
 Every thread has a heap of its own, made by its first allocation, so an allocation and a free take no lock. A green
 thread runs on whichever thread holds a processor when it runs, so it can free a box that another thread's heap
-allocated. A box freed by a thread that did not allocate it is handed back to the heap that owns it, in batches, and
-the owner takes the batches when a size class of its heap runs out. A box of a small size class is a slot of that class;
+allocated. A free slot belongs to the thread that freed it, whichever thread allocated the box. What a thread frees past two
+batches of a size class goes to a central record, where any thread whose class runs out takes a batch. A box of a small size class is a slot of that class;
 a larger box is a run of pages of its own.
 
 | Mechanism | What it decides |
 |---|---|
 | **the thread's heap** | each thread allocates from its own heap, so a green thread's allocations go through the heap of whichever thread runs it |
-| **the batch of remote frees** | a free of a box another heap owns is gathered with the others of its owner and pushed on the owner's list with one compare-exchange |
+| **the central record** | a thread gives it the oldest batch of a full class, and every free slot it holds when it stops for want of work after that, and another thread takes a batch before it carves new memory |
 | **the scavenge** | `HeapStats.scavenge()` gives kept runs back to the page heap and releases the free page groups that were already free at the previous pass |
 
 What the cases below observe is what a program can see of these: a green-thread program's strings and buffers are

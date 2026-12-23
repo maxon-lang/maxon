@@ -1,17 +1,15 @@
-// Allocation-torture program — maximizes cross-P (remote) frees.
+// Allocation-torture program — written to maximize frees on another thread than the one that allocated.
 //
-// Why this exists: the C#-emitted slab allocator is per-P sharded and lock-free.
-// A free performed by a P that does NOT own the freed slot's span cannot touch
-// the owner's free list directly; instead it CAS-pushes the slot onto the
-// owner's remote-free MPSC queue (drained lazily by the owner). That cross-P
-// remote-free path has never had runtime coverage. This program forces it.
+// Why this exists: each thread's heap keeps the slots its thread frees, whichever thread carved
+// them, and gives batches of them to the central record, where the allocating thread takes them
+// again (runtime/heap.maxon). This program was written to drive that round.
 //
 // Mechanism: main (P0) builds managed StringArrays and passes each as an `async`
 // argument WITHOUT retaining a reference. The spawn site increfs the managed
 // arg so it survives until the green thread runs; main's scope-end decref then
 // drops it back to rc 1; the async trampoline performs the final decref on the
 // WORKER P. So a P0-allocated array — plus its element Strings and backing
-// store — get freed on a worker P, i.e. a remote-free push back onto P0. Each
+// store — get freed on a worker P, whose thread's heap then holds the slots. Each
 // task also churns local allocations for raw volume.
 //
 // Determinism: each task's result is a pure function of its index, and the
@@ -27,8 +25,8 @@
 //
 // ⇒ **WHAT IT MEASURES:** determinism of the aggregate, leak-freedom, and the
 // allocator's single-shard path under heavy churn. **WHAT IT DOES NOT MEASURE:**
-// anything cross-P — the per-P mcache handoff, the remote-free MPSC queue, the span
-// ownership gate. Those are the cross-P allocator's subject and they are correct code with no way to
+// anything cross-P — the batches that the threads' heaps give to the central record and
+// take from it. Those are the cross-P allocator's subject and they are correct code with no way to
 // reach them from Maxon until a `spawn` primitive creates a second green thread.
 // **Do not read a green run below as covering them.**
 
