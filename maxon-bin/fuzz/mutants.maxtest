@@ -1,0 +1,57 @@
+// What the mutants generator promises without a compiler: whether its programs are answered is the fuzz lane's.
+
+let mutantsTestSeeds = 100 as Count
+
+// mutantsTestLibrary stands for mutants.txt: as many parts as a program takes and one more, one of them unsound.
+function mutantsTestLibrary() returns String
+	var text = "let head = 1\n"
+	for i in 0 upto wrapAdd(mutantParts, b: mutantExtraParts) 'parts'
+		text = "{text}{partMarker}{soundMark if i > 0 else "unsound"}\nfunction part{i}(n Count) returns Count\n\tlet a = f(n, m: 2).g()\n\tlet b = \"text\"\n\treturn a\nend 'part{i}'\n"
+	end 'parts'
+	return text
+end 'mutantsTestLibrary'
+
+test 'a seed of mutants gives the same programs, and every edit is made within the stated seeds'
+	let library = mutantsTestLibrary()
+	var made = ""
+	var strays = false
+	for seed in 1 upto mutantsTestSeeds 'seeds'
+		let program = generateMutants(seed, library: library)
+		let again = generateMutants(seed, library: library)
+		if program.mutants.count() != mutantsOfSeed then panic("seed {seed} gives {program.mutants.count()} mutants, not {mutantsOfSeed}")
+		for (i, mutant) in program.mutants.enumerated() 'mutants'
+			if mutant.text != (try again.mutants.get(i) otherwise panic("fewer mutants")).text then panic("seed {seed} gives two programs")
+			made = "{made}{mutant.changed}, "
+			if mutant.strays then strays = true
+			if mutant.strays and not program.sound then panic("seed {seed} writes a stray token into a program that is refused without it")
+		end 'mutants'
+	end 'seeds'
+	if not strays then panic("no seed up to {mutantsTestSeeds} writes a stray token")
+	for edit in MutantEdit.allCases 'edits'
+		if not containsText(made, needle: "{edit.name} at line") then panic("no seed up to {mutantsTestSeeds} makes the edit {edit.name}")
+	end 'edits'
+end 'a seed of mutants gives the same programs, and every edit is made within the stated seeds'
+
+test 'the tokens of a line make it again'
+	for line in ["\tlet x = \"a b\" + f(1, n: 2)", "end 'a'", "  ", "a.b(c)  ", "\"open"] as StringList 'lines'
+		let made = tokensOf(line).joined(separator: "")
+		if made != line then panic("the tokens of '{line}' make '{made}'")
+	end 'lines'
+end 'the tokens of a line make it again'
+
+// requireEdit panics where no draw of the edit of the one line of a mutant gives wanted.
+function requireEdit(line String, edit MutantEdit, wanted String)
+	for seed in 1 upto 20 'draws'
+		var lines = ProgramLines.create(0)
+		lines.push(ProgramLine.read(line))
+		var m = Mutator.new(Rand.new(seed), lines: lines)
+		m.edit(edit)
+		if m.text() == "{wanted}\n" then return
+	end 'draws'
+	panic("no {edit.name} of '{line}' gives '{wanted}'")
+end 'requireEdit'
+
+test 'a call is dropped with its name or with its arguments alone'
+	requireEdit("\tlet p = spawn Parker.create()", edit: MutantEdit.dropPostfix, wanted: "\tlet p = spawn Parker")
+	requireEdit("let n = f(g(1), h: 2) + 3", edit: MutantEdit.dropArguments, wanted: "let n = f() + 3")
+end 'a call is dropped with its name or with its arguments alone'

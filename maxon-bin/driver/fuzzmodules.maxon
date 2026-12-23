@@ -4,9 +4,11 @@
 // output and exit code; with --native each form's executable runs as the interpreter ran that form, and the split program after
 // each of its edits, made one after the other, is built twice, warm, on the build cache that the builds of the programs before it
 // filled, and clean, with no cache, into two executables and two sidecars that are equal byte for byte, and once more on that cache
-// with --verify-cache. The edited programs are not interpreted: that the executable of one runs otherwise than that of the program
-// before it is what shows an old copy of a module; after an edit that prints nothing else, that the edited module alone is lowered
-// again is what shows that the other modules keep their copies of its code.
+// with --verify-cache. The executables of one seed in four count their coverage. The edited programs are not interpreted: that the
+// executable of one runs otherwise than that of the program before it is what shows an old copy of a module; after an edit that prints
+// nothing else and changes nothing another module holds, that the edited module alone is lowered again is what shows that the other
+// modules keep their copies of its code. After an edit more, which the checker refuses, a warm build and one that has compiled the
+// runtime in the same process report one and the same error, of the code that the edit is written for.
 
 let splitForm = "split program"
 
@@ -22,13 +24,13 @@ function modulesPrograms(consumes generated fuzz.ModulePrograms) returns SeedPro
 	for edited in written.edits 'edits'
 		edits.push(EditedProgram.make(fuzz.GeneratedProgram.make(edited.files.clone()), kind: edited.kind, prints: edited.prints))
 	end 'edits'
-	return SeedPrograms.ofModules(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")), edits: edits)
+	return SeedPrograms.ofModules(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")), edits: edits, refused: RefusedProgram.make(fuzz.GeneratedProgram.make(written.refused.files.clone()), kind: written.refused.kind))
 end 'modulesPrograms'
 
 // modulesSummary is what a run of the modules lane came to, after the line every lane prints.
 function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
 	var text = "{tally.accepted} programs split into modules and as one module were accepted and gave one output and exit code, {tally.concurrent} of them scheduling behaviours, each under {options.schedules} schedules\n"
-	if options.native then text = "{text}{tally.warmBuilds} of them were built again after each of {fuzz.editsOfSeed} edits, warm and with no cache, into executables and sidecars equal byte for byte\n"
+	if options.native then text = "{text}{tally.warmBuilds} of them were built again after each of {fuzz.editsOfSeed} edits, warm and with no cache, into executables and sidecars equal byte for byte, and after an edit more were refused alike warm and by a whole build\n"
 	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzModulesFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its programs\n"
 	return text
 end 'modulesSummary'
@@ -111,7 +113,9 @@ let warmCacheName = "cache"
 
 let warmMetricsName = "warm.metrics"
 
-let warmBuildName = "warm"
+// placedBuildName is where the clean and the warm build are each made, one after the other: an executable that counts its coverage
+// holds the path of its counts, which is beside it.
+let placedBuildName = "placed"
 
 let cleanBuildName = "clean"
 
@@ -147,13 +151,21 @@ type WarmDirectory
 		return self.metrics()
 	end 'emptiedMetrics'
 
-	// executable is where the build called name puts its executable: the two have one file name, which an executable holds, so
-	// each has a directory of its own.
+	// executable is where the build called name puts its executable, or is kept: all have one file name, which an executable holds,
+	// so each has a directory of its own.
 	function executable(name String) returns String
 		let directory = FilePath.joinedSpelling(root.path, name: name)
 		try project.makeDirectories(directory) otherwise panic("fuzz: the directory {directory} cannot be made")
 		return FilePath.joinedSpelling(directory, name: executableName("fuzz.maxon", suffix: executableExtension(hostTarget())))
 	end 'executable'
+
+	// keptClean moves the executable at exe and its sidecar out of the way of the next build, and gives where the executable is.
+	function keptClean(exe String) returns String
+		let kept = self.executable(cleanBuildName)
+		moveFile(exe, place: kept)
+		moveFile(mxdbg.sidecarPathOf(exe), place: mxdbg.sidecarPathOf(kept))
+		return kept
+	end 'keptClean'
 
 	// settle waits until the records that the builds so far put in the cache are written.
 	function settle()
@@ -166,11 +178,14 @@ type WarmDirectory
 	end 'removed'
 end 'WarmDirectory'
 
+function moveFile(made String, place String)
+	try File.rename(FilePath.init(made), to: FilePath.init(place)) otherwise panic("fuzz: {made} cannot be moved to {place}")
+end 'moveFile'
+
 // cacheUseFault is why what the compiles of a warm build lowered fails the seed, or none, for a program of modules modules. A
 // module taken from the cache is not lowered, so a build whose last compile lowers as many as the program has took none of
-// them, and one that lowers none built no edited module. An edit after which the program prints the same changes nothing that
-// another module is compiled from, so its build lowers one.
-function cacheUseFault(metrics String, modules Count, prints bool) returns Option with String
+// them, and one that lowers none built no edited module. After an edit that stays in its module the build lowers one.
+function cacheUseFault(metrics String, modules Count, stays bool) returns Option with String
 	let lowered = loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path"))
 	var total = 0 as Count
 	var last = 0 as Count
@@ -180,7 +195,7 @@ function cacheUseFault(metrics String, modules Count, prints bool) returns Optio
 	end 'compiles'
 	if total == 0 then return Option.some("the warm build of the edited program built no module again")
 	if last >= modules then return Option.some("the warm build took no module of the program from the build cache that the split program's build filled: it lowered {last} modules, and the program has {modules}")
-	if not prints and total > 1 then return Option.some("the warm build lowered {total} modules after an edit that no other module is compiled from")
+	if stays and total > 1 then return Option.some("the warm build lowered {total} modules after an edit that no other module is compiled from")
 	return Option.none
 end 'cacheUseFault'
 
@@ -258,22 +273,22 @@ end 'editedEnding'
 function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count, before ProgramEnding, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally) returns Option with ProgramEnding
 	let named = "{editedForm} {number} ({edited.kind.name})"
 	let mark = faults.count()
-	var warmOptions = nativeOptions(shared, lane: options.lane)
-	takeCache(warmOptions, dir: directory.cache(), compiler: compilerIdentity())
-	warmOptions.metrics = directory.emptiedMetrics()
-	let warm = directory.executable(warmBuildName)
-	var warmErrs = diag.ErrorList.create(0)
-	_ = buildGenerated(shared, program: edited.program, output: warm, options: warmOptions, errs: warmErrs)
-	let clean = directory.executable(cleanBuildName)
+	let warm = directory.executable(placedBuildName)
 	var cleanErrs = diag.ErrorList.create(0)
-	_ = buildGenerated(shared, program: edited.program, output: clean, options: nativeOptions(shared, lane: options.lane), errs: cleanErrs)
+	_ = buildGenerated(shared, program: edited.program, output: warm, options: nativeOptions(shared, lane: options.lane), errs: cleanErrs)
 	if cleanErrs.count() > 0 'refused'
 		return endingFault("the {named} is refused where the {splitForm} is accepted: {joinErrors(cleanErrs)}", faults: faults)
 	end 'refused'
+	let clean = directory.keptClean(warm)
+	var warmOptions = nativeOptions(shared, lane: options.lane)
+	takeCache(warmOptions, dir: directory.cache(), compiler: compilerIdentity())
+	warmOptions.metrics = directory.emptiedMetrics()
+	var warmErrs = diag.ErrorList.create(0)
+	_ = buildGenerated(shared, program: edited.program, output: warm, options: warmOptions, errs: warmErrs)
 	if warmErrs.count() > 0 'warmRefused'
 		return endingFault("the {named} compiles with no cache and not warm: {joinErrors(warmErrs)}", faults: faults)
 	end 'warmRefused'
-	let unused = cacheUseFault(directory.metrics(), modules: edited.program.files.count(), prints: edited.prints)
+	let unused = cacheUseFault(directory.metrics(), modules: edited.program.files.count(), stays: not edited.prints and edited.kind.staysInModule())
 	if unused.isSome() then faults.push(unused.unwrap())
 	let warmBytes = builtBytes(warm)
 	let cleanBytes = builtBytes(clean)
@@ -306,8 +321,28 @@ function judgeWarmBuilds(options FuzzOptions, edits EditedPrograms, split Genera
 	end 'edits'
 end 'judgeWarmBuilds'
 
+// refusalWithin is what a build of program into directory on the runtime with options is refused for.
+function refusalWithin(directory WarmDirectory, shared SharedRuntime, program fuzz.GeneratedProgram, options Options) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	_ = buildGenerated(shared, program: program, output: directory.executable(placedBuildName), options: options, errs: errs)
+	return errs
+end 'refusalWithin'
+
+// refusedEditFault is why the program after the refused edit fails the seed, or none: the warm build of it, on directory's cache, and
+// the build that compiles the runtime too, on whole, are refused alike, for the one error of the edit's code.
+function refusedEditFault(options FuzzOptions, refused RefusedProgram, directory WarmDirectory, shared SharedRuntime, whole SharedRuntime) returns Option with String
+	var warmOptions = nativeOptions(shared, lane: options.lane)
+	takeCache(warmOptions, dir: directory.cache(), compiler: compilerIdentity())
+	let warm = refusalWithin(directory, shared: shared, program: refused.program, options: warmOptions)
+	let cold = refusalWithin(directory, shared: whole, program: refused.program, options: nativeOptions(whole, lane: options.lane))
+	let named = "{editedForm} that the checker refuses ({refused.kind.name})"
+	if joinErrors(warm) != joinErrors(cold) then return Option.some("the warm build of the {named} reports: {joinErrors(warm)}\nwhere a build that compiles the runtime too reports: {joinErrors(cold)}")
+	if warm.count() == 1 and warm.get(0).code == refused.kind.code() then return Option.none
+	return Option.some("the {named} is to be refused with {refused.kind.code()} alone, and its builds report: {joinErrors(warm)}")
+end 'refusedEditFault'
+
 // judgeModules judges the program of a seed of the modules generator and its twin and adds what they came to to the tally.
-function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, libraries FixLibraries, shared SharedRuntime, whole SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let forms = JudgedForms.of(options, programs: programs, libraries: libraries)
 	let fault = forms.fault(options)
 	if fault.isSome() 'failed'
@@ -328,6 +363,8 @@ function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, li
 		if splitRan and twinRan then tally.countCompared(forms.split.outcome)
 		directory.settle()
 		judgeWarmBuilds(options, edits: programs.edits, split: forms.split.outcome, directory: directory, shared: shared, faults: faults, tally: tally)
+		let refusal = refusedEditFault(options, refused: programs.refused.clone().unwrap(), directory: directory, shared: shared, whole: whole)
+		if refusal.isSome() then faults.push(refusal.unwrap())
 		if faults.count() == 0 then tally.countWarmBuild()
 	end 'alike'
 	directory.removed()

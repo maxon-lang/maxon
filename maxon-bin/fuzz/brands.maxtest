@@ -1,0 +1,63 @@
+// What the brands generator promises without a compiler: whether the checker judges its cases by their truth is the fuzz lane's.
+
+let brandsTestSeeds = 200 as Count
+
+// seedsToPassEveryDoor is how many seeds from the first pass a value through each door, both where it has the brand wanted and, but for a
+// door that takes a value of any brand, where it has the other.
+let seedsToPassEveryDoor = 300 as Count
+
+let otherBrandNote = " (which wants the other brand)"
+
+// brandsTestLibrary stands for brands.txt, whose text decides only the line that the cases start at.
+function brandsTestLibrary() returns String
+	return "// the library\n{brandMarker}let @Kept = 1\n{valuedMarker}let @Held = @value\n"
+end 'brandsTestLibrary'
+
+function filesText(files GeneratedFileList) returns String
+	var parts = StringList.create(0)
+	pushWritten(files, parts: parts)
+	return parts.joined(separator: "\n")
+end 'filesText'
+
+test 'a seed of brands gives the same program, whose calm form differs where a case breaks the rule'
+	for seed in 1 upto brandsTestSeeds 'seeds'
+		let program = generateBrands(seed, library: brandsTestLibrary())
+		if filesText(program.files) != filesText(generateBrands(seed, library: brandsTestLibrary()).files) then panic("seed {seed} gives two programs")
+		let breaks = program.cases.containsWhere(function(each BrandCase) gives each.breaks())
+		if breaks != (filesText(program.files) != filesText(program.calmed)) then panic("seed {seed}: a case that breaks the rule and one that is calmed are not the same")
+	end 'seeds'
+end 'a seed of brands gives the same program, whose calm form differs where a case breaks the rule'
+
+test 'a case of brands owns the lines from its first declaration to its end'
+	for seed in 1 upto brandsTestSeeds 'seeds'
+		let program = generateBrands(seed, library: brandsTestLibrary())
+		let lines = (try program.files.get(0) otherwise panic("no file")).text.split("\n")
+		for each in program.cases 'cases'
+			let last = try lines.get(try each.lastLine() - 2 otherwise 0) otherwise panic("a case past the program")
+			if last != "end 'case{each.unitNumber()}'" then panic("seed {seed}: the last line of case {each.unitNumber()} is '{last}'")
+			let first = try lines.get(try each.firstLine() - 1 otherwise 0) otherwise panic("a case past the program")
+			if not first.startsWith("function ") then panic("seed {seed}: the first line of case {each.unitNumber()} is '{first}'")
+		end 'cases'
+	end 'seeds'
+end 'a case of brands owns the lines from its first declaration to its end'
+
+test 'every matter, start and door of brands is drawn within the stated seeds'
+	var routes = StringList.create(0)
+	for seed in 1 upto seedsToPassEveryDoor + 1 'seeds'
+		for each in generateBrands(seed, library: brandsTestLibrary()).cases 'cases'
+			for step in each.route.split(", ") 'steps'
+				routes.push(step.clone())
+			end 'steps'
+		end 'cases'
+	end 'seeds'
+	for matter in Matter.allCases 'matters'
+		for start in startsOf(matter) 'starts'
+			if not routes.contains("{matter.name} from {start.name}") then panic("no seed up to {seedsToPassEveryDoor} starts a case of {matter.name} from {start.name}")
+		end 'starts'
+	end 'matters'
+	for door in BrandDoor.allCases 'doors'
+		if not routes.contains(door.name) then panic("no seed up to {seedsToPassEveryDoor} passes a value of the brand wanted through {door.name}")
+		if rebrands(door) then continue 'doors'
+		if not routes.contains("{door.name}{otherBrandNote}") then panic("no seed up to {seedsToPassEveryDoor} passes a value of the other brand through {door.name}")
+	end 'doors'
+end 'every matter, start and door of brands is drawn within the stated seeds'

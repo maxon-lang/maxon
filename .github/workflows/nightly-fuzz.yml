@@ -1,7 +1,8 @@
 # The nightly fuzz: `fuzz --native`, `fuzz --waits`, `fuzz --splits` and `fuzz --ownership --native --sanitize`, each over 20,000 new
 # seeds a night, `fuzz --modules --native` over the first 5,000 of them and `fuzz --stacks` over the first 2,000, each mode as a job of its own on each
 # lane whose row of tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, and `fuzz --scheduler` over the 20,000 on the x64
-# Linux services runner alone, since a seed of the machine model runs the same on every host; all sharded over the runner's cores by
+# Linux services runner alone, since a seed of the machine model runs the same on every host, as `fuzz --brands` and
+# `fuzz --mutants` do, whose programs are checked and not run; all sharded over the runner's cores by
 # tools/fuzzshards/, built by the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since
 # 2026-01-01 times 20,000, so each night runs seeds no night ran before, in every mode; a manual run may name its own range, which
 # every mode then runs whole. A job fails when a shard finds a failure; it names the lowest failing seed and the command that
@@ -336,9 +337,61 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The brands mode and the mutants mode below: their programs are checked and none runs, so one host judges them for every one.
+  fuzz-brands:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - name: Fuzz
+        timeout-minutes: 45
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --brands
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-brands-failures
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+  # The mutants mode: each seed's mutants are checked and formatted.
+  fuzz-mutants:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - name: Fuzz
+        timeout-minutes: 45
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --mutants
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-mutants-failures
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-stacks, fuzz-splits, fuzz-scheduler]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-stacks, fuzz-splits, fuzz-scheduler, fuzz-brands, fuzz-mutants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

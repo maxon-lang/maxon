@@ -2039,8 +2039,18 @@ function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.
 		refuseOwner(ms, p: p, modID: modID, owner: owner)
 	end 'owners'
 	if ms.parsed.tree.lostMembers.count() > 0 then refuseMemberOwners(ms, p: p, modID: modID)
+	if ms.parsed.tree.abandoned.count() > 0 then refuseAbandonedTypes(ms, p: p, modID: modID)
 	ast.indexFileScopeMembers(ms.parsed)
 end 'buildModuleTable'
+
+// refuseAbandonedTypes marks refused each type that a syntax error or a duplicate leaves by its name alone: what the type lacks may be
+// what its clauses or its members would have given, which the aliases stages of the modules that name it ask first.
+function refuseAbandonedTypes(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID)
+	for i in 0 upto ms.parsed.decls.count() 'each'
+		let d = ms.parsed.declAt(i)
+		if d.kind() == ast.DeclKind.typeDecl and ms.parsed.tree.isAbandoned(d.nodeID()) then refuseDeclared(ms, p: p, ref: ast.DeclRef.make(modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls")))
+	end 'each'
+end 'refuseAbandonedTypes'
 
 // refuseMemberOwners notes in each type the members a syntax error refused of its declaration (ast.Tree.lostMembers), by
 // their names where they were read, as a refused member typealias is noted: a use that finds the type to lack one is a
@@ -2065,13 +2075,16 @@ end 'refuseMemberOwners'
 // a refused member typealias refuses its type: a use of the type's members is a consequence of the duplicate.
 function refuseOwner(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, owner String)
 	var declSlot as Count
-	if ms.parsed.names.find(owner, slot: declSlot) 'foundDecl'
-		match ast.declType(p, ms: ms, ref: ast.DeclRef.make(modID, ordinal: ms.parsed.names.valueAt(declSlot))) 'type'
-			some(t) then ms.types.openEntry(t).refused = true
-			none then break
-		end 'type'
-	end 'foundDecl'
+	if ms.parsed.names.find(owner, slot: declSlot) then refuseDeclared(ms, p: p, ref: ast.DeclRef.make(modID, ordinal: ms.parsed.names.valueAt(declSlot)))
 end 'refuseOwner'
+
+// refuseDeclared marks refused the type that the declaration at ref makes, where it makes one.
+function refuseDeclared(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef)
+	match ast.declType(p, ms: ms, ref: ref) 'type'
+		some(t) then ms.types.openEntry(t).refused = true
+		none then break
+	end 'type'
+end 'refuseDeclared'
 
 function refuseDeclParts(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, parts ast.RefusedParts)
 	match ast.declType(p, ms: ms, ref: ref) 'type'

@@ -231,13 +231,18 @@ end 'layeredCheck'
 // splitCheck is the errors of the check of one form, compiled as a user's project is on the library the run shares.
 function splitCheck(options FuzzOptions, form fuzz.SplitForm, libraries FixLibraries) returns diag.ErrorList
 	if form.expects.layer != "" then return layeredCheck(options, form: form)
+	return checkedOnLibrary(options, program: form.program, libraries: libraries)
+end 'splitCheck'
+
+// checkedOnLibrary is the errors of the check of a program, compiled as a user's project is on the library the run shares, sorted.
+function checkedOnLibrary(options FuzzOptions, program fuzz.GeneratedProgram, libraries FixLibraries) returns diag.ErrorList
 	let check = options.base.checking()
 	var p = sharedProject(libraries, options: check)
 	var errs = diag.ErrorList.create(0)
 	let first = p.moduleCount()
-	let memory = discoverGenerated(p, program: form.program, errs: errs)
+	let memory = discoverGenerated(p, program: program, errs: errs)
 	return laneErrors(p, memory: memory, first: first, options: check, errs: errs)
-end 'splitCheck'
+end 'checkedOnLibrary'
 
 // laneErrors are the errors of laneVerdict, sorted.
 function laneErrors(mutates p ast.Project, memory project.SourceFiles, first Count, options Options, consumes errs diag.ErrorList) returns diag.ErrorList
@@ -267,7 +272,7 @@ function splitPrograms(forms fuzz.SplitFormList) returns SeedPrograms
 		let kind = kinds.get(i)
 		others.push(FormProgram.make(kind, program: forms.get(i).program.clone()))
 	end 'others'
-	return SeedPrograms.ofSplits((try forms.get(0) otherwise panic("fuzz: a program of no form")).program.clone(), others: others)
+	return SeedPrograms.ofForms((try forms.get(0) otherwise panic("fuzz: a program of no form")).program.clone(), others: others)
 end 'splitPrograms'
 
 // recordSplitFault leaves in the record of a split program's seed the forms that show its fault: the one-module form, and the
@@ -280,14 +285,15 @@ function recordSplitFault(record String, at Count)
 	keepPrograms(record, stem: recordedStem, programs: shown)
 end 'recordSplitFault'
 
-// splitLibraries is the library that the checks of a worker of the splits lane share: the host's, the one target they are for.
-function splitLibraries(programs Count, given Options) returns FixLibraries
+// hostLibraries is the library that the checks of a worker of a lane that checks its programs alone share: the host's, the one target they
+// are for.
+function hostLibraries(programs Count, given Options) returns FixLibraries
 	var needed = noTargetFlags()
 	var hosts = ast.TargetList.create(0)
 	hosts.push(ast.Target.host())
 	markTargets(needed, targets: hosts)
 	return prepareFixLibraries(needed, programs: programs, given: given)
-end 'splitLibraries'
+end 'hostLibraries'
 
 // ranFormsFault runs each form of a program that every form's check accepts under the interpreter, and is why they fail the run, or
 // none: a run that breaks a rule, or another output than that of the first form.

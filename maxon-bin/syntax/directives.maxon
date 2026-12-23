@@ -101,8 +101,8 @@ type Cut
 end 'Cut'
 
 // DirectiveFrame is a `#if` that is open: whether the branch being read is part of the program, which includes every `#if`
-// around it, whether a branch of it has been taken, where the file is cut if nothing closes it, the number of indented
-// blocks its branches are held inside (requireBranchLine), and whether it has been found that no `#endif` closes it.
+// around it, whether a branch of it has been taken, where the file is cut if nothing closes it, how many blocks its branches are held
+// inside (blockDepth), and whether it has been found that no `#endif` closes it.
 type DirectiveFrame
 	var live as bool
 	var taken as bool
@@ -239,7 +239,7 @@ type DirectiveWalker
 		for i in 0 upto frames.count() 'open'
 			var frame = frames.get(i).clone()
 			if frame.opened.kept > out.count() then frame.opened.kept = out.count()
-			if formatting and frame.depth > indents.count() then frame.depth = indents.count()
+			if formatting and frame.depth > self.blockDepth() then frame.depth = self.blockDepth()
 			frames.set(i, value: frame)
 		end 'open'
 	end 'forgetEmptyBlock'
@@ -257,9 +257,19 @@ type DirectiveWalker
 		pos = table.successor(pos)
 	end 'closeIndent'
 
+	// blockDepth is how many blocks hold the token at pos: each Indent open there, or in a formatting walk, which lays out again a
+	// branch and a directive that stand off their place, each that is no indentation of a branch.
+	function blockDepth() returns Count
+		if not formatting then return indents.count()
+		var blocks = 0 as Count
+		for passedOn in indents 'open'
+			if passedOn then blocks = table.successor(blocks)
+		end 'open'
+		return blocks
+	end 'blockDepth'
+
 	// requireBranchLine refuses a line of a branch, which starts at the token at at, that falls back to its `#if`: one not
-	// indented deeper than the `#if` line, or in a formatting walk, which takes a branch that is not indented, one that
-	// closes a block the `#if` stands in. A branch holds whole declarations, members or statements. Where no `#endif`
+	// indented deeper than the `#if` line, or in a formatting walk one that closes a block the `#if` stands in. A branch holds whole declarations, members or statements. Where no `#endif`
 	// closes the `#if`, the lines after it are no branch's, and the end of the file says so.
 	function requireBranchLine(mutates self, at Count) throws SyntaxError
 		if frames.count() == 0 or not self.atLineStart(at) or self.lineRefused(at) then return
@@ -267,7 +277,8 @@ type DirectiveWalker
 		if kind == TokenKind.fileEnd or kind == TokenKind.eof then return
 		let innermost = table.predecessor(frames.count())
 		let depth = (try frames.get(innermost) otherwise panic("frames: index out of range")).depth
-		if indents.count() > depth or (formatting and indents.count() == depth) then return
+		let here = self.blockDepth()
+		if here > depth or (formatting and here == depth) then return
 		if (try frames.get(innermost) otherwise panic("frames: index out of range")).unclosed then return
 		if self.closedAfter(at) 'closed'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(at)), at: at)
@@ -481,7 +492,7 @@ type DirectiveWalker
 		let parentLive = self.live()
 		pos = table.successor(pos)
 		let holds = try self.armCondition(parentLive)
-		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: indents.count()))
+		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: self.blockDepth()))
 		try self.endLine(at, opens: true)
 	end 'open'
 
@@ -514,8 +525,9 @@ type DirectiveWalker
 		if not self.atLineStart(at) 'inLine'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: text), at: at)
 		end 'inLine'
-		// A directive deeper than its `#if` stands inside the branch's indentation, which has not ended.
-		if not formatting and indents.count() > (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).depth 'deeper'
+		// A directive deeper than its `#if` stands inside the branch's indentation, which has not ended, or in a block that the branch
+		// opens, whose rest it would cut off.
+		if self.blockDepth() > (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).depth 'deeper'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the indented lines", got: text), at: at)
 		end 'deeper'
 		pos = table.successor(pos)

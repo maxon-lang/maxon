@@ -157,10 +157,112 @@ test 'format refusals'
 	expectRefusal("an unterminated string", input: "let a = \"x\n", expectedMessage: "Unterminated string literal")
 end 'format refusals'
 
+// placedDepths is how many depths the directives of the placed programs stand at, from the margin.
+let placedDepths = 4 as Count
+
+// PlacedLine is a line of a placed program: its text and how deep it stands, and for a directive the line of placedLines it is above.
+type PlacedLine
+	var text as String
+	var tabs as Count
+	var above as Count
+
+	static function make(text String, tabs Count, above Count = 0) returns PlacedLine
+		return PlacedLine{text: text.clone(), tabs: tabs, above: above}
+	end 'make'
+
+	function written(extra Count) returns String
+		return "{"\t".repeated(tabs)}{"\t".repeated(extra)}{text}\n"
+	end 'written'
+end 'PlacedLine'
+
+typealias PlacedLines = Array with PlacedLine
+
+// placedLines are the lines of a function that holds a block, among which the directives of a placed program stand.
+let placedLines = [PlacedLine.make("function f()", tabs: 0), PlacedLine.make("if true 'x'", tabs: 1), PlacedLine.make("g()", tabs: 2), PlacedLine.make("end 'x'", tabs: 1), PlacedLine.make("g()", tabs: 1), PlacedLine.make("end 'f'", tabs: 0)]
+
+// placedText is the program of placedLines and directives, where each line of a branch is indented a tab for each `#if` around it if
+// indents.
+function placedText(directives PlacedLines, indents bool) returns String
+	var text = ""
+	var open = 0 as Count
+	for line in 0 upto table.successor(placedLines.count()) 'lines'
+		for directive in directives 'directives'
+			if directive.above != line then continue 'directives'
+			text = "{text}{directive.written(0)}"
+			if directive.text.startsWith("#if") then open = table.successor(open)
+			if directive.text == hashEndifText then open = table.predecessor(open)
+		end 'directives'
+		if line == placedLines.count() then return text
+		let code = try placedLines.get(line) otherwise panic("a line past the last")
+		text = "{text}{code.written(open if indents else 0)}"
+	end 'lines'
+	return text
+end 'placedText'
+
+// laysOutPlaced is whether the formatter lays the program text out rather than refuse it. A layout is one that it keeps and that holds the
+// same tokens (formatSource), and whose directives a build accepts.
+function laysOutPlaced(text String) returns bool
+	var done = ""
+	match consumes formatSource("placed.maxon", text: text) 'result'
+		refused(_) then return false
+		formatted(written) then done = written
+	end 'result'
+	var errs = diag.ErrorList.create(0)
+	let conditions = BuildConditions.make(ast.Target.windowsX64(), debugStream: false, bootstrap: false)
+	try 'build'
+		_ = buildTokens(sourceOf(done.clone(), path: "placed.maxon"), conditions: conditions, everyBranch: false, recovers: false, errs: errs)
+	end 'build' otherwise 'refused'
+		panic("a build refuses the directives that fmt laid out: {(try errs.get(0) otherwise panic("a refusal with no error")).format()}\n{text}\nas\n{done}")
+	end 'refused'
+	return true
+end 'laysOutPlaced'
+
+// placedDirectives are the directives of words, separated by commas, each above the line of above and at the depth of tabs at its index.
+function placedDirectives(words String, above Offsets, tabs Offsets) returns PlacedLines
+	var directives = PlacedLines.create(0)
+	for (at, text) in words.split(",").enumerated() 'words'
+		directives.push(PlacedLine.make(text, tabs: try tabs.get(at) otherwise panic("a directive with no depth"), above: try above.get(at) otherwise panic("a directive with no line")))
+	end 'words'
+	return directives
+end 'placedDirectives'
+
+test 'directives at every depth of a function are laid out or refused'
+	var laidOut = 0 as Count
+	var programs = 0 as Count
+	let lines = table.successor(placedLines.count())
+	for from in 0 upto lines 'from'
+		for until in from upto lines 'until'
+			for a in 0 upto placedDepths 'first'
+				for b in 0 upto placedDepths 'second'
+					for c in 0 upto placedDepths 'third'
+						for d in 0 upto placedDepths 'fourth'
+							let tabs = [a, b, c, d] as Offsets
+							let nested = placedDirectives("#if os(linux),#if os(windows),#endif,#endif", above: [from, from, until, until] as Offsets, tabs: tabs)
+							let between = (try from + until otherwise panic("a line past the last")) / 2
+							let branched = placedDirectives("#if os(windows),#elseif os(linux),#else,#endif", above: [from, from, between, until] as Offsets, tabs: tabs)
+							for indents in [true, false] 'indents'
+								for directives in [nested.clone(), branched.clone()] 'programs'
+									programs = table.successor(programs)
+									if laysOutPlaced(placedText(directives, indents: indents)) then laidOut = table.successor(laidOut)
+								end 'programs'
+							end 'indents'
+						end 'fourth'
+					end 'third'
+				end 'second'
+			end 'first'
+		end 'until'
+	end 'from'
+	if laidOut == 0 or laidOut == programs then panic("of {programs} programs, {laidOut} are laid out")
+end 'directives at every depth of a function are laid out or refused'
+
 // The compiling parse refuses a branch that is not indented, so these layouts are held by their output alone.
 test 'format directives written off their layout'
 	table.assertEqStr(formatText("function f()\n\tfoo()\n\t\t#if os(linux)\n\tbar()\n\t#endif\nend 'f'\n", label: "deep"), expected: "function f()\n\tfoo()\n\t#if os(linux)\n\t\tbar()\n\t#endif\nend 'f'\n", label: "an #if a tab too deep")
 	table.assertEqStr(formatText("function f()\n\t#if os(linux)\n\tbar()\n\t#else\n\t\tbaz()\n\t#endif\nend 'f'\n", label: "flat"), expected: "function f()\n\t#if os(linux)\n\t\tbar()\n\t#else\n\t\tbaz()\n\t#endif\nend 'f'\n", label: "a branch that is not indented")
+	table.assertEqStr(formatText("function f()\n\t#if os(linux)\n\t\t#if arch(x64)\n\t\t\tbar()\n#else\n#endif\n#endif\nend 'f'\n", label: "shallow"), expected: "function f()\n\t#if os(linux)\n\t\t#if arch(x64)\n\t\t\tbar()\n\t\t#else\n\t\t#endif\n\t#endif\nend 'f'\n", label: "directives left of their #if")
+	expectRefusal("an #endif inside a block that its branch opens", input: "#if os(linux)\nfunction f()\n\t#endif\n\tbar()\nend 'f'\n", expectedMessage: "Expected the end of the indented lines but got '#endif'")
+	expectRefusal("an #else inside a block that its branch opens", input: "\t#if os(linux)\nfunction f()\n\tbar()\n\t#else\n\t#endif\nend 'f'\n", expectedMessage: "Expected the end of the indented lines but got '#else'")
+	expectRefusal("a branch after an #else that closes the function", input: "function f()\n\t#if os(linux)\n\t\tbar()\n#else\n\tend 'f'\n#endif\n", expectedMessage: "Expected an indented line, one tab deeper than the directive but got 'end'")
 	expectRefusal("a branch that holds the end of its function", input: "function f()\n\tfoo()\n\t#if os(linux)\nend 'f'\n#endif\n", expectedMessage: "Expected an indented line, one tab deeper than the directive but got 'end'")
 end 'format directives written off their layout'
 

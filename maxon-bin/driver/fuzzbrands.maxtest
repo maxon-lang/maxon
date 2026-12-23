@@ -1,0 +1,28 @@
+// The judge of the brands lane over a sample of the generator's programs, and over a check that refuses nothing.
+
+let brandsSampleCount = 20 as Count
+
+function laneOptions(process TestProcess, lane FuzzLane) returns FuzzOptions
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = lane
+	return options
+end 'laneOptions'
+
+test 'a sample of the brands generator is judged by its truth, and a program calmed in its place is refused by the judge'
+	var process = TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.brands)
+	let library = checkoutLibrary(options)
+	let libraries = hostLibraries(brandsSampleCount, given: options.base)
+	var tally = FuzzTally.new()
+	for seed in 1 upto brandsSampleCount + 1 'seeds'
+		var program = fuzz.generateBrands(seed, library: library)
+		let fault = brandsFault(options, program: program, libraries: libraries, tally: tally)
+		if fault.isSome() then panic("fuzz: the brands generator's seed {seed}: {fault.unwrap()}")
+		if not program.cases.containsWhere(function(each fuzz.BrandCase) gives each.breaks()) then continue 'seeds'
+		// The calm program is refused nothing, as a compiler that lost every brand would refuse the program nothing.
+		program.files = program.calmed.clone()
+		let blind = brandsFault(options, program: program, libraries: libraries, tally: tally)
+		if not blind.isSome() or not blind.clone().unwrap().contains("accepts cases whose value goes to a place of another brand") then panic("fuzz: the judge of brands passes seed {seed} where the checker refuses nothing")
+	end 'seeds'
+	process.ended()
+end 'a sample of the brands generator is judged by its truth, and a program calmed in its place is refused by the judge'

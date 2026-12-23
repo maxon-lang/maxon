@@ -10,7 +10,8 @@
 // array, or an output that differs from the executable's, is a hole in a proof. With --modules each program is of several
 // modules and is judged against its one-module twin (fuzzmodules.maxon). With --splits each program is written in several forms
 // that place its declarations into modules differently, which the checker must give one verdict (fuzzsplits.maxon). With --stacks
-// each program is built and run natively alone and judged by the truth it carries (judgeStacks).
+// each program is built and run natively alone and judged by the truth it carries (judgeStacks). With --brands each case is judged by whether its value goes to a place
+// of another brand (fuzzbrands.maxon), and with --mutants each program is nearly right and must be answered (fuzzmutants.maxon).
 
 // programsPerWorker is how many seeds one worker process runs: what an internal compiler error costs is the other programs of its
 // chunk, run again.
@@ -79,6 +80,11 @@ let waitsLibraryFileName = "waits.txt"
 // ownershipLibraryFileName is the library of the ownership generator's programs.
 let ownershipLibraryFileName = "ownership.txt"
 
+// brandsLibraryFileName is the library of the brands generator's programs, and mutantsLibraryFileName that of the mutants'.
+let brandsLibraryFileName = "brands.txt"
+
+let mutantsLibraryFileName = "mutants.txt"
+
 // recordDirName is the directory of a run's scratch directory where its workers record their programs (fuzzkept.maxon).
 let recordDirName = "record"
 
@@ -139,25 +145,36 @@ end 'EditedProgram'
 
 typealias EditedPrograms = Array with EditedProgram
 
+// RefusedProgram is a program of the modules lane after an edit that the checker refuses, and what the edit changed.
+type RefusedProgram
+	var program as fuzz.GeneratedProgram
+	var kind as fuzz.RefusedEditKind
+
+	static function make(consumes program fuzz.GeneratedProgram, kind fuzz.RefusedEditKind) returns RefusedProgram
+		return RefusedProgram{program: program, kind: kind}
+	end 'make'
+end 'RefusedProgram'
+
 // SeedPrograms is what the generator of a lane writes for a seed: the program, in the modules lane its one-module twin and the
-// program after each of its edits, in the order they are made, and in the splits lane the other forms of it.
+// program after each of its edits, in the order they are made, and after the refused one, and in the splits and the brands lane the other forms of it.
 type SeedPrograms
 	var program as fuzz.GeneratedProgram
 	var twin as Option with fuzz.GeneratedProgram
 	var edits as EditedPrograms
+	var refused as Option with RefusedProgram
 	var others as FormPrograms
 
 	static function alone(consumes program fuzz.GeneratedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.none, edits: EditedPrograms.create(0), others: FormPrograms.create(0)}
+		return SeedPrograms{program: program, twin: Option.none, edits: EditedPrograms.create(0), refused: Option.none, others: FormPrograms.create(0)}
 	end 'alone'
 
-	static function ofModules(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram, consumes edits EditedPrograms) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.some(twin), edits: edits, others: FormPrograms.create(0)}
+	static function ofModules(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram, consumes edits EditedPrograms, consumes refused RefusedProgram) returns SeedPrograms
+		return SeedPrograms{program: program, twin: Option.some(twin), edits: edits, refused: Option.some(refused), others: FormPrograms.create(0)}
 	end 'ofModules'
 
-	static function ofSplits(consumes program fuzz.GeneratedProgram, consumes others FormPrograms) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.none, edits: EditedPrograms.create(0), others: others}
-	end 'ofSplits'
+	static function ofForms(consumes program fuzz.GeneratedProgram, consumes others FormPrograms) returns SeedPrograms
+		return SeedPrograms{program: program, twin: Option.none, edits: EditedPrograms.create(0), refused: Option.none, others: others}
+	end 'ofForms'
 
 	// formPrograms are the programs of the seed, each with its form.
 	function formPrograms() returns FormPrograms
@@ -167,15 +184,17 @@ type SeedPrograms
 		for (at, edited) in edits.enumerated() 'edits'
 			all.push(FormProgram.make(SeedForm.afterEdit(at as Count), program: edited.program.clone()))
 		end 'edits'
+		if refused.isSome() then all.push(FormProgram.make(SeedForm.refusedEdit, program: refused.clone().unwrap().program.clone()))
 		all.append(others.clone())
 		return all
 	end 'formPrograms'
 
-	// forms are every program the seed writes, each of which the checker accepts in every lane but splits.
+	// forms are every program the seed writes but the one after a refused edit, each of which the checker accepts in every lane but
+	// splits, brands and mutants.
 	function forms() returns GeneratedPrograms
 		var all = GeneratedPrograms.create(0)
 		for held in self.formPrograms() 'held'
-			all.push(held.program.clone())
+			if not held.isRefused() then all.push(held.program.clone())
 		end 'held'
 		return all
 	end 'forms'
@@ -194,6 +213,8 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		splits gives splitPrograms(fuzz.generateSplits(seed, library: library))
 		modules gives modulesPrograms(fuzz.generateModules(seed))
 		stacks gives SeedPrograms.alone(stacksGenerated(seed))
+		brands gives brandsPrograms(fuzz.generateBrands(seed, library: library))
+		mutants gives SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
 		services or
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
 	end 'lane'
@@ -235,6 +256,12 @@ enum FuzzLane
 	// stacks is the stacks generator's programs (--stacks), each built and run natively and judged by the truth of its run
 	// that it carries (judgeStacks).
 	stacks
+	// brands is the brands generator's programs (--brands), whose cases are judged against E3005 by whether a value goes to a place of
+	// another brand (fuzzbrands.maxon).
+	brands
+	// mutants is the mutants generator's programs (--mutants), which are nearly right and which the compiler must answer
+	// (fuzzmutants.maxon).
+	mutants
 	// scheduler is the tests of the runtime that exercise the scheduler (--scheduler), run on the machine model under the
 	// search of each seed and judged as the corpus judges them (fuzzscheduler.maxon).
 	scheduler
@@ -251,6 +278,8 @@ enum FuzzLane
 			modules gives Option.some(commandline.fuzzModulesFlag.clone())
 			splits gives Option.some(commandline.fuzzSplitsFlag.clone())
 			stacks gives Option.some(commandline.fuzzStacksFlag.clone())
+			brands gives Option.some(commandline.fuzzBrandsFlag.clone())
+			mutants gives Option.some(commandline.fuzzMutantsFlag.clone())
 			scheduler gives Option.some(commandline.fuzzSchedulerFlag.clone())
 		end 'lane'
 	end 'flag'
@@ -266,6 +295,8 @@ enum FuzzLane
 			waits or
 			splits gives Option.some(waitsLibraryFileName.clone())
 			ownership gives Option.some(ownershipLibraryFileName.clone())
+			brands gives Option.some(brandsLibraryFileName.clone())
+			mutants gives Option.some(mutantsLibraryFileName.clone())
 			modules or
 			stacks gives Option.none
 			scheduler panic("fuzz: the scheduler lane runs the tests of the runtime, which have no library of a generator")
@@ -284,6 +315,8 @@ enum FuzzLane
 			waits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has")
 			splits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSplitsFlag}, whose verdicts are the checker's and the interpreter's, which no executable has")
 			stacks gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzStacksFlag}, which always runs its programs natively: run it without {commandline.fuzzNativeFlag}")
+			brands or
+			mutants gives Option.some("{commandline.fuzzNativeFlag} does not apply to {self.flag().unwrap()}, whose verdicts are the checker's, which no executable has")
 			scheduler gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which no executable has: run it without {commandline.fuzzNativeFlag}")
 		end 'lane'
 	end 'nativeRefusal'
@@ -300,7 +333,9 @@ enum FuzzLane
 			services or
 			modules or
 			splits or
-			stacks gives false
+			stacks or
+			brands or
+			mutants gives false
 			scheduler panic("fuzz: the scheduler lane writes no program to stage")
 		end 'lane'
 	end 'stagesInLibrary'
@@ -317,7 +352,9 @@ enum FuzzLane
 			ownership or
 			splits or
 			stacks or
-			scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks and scheduler lanes are judged by their own lanes")
+			brands or
+			mutants or
+			scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, mutants and scheduler lanes are judged by their own lanes")
 		end 'lane'
 	end 'fixesNeedlessTries'
 
@@ -330,8 +367,10 @@ enum FuzzLane
 			stacks gives "seed<N>.maxon"
 			waits or
 			ownership gives "seed<N>.maxon, each variant of it that the lane compiled as seed<N>-variant<K>.maxon"
-			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after each edit K as the directory seed<N>-edited<K>/"
+			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after each edit K as the directory seed<N>-edited<K>/, or seed<N>-refused/ after the one that the checker refuses"
 			splits gives "seed<N>.maxon, its one-module form, with the form that differs beside it under its name, as seed<N>-reversed or seed<N>-placement<K> (a directory where it has modules), and every form where its worker died"
+			brands gives "seed<N>.maxon, or the directory seed<N>/ where its declarations are a module of their own, and as seed<N>-calmed what the lane checks with an `as` before each place of another brand"
+			mutants gives "seed<N>.maxon, the program before the mutations, and seed<N>-variant<K>.maxon, its mutant K, of which the last failed"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
 		end 'lane'
@@ -349,6 +388,8 @@ enum FuzzLane
 			ownership or
 			modules or
 			splits or
+			brands or
+			mutants or
 			scheduler gives false
 		end 'lane'
 	end 'runsNatively'
@@ -467,7 +508,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 	return Option.some(options)
 end 'readFuzzOptions'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--scheduler] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--mutants] [--scheduler] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
@@ -532,6 +573,18 @@ type GeneratedRun
 	var everySchedule as bool
 	var scheduleMismatch as String
 
+	// refuse is that the front end refused the program with errs, which are sorted.
+	function refuse(mutates self, errs diag.ErrorList)
+		rejected = true
+		rejectedCode = (try errs.get(0) otherwise panic("errs: index out of range")).code.clone()
+		rejectedText = joinErrors(errs)
+		for error in errs 'each'
+			rejectedCodes.push(error.code.clone())
+			rejectedLines.push(error.line)
+			if isSyntaxCode(error.code) then syntaxFail = true
+		end 'each'
+	end 'refuse'
+
 	static function new() returns GeneratedRun
 		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), rejectedLines: project.CountList.create(0), violations: interp.ViolationReports.create(0), oracleFailures: interp.OracleFailures.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
 	end 'new'
@@ -539,7 +592,7 @@ end 'GeneratedRun'
 
 // isSyntaxCode is whether the diagnostic means the program is not well formed, which the generator must never write.
 function isSyntaxCode(code String) returns bool
-	return code == diag.errUnexpectedToken or code == diag.errUnexpectedCharacter or code == diag.errControlCharacter or code == diag.errLineSeparator or code == diag.errBidiControl or code == diag.errUnexpectedEnd or code == diag.errMismatchedEndLabel or code == diag.errExpectedToken or code == diag.errIntegerLiteralRange
+	return code == diag.errUnexpectedToken or code == diag.errUnexpectedCharacter or code == diag.errControlCharacter or code == diag.errLineSeparator or code == diag.errBidiControl or code == diag.errUnexpectedEnd or code == diag.errMismatchedEndLabel or code == diag.errExpectedToken or code == diag.errIntegerLiteralRange or code == diag.errInvalidCharacterLiteral
 end 'isSyntaxCode'
 
 // runGenerated checks a program and, with runs, runs it under the interpreter: under seed 0 alone where the seed does not
@@ -593,14 +646,7 @@ function runLoaded(mutates p ast.Project, schedules Count, runs bool, options Op
 	let generated = lowerForInterpreter(p, options: options, errs: errs)
 	if errs.count() > 0 'rejected'
 		diag.sortErrors(errs)
-		outcome.rejected = true
-		outcome.rejectedCode = (try errs.get(0) otherwise panic("errs: index out of range")).code.clone()
-		outcome.rejectedText = joinErrors(errs)
-		for i in 0 upto errs.count() 'each'
-			outcome.rejectedCodes.push(errs.get(i).code.clone())
-			outcome.rejectedLines.push(errs.get(i).line)
-			if isSyntaxCode(errs.get(i).code) then outcome.syntaxFail = true
-		end 'each'
+		outcome.refuse(errs)
 		return
 	end 'rejected'
 	if not runs then return
@@ -665,6 +711,7 @@ function nativeOptions(shared SharedRuntime, lane FuzzLane) returns Options
 	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = lane.stagesInLibrary()
 	options.verifyIr = shared.verifiesIr
+	options.coverage = shared.p.coverage
 	// The modules lane holds the debug info of a warm build to a clean one's, and the stacks lane reads the names of a trace,
 	// which its sidecar holds.
 	if lane == FuzzLane.modules or lane == FuzzLane.stacks then options.debugInfo = true
@@ -1031,6 +1078,18 @@ function nativeRuntime(options FuzzOptions) returns SharedRuntime
 	return runtimeSwitched(corpus, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: options.sanitizes)
 end 'nativeRuntime'
 
+// modulesRuntime is nativeRuntime for the builds that only the modules lane makes: of executables that count their coverage, with covers,
+// and with keepsTyping of what a build that compiles the runtime too is given (SharedRuntime.prepare).
+function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool) returns SharedRuntime
+	if not options.native or options.lane != FuzzLane.modules then return SharedRuntime.none(options.base.scratches)
+	let base = nativeBase(options)
+	var asked = testOptions(base)
+	asked.runtimeSwitches.sanitizes = options.sanitizes
+	asked.verifyIr = base.verifyIr
+	asked.coverage = covers
+	return preparedRuntime(asked, staging: ast.StringList.create(0), keepsTyping: keepsTyping)
+end 'modulesRuntime'
+
 // JudgedProgram is a program as a run judges it: the program the checker took, and what the check, and the runs where there
 // were some, made of it.
 type JudgedProgram
@@ -1082,7 +1141,9 @@ function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option 
 		ownership or
 		splits or
 		stacks or
-		scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks and scheduler lanes are judged by their own lanes")
+		brands or
+		mutants or
+		scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, mutants and scheduler lanes are judged by their own lanes")
 	end 'lane'
 end 'refusalFault'
 
@@ -1146,6 +1207,8 @@ end 'aimedRefusals'
 function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws ast.OutputRefusal
 	var tally = FuzzTally.new()
 	let shared = nativeRuntime(options)
+	let covered = modulesRuntime(options, covers: true, keepsTyping: false)
+	let whole = modulesRuntime(options, covers: false, keepsTyping: true)
 	let libraries = workerLibraries(options)
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var seed = options.first
@@ -1156,8 +1219,10 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			waits then judgeWaits(options, seed: seed, library: library, tally: one)
 			ownership then try judgeOwnership(options, seed: seed, library: library, shared: shared, tally: one)
 			splits then judgeSplits(options, seed: seed, library: library, libraries: libraries, tally: one)
-			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: shared, tally: one)
 			stacks then try judgeStacks(options, seed: seed, shared: shared, tally: one)
+			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
+			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, tally: one)
+			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if fuzz.coversModules(seed) else shared.clone(), whole: whole, tally: one)
 			standard or
 			proofs or
 			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: shared, tally: one)
@@ -1178,7 +1243,9 @@ function workerLibraries(options FuzzOptions) returns FixLibraries
 		standard or
 		proofs or
 		concurrent gives prepareFixLibraries(knownTargetFlags(), programs: options.count, given: options.base)
-		splits gives splitLibraries(options.count, given: options.base)
+		splits or
+		brands or
+		mutants gives hostLibraries(options.count, given: options.base)
 		waits or
 		ownership or
 		modules or
@@ -1472,6 +1539,8 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		modules then print(modulesSummary(tally, options: options))
 		splits then print(splitsSummary(tally, options: options))
 		stacks then print(stacksSummary(tally, options: options))
+		brands then print(brandsSummary(tally, options: options))
+		mutants then print(mutantsSummary(tally, options: options))
 		services or
 		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
 	end 'lane'

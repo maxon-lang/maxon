@@ -35,22 +35,28 @@ function twiceDeclared(text String) returns StringList
 	return twice
 end 'twiceDeclared'
 
-// splitPrograms are the files of the split program, and of it after each of its edits.
+// splitPrograms are the files of the split program, and of it after each of its edits, the refused one last.
 function splitPrograms(programs ModulePrograms) returns Array with GeneratedFileList
 	var all = [programs.split.clone()]
 	for edited in programs.edits 'edits'
 		all.push(edited.files.clone())
 	end 'edits'
+	all.push(programs.refused.files.clone())
 	return all
 end 'splitPrograms'
+
+// pushWritten adds each of files as a text of its path and its lines.
+function pushWritten(files GeneratedFileList, mutates parts StringList)
+	for file in files 'files'
+		parts.push("{file.path}\n{file.text}")
+	end 'files'
+end 'pushWritten'
 
 // writtenOut is every file of the program, its twin and the program after each edit, as one text.
 function writtenOut(programs ModulePrograms) returns String
 	var parts = StringList.create(0)
 	for files in splitPrograms(programs) 'programs'
-		for file in files 'files'
-			parts.push("{file.path}\n{file.text}")
-		end 'files'
+		pushWritten(files, parts: parts)
 	end 'programs'
 	parts.push(programs.joined.clone())
 	return parts.joined(separator: "\n")
@@ -96,12 +102,19 @@ let editsWithin = 40 as Count
 
 test 'every kind of edit is drawn within the stated seeds'
 	var drawn = ModuleEditKind.allCases.clone()
+	var refusals = RefusedEditKind.allCases.clone()
 	for seed in 1 upto editsWithin + 1 'seeds'
-		for edited in generateModules(seed).edits 'edits'
+		let programs = generateModules(seed)
+		for edited in programs.edits 'edits'
 			let kind = edited.kind
 			drawn = drawn.filter(function(other ModuleEditKind) gives other != kind)
 		end 'edits'
+		let refusal = programs.refused.kind
+		refusals = refusals.filter(function(other RefusedEditKind) gives other != refusal)
 	end 'seeds'
+	for kind in refusals 'unrefused'
+		panic("no seed up to {editsWithin} draws the refused edit {kind.name}")
+	end 'unrefused'
 	for kind in drawn 'missing'
 		panic("no seed up to {editsWithin} draws the edit {kind.name}")
 	end 'missing'
@@ -109,14 +122,14 @@ end 'every kind of edit is drawn within the stated seeds'
 
 // sidesMetSeed is a seed whose first edit draws a change that takes the step of left's tally to that of right's, and whose
 // second moves the call.
-let sidesMetSeed = 900000367 as Count
+let sidesMetSeed = 4542 as Count
 
 function checkSidesApart(seed Count)
 	let edit = ModuleEdit.draw(seed)
 	for made in 0 upto editsOfSeed + 1 'edits'
 		let left = edit.valuesOf(Owner.left, made: made)
 		let right = edit.valuesOf(Owner.right, made: made)
-		if left.step == right.step or left.lift == right.lift or left.pad == right.pad or left.weight == right.weight then panic("seed {seed}: the two sides have one number after {made} edits")
+		if left.step == right.step or left.lift == right.lift or left.pad == right.pad or left.weight == right.weight or left.reply == right.reply or left.picked == right.picked then panic("seed {seed}: the two sides have one number after {made} edits")
 	end 'edits'
 end 'checkSidesApart'
 
@@ -126,6 +139,19 @@ test 'no edit of a seed gives the two sides one number'
 		checkSidesApart(seed)
 	end 'seeds'
 end 'no edit of a seed gives the two sides one number'
+
+// requireOneSideChanged panics where the files after the refused edit of the seed are not those of earlier but one side's.
+function requireOneSideChanged(earlier GeneratedFileList, files GeneratedFileList, seed Count)
+	var changed = 0 as Count
+	for (at, before) in earlier.enumerated() 'files'
+		let after = try files.get(at) otherwise panic("seed {seed}: the refused edit removes a file")
+		if before.path != after.path then panic("seed {seed}: the refused edit moves the file {before.path}")
+		if before.text == after.text then continue 'files'
+		if before.path != moduleFile(Owner.left.name) and before.path != moduleFile(Owner.right.name) then panic("seed {seed}: the refused edit changes {before.path}")
+		changed = table.successor(changed)
+	end 'files'
+	if changed != 1 then panic("seed {seed}: the refused edit changes {changed} files")
+end 'requireOneSideChanged'
 
 test 'each edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'
 	for seed in 1 upto modulesTestSeeds 'seeds'
@@ -146,5 +172,6 @@ test 'each edit of a seed changes one file of the split program, the relay where
 			if changed.count() != 1 or not wanted.contains(only) then panic("seed {seed}: the edit {edited.kind.name} changes {changed.joined(separator: " ")}")
 			earlier = edited.files.clone()
 		end 'edits'
+		requireOneSideChanged(earlier, files: programs.refused.files, seed: seed)
 	end 'seeds'
 end 'each edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'

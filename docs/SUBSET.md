@@ -5082,7 +5082,9 @@ out has no body.
 
 A directive starts its line, and the code of a branch is indented one tab deeper than the `#if`: every line of it, so a
 branch cannot hold the `end` of a block that opened before it, and an `#elseif`, an `#else` or an `#endif` is no deeper
-than the `#if` (`E2010` where either is not so). `fmt` indents a branch that is written without its tab.
+than the `#if` (`E2010` where either is not so). `fmt` indents a branch that is written without its tab, and writes a directive
+that stands left of its `#if`, or in the indentation of the branch, under the `#if`. It refuses, as a file that does not parse, one where
+moving lines cannot make the layout: a directive inside a block that its branch opens, or a branch that closes a block the `#if` stands in.
 `fmt` writes the lines of a directive at the indentation of the code around the `#if`; no blank line after an `#if`, an
 `#elseif` or an `#else` or before an `#elseif`, an `#else` or an `#endif`; and the blank lines before an `#if` and after an
 `#endif` those the line the `#if` stands for would have (one between top-level declarations, one before a function of a

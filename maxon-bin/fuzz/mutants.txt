@@ -1,0 +1,374 @@
+// What the mutants generator (mutants.maxon) takes apart: declarations of many kinds, in parts that need nothing of one another but the
+// first. The checker accepts each part but those marked unsound, which hold what a mutation of one line needs beside it.
+
+typealias Small = int(0 to 100)
+
+typealias Few = Array with Small
+
+union Missing implements Error
+	gone
+end 'Missing'
+
+function risky(n Small) returns Small throws Missing
+	if n > 90 then throw Missing.gone
+	return n
+end 'risky'
+
+function said(n Small)
+	print("{n}\n")
+end 'said'
+// ---- sound
+service Parker
+	var kept as Small
+
+	static function create() returns Self
+		return Self{kept: 0}
+	end 'create'
+
+	export function park(n Small) returns Small
+		return n
+	end 'park'
+
+	export function hold(mutates self, n Small)
+		self.kept = n
+	end 'hold'
+
+	export function later() returns Few throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(Few from [1])
+		return
+	end 'later'
+end 'Parker'
+
+function parked(n Small) returns Small
+	let parker = spawn Parker.create()
+	try parker.hold(n) otherwise ignore
+	let given = try await parker.park(n) otherwise 0
+	parker.handle.shutdown()
+	parker.wait()
+	return given
+end 'parked'
+
+function parkedTwice()
+	let first = spawn Parker.create()
+	let second = spawn Parker.create()
+	first.handle.shutdown()
+	second.handle.shutdown()
+	first.wait()
+	second.wait()
+end 'parkedTwice'
+
+function parkedLater() returns Count
+	let parker = spawn Parker.create()
+	let reply = try parker.later() otherwise panic("sent")
+	let given = try await reply otherwise panic("answered")
+	parker.handle.shutdown()
+	parker.wait()
+	return given.count()
+end 'parkedLater'
+// ---- sound
+interface Marked
+	function mark() returns Small
+end 'Marked'
+
+extension Marked
+	typealias Tags = Array with Small
+
+	function marked() returns Small
+		return self.mark()
+	end 'marked'
+end 'Marked'
+
+type Tagged implements Marked
+	var n as Small
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	function mark() returns Small
+		return n
+	end 'mark'
+end 'Tagged'
+
+extension Tagged
+	typealias Bags = Array with Small
+	static let least = 1 as Small
+
+	function doubled() returns Small
+		return try self.n * 2 otherwise 0
+	end 'doubled'
+end 'Tagged'
+
+typealias Lists = Array with Tagged.Tags
+
+function tagged(p Tagged.Tags, q Tagged.Bags) returns Count
+	let one = Tagged.make()
+	said(one.marked())
+	said(one.doubled())
+	said(Tagged.least)
+	return p.count() + q.count()
+end 'tagged'
+
+function listed(l Lists) returns Count
+	return l.count()
+end 'listed'
+// ---- unsound
+typealias Bag = Array with Small
+
+interface Holds uses Item
+	function item() returns Item
+end 'Holds'
+
+interface Told
+	function tell() returns Small
+end 'Told'
+
+type Bagged
+	var n as Small
+end 'Bagged'
+
+extension Bagged implements Holds with Small
+	function item() returns Small
+		return 1
+	end 'item'
+end 'Bagged'
+
+extension Bag implements Told
+	function tell() returns Small
+		return 1
+	end 'tell'
+end 'Bag'
+
+extension Bag implements Holds with Small
+	function item() returns Small
+		return 1
+	end 'item'
+end 'Bag'
+// ---- unsound
+interface Shape
+	function at(a Small) returns Small
+	function near(a Small, b Small) returns Small
+end 'Shape'
+
+type Round implements Shape
+	var n as Small
+
+	static function make(n Small = 1) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function at(a Small = 1) returns Small
+		return a
+	end 'at'
+
+	function near(a Small, b Small = 2) returns Small
+		return b
+	end 'near'
+end 'Round'
+
+function over(s Shape) returns Small
+	let a = s.at()
+	let b = s.near(a)
+	return b
+end 'over'
+
+function through(s T) uses T returns Small where T implements Shape
+	let a = s.near(1)
+	let b = s.at()
+	return a if a > b else b
+end 'through'
+// ---- sound
+#if os(windows)
+	let separator = "a"
+#elseif os(macos)
+	let separator = "b"
+#else
+	let separator = "c"
+#endif
+
+function chosen(n Small) returns Small
+	#if arch(x64) or os(linux)
+		if n > 3 'many'
+			said(n)
+		end 'many'
+	#else
+		said(1)
+	#endif
+	for i in 0 upto 3 'each'
+		#if not bootstrap(true)
+			said(i)
+		#endif
+		if i > 1 'more'
+			#if os(linux)
+				#if arch(arm64)
+					continue 'each'
+				#endif
+				said(n)
+			#endif
+		end 'more'
+	end 'each'
+	return n
+end 'chosen'
+
+type Settled
+	#if os(linux)
+		var at as Small
+	#else
+		var at as Small
+	#endif
+
+	static function make() returns Self
+		return Self{at: 1}
+	end 'make'
+
+	#if os(windows)
+		function spelled() returns String
+			return "{separator}{at}"
+		end 'spelled'
+	#else
+		function spelled() returns String
+			return "{at}"
+		end 'spelled'
+	#endif
+end 'Settled'
+// ---- sound
+enum Side
+	left = 1
+	right = 2
+
+	function other() returns Side
+		return match self 'self'
+			left gives Side.right
+			right gives Side.left
+		end 'self'
+	end 'other'
+end 'Side'
+
+union Tree uses T
+	leaf(one T)
+	pair(first T, second T)
+	empty
+end 'Tree'
+
+typealias SmallTree = Tree with Small
+
+function sided(side Side = match Side.left 's'
+	left gives Side.right
+	right gives Side.left
+end 's', times Small = 2) returns Small
+	match side.other() 'side'
+		left then said(times)
+		right then return 1
+	end 'side'
+	return match side 'again'
+		left or
+		right gives times
+	end 'again'
+end 'sided'
+
+function summed(consumes tree SmallTree) returns Small
+	return match consumes tree 'tree'
+		leaf(one) gives one
+		pair(first, second) gives try first + second otherwise 0
+		empty gives 0
+	end 'tree'
+end 'summed'
+// ---- sound
+typealias Step = function(Small) returns Small
+
+let climbing = function(n Small) gives try risky(n) otherwise 'risked'
+	said(n)
+	panic("risked")
+end 'risked'
+
+function applied(step Step, n Small) returns Small
+	return step(n)
+end 'applied'
+
+function closed(n Small) returns Small
+	let more = 2 as Small
+	let adding = function(m Small) gives try m + more otherwise 0
+	let first = applied(adding, n: n)
+	let second = applied(function(m Small) gives m if m < 3 else more, n: first)
+	return climbing(second)
+end 'closed'
+
+function handled(n Small) returns Small
+	let first = try risky(n) otherwise (e) 'why'
+		match e 'kind'
+			gone then said(1)
+		end 'kind'
+		return 0
+	end 'why'
+	try 'work'
+		said(risky(first))
+	end 'work' otherwise 'failed'
+		return 1
+	end 'failed'
+	if let second = try risky(first) 'got'
+		return second
+	end 'got' else 'none'
+		said(2)
+	end 'none'
+	return first
+end 'handled'
+// ---- sound
+type Box uses T
+	export var held as T
+
+	static function create(consumes held T) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function both() returns (T, Small) where T implements Cloneable
+		return (self.held.clone(), 1)
+	end 'both'
+end 'Box'
+
+typealias FewBox = Box with Few
+
+function boxed() returns Count
+	var box = FewBox.create([1, 2])
+	box.held.push(3)
+	let (few, n) = box.both()
+	var total = 0 as Count
+	for (at, one) in few.enumerated() 'each'
+		if one == n then continue 'each'
+		total = try total + at otherwise break 'each'
+	end 'each'
+	while total > 9 'down'
+		total = total - 1
+	end 'down'
+	return total
+end 'boxed'
+
+function firstOf(items Array with T) uses T returns Option with T where T implements Cloneable
+	let one = try items.get(0) otherwise return Option.none
+	return Option.some(one.clone())
+end 'firstOf'
+// ---- sound
+function slow(consumes few Few) returns Few
+	return few
+end 'slow'
+
+function awaited(n Small) returns Count
+	let started = async slow([n])
+	let few = await started
+	let more = await async slow([n, 2])
+	let text = "{few.count()} {"{more.count()}" if n > 2 else "none"}"
+	print("{text}\n")
+	return few.count()
+end 'awaited'
+
+function lent(mutates few Few, at Count) returns borrowed Small
+	requires at < few.count()
+
+	return few.get(at)
+end 'lent'
+
+function changed(lazy n Small = 3) returns Small
+	var few = [1, 2] as Few
+	if few.count() > 1 then few.set(1, value: n)
+	return try few.get(0) otherwise 0
+end 'changed'

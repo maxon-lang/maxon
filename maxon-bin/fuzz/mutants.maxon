@@ -1,0 +1,430 @@
+// The mutants generator writes programs that are nearly right, as a program is while somebody writes it: a few parts of mutants.txt with
+// one or two of their lines changed by a token, a name, a call, an indent or a directive. What such a program means is unknown, but the
+// compiler must answer: an error that names the program's fault or none, and never a panic, a hang or a refusal that it says it hid. One
+// mutant is known by construction: where a line that the parser reads whole has a token more at its end, nothing else is wrong with the
+// program, so no error but the syntax error may be reported, whatever the line declared and whoever names it.
+
+let mutantParts = 2 as Count
+
+let mutantExtraParts = 3 as Count
+
+// mutantsOfSeed is how many mutants a seed writes of its parts, each made of the parts as they stand.
+let mutantsOfSeed = 8 as Count
+
+let mutantExtraEdits = 2 as Count
+
+let mutantRun = 4 as Count
+
+// strayPercent is how often a seed whose parts are sound writes a mutant with a stray token.
+let strayPercent = 30 as Count
+
+let partMarker = "// ---- "
+
+let soundMark = "sound"
+
+// strayToken ends no line of a program.
+let strayToken = ")"
+
+// unknownName is a name that no part declares.
+let unknownName = "Nowhere"
+
+// MutantEdit is what is changed of a line.
+enum MutantEdit
+	// dropTokens takes a run of tokens out of it, and copyTokens writes a run of another line into it.
+	dropTokens
+	copyTokens
+	// dropPostfix takes away what is called or named of a value, as `.create()` of `spawn Parker.create()`.
+	dropPostfix
+	// dropArguments empties a call or a list of parameters.
+	dropArguments
+	// renameWord writes another word of the program, or a name that nothing declares, in place of one.
+	renameWord
+	// swapLines exchanges it with one of the lines that start most like it, each keeping its indent.
+	swapLines
+	doubleLine
+	dropLine
+	// reindent moves a run of lines from it a tab in or out.
+	reindent
+	// enclose puts a run of lines from it into a branch of an `#if`, with its layout or without.
+	enclose
+	// strayDirective writes one line of an `#if` above it.
+	strayDirective
+	// cut ends the program after it.
+	cut
+end 'MutantEdit'
+
+// ProgramLine is a line without its indent, and how deep that is.
+type ProgramLine
+	var depth as Count
+	var text as String
+
+	static function make(depth Count, consumes text String) returns ProgramLine
+		return ProgramLine{depth: depth, text: text}
+	end 'make'
+
+	static function read(line String) returns ProgramLine
+		var depth = 0 as Count
+		while depth < line.byteLength() and line.byteAt(depth) == tabByte 'tabs'
+			depth = table.successor(depth)
+		end 'tabs'
+		return ProgramLine.make(depth, text: line.sliceBytes(depth, endPos: line.byteLength()).clone())
+	end 'read'
+
+	function written() returns String
+		return "{tabs(depth)}{text}"
+	end 'written'
+end 'ProgramLine'
+
+typealias ProgramLines = Array with ProgramLine
+
+let tabByte = 9 as Byte
+
+let quoteByte = 34 as Byte
+
+let spaceByte = 32 as Byte
+
+function isWordByte(byte Byte) returns bool
+	return byte == 95 or (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)
+end 'isWordByte'
+
+// tokensOf are the pieces of a line, which make it again one after the other: words, strings and single other characters, each with the
+// spaces before it.
+function tokensOf(text String) returns StringList
+	var tokens = StringList.create(0)
+	var at = 0 as Count
+	let n = text.byteLength()
+	while at < n 'tokens'
+		let start = at
+		while at < n and text.byteAt(at) == spaceByte 'spaces'
+			at = table.successor(at)
+		end 'spaces'
+		if at < n and text.byteAt(at) == quoteByte 'string'
+			at = table.successor(at)
+			while at < n and text.byteAt(at) != quoteByte 'quoted'
+				at = table.successor(at)
+			end 'quoted'
+			if at < n then at = table.successor(at)
+		end 'string' else 'other'
+			let first = at
+			while at < n and isWordByte(text.byteAt(at)) 'word'
+				at = table.successor(at)
+			end 'word'
+			if at == first and at < n then at = table.successor(at)
+		end 'other'
+		tokens.push(text.sliceBytes(start, endPos: at).clone())
+	end 'tokens'
+	return tokens
+end 'tokensOf'
+
+function isName(token String) returns bool
+	let word = token.trim()
+	return not word.isEmpty() and isWordByte(word.byteAt(0))
+end 'isName'
+
+typealias TokenTest = function(String) returns bool
+
+// placesOf are the places of the tokens that are wanted.
+function placesOf(tokens StringList, wanted TokenTest) returns project.CountList
+	var places = project.CountList.create(0)
+	for (i, token) in tokens.enumerated() 'tokens'
+		if wanted(token) then places.push(i as Count)
+	end 'tokens'
+	return places
+end 'placesOf'
+
+// withoutRun are the tokens before first and those from past on.
+function withoutRun(tokens StringList, first Count, past Count) returns StringList
+	var kept = StringList.create(0)
+	for (i, token) in tokens.enumerated() 'tokens'
+		if i < first or i >= past then kept.push(token.clone())
+	end 'tokens'
+	return kept
+end 'withoutRun'
+
+// Mutant is one mutant of a seed: its text, what was changed, and whether only a syntax error may be reported of it.
+export type Mutant
+	export var text as String
+	export var changed as String
+	export var strays as bool
+
+	export static function make(consumes text String, consumes changed String, strays bool) returns Mutant
+		return Mutant{text: text, changed: changed, strays: strays}
+	end 'make'
+end 'Mutant'
+
+export typealias Mutants = Array with Mutant
+
+// MutantProgram is what a seed writes: its parts as they stand, whether the checker accepts those, and their mutants.
+export type MutantProgram
+	export var whole as String
+	export var sound as bool
+	export var mutants as Mutants
+
+	static function make(consumes whole String, sound bool, consumes mutants Mutants) returns MutantProgram
+		return MutantProgram{whole: whole, sound: sound, mutants: mutants}
+	end 'make'
+end 'MutantProgram'
+
+type Mutator
+	var rng as Rand
+	var lines as ProgramLines
+	var changed as StringList
+
+	static function new(consumes rng Rand, consumes lines ProgramLines) returns Mutator
+		return Mutator{rng: rng, lines: lines, changed: StringList.create(0)}
+	end 'new'
+
+	function lineAt(at Count) returns borrowed ProgramLine
+		return try lines.get(at) otherwise panic("fuzz: past the lines of a mutant")
+	end 'lineAt'
+
+	// filled is a line that is not blank.
+	function filled(mutates self) returns Count
+		while true 'draws'
+			let at = rng.pick(lines.count())
+			if not self.lineAt(at).text.isEmpty() then return at
+		end 'draws'
+		panic("fuzz: a mutant of blank lines")
+	end 'filled'
+
+	// runEnd is past a run of lines from at.
+	function runEnd(mutates self, at Count) returns Count
+		let end_ = wrapAdd(at, b: rng.atLeast(1, extra: mutantRun))
+		return end_ if end_ < lines.count() else lines.count()
+	end 'runEnd'
+
+	function put(mutates self, at Count, depth Count, consumes text String)
+		try lines.set(at, value: ProgramLine.make(depth, text: text)) otherwise panic("fuzz: past the lines of a mutant")
+	end 'put'
+
+	function rewrite(mutates self, at Count, tokens StringList)
+		self.put(at, depth: self.lineAt(at).depth, text: tokens.joined(separator: "").trim().clone())
+	end 'rewrite'
+
+	function insert(mutates self, at Count, depth Count, consumes text String)
+		lines.insert(at, value: ProgramLine.make(depth, text: text))
+	end 'insert'
+
+	function edit(mutates self, kind MutantEdit)
+		let at = self.filled()
+		changed.push("{kind.name} at line {table.successor(at)}")
+		match kind 'kind'
+			dropTokens then self.dropTokens(at)
+			copyTokens then self.copyTokens(at)
+			dropPostfix then self.dropFrom(at, chain: true)
+			dropArguments then self.dropFrom(at, chain: false)
+			renameWord then self.renameWord(at)
+			swapLines then self.swapLines(at)
+			doubleLine then self.insert(at, depth: self.lineAt(at).depth, text: self.lineAt(at).text.clone())
+			dropLine then _ = try lines.remove(at) otherwise panic("fuzz: past the lines of a mutant")
+			reindent then self.reindent(at)
+			enclose then self.enclose(at)
+			strayDirective then self.insert(at, depth: self.lineAt(at).depth, text: self.directive())
+			cut then lines.truncate(table.successor(at))
+		end 'kind'
+	end 'edit'
+
+	// runOf draws a run of count tokens: where it starts, and where the tokens after it do.
+	function runOf(mutates self, count Count) returns (Count, Count)
+		let first = rng.pick(count)
+		return (first, wrapAdd(first, b: rng.atLeast(1, extra: mutantRun)))
+	end 'runOf'
+
+	function dropTokens(mutates self, at Count)
+		let tokens = tokensOf(self.lineAt(at).text)
+		let (first, past) = self.runOf(tokens.count())
+		self.rewrite(at, tokens: withoutRun(tokens, first: first, past: past))
+	end 'dropTokens'
+
+	function copyTokens(mutates self, at Count)
+		let source = tokensOf(self.lineAt(self.filled()).text)
+		let (first, past) = self.runOf(source.count())
+		var tokens = tokensOf(self.lineAt(at).text)
+		var place = rng.pick(tokens.count())
+		for i in first upto past 'copied'
+			if i >= source.count() then break 'copied'
+			place = table.successor(place)
+			tokens.insert(place, value: source.get(i).clone())
+		end 'copied'
+		self.rewrite(at, tokens: tokens)
+	end 'copyTokens'
+
+	// dropFrom takes out what stands between a pair of parentheses of the line or, with chain, a member or a call with every one after it.
+	// A line without one stays, and the seed's other mutants change others.
+	function dropFrom(mutates self, at Count, chain bool)
+		let tokens = tokensOf(self.lineAt(at).text)
+		let starts = placesOf(tokens, wanted: function(token String) gives token == "(" or (chain and token == "."))
+		if starts.isEmpty() then return
+		let first = chosen(rng, from: starts)
+		if not chain 'group'
+			self.rewrite(at, tokens: withoutRun(tokens, first: table.successor(first), past: table.predecessor(pastGroup(tokens, at: first))))
+			return
+		end 'group'
+		var past = first
+		while past < tokens.count() and (tokens.get(past) == "." or tokens.get(past) == "(") 'links'
+			past = wrapAdd(past, b: 2) if tokens.get(past) == "." else pastGroup(tokens, at: past)
+		end 'links'
+		self.rewrite(at, tokens: withoutRun(tokens, first: first, past: past))
+	end 'dropFrom'
+
+	function renameWord(mutates self, at Count)
+		var tokens = tokensOf(self.lineAt(at).text)
+		let names = placesOf(tokens, wanted: function(token String) gives isName(token))
+		if names.isEmpty() then return
+		let place = chosen(rng, from: names)
+		let word = self.word()
+		let old = try tokens.get(place) otherwise panic("fuzz: past the tokens of a line")
+		let spaced = " {word}" if old.startsWith(" ") else word
+		try tokens.set(place, value: spaced.clone()) otherwise panic("fuzz: past the tokens of a line")
+		self.rewrite(at, tokens: tokens)
+	end 'renameWord'
+
+	// word is a word of the program, or a name that nothing declares.
+	function word(mutates self) returns String
+		if rng.chance(30) then return unknownName.clone()
+		let words = tokensOf(self.lineAt(self.filled()).text).filter(function(token String) gives isName(token))
+		if words.isEmpty() then return unknownName.clone()
+		return chosen(rng, from: words).trim().clone()
+	end 'word'
+
+	function swapLines(mutates self, at Count)
+		let mine = tokensOf(self.lineAt(at).text)
+		var most = 0 as Count
+		var others = project.CountList.create(0)
+		for (i, line) in lines.enumerated() 'lines'
+			if i == at or line.text.isEmpty() or line.text == self.lineAt(at).text then continue 'lines'
+			let shared = sharedStart(mine, b: tokensOf(line.text))
+			if shared < most then continue 'lines'
+			if shared > most then others.truncate(0)
+			most = shared
+			others.push(i as Count)
+		end 'lines'
+		if others.isEmpty() then return
+		let other = chosen(rng, from: others)
+		let its = tokensOf(self.lineAt(other).text)
+		self.rewrite(at, tokens: its)
+		self.rewrite(other, tokens: mine)
+	end 'swapLines'
+
+	function reindent(mutates self, at Count)
+		let inward = rng.chance(50)
+		for i in at upto self.runEnd(at) 'lines'
+			let depth = self.lineAt(i).depth
+			let moved = table.successor(depth) if inward else (depth - 1 if depth > 0 else 0)
+			self.put(i, depth: moved, text: self.lineAt(i).text.clone())
+		end 'lines'
+	end 'reindent'
+
+	function condition(mutates self) returns String
+		let first = chosen(rng, from: ["os(linux)", "os(windows)", "{kwNot} os(plan9)", "arch(x64)", "os(plan9)"] as StringList)
+		if rng.chance(75) then return first
+		return "{first} {kwOr} bootstrap(true)"
+	end 'condition'
+
+	function directive(mutates self) returns String
+		return match rng.pick(4) 'kind'
+			0 gives "#if {self.condition()}"
+			1 gives "#elseif {self.condition()}"
+			2 gives "#else"
+			default gives "#endif"
+		end 'kind'
+	end 'directive'
+
+	function enclose(mutates self, at Count)
+		let past = self.runEnd(at)
+		let depth = self.lineAt(at).depth
+		if rng.chance(70) 'laidOut'
+			for i in at upto past 'lines'
+				if self.lineAt(i).text.isEmpty() then continue 'lines'
+				self.put(i, depth: table.successor(self.lineAt(i).depth), text: self.lineAt(i).text.clone())
+			end 'lines'
+		end 'laidOut'
+		self.insert(past, depth: self.near(depth), text: "#endif")
+		if rng.chance(30) then self.insert(past, depth: self.near(depth), text: "#else")
+		self.insert(at, depth: self.near(depth), text: "#if {self.condition()}")
+	end 'enclose'
+
+	// near is depth, or now and then another beside it.
+	function near(mutates self, depth Count) returns Count
+		if rng.chance(75) then return depth
+		if depth == 0 or rng.chance(50) then return table.successor(depth)
+		return depth - 1
+	end 'near'
+
+	function text() returns String
+		var out = StringList.create(0)
+		for line in lines 'lines'
+			out.push(line.written())
+		end 'lines'
+		return "{out.joined(separator: "\n")}\n"
+	end 'text'
+end 'Mutator'
+
+// sharedStart is how many tokens the two lines start with alike.
+function sharedStart(a StringList, b StringList) returns Count
+	var n = 0 as Count
+	while n < a.count() and n < b.count() and a.get(n) == b.get(n) 'alike'
+		n = table.successor(n)
+	end 'alike'
+	return n
+end 'sharedStart'
+
+// pastGroup is past the parenthesis that closes the one at at, or past the last token where none does.
+function pastGroup(tokens StringList, at Count) returns Count
+	var open = 0 as Count
+	for i in at upto tokens.count() 'tokens'
+		let token = tokens.get(i).trim()
+		if token == "(" then open = table.successor(open)
+		if token == ")" and open > 0 then open = open - 1
+		if open == 0 then return table.successor(i)
+	end 'tokens'
+	return tokens.count()
+end 'pastGroup'
+
+// strayed is a mutant of the lines with a stray token at the end of one of them that holds no directive.
+function strayed(consumes rng Rand, consumes lines ProgramLines) returns Mutant
+	var m = Mutator.new(rng, lines: lines)
+	var at = m.filled()
+	while m.lineAt(at).text.startsWith("#") 'directives'
+		at = m.filled()
+	end 'directives'
+	m.rewrite(at, tokens: ["{m.lineAt(at).text} {strayToken}"])
+	return Mutant.make(m.text(), changed: "a stray token at the end of line {table.successor(at)}", strays: true)
+end 'strayed'
+
+function mutated(consumes rng Rand, consumes lines ProgramLines) returns Mutant
+	var m = Mutator.new(rng, lines: lines)
+	for _ in 0 upto m.rng.atLeast(1, extra: mutantExtraEdits) 'edits'
+		let kind = chosen(m.rng, from: MutantEdit.allCases)
+		m.edit(kind)
+	end 'edits'
+	return Mutant.make(m.text(), changed: m.changed.joined(separator: ", "), strays: false)
+end 'mutated'
+
+// generateMutants writes the mutants of the seed over the library, the text of mutants.txt.
+export function generateMutants(seed Count, library String) returns MutantProgram
+	var rng = Rand.new(seed)
+	let parts = library.split(partMarker)
+	var whole = (try parts.get(0) otherwise panic("fuzz: a library of mutants of no text")).clone()
+	var sound = true
+	let order = rng.shuffled(table.predecessor(parts.count()))
+	for i in 0 upto rng.atLeast(mutantParts, extra: mutantExtraParts) 'parts'
+		let at = try order.get(i) otherwise panic("fuzz: a library of mutants of few parts")
+		let part = try parts.get(table.successor(at)) otherwise panic("fuzz: past the parts of the library")
+		let mark = (try part.split("\n").get(0) otherwise panic("fuzz: a part of no line")).clone()
+		if mark != soundMark then sound = false
+		whole = "{whole}{part.sliceBytes(mark.byteLength(), endPos: part.byteLength())}"
+	end 'parts'
+	whole = "{whole}\n{kwFunction} main() {kwReturns} ExitCode\n\t{kwReturn} 0\n{kwEnd} 'main'\n"
+	var lines = ProgramLines.create(0)
+	for line in trimTrailingNewlines(whole).split("\n") 'lines'
+		lines.push(ProgramLine.read(line))
+	end 'lines'
+	var mutants = Mutants.create(0)
+	for _ in 0 upto mutantsOfSeed 'mutants'
+		let drawn = Rand.new(rng.int31())
+		let strays = sound and rng.chance(strayPercent)
+		mutants.push(strayed(drawn, lines: lines.clone()) if strays else mutated(drawn, lines: lines.clone()))
+	end 'mutants'
+	return MutantProgram.make(whole, sound: sound, mutants: mutants)
+end 'generateMutants'

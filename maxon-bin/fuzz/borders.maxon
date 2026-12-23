@@ -657,6 +657,94 @@ extension ModuleWriter
 		self.say(reader, expression: "{rack}.{names.depthAt}()", parts: parts)
 		self.say(reader, expression: "{rack}{deep}.tall", parts: parts)
 	end 'raiseDepth'
+
+	// ---- a typealias that an extension of an interface gives a type of another module ----
+
+	// Each side's interface gives its conformer a typealias by an extension, which the side may name in no code of its own, and a
+	// reader writes the conformer's typealias in a typealias, a signature and a field.
+	function extensionAliasShape(mutates self)
+		let face = self.typeName()
+		let conformer = self.typeName()
+		let listed = self.typeName()
+		let method = self.memberName()
+		let made = self.functionName()
+		var makes = OwnerList.create(0)
+		for side in self.sides() 'each'
+			self.aliasGiver(side, face: face, conformer: conformer, listed: listed, method: method)
+			if rng.chance(50) then continue 'each'
+			let given = "{self.own(conformer, side: side)}.{listed}"
+			self.sidedFunction(side, base: made, signature: "() {kwReturns} {given}", statement: "{kwReturn} [{self.apart(side)}]")
+			makes.push(side)
+		end 'each'
+		let asked = self.functionName()
+		for reader in self.readers() 'readers'
+			var reads = StringList.create(0)
+			for side in self.drawnSides() 'sides'
+				let given = "{self.named(conformer, owner: side, at: reader)}.{listed}"
+				let value = "{self.named(made, owner: side, at: reader)}()" if makes.contains(side) and rng.chance(50) else "[{self.apart(side)}, {self.apart(side)}] {kwAs} {given}"
+				reads.push(self.givenRead(reader, given: given, value: value))
+			end 'sides'
+			self.openReading(reader, base: asked)
+			var parts = ""
+			for read in reads 'reads'
+				self.say(reader, expression: read, parts: parts)
+			end 'reads'
+			self.closeReading(reader, base: asked, parts: parts)
+		end 'readers'
+	end 'extensionAliasShape'
+
+	// aliasGiver writes a side's interface, with an associated type or none, the extension of it that declares listed, and the type that
+	// implements it, by its header or by an extension.
+	function aliasGiver(mutates self, side Owner, face String, conformer String, listed String, method String)
+		let named = self.own(face, side: side)
+		let type_ = self.own(conformer, side: side)
+		let bound = rng.chance(30)
+		let given = "Item" if bound else "Count"
+		self.open(side, header: "{kwExport} {kwInterface} {named}{" {kwUses} Item" if bound else ""}")
+		self.put(side, text: "{kwFunction} {method}() {kwReturns} {given}")
+		self.close(side, name: named)
+		self.open(side, header: "{kwExtension} {named}")
+		self.put(side, text: "{kwExport} {kwTypealias} {listed} = Array {kwWith} {given}")
+		self.close(side, name: named)
+		let clause = "{kwImplements} {named}{" {kwWith} Count" if bound else ""}"
+		let byHeader = rng.chance(40)
+		self.openType(side, header: "{type_}{" {clause}" if byHeader else ""}", fields: ["{kwExport} {kwVar} n {kwAs} Count"] as StringList, maker: "make", params: "n Count", inits: "n: n")
+		if not byHeader 'extended'
+			self.close(side, name: type_)
+			self.open(side, header: "{kwExtension} {type_} {clause}")
+		end 'extended'
+		self.oneLiner(side, header: "{kwFunction} {method}() {kwReturns} Count", name: method, statement: "{kwReturn} {kwSelf}.n")
+		self.close(side, name: type_)
+	end 'aliasGiver'
+
+	// givenRead writes a reader's declaration that names the type given, and gives the expression that asks it how many elements value has.
+	function givenRead(mutates self, reader Owner, given String, value String) returns String
+		let ways = GivenPlace.allCases
+		let base = self.typeName()
+		let name = self.own(base, side: reader)
+		return match try ways.get(rng.pick(ways.count())) otherwise panic("fuzz: past the places of a type") 'place'
+			parameter gives self.sizeOf(reader, of: given, value: value)
+			element gives self.elementSize(reader, name: name, given: given, value: value)
+			field gives self.fieldSize(reader, name: name, given: given, value: value)
+		end 'place'
+	end 'givenRead'
+
+	function sizeOf(mutates self, reader Owner, of String, value String) returns String
+		let base = self.functionName()
+		self.sidedFunction(reader, base: base, signature: "(p {of}) {kwReturns} Count", statement: "{kwReturn} p.count()")
+		return "{self.own(base, side: reader)}({value})"
+	end 'sizeOf'
+
+	function elementSize(mutates self, reader Owner, name String, given String, value String) returns String
+		self.alias(reader, name: name, of: "Array {kwWith} {given}", exported: true)
+		return self.sizeOf(reader, of: name, value: "[{value}]")
+	end 'elementSize'
+
+	function fieldSize(mutates self, reader Owner, name String, given String, value String) returns String
+		self.openType(reader, header: name, fields: ["{kwExport} {kwVar} held {kwAs} {given}"] as StringList, maker: "make", params: "{kwConsumes} held {given}", inits: "held: held")
+		self.close(reader, name: name)
+		return "{name}.make({value}).held.count()"
+	end 'fieldSize'
 end 'ModuleWriter'
 
 // ConstantRead is how a reader reads a side's constants: in an expression, as an argument to a function of shared, or as
@@ -702,6 +790,13 @@ enum ChainRead
 	cellWritten
 	depthRaised
 end 'ChainRead'
+
+// GivenPlace is where a reader writes the typealias that an extension gives a side's type.
+enum GivenPlace
+	parameter
+	element
+	field
+end 'GivenPlace'
 
 // ConstantNames are the names of the constants that both sides declare, and of the shared declarations that take them.
 type ConstantNames

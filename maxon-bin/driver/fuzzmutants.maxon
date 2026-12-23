@@ -1,0 +1,55 @@
+// The mutants lane gives the compiler programs that are nearly right (fuzz.generateMutants) and holds it to an answer. The check ends with
+// errors or with none: a panic or a hang ends the worker, which fails the seed, and an error that says a refusal was hidden is a fault of
+// the compiler that it found itself. A mutant with a stray token is refused for its syntax alone. The formatter refuses the mutant or
+// writes it out, and what it wrote it leaves as it is. No mutant is run.
+
+// mutantFault is why the check of the mutant fails the run, or none.
+function mutantFault(mutant fuzz.Mutant, errs diag.ErrorList) returns Option with String
+	for error in errs 'errors'
+		if error.message.startsWith(ast.hiddenRefusalNote) then return Option.some("the compiler hid a refusal: {joinErrors(errs)}")
+		if mutant.strays and not isSyntaxCode(error.code) then return Option.some("the checker reports more than the syntax error of the one line that is wrong: {joinErrors(errs)}")
+	end 'errors'
+	return Option.none
+end 'mutantFault'
+
+// formatFault is why the formatter's answer to text fails the run, or none.
+function formatFault(text String) returns Option with String
+	return match consumes syntax.formatSource(generatedPath, text: text) 'first'
+		refused(_) gives Option.none
+		formatted(once) gives secondFormatFault(once)
+	end 'first'
+end 'formatFault'
+
+function secondFormatFault(once String) returns Option with String
+	return match consumes syntax.formatSource(generatedPath, text: once) 'second'
+		refused(errs) gives Option.some("the formatter refuses what it wrote: {joinErrors(errs)}\n{once}")
+		formatted(twice) gives Option.none if twice == once else Option.some("the formatter changes what it wrote:\n{once}\ninto\n{twice}")
+	end 'second'
+end 'secondFormatFault'
+
+// judgeMutants judges the mutants of a seed in turn, up to the first that fails, and adds what they came to to the tally. Each is a
+// variant of the seed's record before the compiler is given it.
+function judgeMutants(options FuzzOptions, seed Count, library String, libraries FixLibraries, mutates tally FuzzTally)
+	let written = fuzz.generateMutants(seed, library: library)
+	var fault = Option.none as Option with String
+	for (at, mutant) in written.mutants.enumerated() 'mutants'
+		let program = fuzz.GeneratedProgram.oneFile(mutant.text.clone())
+		keepProgram(options.record, stem: "{recordedStem}{variantMark}{table.successor(at as Count)}", program: program)
+		let errs = checkedOnLibrary(options, program: program, libraries: libraries)
+		tally.judged.units = table.successor(tally.judged.units)
+		if not errs.isEmpty() then tally.judged.refused = table.successor(tally.judged.refused)
+		var why = mutantFault(mutant, errs: errs)
+		if not why.isSome() then why = formatFault(mutant.text)
+		if not why.isSome() then continue 'mutants'
+		fault = Option.some("mutant {table.successor(at as Count)} ({mutant.changed}): {why.unwrap()}")
+		break 'mutants'
+	end 'mutants'
+	judgedSeed(options, seed: seed, fault: fault, tally: tally)
+end 'judgeMutants'
+
+// mutantsSummary is what a run of the mutants lane came to, after the line every lane prints.
+function mutantsSummary(tally FuzzTally, options FuzzOptions) returns String
+	var text = "{tally.judged.units} mutants: {tally.judged.refused} refused, the rest accepted, and the formatter left as it was what it wrote of any\n"
+	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzMutantsFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its program before the mutations\n"
+	return text
+end 'mutantsSummary'

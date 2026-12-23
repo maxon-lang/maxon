@@ -1,0 +1,35 @@
+// The judge of the mutants lane, and the programs that its generator starts from.
+
+let mutantsSampleCount = 12 as Count
+
+test 'the programs that the mutants generator starts from are accepted where their parts are sound'
+	var process = TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	let library = checkoutLibrary(options)
+	let libraries = hostLibraries(mutantsSampleCount, given: options.base)
+	var sound = 0 as Count
+	for seed in 1 upto mutantsSampleCount + 1 'seeds'
+		let written = fuzz.generateMutants(seed, library: library)
+		if not written.sound then continue 'seeds'
+		sound = table.successor(sound)
+		let errs = checkedOnLibrary(options, program: fuzz.GeneratedProgram.oneFile(written.whole.clone()), libraries: libraries)
+		if not errs.isEmpty() then panic("fuzz: the mutants generator's seed {seed} starts from a program that is refused: {joinErrors(errs)}")
+	end 'seeds'
+	process.ended()
+	if sound == 0 then panic("fuzz: no seed up to {mutantsSampleCount} starts from sound parts alone")
+end 'the programs that the mutants generator starts from are accepted where their parts are sound'
+
+// requireMutantFault panics where the one error does not fail a mutant with a stray token, or does fail one without, as wanted says.
+function requireMutantFault(code String, message String, strays bool, wanted bool)
+	var errs = diag.ErrorList.create(0)
+	diag.pushSiteError(errs, code: code.clone(), message: message.clone(), module: 0 as diag.ModuleID, offset: 0 as diag.U32)
+	let fault = mutantFault(fuzz.Mutant.make("", changed: "", strays: strays), errs: errs)
+	if fault.isSome() != wanted then panic("fuzz: {code} '{message}' fails a mutant: {fault.isSome()}")
+end 'requireMutantFault'
+
+test 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'
+	requireMutantFault(diag.errUnknownType, message: "Unknown type 'A.B'", strays: true, wanted: true)
+	requireMutantFault(diag.errUnknownType, message: "Unknown type 'A.B'", strays: false, wanted: false)
+	requireMutantFault(diag.errExpectedToken, message: "Expected the end of the line", strays: true, wanted: false)
+	requireMutantFault(diag.errUnknownType, message: "{ast.hiddenRefusalNote}Unknown type 'A.B'", strays: false, wanted: true)
+end 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'

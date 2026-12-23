@@ -41,6 +41,7 @@ export enum ModuleShape
 	judged
 	lentParts
 	lentChain
+	extensionAlias
 end 'ModuleShape'
 
 export typealias ModuleShapeList = Array with ModuleShape
@@ -1355,6 +1356,7 @@ type ModuleWriter
 			judged then self.judgedShape()
 			lentParts then self.lentPartsShape()
 			lentChain then self.lentChainShape()
+			extensionAlias then self.extensionAliasShape()
 		end 'which'
 	end 'shape'
 
@@ -1414,16 +1416,28 @@ function moduleShapesOf(seed Count) returns ModuleShapeList
 end 'moduleShapesOf'
 
 // ModulePrograms is one program in its two forms: the files of its modules, main.maxon first, and its twin of one module.
-// edits is the split program after each of its edits (moduleedits.maxon), each made of the program after the one before.
+// edits is the split program after each of its edits (moduleedits.maxon), each made of the program after the one before, and refused the
+// one after an edit more, which the checker refuses.
 export type ModulePrograms
 	export var split as GeneratedFileList
 	export var joined as String
 	export var edits as EditedFilesList
+	export var refused as RefusedFiles
 
-	static function make(consumes split GeneratedFileList, consumes joined String, consumes edits EditedFilesList) returns ModulePrograms
-		return ModulePrograms{split: split, joined: joined, edits: edits}
+	static function make(consumes split GeneratedFileList, consumes joined String, consumes edits EditedFilesList, consumes refused RefusedFiles) returns ModulePrograms
+		return ModulePrograms{split: split, joined: joined, edits: edits, refused: refused}
 	end 'make'
 end 'ModulePrograms'
+
+// RefusedFiles are the files of the split program after an edit that the checker refuses, and what the edit changed.
+export type RefusedFiles
+	export var files as GeneratedFileList
+	export var kind as RefusedEditKind
+
+	static function make(consumes files GeneratedFileList, kind RefusedEditKind) returns RefusedFiles
+		return RefusedFiles{files: files, kind: kind}
+	end 'make'
+end 'RefusedFiles'
 
 // EditedFiles are the files of the split program after an edit, what the edit changed, and whether the program prints otherwise.
 export type EditedFiles
@@ -1465,7 +1479,7 @@ export function programsOf(seed Count, shapes ModuleShapeList) returns ModulePro
 	for at in 0 upto editsOfSeed 'edits'
 		edits.push(EditedFiles.make(edit.splitFiles(files, made: table.successor(at)), kind: edit.stepAt(at).kind, prints: edit.prints(at)))
 	end 'edits'
-	return ModulePrograms.make(edit.splitFiles(files, made: 0), joined: whole.joined(separator: "\n"), edits: edits)
+	return ModulePrograms.make(edit.splitFiles(files, made: 0), joined: whole.joined(separator: "\n"), edits: edits, refused: edit.refusedFiles(files))
 end 'programsOf'
 
 // generateModules writes the program of the seed.

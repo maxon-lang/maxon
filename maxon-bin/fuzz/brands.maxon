@@ -1,0 +1,766 @@
+// The brands generator writes programs over the brand that a value takes from a typealias of a generic instance, or from a typealias
+// that a generic type declares for each instance: such a value goes where its own brand is wanted, and where another is only through
+// `as` (E3005). A program is the generic declarations of brands.txt, what that file declares for each brand, and cases, each a
+// function whose value starts with a brand and goes through one to four doors, a door being a way a value is passed, held and taken out
+// again. A door wants the brand it is written for, so the generator knows whether a case breaks the rule: exactly where one of its doors
+// is written for another brand than its value has. A brand that the compiler lost on the way accepts such a case, and one that it mistook
+// refuses a sound one. On half of the seeds the declarations stand in a module of their own, whose brands the cases read as its exports.
+//
+// Each case that breaks the rule has a calm form, where an `as` before that door gives the value the brand it wants, which the check
+// must accept. No program is run: a brand is nothing at run time.
+
+let brandsMinCases = 4 as Count
+
+let brandsExtraCases = 5 as Count
+
+let brandsMinDoors = 1 as Count
+
+let brandsExtraDoors = 4 as Count
+
+let breaksPercent = 50 as Count
+
+// nestedMinDepth and nestedExtraDepth bound how deep a type nests in both of its items: so deep that the check of one does not end
+// where it asks something at each place of a part and not once of each part.
+let nestedMinDepth = 2 as Count
+
+let nestedExtraDepth = 30 as Count
+
+// brandMarker and valuedMarker start the parts of the library that are written for each brand, the second for one whose value a
+// constant may hold.
+let brandMarker = "// ---- each brand\n"
+
+let valuedMarker = "// ---- each brand with a value\n"
+
+// homeMark stands in the text of a type or a value for the module that declares its names, where the reader is in another.
+let homeMark = "~"
+
+let brandsHome = "brands"
+
+// Matter is what the values of a program's cases are: in each program arrays, and one of the others.
+enum Matter
+	// arrays are of two typealiases of one instance.
+	arrays
+	// unions are of two typealiases of one instance of a generic union, whose argument is a typealias.
+	unions
+	// written are of an instance written out at an argument of either brand.
+	written
+	// members are of the typealias that a generic type declares, at two instances.
+	members
+	// messages are of the typealias that a generic service declares, at two instances.
+	messages
+	// nested are of a tuple of tuples, each of whose items are of the one type.
+	nested
+end 'Matter'
+
+// Brand is one of the two brands of a matter: the tag of the names made for it, its type and a value of it.
+type Brand
+	var tag as String
+	var written as String
+	var value as String
+
+	static function make(consumes tag String, consumes written String, consumes value String) returns Brand
+		return Brand{tag: tag, written: written, value: value}
+	end 'make'
+end 'Brand'
+
+// BrandPair is a matter with its two brands: every value of it has one of them.
+type BrandPair
+	var matter as Matter
+	var first as Brand
+	var second as Brand
+	var depth as Count
+
+	// of is the pair whose tags end in number, nested to depth.
+	static function of(matter Matter, number Count, depth Count) returns BrandPair
+		return BrandPair{matter: matter, first: brandOf(matter, tag: "One{number}", other: false, depth: depth), second: brandOf(matter, tag: "Two{number}", other: true, depth: depth), depth: depth}
+	end 'of'
+
+	function brand(second_ bool) returns Brand
+		return second.clone() if second_ else first.clone()
+	end 'brand'
+end 'BrandPair'
+
+typealias BrandPairs = Array with BrandPair
+
+function brandOf(matter Matter, tag String, other bool, depth Count) returns Brand
+	let home = homeMark
+	return match matter 'matter'
+		arrays gives Brand.make(tag.clone(), written: "{home}{tag}", value: "{home}{tag} {kwFrom} [1]")
+		unions gives Brand.make(tag.clone(), written: "{home}{tag}", value: "{home}{tag}.held({home}Inner {kwFrom} [1])")
+		written gives Brand.make(tag.clone(), written: "Array {kwWith} {home}{tag}Item", value: "[{home}{tag}Item {kwFrom} [1]] {kwAs} Array {kwWith} {home}{tag}Item")
+		members gives Brand.make(tag.clone(), written: "{home}{tag}Pool.Idx", value: "3 {kwAs} {home}{tag}Pool.Idx")
+		messages gives Brand.make(tag.clone(), written: "{home}{tag}Desk.Idx", value: "3 {kwAs} {home}{tag}Desk.Idx")
+		nested gives Brand.make(tag.clone(), written: "{home}{tag}Nest{depth}", value: "")
+	end 'matter'
+end 'brandOf'
+
+// matterText declares the typealiases that the brand of a matter is of.
+function matterText(pair BrandPair, brand Brand, other bool) returns String
+	let tag = brand.tag.clone()
+	return match pair.matter 'matter'
+		arrays gives aliasLine(tag, of: "Array {kwWith} Count")
+		unions gives aliasLine(tag, of: "Cell {kwWith} Inner")
+		written gives aliasLine("{tag}Item", of: "Array {kwWith} Count")
+		members gives aliasLine("{tag}Pool", of: "Pool {kwWith} {"String" if other else "Count"}")
+		messages gives aliasLine("{tag}Desk", of: "Desk {kwWith} {"String" if other else "Count"}")
+		nested gives nestedText(tag, depth: pair.depth)
+	end 'matter'
+end 'matterText'
+
+function aliasLine(name String, of String) returns String
+	return "{kwExport} {kwTypealias} {name} = {of}\n\n"
+end 'aliasLine'
+
+// nestedText is a tuple that is nested to depth in both of its items over an array, and a generic type that declares the same tuple over
+// its type parameter and takes and gives it.
+function nestedText(tag String, depth Count) returns String
+	var text = aliasLine("{tag}Item", of: "Array {kwWith} Count")
+	var inner = "{tag}Item"
+	var own = ""
+	var part = "T"
+	for i in 1 to depth 'levels'
+		text = "{text}{aliasLine("{tag}Nest{i}", of: "({inner}, {inner})")}"
+		inner = "{tag}Nest{i}"
+		own = "{own}\t{kwExport} {kwTypealias} Q{i} = ({part}, {part})\n"
+		part = "Q{i}"
+	end 'levels'
+	let made = "{kwExport} {kwType} {tag}Nest {kwUses} T\n{own}\n\t{kwExport} {kwStatic} {kwFunction} create() {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}{closeBrace}\n\t{kwEnd} 'create'\n\n"
+	let same = "\t{kwExport} {kwFunction} same({kwConsumes} y {part}) {kwReturns} {part}\n\t\t{kwReturn} y\n\t{kwEnd} 'same'\n{kwEnd} '{tag}Nest'\n\n"
+	let nest = aliasLine("{tag}Nested", of: "{tag}Nest {kwWith} {tag}Item")
+	return "{text}{made}{same}{nest}{tupleFunction("made{tag}", takes: "", of: inner, gives: "panic(\"no program of the lane runs\")")}{tupleFunction("moved{tag}", takes: "{kwConsumes} x {inner}", of: inner, gives: "{kwReturn} x")}{tupleFunction("taken{tag}", takes: "x {inner}", of: "Count", gives: "{kwReturn} 1")}"
+end 'nestedText'
+
+function tupleFunction(name String, takes String, of String, gives String) returns String
+	return "{kwExport} {kwFunction} {name}({takes}) {kwReturns} {of}\n\t{gives}\n{kwEnd} '{name}'\n\n"
+end 'tupleFunction'
+
+// BrandStart is where the value of a case comes from.
+enum BrandStart
+	made
+	literal
+	constant
+	copiedConstant
+	staticLet
+	enumStatic
+	// unbranded is the result of a function that writes the instance out, which has no brand, so any door takes it.
+	unbranded
+	// ownMember is what a generic type declares of its own typealias: a field's item, a method's, a static's.
+	ownMember
+	// ownMessage is what a message of a service that is spawned gives of the service's own typealias, or the payload of its request.
+	ownMessage
+end 'BrandStart'
+
+typealias BrandStarts = Array with BrandStart
+
+// startsOf are the starts that a value of the matter may have.
+function startsOf(matter Matter) returns BrandStarts
+	var held = [BrandStart.made]
+	if matter == Matter.nested then return held
+	held.append([BrandStart.literal, BrandStart.constant, BrandStart.copiedConstant, BrandStart.staticLet, BrandStart.enumStatic])
+	if matter == Matter.arrays then held.push(BrandStart.unbranded)
+	if matter == Matter.members then held.push(BrandStart.ownMember)
+	if matter == Matter.messages then held.push(BrandStart.ownMessage)
+	return held
+end 'startsOf'
+
+// BrandDoor is a way a value of one brand is passed on. Each wants a value of the brand it is written for and gives one of it.
+enum BrandDoor
+	call
+	awaitedCall
+	heldPromise
+	functionValue
+	closure
+	destructured
+	destructuredPromise
+	tupleItem
+	boxField
+	boxResult
+	boxLent
+	boxPair
+	boxParameter
+	boxStore
+	unionPayload
+	walk
+	enumeratedWalk
+	iterable
+	element
+	literalElement
+	nestedLiteral
+	// headedElement is a literal that writes its brand where an element, or a value of a map, of the brand wanted stands.
+	headedElement
+	headedEntry
+	literalArgument
+	push
+	tableEntry
+	tableWalk
+	tableLiteral
+	slots
+	matchArm
+	matchMerge
+	conditional
+	triedIf
+	triedFallback
+	thrown
+	interfaceExtension
+	assignment
+	// parameterDefault is a literal that writes its brand as the default of a parameter of the brand wanted.
+	parameterDefault
+	promiseArgument
+	namedPromise
+	requestPayload
+	messagePayload
+	reply
+	deferredReply
+	replyPair
+	replyRows
+	interfaceReply
+	genericReply
+	genericReplyPair
+	spawnedReply
+	givenBack
+	// recast is an `as`, and declaredResult a function that returns its parameter, which re-brands it without one: both take a value of
+	// any brand.
+	recast
+	declaredResult
+	nestedMember
+end 'BrandDoor'
+
+typealias BrandDoors = Array with BrandDoor
+
+// rebrands is whether the door takes a value of any brand.
+function rebrands(door BrandDoor) returns bool
+	return [BrandDoor.recast, BrandDoor.declaredResult].contains(door)
+end 'rebrands'
+
+// passesNested is whether the door passes a value that has no clone, as a nested tuple has none.
+function passesNested(door BrandDoor) returns bool
+	return door == BrandDoor.awaitedCall or door == BrandDoor.heldPromise or door == BrandDoor.assignment or door == BrandDoor.conditional or door == BrandDoor.matchMerge or door == BrandDoor.nestedMember
+end 'passesNested'
+
+function doorsOf(matter Matter) returns BrandDoors
+	let nested = matter == Matter.nested
+	return BrandDoor.allCases.filter(function(door BrandDoor) gives passesNested(door) if nested else door != BrandDoor.nestedMember)
+end 'doorsOf'
+
+// BrandGiven is a value of the brand had as a door is given it: name is the place that holds it, owned a value of its own of it, and cast the
+// `as` that a calm case writes after either, or nothing.
+type BrandGiven
+	var had as Brand
+	var name as String
+	var own as String
+	var cast as String
+
+	static function make(consumes had Brand, consumes name String, consumes own String, consumes cast String) returns BrandGiven
+		return BrandGiven{had: had, name: name, own: own, cast: cast}
+	end 'make'
+
+	function lent() returns String
+		return "{name}{cast}"
+	end 'lent'
+
+	function owned() returns String
+		return "{own}{cast}"
+	end 'owned'
+
+	// literal is a value of the brand written out, which a calm case writes of the brand wanted.
+	function literal(wanted Brand) returns String
+		return had.value.clone() if cast == "" else wanted.value.clone()
+	end 'literal'
+end 'BrandGiven'
+
+// BrandCase is one case of a program, a unit of truth.
+export type BrandCase implements TruthUnit
+	var number as Count
+	var first as Count
+	var last as Count
+	var broken as bool
+	var route as String
+
+	static function make(number Count, first Count, last Count, broken bool, consumes route String) returns BrandCase
+		return BrandCase{number: number, first: first, last: last, broken: broken, route: route}
+	end 'make'
+
+	export function unitNumber() returns Count
+		return number
+	end 'unitNumber'
+
+	export function firstLine() returns Count
+		return first
+	end 'firstLine'
+
+	export function lastLine() returns Count
+		return last
+	end 'lastLine'
+
+	export function breaks() returns bool
+		return broken
+	end 'breaks'
+
+	export function seen() returns bool
+		return true
+	end 'seen'
+
+	export function expects(code String) returns bool
+		return broken and (code == diag.errTypeMismatch or code == diag.errMatchTypeMismatch)
+	end 'expects'
+
+	export function text() returns String
+		return "case {number} (line {first}): {route}"
+	end 'text'
+end 'BrandCase'
+
+export typealias BrandCases = Array with BrandCase
+
+// CaseWriter writes one case: declared are the declarations that a door makes for it, parameters those of its function, and opened the
+// labels of the blocks that are open, whose statements run to the end of the case, each with whether it must leave the function.
+type CaseWriter
+	var rng as Rand
+	var number as Count
+	var home as String
+	var declared as String
+	var parameters as StringList
+	var body as String
+	var opened as StringList
+	var leaves as Array with bool
+	var locals as Count
+
+	static function new(consumes rng Rand, number Count, home String) returns CaseWriter
+		return CaseWriter{rng: rng, number: number, home: home.clone(), declared: "", parameters: ["n Count"], body: "", opened: StringList.create(0), leaves: Array.create(0), locals: 0}
+	end 'new'
+
+	function here(text String) returns String
+		return text.replace(homeMark, with: home)
+	end 'here'
+
+	function typeOf(brand Brand) returns String
+		return self.here(brand.written)
+	end 'typeOf'
+
+	// named is a declaration that the library makes for the brand, as the case names it.
+	function named(word String, brand Brand) returns String
+		return "{home}{word}{brand.tag}"
+	end 'named'
+
+	// kind is a type that the library makes for the brand, as the case names it.
+	function kind(brand Brand, word String) returns String
+		return "{home}{brand.tag}{word}"
+	end 'kind'
+
+	function local(mutates self) returns String
+		locals = table.successor(locals)
+		return "x{locals}"
+	end 'local'
+
+	function put(mutates self, text String)
+		body = "{body}{tabs(table.successor(opened.count()))}{text}\n"
+	end 'put'
+
+	// bind declares a local of what the expression gives, or of the first item of the tuple that it gives.
+	function bind(mutates self, expression String, keyword String = kwLet, first bool = false) returns String
+		let name = self.local()
+		self.put("{keyword} {"({name}, _)" if first else name.clone()} = {expression}")
+		return name
+	end 'bind'
+
+	// open starts a block that holds the rest of the case, after a header that ends before its label.
+	function open(mutates self, header String, leaving bool)
+		let label = "b{table.successor(locals)}"
+		locals = table.successor(locals)
+		self.put("{header} '{label}'")
+		opened.push(label)
+		leaves.push(leaving)
+	end 'open'
+
+	// loopOver opens a loop whose variable, written with the pattern's `_` parts, is the value.
+	function loopOver(mutates self, collection String, before String = "", after String = "") returns String
+		let name = self.local()
+		let pattern = name.clone() if before == "" and after == "" else "({before}{name}{after})"
+		self.open("{kwFor} {pattern} {kwIn} {collection}", leaving: false)
+		return name
+	end 'loopOver'
+
+	// chosenBy binds what a match over the subject gives, whose arms are written whole.
+	function chosenBy(mutates self, subject String, arms StringList) returns String
+		let name = self.local()
+		self.put("{kwLet} {name} = {kwMatch} {subject} 'm{name}'")
+		for arm in arms 'arms'
+			self.put("\t{arm}")
+		end 'arms'
+		self.put("{kwEnd} 'm{name}'")
+		return name
+	end 'chosenBy'
+
+	// handle is a parameter of the case that is a handle of the service.
+	function handle(mutates self, of String) returns String
+		let name = "h{parameters.count()}"
+		parameters.push("{name} {of}")
+		return name
+	end 'handle'
+
+	// replied binds the reply of a send, awaited where it is sent.
+	function replied(mutates self, send String) returns String
+		return self.bind(self.answered(send))
+	end 'replied'
+
+	function answered(send String) returns String
+		return "{kwTry} {kwAwait} {send} {kwOtherwise} panic(\"sent\")"
+	end 'answered'
+
+	// box binds a box of the brand that holds the value.
+	function box(mutates self, brand Brand, owned String) returns String
+		return self.bind("{self.kind(brand, word: "Box")}.create({owned})", keyword: kwVar)
+	end 'box'
+
+	function rowsOf(brand Brand, lent String) returns String
+		return "{self.named("listed", brand: brand)}({lent})"
+	end 'rowsOf'
+
+	function rowsFrom(brand Brand, element String) returns String
+		return "{self.kind(brand, word: "Rows")} {kwFrom} [{element}]"
+	end 'rowsFrom'
+
+	// tableFrom is a table made of a map literal: at a parameter, since an `as` would re-brand what the literal holds.
+	function tableFrom(brand Brand, entry String) returns String
+		return "{self.named("tabled", brand: brand)}([\"a\": {entry}])"
+	end 'tableFrom'
+
+	function firstOf(rows String) returns String
+		return "({kwTry} {rows}.get(0) {kwOtherwise} panic(\"a row\")).clone()"
+	end 'firstOf'
+
+	// pass writes the door for the brand wanted, and gives the local that holds what comes out.
+	function pass(mutates self, door BrandDoor, wanted Brand, given BrandGiven) returns String
+		let lent = given.lent()
+		let owned = given.owned()
+		let made = "{self.named("made", brand: wanted)}()"
+		let passed = "{self.named("passed", brand: wanted)}({lent})"
+		let moved = "{self.named("moved", brand: wanted)}({owned})"
+		let paired = "{self.named("paired", brand: wanted)}({lent})"
+		return match door 'door'
+			call gives self.bind(passed)
+			awaitedCall gives self.bind("{kwAwait} {kwAsync} {moved}")
+			heldPromise gives self.bind("{kwAwait} {self.bind("{kwAsync} {moved}")}")
+			functionValue gives self.bind("{self.bind(self.named("passed", brand: wanted))}({lent})")
+			closure gives self.bind("{self.bind("{kwFunction}(y {self.typeOf(wanted)}) {kwReturns} {self.typeOf(wanted)} {kwGives} y.clone()")}({lent})")
+			destructured gives self.bind(paired, first: true)
+			destructuredPromise gives self.bind("{kwAwait} {self.bind("{kwAsync} {paired}")}", first: true)
+			tupleItem gives self.bind("{self.bind(paired)}.0.clone()")
+			boxField gives self.bind("{self.box(wanted, owned: owned)}.held.clone()")
+			boxResult gives self.bind("{self.box(wanted, owned: owned)}.get()")
+			boxLent gives self.bind("{self.box(wanted, owned: owned)}.lent().clone()")
+			boxPair gives self.bind("{self.box(wanted, owned: owned)}.pair()", first: true)
+			boxParameter gives self.changedBox(wanted, made: made, before: ".swap(", owned: owned, after: ")")
+			boxStore gives self.changedBox(wanted, made: made, before: ".held = ", owned: owned, after: "")
+			unionPayload gives self.chosenBy("{kwConsumes} {self.kind(wanted, word: "Cell")}.held({owned})", arms: ["held(one) {kwGives} one", "empty {kwGives} {made}"])
+			walk gives self.loopOver(self.rowsOf(wanted, lent: lent))
+			enumeratedWalk gives self.loopOver("{self.rowsOf(wanted, lent: lent)}.enumerated()", before: "_, ")
+			iterable gives self.loopOver("{self.kind(wanted, word: "Bag")}.create({home}Inner {kwFrom} [1], held: {owned})")
+			element gives self.bind(self.firstOf(self.bind(self.rowsOf(wanted, lent: lent))))
+			literalElement gives self.bind(self.firstOf(self.bind(self.rowsFrom(wanted, element: owned))))
+			headedElement gives self.bind(self.firstOf(self.bind(self.rowsFrom(wanted, element: self.here(given.literal(wanted))))))
+			headedEntry gives self.loopOver(self.bind(self.tableFrom(wanted, entry: self.here(given.literal(wanted)))), before: "_, ")
+			nestedLiteral gives self.bind(self.firstOf(self.bind(self.firstOf(self.bind("{self.kind(wanted, word: "Grid")} {kwFrom} [[{owned}]]")))))
+			literalArgument gives self.bind(self.firstOf(self.bind("{self.named("rowed", brand: wanted)}([{owned}])")))
+			push gives self.pushed(wanted, owned: owned)
+			tableEntry gives self.bind("({kwTry} {self.tabled(wanted, owned: owned)}.get(\"a\") {kwOtherwise} panic(\"an entry\")).clone()")
+			tableWalk gives self.loopOver(self.tabled(wanted, owned: owned), before: "_, ")
+			tableLiteral gives self.loopOver(self.bind(self.tableFrom(wanted, entry: owned)), before: "_, ")
+			slots gives self.slotted(wanted, owned: owned)
+			matchArm gives self.chosenBy("n", arms: ["0 {kwGives} {passed}", "default {kwGives} {passed}"])
+			matchMerge gives self.chosenBy("n", arms: ["0 {kwGives} {owned}", "default {kwGives} {made}"])
+			conditional gives self.bind("{owned} {kwIf} n > 0 {kwElse} {made}")
+			triedIf gives self.boundByTry("{self.named("risked", brand: wanted)}({lent})")
+			triedFallback gives self.bind("{kwTry} {self.named("risked", brand: wanted)}({lent}) {kwOtherwise} {made}")
+			thrown gives self.caught(wanted, lent: lent)
+			interfaceExtension gives self.bind("{self.kind(wanted, word: "Giver")}.create({owned}).again()")
+			assignment gives self.assigned(made, owned: owned)
+			declaredResult gives self.resulting(wanted, given: given)
+			parameterDefault gives self.defaulted(wanted, value: self.here(given.literal(wanted)))
+			promiseArgument gives self.promised(wanted, given: given, waits: "awaited", of: "Promise {kwWith} {self.typeOf(wanted)}")
+			namedPromise gives self.promised(wanted, given: given, waits: "awaitedNamed", of: self.kind(wanted, word: "Promise"))
+			requestPayload gives self.payload("{self.kind(wanted, word: "Plain")}.request.feed({owned})")
+			messagePayload gives self.payload("{self.kind(wanted, word: "Carrier")}.Message.feed({owned})")
+			reply gives self.replied("{self.plain(wanted)}.carry({owned})")
+			deferredReply gives self.bind("{kwTry} {kwAwait} {self.bind("{kwTry} {self.plain(wanted)}.later({owned}) {kwOtherwise} panic(\"sent\")")} {kwOtherwise} panic(\"answered\")")
+			replyPair gives self.bind(self.answered("{self.plain(wanted)}.both({owned})"), first: true)
+			replyRows gives self.loopOver(self.replied("{self.plain(wanted)}.rows({owned})"))
+			interfaceReply gives self.replied("{self.handle("{self.kind(wanted, word: "Carries")}.handle")}.carry({owned})")
+			genericReply gives self.replied("{self.carrier(wanted)}.carry({owned})")
+			genericReplyPair gives self.bind(self.answered("{self.carrier(wanted)}.both({owned})"), first: true)
+			spawnedReply gives self.spawned(wanted, owned: owned)
+			givenBack gives self.returned(wanted, owned: owned)
+			recast gives self.bind("{owned}{self.castTo(wanted)}")
+			nestedMember gives self.bind("{self.kind(wanted, word: "Nested")}.create().same({owned})")
+		end 'door'
+	end 'pass'
+
+	function changedBox(mutates self, brand Brand, made String, before String, owned String, after String) returns String
+		let box = self.box(brand, owned: made)
+		self.put("{box}{before}{owned}{after}")
+		return self.bind("{box}.get()")
+	end 'changedBox'
+
+	function pushed(mutates self, brand Brand, owned String) returns String
+		let rows = self.bind("{self.kind(brand, word: "Rows")}.create(0)", keyword: kwVar)
+		self.put("{rows}.push({owned})")
+		return self.loopOver(rows)
+	end 'pushed'
+
+	function tabled(mutates self, brand Brand, owned String) returns String
+		let held = self.bind("{self.kind(brand, word: "Table")}.create()", keyword: kwVar)
+		self.put("{kwTry} {held}.insert(\"a\", value: {owned}) {kwOtherwise} panic(\"new\")")
+		return held
+	end 'tabled'
+
+	function slotted(mutates self, brand Brand, owned String) returns String
+		let all = self.bind("{self.kind(brand, word: "Slots")}.create(1)", keyword: kwVar)
+		self.put("{kwTry} {all}.put(0, value: {owned}) {kwOtherwise} panic(\"room\")")
+		return self.bind("{kwTry} {all}.take(0) {kwOtherwise} panic(\"held\")")
+	end 'slotted'
+
+	function boundByTry(mutates self, expression String) returns String
+		let name = self.local()
+		self.open("{kwIf} {kwLet} {name} = {kwTry} {expression}", leaving: false)
+		return name
+	end 'boundByTry'
+
+	// caught binds the payload of the error that the call throws, in the handler of the call.
+	function caught(mutates self, brand Brand, lent String) returns String
+		self.open("_ = {kwTry} {self.named("failed", brand: brand)}({lent}) {kwOtherwise} (e)", leaving: true)
+		return self.chosenBy("{kwConsumes} e", arms: ["broke(item) {kwGives} item"])
+	end 'caught'
+
+	function assigned(mutates self, made String, owned String) returns String
+		let name = self.bind(made, keyword: kwVar)
+		self.put("{name} = {owned}")
+		return name
+	end 'assigned'
+
+	// resulting declares a function that gives back its parameter, of the brand had, as the brand wanted.
+	function resulting(mutates self, wanted Brand, given BrandGiven) returns String
+		let name = "gives{number}{self.local()}"
+		self.declare(name, takes: "y {self.typeOf(given.had)}", wanted: wanted, gives: "y.clone()")
+		return self.bind("{name}({given.name})")
+	end 'resulting'
+
+	function defaulted(mutates self, wanted Brand, value String) returns String
+		let name = "defaults{number}{self.local()}"
+		self.declare(name, takes: "y {self.typeOf(wanted)} = {value}", wanted: wanted, gives: "y.clone()")
+		return self.bind("{name}()")
+	end 'defaulted'
+
+	function declare(mutates self, name String, takes String, wanted Brand, gives String)
+		declared = "{declared}{kwFunction} {name}({takes}) {kwReturns} {self.typeOf(wanted)}\n\t{kwReturn} {gives}\n{kwEnd} '{name}'\n\n"
+	end 'declare'
+
+	function castTo(brand Brand) returns String
+		return " {kwAs} {self.typeOf(brand)}"
+	end 'castTo'
+
+	// promised gives a promise of the brand had to a function that takes one of the brand wanted. A calm case re-brands the promise.
+	function promised(mutates self, wanted Brand, given BrandGiven, waits String, of String) returns String
+		let promise = self.bind("{kwAsync} {self.named("moved", brand: given.had)}({given.own})")
+		return self.bind("{self.named(waits, brand: wanted)}({promise}{"" if given.cast == "" else " {kwAs} {of}"})")
+	end 'promised'
+
+	function payload(mutates self, made String) returns String
+		return self.chosenBy(self.bind(made), arms: ["feed(items) {kwGives} items.clone()", "default panic(\"another message\")"])
+	end 'payload'
+
+	function plain(mutates self, brand Brand) returns String
+		return self.handle("{self.kind(brand, word: "Plain")}.handle")
+	end 'plain'
+
+	function carrier(mutates self, brand Brand) returns String
+		return self.handle("{home}Carrier.handle {kwWith} {self.typeOf(brand)}")
+	end 'carrier'
+
+	// spawned starts a service through the brand's typealias of a generic one, which it stops after its reply.
+	function spawned(mutates self, brand Brand, owned String) returns String
+		let service_ = self.bind("{kwSpawn} {self.kind(brand, word: "Starter")}.create()")
+		let reply = self.replied("{service_}.carry([{owned}])")
+		self.stop(service_)
+		return self.bind(self.firstOf(reply))
+	end 'spawned'
+
+	// returned binds what the error of a refused send gives back, in the handler of the send.
+	function returned(mutates self, brand Brand, owned String) returns String
+		let keeper = self.handle("{self.kind(brand, word: "Keeper")}.handle")
+		self.open("{kwTry} {keeper}.keep({owned}, token: {home}Token.create()) {kwOtherwise} (e)", leaving: true)
+		let spent = "{self.named("spent", brand: brand)}(items, token: token)"
+		return self.chosenBy("{kwConsumes} e", arms: ["serviceStopped(items, token) {kwGives} {spent}", "cancelled(items, token) {kwGives} {spent}"])
+	end 'returned'
+
+	// start gives the value that a case starts with, of the brand.
+	function start(mutates self, from_ BrandStart, brand Brand) returns String
+		return match from_ 'from'
+			made gives self.bind("{self.named("made", brand: brand)}()")
+			literal gives self.bind(self.here(brand.value))
+			constant gives self.bind("{self.named("constant", brand: brand)}.clone()")
+			copiedConstant gives self.bind("{self.named("copied", brand: brand)}.clone()")
+			staticLet gives self.bind("{self.kind(brand, word: "Holder")}.fixed.clone()")
+			enumStatic gives self.bind("{self.kind(brand, word: "Kind")}.fixed.clone()")
+			unbranded gives self.bind("{home}plainInner()")
+			ownMember gives self.ownMember(self.kind(brand, word: "Pool"))
+			ownMessage gives self.ownMessage(self.kind(brand, word: "Desk"))
+		end 'from'
+	end 'start'
+
+	function ownMember(mutates self, pool String) returns String
+		return match rng.pick(4) 'member'
+			0 gives self.bind("{self.bind("{pool}.create()")}.both()", first: true)
+			1 gives self.bind("{self.bind("{pool}.create()")}.pair.0")
+			2 gives self.bind("{kwAwait} {kwAsync} {pool}.first()")
+			default gives self.bind("{pool}.create().same({pool}.first())")
+		end 'member'
+	end 'ownMember'
+
+	function ownMessage(mutates self, desk String) returns String
+		if rng.chance(25) then return self.chosenBy(self.bind("{desk}.request.use(3)"), arms: ["use(i) {kwGives} i", "default panic(\"another message\")"])
+		let service_ = self.bind("{kwSpawn} {desk}.create()")
+		let given = match rng.pick(3) 'message'
+			0 gives self.bind(self.answered("{service_}.both()"), first: true)
+			1 gives self.bind(self.answered("{service_}.same({self.bind(self.answered("{service_}.first()"))})"))
+			default gives self.bind(self.answered("{service_}.handle.first()"))
+		end 'message'
+		self.stop(service_)
+		return given
+	end 'ownMessage'
+
+	function stop(mutates self, service_ String)
+		self.put("{service_}.handle.shutdown()")
+		self.put("{service_}.wait()")
+	end 'stop'
+
+	// text is the case as it is written, with every open block closed.
+	function text() returns String
+		var out = body.clone()
+		var at = opened.count()
+		while at > 0 'close'
+			let depth = tabs(at)
+			at = at - 1
+			if (try leaves.get(at) otherwise panic("fuzz: a block that nothing opened")) then out = "{out}{depth}\t{kwReturn}\n"
+			out = "{out}{depth}{kwEnd} '{try opened.get(at) otherwise panic("fuzz: a block that nothing opened")}'\n"
+		end 'close'
+		return "{declared}{kwFunction} case{number}({parameters.joined(separator: ", ")})\n{out}{kwEnd} 'case{number}'\n\n"
+	end 'text'
+end 'CaseWriter'
+
+// WrittenCase is a case's text and what a report says of it.
+type WrittenCase
+	var text as String
+	var broken as bool
+	var route as String
+
+	static function make(consumes text String, broken bool, consumes route String) returns WrittenCase
+		return WrittenCase{text: text, broken: broken, route: route}
+	end 'make'
+end 'WrittenCase'
+
+// writtenCase writes the case of the number over the pair by the draws of rng, which it does not read otherwise where calms has the case
+// that breaks the rule re-brand its value before the door that wants another brand.
+function writtenCase(consumes rng Rand, pair BrandPair, number Count, home String, calms bool) returns WrittenCase
+	var w = CaseWriter.new(rng, number: number, home: home)
+	let starts = startsOf(pair.matter)
+	let begins = chosen(w.rng, from: starts)
+	var second = w.rng.chance(50)
+	let doors = doorsOf(pair.matter)
+	let count = w.rng.atLeast(brandsMinDoors, extra: brandsExtraDoors)
+	let breaks = w.rng.chance(breaksPercent)
+	// The place after the last door is the call that ends the case.
+	let at = w.rng.atLeast(0, extra: table.successor(count))
+	var branded = begins != BrandStart.unbranded
+	var broken = false
+	var route = "{pair.matter.name} from {begins.name}"
+	var value = w.start(begins, brand: pair.brand(second))
+	for i in 0 to count 'doors'
+		var wants = second
+		var door = BrandDoor.call
+		if i < count then door = chosen(w.rng, from: doors)
+		if not branded or rebrands(door) then wants = w.rng.chance(50)
+		let breaksHere = breaks and i == at and branded and not rebrands(door)
+		if breaksHere then wants = not second
+		let wanted = pair.brand(wants)
+		let had = pair.brand(second) if branded else wanted.clone()
+		let own = value.clone() if pair.matter == Matter.nested else "{value}.clone()"
+		let given = BrandGiven.make(had, name: value.clone(), own: own, cast: w.castTo(wanted) if breaksHere and calms else "")
+		if i < count 'passes'
+			route = "{route}, {door.name}"
+			value = w.pass(door, wanted: wanted, given: given)
+		end 'passes' else 'ends'
+			w.put("_ = {w.named("taken", brand: wanted)}({given.lent()})")
+		end 'ends'
+		if breaksHere then route = "{route} (which wants the other brand)"
+		broken = broken or breaksHere
+		second = wants
+		branded = true
+	end 'doors'
+	return WrittenCase.make(w.text(), broken: broken, route: route)
+end 'writtenCase'
+
+// BrandProgram is a program of the brands generator: its files, main.maxon first, its cases, and its files with each case that breaks
+// the rule calmed.
+export type BrandProgram
+	export var files as GeneratedFileList
+	export var cases as BrandCases
+	export var calmed as GeneratedFileList
+
+	static function make(consumes files GeneratedFileList, consumes cases BrandCases, consumes calmed GeneratedFileList) returns BrandProgram
+		return BrandProgram{files: files, cases: cases, calmed: calmed}
+	end 'make'
+end 'BrandProgram'
+
+// brandsMain is the file of the cases, whose lines theirs are.
+export let brandsMain = "main.maxon"
+
+// brandText is what the library declares for the brand of the pair, both of whose parts are the texts after the markers.
+function brandText(pair BrandPair, other bool, each String, valued String) returns String
+	let brand = pair.brand(other)
+	let declared = matterText(pair, brand: brand, other: other)
+	if pair.matter == Matter.nested then return declared
+	let parts = "{each}{valued}".replace("@type", with: brand.written).replace("@value", with: brand.value).replace("@", with: brand.tag)
+	return "{declared}{parts.replace(homeMark, with: "")}\n"
+end 'brandText'
+
+// generateBrands writes the program of the seed over the library, the text of brands.txt.
+export function generateBrands(seed Count, library String) returns BrandProgram
+	var rng = Rand.new(seed)
+	let parts = library.split(brandMarker)
+	let templates = (try parts.get(1) otherwise panic("fuzz: a library of brands with no brand")).split(valuedMarker)
+	let each = try templates.get(0) otherwise panic("fuzz: a library of brands with no brand")
+	let valued = try templates.get(1) otherwise panic("fuzz: a library of brands with no value")
+	var declared = "{try parts.get(0) otherwise panic("fuzz: a library of brands of no text")}\n"
+	var pairs = BrandPairs.create(0)
+	let others = Matter.allCases.filter(function(matter Matter) gives matter != Matter.arrays)
+	for (i, matter) in [Matter.arrays, chosen(rng, from: others)].enumerated() 'pairs'
+		let pair = BrandPair.of(matter, number: i as Count, depth: rng.atLeast(nestedMinDepth, extra: nestedExtraDepth))
+		declared = "{declared}{brandText(pair, other: false, each: each, valued: valued)}{brandText(pair, other: true, each: each, valued: valued)}"
+		pairs.push(pair)
+	end 'pairs'
+	let apart = rng.chance(50)
+	let home = "{brandsHome}." if apart else ""
+	var cases = BrandCases.create(0)
+	var plain = ""
+	var calm = ""
+	let head = "" if apart else declared.clone()
+	var line = lineBreaks(head)
+	for number in 1 to rng.atLeast(brandsMinCases, extra: brandsExtraCases) 'cases'
+		let pair = try pairs.get(rng.pick(pairs.count())) otherwise panic("fuzz: past the matters of a program")
+		let drawn = Rand.new(rng.int31())
+		let written = writtenCase(drawn.clone(), pair: pair, number: number, home: home, calms: false)
+		let calmed = writtenCase(drawn, pair: pair, number: number, home: home, calms: true)
+		let last = wrapAdd(line, b: lineBreaks(written.text))
+		cases.push(BrandCase.make(number, first: table.successor(line), last: last, broken: written.broken, route: written.route.clone()))
+		line = last
+		plain = "{plain}{written.text}"
+		calm = "{calm}{calmed.text}"
+	end 'cases'
+	return BrandProgram.make(brandFiles(declared, apart: apart, cases: plain), cases: cases, calmed: brandFiles(declared, apart: apart, cases: calm))
+end 'generateBrands'
+
+// brandFiles are the cases in main.maxon, after the declarations they read or beside the module of them.
+function brandFiles(declared String, apart bool, cases String) returns GeneratedFileList
+	let main = "{cases}{kwFunction} main() {kwReturns} ExitCode\n\t{kwReturn} 0\n{kwEnd} 'main'\n"
+	if not apart then return [GeneratedFile.make(brandsMain.clone(), text: "{declared}{main}")]
+	return [GeneratedFile.make(brandsMain.clone(), text: main), GeneratedFile.make(moduleFile(brandsHome), text: "{trimTrailingNewlines(declared)}\n")]
+end 'brandFiles'

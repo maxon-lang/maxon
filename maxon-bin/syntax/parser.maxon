@@ -915,25 +915,21 @@ type Parser
 	// directiveTabs is the indentation of each line of a gap of the kinds, and moves the regions that the formatter is in to the
 	// ones that stand after the gap. A comment line stands at the indentation of the directive or the code that follows it.
 	function directiveTabs(mutates self, kinds GapLines) returns Offsets
-		let base = format.depth
-		var regions = format.regions
+		var regions = format.regions.clone()
 		var tabs = Offsets.create(0)
 		for j in 0 upto kinds.count() 'tabs'
 			var lineTabs = 0 as Count
 			if kinds.get(j) == GapLine.opens 'opens'
-				lineTabs = try base + regions otherwise panic("the indentation overflows")
-				regions = table.successor(regions)
+				lineTabs = try format.depth + regions.count() otherwise panic("the indentation overflows")
+				regions.push(lineTabs)
 			end 'opens' else if kinds.get(j) == GapLine.alternates 'alternates'
-				regions = table.predecessor(regions)
-				lineTabs = try base + regions otherwise panic("the indentation overflows")
-				regions = table.successor(regions)
+				lineTabs = try regions.last() otherwise panic("an #else outside every #if region")
 			end 'alternates' else if kinds.get(j) == GapLine.closes 'closes'
-				regions = table.predecessor(regions)
-				lineTabs = try base + regions otherwise panic("the indentation overflows")
+				lineTabs = try regions.pop() otherwise panic("an #endif outside every #if region")
 			end 'closes'
 			tabs.push(lineTabs)
 		end 'tabs'
-		var following = try self.logicalDepthAfterIndentTokens() + regions otherwise panic("the indentation overflows")
+		var following = try self.logicalDepthAfterIndentTokens() + regions.count() otherwise panic("the indentation overflows")
 		var back = kinds.count()
 		while back > 0 'comments'
 			back = back - 1
@@ -2057,16 +2053,13 @@ function abandonDeclaration(mutates p Parser, mutates decls ast.DeclList)
 end 'abandonDeclaration'
 
 // noteLostExtension records what the abandoned extension at the parser's place may have given: the type its words name, its
-// members by the names they write, and whether its head says `implements`. One whose members cannot be told apart may have
+// members by the names they write, and whether its head may say `implements`, whose word the error may have taken: a head with no
+// `implements` and no `where` that writes a name after its type. One whose members cannot be told apart may have
 // given any member, and one whose type was not read loses names to the module.
 function noteLostExtension(mutates p Parser)
 	let target = extendedWords(p, at: table.successor(keywordAfterModifiers(p.toks, at: p.pos)))
 	var parts = ast.RefusedParts.none()
-	var i = p.pos
-	while i < p.toks.count() and p.tokAt(i).kind != TokenKind.newline 'head'
-		if p.tokAt(i).kind == TokenKind.kw_implements then parts.unknownClause = true
-		i = table.successor(i)
-	end 'head'
+	parts.unknownClause = headMayImplement(p)
 	let members = abandonedMembers(p)
 	parts.unnamed = members.count() == 0
 	for at in members 'members'
@@ -2086,6 +2079,20 @@ function noteLostExtension(mutates p Parser)
 		p.lostNames = true
 	end 'unread'
 end 'noteLostExtension'
+
+// headMayImplement is whether the head of the abandoned extension at the parser's place says `implements`, or writes a name after its
+// type and before any `where`, as one whose `implements` was misspelled or left out does.
+function headMayImplement(p Parser) returns bool
+	let first = table.successor(keywordAfterModifiers(p.toks, at: p.pos))
+	var i = first
+	while i < p.toks.count() and p.tokAt(i).kind != TokenKind.newline 'head'
+		let kind = p.tokAt(i).kind
+		if kind == TokenKind.kw_where then return false
+		if kind == TokenKind.kw_implements or (kind == TokenKind.name and i > first and p.tokAt(table.predecessor(i)).kind != TokenKind.dot) then return true
+		i = table.successor(i)
+	end 'head'
+	return false
+end 'headMayImplement'
 
 // abandonedMembers are the tokens that start the lines of the members of the abandoned declaration at the parser's place:
 // the lines indented once under its head, but for an `end`, which closes one, and an attribute, which stands over one.
