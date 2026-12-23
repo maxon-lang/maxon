@@ -814,3 +814,98 @@ error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside
 error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:71: 'long' is borrowed by the argument 'long', which the enclosing call holds while this runs; pass a copy: 'long.clone()', or compute this first into a variable
 error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:29:65: 'long' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
 ```
+
+<!-- test: error.a-closure-that-reads-the-variable-of-a-for-mutates-beside-its-change -->
+A closure reads the element that a `for mutates` lends its variable, and an argument, a call in one, or a statement while
+the closure lives replaces that element.
+```maxon
+typealias Label = function() returns String
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: "{name} which is long enough for the heap"}
+	end 'create'
+
+	function label() returns String
+		return "{self.name}"
+	end 'label'
+end 'Port'
+
+function replaced(f Label, mutates p Port) returns String
+	p = Port.create("another")
+	return f()
+end 'replaced'
+
+function renew(mutates p Port) returns String
+	p = Port.create("another")
+	return "renewed"
+end 'renew'
+
+function both(f Label, s String) returns String
+	return "{f()} {s}"
+end 'both'
+
+function main() returns ExitCode
+	var ports = [Port.create("a"), Port.create("b")]
+	for mutates p in ports 'arguments'
+		print("{replaced(function() gives p.label(), p: p)}\n")
+		print("{both(function() gives p.label(), s: renew(p))}\n")
+	end 'arguments'
+	for mutates p in ports 'bound'
+		let read = function() gives p.label()
+		p = Port.create("another")
+		print("{read()}\n")
+	end 'bound'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-closure-that-reads-the-variable-of-a-for-mutates-beside-its-change.maxon:33:51: 'p' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/argument-overlap/error.a-closure-that-reads-the-variable-of-a-for-mutates-beside-its-change.maxon:34:53: 'p' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/argument-overlap/error.a-closure-that-reads-the-variable-of-a-for-mutates-beside-its-change.maxon:38:3: 'p' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+```
+
+<!-- test: a-closure-that-reads-the-variable-of-a-for-mutates-beside-its-reads -->
+The closure may lie beside reads of the variable, and the variable is changed once the closure's call is over.
+```maxon
+typealias Label = function() returns String
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: "{name}"}
+	end 'create'
+
+	function label() returns String
+		return "{self.name}"
+	end 'label'
+end 'Port'
+
+function both(f Label, s String) returns String
+	return "{f()} {s}"
+end 'both'
+
+function main() returns ExitCode
+	var ports = [Port.create("a"), Port.create("b")]
+	for mutates p in ports 'ports'
+		print("{both(function() gives p.label(), s: p.label())}\n")
+		p = Port.create("{p.name}+")
+	end 'ports'
+	for p in ports 'after'
+		print("{p.name}\n")
+	end 'after'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a a
+b b
+a+
+b+
+```

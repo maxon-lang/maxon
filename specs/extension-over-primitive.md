@@ -2520,3 +2520,48 @@ end 'main'
 error E3016: specs/extension-over-primitive/error.an-incomplete-conformance-of-a-primitive-is-the-one-error-of-a-program-that-uses-it.maxon:6:26: Partial interface implementation: type 'int' is missing 1 method(s):
   - weight() returns bool
 ```
+
+<!-- test: a-mutates-self-method-of-an-extension-of-string -->
+A method of an extension of String that declares `mutates self` is given the words of a variable, a field and an
+element, and through an interface value.
+```maxon
+interface Loud
+	function shout(mutates self) returns ByteCount
+end 'Loud'
+
+extension String implements Loud
+	function shout(mutates self) returns ByteCount
+		return self.byteLength()
+	end 'shout'
+end 'String'
+
+type Note
+	export var text as String
+
+	static function create(text String) returns Self
+		return Self{text: "{text}"}
+	end 'create'
+end 'Note'
+
+function main() returns ExitCode
+	var word = "a text long enough for the heap, yes"
+	var note = Note.create("a field")
+	var words = ["one", "three"]
+	print("{word.shout()} {note.text.shout()}\n")
+	for mutates w in words 'each'
+		print("{w.shout()}\n")
+	end 'each'
+	var loud = "held" as Loud
+	print("{loud.shout()} {word}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+36 7
+3
+5
+4 a text long enough for the heap, yes
+```

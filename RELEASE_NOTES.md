@@ -228,9 +228,9 @@ it, so its first build with this release reports none of the changes below. `max
 - The variable of a `for mutates` is an element of the array it walks. Passing it `mutates` beside the array, or beside
   anything that holds the array, is `E3186`; so is a change through it while a `let` bound in the body to an element of the
   array is still used, or inside an inner `for` over the same array. While a coroutine started in the body has the array,
-  a change through it is `E3943` or `E3102`.
+  a change through it is `E3943` or `E3102`. While a closure that reads the variable lives, replacing the element is `E3186`.
   Fix: read what the call needs into a `let` before the loop or pass a `.clone()`; change the element after the last use of
-  the `let`; await the coroutine first.
+  the `let`, or before the closure is made; await the coroutine first.
 
 #### Tables and keys
 
@@ -966,6 +966,7 @@ it, so its first build with this release reports none of the changes below. `max
   on Linux a process's details and a search of the path for a program lowered `allocationsLive()`, and `threadAllocations()`,
   `threadFrees()`, `threadBytes()` and `thread()` read the system thread's heap, counting what other green threads did on it.
 - A union case payload with no type (`a(x)`) is a syntax error, `E2010`; it crashed the compiler.
+- A `mutates self` method in an extension of `String` compiles; it crashed the compiler.
 - Parameter defaults that need each other are `E2012`, and so is a raw value whose closure reads what holds it; both crashed
   the compiler.
 - A comparison whose `equals` or `compare` returns a borrowed value (`returns borrowed bool`) reads the value; it tested the

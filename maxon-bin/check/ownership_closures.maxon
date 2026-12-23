@@ -168,7 +168,7 @@ function bindHolder(mutates o Ownership, p ast.Project, ms ast.ModuleState, loca
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(local as Count).ty, kind: ast.TypeKind.funcTy) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	if not b.any() then return
-	holdBorrows(o, p: p, b: b, holder: "'{o.c.typing.localAt(local as Count).name}'")
+	holdBorrows(o, p: p, ms: ms, b: b, holder: "'{o.c.typing.localAt(local as Count).name}'")
 	o.holders.push(OwnHolder.make(local, borrows: b))
 end 'bindHolder'
 
@@ -178,18 +178,18 @@ function holdArgument(mutates o Ownership, p ast.Project, ms ast.ModuleState, e 
 	let k = ms.tree().kindOf(e)
 	if k != ast.NodeKind.closureExpr and k != ast.NodeKind.castExpr then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
-	if b.any() then holdBorrows(o, p: p, b: b, holder: "the closure passed to this call")
+	if b.any() then holdBorrows(o, p: p, ms: ms, b: b, holder: "the closure passed to this call")
 end 'holdArgument'
 
 // holdBorrows holds the variables a function value borrows: one it changes against every other use, and one it reads
-// against being replaced, which only a mutable variable can be.
-function holdBorrows(mutates o Ownership, p ast.Project, b OwnBorrows, holder String)
+// against being replaced, which only a mutable variable, or one a loop lends its element to change, can be.
+function holdBorrows(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holder String)
 	for i in 0 upto b.roots.count() 'roots'
 		let root = o.c.typing.localAt(b.roots.get(i) as Count).clone()
 		if b.mutableAt(i) 'mutable'
 			o.projections.push(OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectMutableCapture, ty: root.ty, holder: holder.clone()))
 			o.mutableHeld = true
-		end 'mutable' else if isMutableLocal(root) and not root.isSelf 'replaceable'
+		end 'mutable' else if (isMutableLocal(root) and not root.isSelf) or isLentElement(ms.tree(), l: root) 'replaceable'
 			o.projections.push(OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectCapture, ty: root.ty, holder: holder.clone()))
 		end 'replaceable'
 	end 'roots'
