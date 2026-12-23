@@ -1,0 +1,130 @@
+// The payload of an open message is read again once a message beside it says the instance, after what is written past it, and
+// a payload that has no type alone once those beside it are typed. What each can fail with stands where it is written, so the
+// error names the first failure first and stands at the second.
+// expect-error: E3991 at 83:108 containing 'gate(n)' fails with 'GateError' and 'other(n)' fails with 'OtherError'
+// expect-error: E3991 at 93:119 containing 'gate(n)' fails with 'GateError' and 'other(n)' fails with 'OtherError'
+// expect-error: E3991 at 103:63 containing 'gate(n)' fails with 'GateError' and 'other(n)' fails with 'OtherError'
+// expect-error: E3991 at 113:76 containing 'gate(n)' fails with 'GateError' and 'other(n)' fails with 'OtherError'
+// expect-error: E3991 at 124:96 containing 'gate(n)' fails with 'GateError' and 'other(n)' fails with 'OtherError'
+
+typealias Tally = int(0 to 1024)
+
+type Sized uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	static function of(n Tally) returns Self
+		return Self{n: n}
+	end 'of'
+end 'Sized'
+
+typealias BoolSized = Sized with bool
+
+enum GateError implements Error
+	shut
+end 'GateError'
+
+enum OtherError implements Error
+	bad
+end 'OtherError'
+
+function gate(n Tally) returns Tally throws GateError
+	if n > 5 then throw GateError.shut
+	return n
+end 'gate'
+
+function other(n Tally) returns Tally throws OtherError
+	if n > 6 then throw OtherError.bad
+	return n
+end 'other'
+
+service Box uses T
+	var n as Tally
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = x.n
+	end 'own'
+
+	export function pair(mutates self, consumes x Sized with T, consumes y Sized with T)
+		self.n = x.n
+	end 'pair'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+service Keep uses T
+	var n as Tally
+
+	export function both(mutates self, consumes x Sized with T, consumes y T, consumes z T)
+		self.n = x.n
+	end 'both'
+end 'Keep'
+
+function counted(x T) uses T returns Tally
+	return 1
+end 'counted'
+
+function handled(e GateError)
+	match e 'e'
+		shut then print("shut\n")
+	end 'e'
+end 'handled'
+
+function main() returns ExitCode
+	print("{literal(1)} {fromLiteral(1)} {payloads(1)} {joinedPayloads(1)} {innerPayloads(1)}\n")
+	return 0
+end 'main'
+
+function literal(n Tally) returns Tally
+	try 'made'
+		let a = [Box.Message.own(Sized.of(gate(n))), BoolBox.Message.own(Sized.make()), Box.Message.own(Sized.of(other(n)))]
+		return counted(a)
+	end 'made' otherwise (e) 'failed'
+		handled(e)
+	end 'failed'
+	return 0
+end 'literal'
+
+function fromLiteral(n Tally) returns Tally
+	try 'made'
+		let a = Array from [Box.Message.own(Sized.of(gate(n))), BoolBox.Message.own(Sized.make()), Box.Message.own(Sized.of(other(n)))]
+		return counted(a)
+	end 'made' otherwise (e) 'failed'
+		handled(e)
+	end 'failed'
+	return 0
+end 'fromLiteral'
+
+function payloads(n Tally) returns Tally
+	try 'made'
+		let a = Box.Message.pair(Sized.of(gate(n)), y: BoolSized.of(other(n)))
+		return counted(a)
+	end 'made' otherwise (e) 'failed'
+		handled(e)
+	end 'failed'
+	return 0
+end 'payloads'
+
+function joinedPayloads(n Tally) returns Tally
+	try 'made'
+		let a = Keep.Message.both(Sized.of(gate(n)), y: Box.Message.own(Sized.of(other(n))), z: BoolBox.Message.own(Sized.make()))
+		return counted(a)
+	end 'made' otherwise (e) 'failed'
+		handled(e)
+	end 'failed'
+	return 0
+end 'joinedPayloads'
+
+// The outer payload is read twice, and the inner first one is known to have no type alone the second time.
+function innerPayloads(n Tally) returns Tally
+	try 'made'
+		let a = Box.Message.own(Sized.of(counted(Box.Message.pair(Sized.of(gate(n)), y: BoolSized.of(other(n))))))
+		return counted(a)
+	end 'made' otherwise (e) 'failed'
+		handled(e)
+	end 'failed'
+	return 0
+end 'innerPayloads'

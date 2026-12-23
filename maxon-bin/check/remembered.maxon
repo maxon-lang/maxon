@@ -1,0 +1,210 @@
+// What readings of an expression found out, which another reading of it finds out again. An expression that is read twice at
+// each level of a nest would be read twice as often at each, though what differs between the readings of an inner one is often
+// nothing at all. What is remembered of an expression holds where it is read among the same surroundings (Surroundings), which
+// is proved at each use and never taken for granted.
+
+// Expected is what a place expects of a value: the type, noType where it expects none, the brand, and whether the type is that
+// of a sibling (Checker.expectIsHint).
+type Expected
+	var want as ast.TypeID
+	var brand as ast.Brand
+	var isHint as bool
+
+	static function make(want ast.TypeID, brand ast.Brand, isHint bool) returns Self
+		return Self{want: want, brand: brand, isHint: isHint}
+	end 'make'
+end 'Expected'
+
+typealias NamesSeen = table.StringMap with bool
+
+// Surroundings are what the reading of an expression takes from outside its own words: what its place expects of it and
+// whether a literal in it keeps the whole word (Checker.literalWide), the variables from around it that it names, which of the
+// closures around it change what they capture, and what a return from the innermost of them is held to. The words themselves,
+// the statements around them and all that the module declares are the same at every reading.
+type Surroundings
+	var expected as Expected
+	var isWide as bool
+	var names as ast.StringList
+	var variables as ast.LocalEntryList
+	var changing as table.Places
+	var result as ast.TypeID
+	var resultHint as ast.TypeID
+
+	// here are the surroundings of an expression that names no variable, where the code being checked reads it as expected.
+	static function here(c Checker, p ast.Project, ms ast.ModuleState, consumes expected Expected) returns Self
+		return Self{expected: expected, isWide: c.literalWide, names: ast.StringList.create(0), variables: ast.LocalEntryList.create(0), changing: changingAround(c), result: resultAround(c, p: p, ms: ms), resultHint: resultHintAround(c)}
+	end 'here'
+
+	// noteName adds the variable that name stands for around the expression, once. One declared in the expression itself is
+	// no part of what surrounds it, and what it is follows from what does.
+	function noteName(mutates self, c Checker, name String, mutates seen NamesSeen)
+		if seen.has(name) then return
+		seen.insert(name.clone(), value: true)
+		let local = lookupLocal(c, name: name)
+		if local == ast.noLocal then return
+		names.push(name.clone())
+		variables.push(c.typing.localAt(local as Count).clone())
+	end 'noteName'
+
+	// areHere is whether the code being checked, about to read the expression that these are of where place expects it, reads
+	// it among them again.
+	function areHere(c Checker, p ast.Project, ms ast.ModuleState, place Expected) returns bool
+		if expected.want != place.want or expected.brand != place.brand or expected.isHint != place.isHint or isWide != c.literalWide then return false
+		if result != resultAround(c, p: p, ms: ms) or resultHint != resultHintAround(c) or not changing.equals(changingAround(c)) then return false
+		for (i, name) in names.enumerated() 'names'
+			let local = lookupLocal(c, name: name)
+			if local == ast.noLocal then return false
+			if not readsAlike(c.typing.localAt(local as Count), b: table.itemAt(variables, at: i as Count)) then return false
+		end 'names'
+		return true
+	end 'areHere'
+end 'Surroundings'
+
+// surroundingsOf are the surroundings of the expression e, which the code being checked just read where a place expects it.
+function surroundingsOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes expected Expected) returns Surroundings
+	var around = Surroundings.here(c, p: p, ms: ms, expected: expected)
+	let written = share(p.moduleAt(c.modIdx).tree)
+	var roots = ast.NodeIDList.create(0)
+	roots.push(e)
+	var seen = NamesSeen.new()
+	for node in nodesRead(c, p: p, ms: ms, roots: roots).list 'nodes'
+		if (node as Count) < written.records.count() and written.kindOf(node) == ast.NodeKind.nameExpr then around.noteName(c, name: ast.nameExprName(written, id: node), seen: seen)
+		if ms.tree().kindOf(node) == ast.NodeKind.nameExpr then around.noteName(c, name: ast.nameExprName(ms.tree(), id: node), seen: seen)
+		// A type qualified by a module's name asks for the members of a variable of that name (checkShadowedQualifier).
+		var slot as Count
+		if ast.resolutionOf(p, ms: ms).shadowingLocals.find(node as Count, slot: slot) then around.noteName(c, name: ast.resolutionOf(p, ms: ms).shadowingLocals.valueAt(slot), seen: seen)
+	end 'nodes'
+	return around
+end 'surroundingsOf'
+
+// readsAlike is whether a use of the variable a is typed as one of b is: a closure read again declares its variables again, so
+// the two may be one declaration's.
+function readsAlike(a ast.LocalEntry, b ast.LocalEntry) returns bool
+	if a.ty != b.ty or a.brand != b.brand or a.definedAt != b.definedAt or a.fn != b.fn or a.conv != b.conv or a.captureConv != b.captureConv then return false
+	return a.isVar == b.isVar and a.isParam == b.isParam and a.isSelf == b.isSelf and a.isLazy == b.isLazy and a.isCapture == b.isCapture and a.projected == b.projected and a.deferredField == b.deferredField
+end 'readsAlike'
+
+// changingAround are the closures around the code being checked that change what they capture, each by how many are around it.
+function changingAround(c Checker) returns table.Places
+	var changing = table.Places.create(0)
+	for (i, frame) in c.closureFrames.enumerated() 'frames'
+		if frame.mutatesCaptures then changing.push(i as Count)
+	end 'frames'
+	return changing
+end 'changingAround'
+
+// resultAround is what the function or the closure being checked returns, as far as its body has said so, and noType in no
+// function.
+function resultAround(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
+	return ast.noType if c.fn == ast.noFunc else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+end 'resultAround'
+
+function resultHintAround(c Checker) returns ast.TypeID
+	return c.closureFrameAt(c.activeClosure).resultHint if c.inClosure else ast.noType
+end 'resultHintAround'
+
+typealias SurroundingsList = Array with Surroundings
+
+// FailedReadings are, by the expression, the surroundings that a reading whose errors were dropped found it wrong in.
+typealias FailedReadings = table.IntMap with SurroundingsList
+
+// failedAs is whether the expression e was read where a value of want of brand brand is expected, among the surroundings it has
+// here, and found wrong, by a reading whose errors were dropped.
+function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Brand) returns bool
+	var slot as Count
+	if not c.failedReadings.find(e as Count, slot: slot) then return false
+	let place = Expected.make(want, brand: brand, isHint: false)
+	for around in c.failedReadings.valueAt(slot) 'each'
+		if around.areHere(c, p: p, ms: ms, place: place) then return true
+	end 'each'
+	return false
+end 'failedAs'
+
+function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Brand)
+	if not c.failedReadings.has(e as Count) then c.failedReadings.insert(e as Count, value: SurroundingsList.create(0))
+	let around = surroundingsOf(c, p: p, ms: ms, e: e, expected: Expected.make(want, brand: brand, isHint: false))
+	c.failedReadings.expect(e as Count, what: "failed reading").push(around)
+end 'noteFailedAs'
+
+// StatedPart is a value that joins others and was read twice: node gave a value of first as it stood there, and was then read
+// with want stated, which its place joined it at.
+type StatedPart
+	var node as ast.NodeID
+	var first as ast.TypeID
+	var want as ast.TypeID
+
+	static function make(node ast.NodeID, first ast.TypeID, want ast.TypeID) returns Self
+		return Self{node: node, first: first, want: want}
+	end 'make'
+end 'StatedPart'
+
+typealias StatedParts = Array with StatedPart
+
+// JoinMade is what the reading of a place that joins values found among the surroundings around: which of them were read twice.
+type JoinMade
+	var around as Surroundings
+	var parts as StatedParts
+
+	static function make(consumes around Surroundings, consumes parts StatedParts) returns Self
+		return Self{around: around, parts: parts}
+	end 'make'
+end 'JoinMade'
+
+typealias JoinsOfPlace = Array with JoinMade
+
+typealias JoinsMade = table.IntMap with JoinsOfPlace
+
+typealias PartsKnown = table.IntMap with StatedPart
+
+// recallJoin makes the coming reading of e, where place expects it, read each part that an earlier one among these surroundings
+// read twice once alone, as the type it was read again for (readStated), and is whether one did. What each part gives as it
+// stands is known then, so the values join as they did, and none is read to find that out: a value in d others, each of which
+// joins it, is read again for each of the d, and not twice as often at each.
+function recallJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Expected) returns bool
+	for made in c.joinsMade.expect(e as Count, what: "join made").clone() 'made'
+		if not made.around.areHere(c, p: p, ms: ms, place: place) then continue 'made'
+		for part in made.parts 'parts'
+			c.partsKnown.insert(part.node as Count, value: part.clone())
+		end 'parts'
+		return true
+	end 'made'
+	return false
+end 'recallJoin'
+
+// endRecalled ends the reading of e that recallJoin began: a part that an error kept it from is known to no later one.
+function endRecalled(mutates c Checker, e ast.NodeID)
+	for made in c.joinsMade.expect(e as Count, what: "join made").clone() 'made'
+		for part in made.parts 'parts'
+			_ = c.partsKnown.remove(part.node as Count)
+		end 'parts'
+	end 'made'
+end 'endRecalled'
+
+// noteJoin remembers the parts of e that its reading, which just ended with no error where a place expects it, read twice:
+// those of Checker.partsStated from the index from on.
+function noteJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, from Count, consumes expected Expected)
+	var parts = StatedParts.create(0)
+	for at in from upto c.partsStated.count() 'parts'
+		parts.push(table.itemAt(c.partsStated, at: at).clone())
+	end 'parts'
+	if not c.joinsMade.has(e as Count) then c.joinsMade.insert(e as Count, value: JoinsOfPlace.create(0))
+	let around = surroundingsOf(c, p: p, ms: ms, e: e, expected: expected)
+	c.joinsMade.expect(e as Count, what: "join made").push(JoinMade.make(around, parts: parts))
+end 'noteJoin'
+
+// readStated reads part, whose first reading is known, as the type it was read again for, and gives the type that the first
+// gave it, which its place joins.
+function readStated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part StatedPart, mutates errs diag.ErrorList) returns ast.TypeID
+	if checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs) == ast.noType then return ast.noType
+	c.partStated = Option.some(part.clone())
+	return part.first
+end 'readStated'
+
+// statedAt is the type that the reading of node which ended last was made for in place of its first one (readStated), or
+// noType where it was no such reading.
+function statedAt(c Checker, node ast.NodeID) returns ast.TypeID
+	return match c.partStated 'read'
+		some(part) gives part.want if part.node == node else ast.noType
+		none gives ast.noType
+	end 'read'
+end 'statedAt'

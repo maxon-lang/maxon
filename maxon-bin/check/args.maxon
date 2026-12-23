@@ -280,10 +280,14 @@ end 'checkedArgs'
 // Where it has none nothing of the attempt is kept, neither its errors nor what it left for later passes: the caller types e
 // again as its place expects it, where what is wrong with it is told. That is found out once for e, so that a value in a
 // value in a value, none of which types alone, is not read twice as often at each level. One that has a type is added to parts,
-// at slot, where that holds messages.
+// at slot, where that holds messages, and one that has none as a part that waits to be read where it stands (placeWaiting).
 function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count) returns bool
-	if failedAs(c, e: e, want: ast.noType, brand: ast.noBrand) then return false
 	let from = leftNow(c)
+	let stood = from.clone()
+	if failedAs(c, p: p, ms: ms, e: e, want: ast.noType, brand: ast.noBrand) 'failed'
+		parts.push(JoinedPart.waiting(e, stood: stood, slot: slot))
+		return false
+	end 'failed'
 	let halted = c.halted
 	let named = c.constNamesParams
 	let unknown = c.tries.count() > 0 and c.tries.get(c.tries.count() - 1).unknown
@@ -291,13 +295,14 @@ function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let values = exchange(c.typing.unsoundValues, value: ast.NodeBoolMap.new())
 	var untold = diag.ErrorList.create(0)
 	c.trials = table.successor(c.trials)
-	let typed = checkExpr(c, p: p, ms: ms, e: e, errs: untold) != ast.noType and untold.count() == 0
+	let t = checkExpr(c, p: p, ms: ms, e: e, errs: untold)
+	let typed = t != ast.noType and untold.count() == 0
 	c.trials = table.predecessor(c.trials)
 	let reachesRefused = c.typing.unsoundBodies.count() > 0 or c.typing.unsoundValues.count() > 0
 	c.typing.unsoundBodies = bodies
 	c.typing.unsoundValues = values
 	if typed 'kept'
-		notePart(c, p: p, ms: ms, parts: parts, node: e, t: ast.nodeType(c.typing, node: e), marks: Option.some(from), erred: false, slot: slot)
+		notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: Option.some(from), erred: false, slot: slot)
 		if reachesRefused then noteReachesRefused(c)
 		return true
 	end 'kept'
@@ -305,7 +310,8 @@ function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.halted = halted
 	c.constNamesParams = named
 	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).unknown = unknown
-	noteFailedAs(c, e: e, want: ast.noType, brand: ast.noBrand)
+	noteFailedAs(c, p: p, ms: ms, e: e, want: ast.noType, brand: ast.noBrand)
+	parts.push(JoinedPart.waiting(e, stood: stood, slot: slot))
 	return false
 end 'typesAlone'
 
@@ -348,18 +354,21 @@ end 'checkRefusedArg'
 
 // checkArgsExpecting types each of the arguments ordered of call that is given as a value of the type of its parameter, one of
 // specs, up to the first that is refused, and is whether none was. In a reading whose errors are dropped (typesAlone) an
-// argument that such a reading found wrong there before is not read again.
-function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+// argument that such a reading found wrong there before is not read again. parts are those of the call's arguments that are
+// read already or wait among ordered (typesAlone).
+function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
 	for i in 0 upto specs.count() 'each'
 		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
 		if e == 0 then continue 'each'
 		let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
 		let want = specs.get(i).ty
-		if c.trials > 0 and failedAs(c, e: e, want: want, brand: brand) then return false
+		if c.trials > 0 and failedAs(c, p: p, ms: ms, e: e, want: want, brand: brand) then return false
 		let mark = errs.count()
+		let from = Option.some(leftNow(c)) if parts.count() > 0 else Option.none as MarksBefore
 		let t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: want, errs: errs, brand: brand)
-		if c.trials > 0 and (t == ast.noType or errs.count() > mark) then noteFailedAs(c, e: e, want: want, brand: brand)
+		if c.trials > 0 and (t == ast.noType or errs.count() > mark) then noteFailedAs(c, p: p, ms: ms, e: e, want: want, brand: brand)
 		if t == ast.noType then return false
+		if from.isSome() then placeWaiting(c, parts: parts, reading: Reading.since(e, from: from.unwrap(), c: c))
 	end 'each'
 	return true
 end 'checkArgsExpecting'

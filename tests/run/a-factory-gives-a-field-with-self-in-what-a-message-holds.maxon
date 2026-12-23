@@ -1,0 +1,136 @@
+// A static factory may give a field with `self.field = value` in a handler that stands inside a message's payload, which is
+// read more than once to find its type: alone, as the open message's and as that of an instance beside it. The field is
+// given on the path that runs the handler, wherever the message stands.
+//> lone 4 1 | 3 0
+//> first 4 2 | 3 0
+//> last 4 2 | 3 0
+//> branch 4 1 | 3 0
+//> arm 4 1 | 3 0
+//> from 4 2 | 3 0
+//> nested 4 2 | 3 0
+typealias Tally = int(0 to 1024)
+
+type Sized uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	static function of(n Tally) returns Self
+		return Self{n: n}
+	end 'of'
+end 'Sized'
+
+service Box uses T
+	var n as Tally
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = x.n
+	end 'own'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+enum GateError implements Error
+	shut
+end 'GateError'
+
+function gate(n Tally) returns Tally throws GateError
+	if n > 5 then throw GateError.shut
+	return n
+end 'gate'
+
+function one(x T) uses T returns Tally
+	return 1
+end 'one'
+
+function counted(xs Array with T) uses T returns Tally
+	return try xs.count() as Tally otherwise 0
+end 'counted'
+
+type Made
+	export var given as Tally
+	export var held as Tally
+
+	static function lone(n Tally) returns Self
+		let a = one(Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+			self.given = 3
+			return Self{held: 0}
+		end 'shut')))
+		self.given = 4
+		return Self{held: a}
+	end 'lone'
+
+	static function first(n Tally) returns Self
+		let a = counted([Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+			self.given = 3
+			return Self{held: 0}
+		end 'shut')), BoolBox.Message.own(Sized.make())])
+		self.given = 4
+		return Self{held: a}
+	end 'first'
+
+	static function last(n Tally) returns Self
+		let a = counted([BoolBox.Message.own(Sized.make()), Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+			self.given = 3
+			return Self{held: 0}
+		end 'shut'))])
+		self.given = 4
+		return Self{held: a}
+	end 'last'
+
+	static function branch(n Tally, wide bool) returns Self
+		let a = one(Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+			self.given = 3
+			return Self{held: 0}
+		end 'shut')) if wide else BoolBox.Message.own(Sized.make()))
+		self.given = 4
+		return Self{held: a}
+	end 'branch'
+
+	static function arm(n Tally) returns Self
+		let m = match n 'n'
+			0 gives BoolBox.Message.own(Sized.make())
+			default gives Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+				self.given = 3
+				return Self{held: 0}
+			end 'shut'))
+		end 'n'
+		self.given = 4
+		return Self{held: one(m)}
+	end 'arm'
+
+	static function written(n Tally) returns Self
+		let a = counted(Array from [Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+			self.given = 3
+			return Self{held: 0}
+		end 'shut')), BoolBox.Message.own(Sized.make())])
+		self.given = 4
+		return Self{held: a}
+	end 'written'
+
+	static function nested(n Tally) returns Self
+		let a = counted([Box.Message.own(Sized.of(counted([Box.Message.own(Sized.of(try gate(n) otherwise 'shut'
+			self.given = 3
+			return Self{held: 0}
+		end 'shut')), BoolBox.Message.own(Sized.make())]))), BoolBox.Message.own(Sized.make())])
+		self.given = 4
+		return Self{held: a}
+	end 'nested'
+end 'Made'
+
+function show(name String, a Made, b Made)
+	print("{name} {a.given} {a.held} | {b.given} {b.held}\n")
+end 'show'
+
+function main() returns ExitCode
+	show("lone", a: Made.lone(1), b: Made.lone(6))
+	show("first", a: Made.first(1), b: Made.first(6))
+	show("last", a: Made.last(1), b: Made.last(6))
+	show("branch", a: Made.branch(1, wide: true), b: Made.branch(6, wide: true))
+	show("arm", a: Made.arm(1), b: Made.arm(6))
+	show("from", a: Made.written(1), b: Made.written(6))
+	show("nested", a: Made.nested(1), b: Made.nested(6))
+	return 0
+end 'main'

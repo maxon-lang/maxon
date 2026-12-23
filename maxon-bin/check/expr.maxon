@@ -43,17 +43,32 @@ end 'checkContent'
 // particular. The expectation reaches only the expression itself, and the branches that give its value. isHint is whether
 // want is that of a sibling the value joins (Checker.expectIsHint), which counts only where it holds messages.
 function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false) returns ast.TypeID
+	if not c.partsKnown.isEmpty() 'known'
+		match consumes c.partsKnown.remove(e as Count) 'part'
+			some(part) then return readStated(c, p: p, ms: ms, part: part, errs: errs)
+			none then break
+		end 'part'
+	end 'known'
 	c.typing.readings = table.successor(c.typing.readings)
 	let outer = c.expect
 	let outerBrand = c.expectBrand
 	let outerIsHint = c.expectIsHint
 	c.expect = want
 	c.expectBrand = brand
-	c.expectIsHint = isHint and holdsMessages(p, ms: ms, t: want)
+	let hinted = isHint and holdsMessages(p, ms: ms, t: want)
+	c.expectIsHint = hinted
+	let mark = errs.count()
+	let stated = c.partsStated.count()
+	let recalled = c.joinsMade.has(e as Count) and recallJoin(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: hinted))
 	var t = visitExpr(c, p: p, ms: ms, e: e, errs: errs)
 	c.expect = outer
 	c.expectBrand = outerBrand
 	c.expectIsHint = outerIsHint
+	if recalled then endRecalled(c, e: e)
+	if c.partsStated.count() > stated 'joined'
+		if not recalled and t != ast.noType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, expected: Expected.make(want, brand: brand, isHint: hinted))
+		c.partsStated.truncate(stated)
+	end 'joined'
 	if isConstInt(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: want) 'asFloat'
 		// An integer constant where a float is needed is the double of its value.
 		t = ast.internConstFloat(ms.types, reads: p.types, bits: constantBits(p, ms: ms, t: t))

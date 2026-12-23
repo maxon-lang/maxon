@@ -1,21 +1,39 @@
-// Taking what a reading left out of a list (readings.maxon, cut).
+// Taking what a reading left out of a list and putting it where another stood (readings.maxon), and the variables that what is
+// remembered of a reading rests on (remembered.maxon).
 
 typealias CutValues = Array with Count
 
 // cutOf is what is left of the numbers from 0 to 9 when the runs from each of from until the one of until at its index are taken
 // out.
 function cutOf(from CutValues, until CutValues) returns CutValues
+	var values = toTen()
+	cut(values, runs: runsFrom(from, until: until))
+	return values
+end 'cutOf'
+
+function toTen() returns CutValues
 	var values = CutValues.create(0)
 	for value in 0 upto 10 'values'
 		values.push(value as Count)
 	end 'values'
+	return values
+end 'toTen'
+
+function runsFrom(from CutValues, until CutValues) returns LeftRuns
 	var runs = LeftRuns.create(0)
 	for (i, start) in from.enumerated() 'runs'
 		runs.push(LeftRun.make(start, until: try until.get(i) otherwise panic("a run with no end")))
 	end 'runs'
-	cut(values, runs: runs)
+	return runs
+end 'runsFrom'
+
+// placedOf is the numbers from 0 to 9 when the runs from each of from until the one of until at its index, which end them, are
+// put each before the number that stands at the one of places.
+function placedOf(from CutValues, until CutValues, places table.Places) returns CutValues
+	var values = toTen()
+	place(values, runs: runsFrom(from, until: until), places: places)
 	return values
-end 'cutOf'
+end 'placedOf'
 
 test 'a cut takes its runs out of a list and keeps the order of the rest'
 	if not cutOf(CutValues.create(0), until: CutValues.create(0)).equals([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) then panic("a cut of no run changed the list")
@@ -24,3 +42,22 @@ test 'a cut takes its runs out of a list and keeps the order of the rest'
 	if not cutOf([0, 3, 8], until: [2, 6, 9]).equals([2, 6, 7, 9]) then panic("runs apart were not taken out")
 	if not cutOf([1, 4], until: [4, 10]).equals([0]) then panic("runs that touch were not taken out")
 end 'a cut takes its runs out of a list and keeps the order of the rest'
+
+test 'runs that end a list are put where each is to stand'
+	if not placedOf([8], until: [10], places: [2]).equals([0, 1, 8, 9, 2, 3, 4, 5, 6, 7]) then panic("a run was not put at its place")
+	if not placedOf([5, 8], until: [8, 10], places: [0, 3]).equals([5, 6, 7, 0, 1, 2, 8, 9, 3, 4]) then panic("two runs were not put each at its place")
+	if not placedOf([6, 7], until: [7, 10], places: [4, 4]).equals([0, 1, 2, 3, 6, 7, 8, 9, 4, 5]) then panic("two runs of one place did not keep their order")
+	if not placedOf([7, 9], until: [9, 10], places: [1, 7]).equals([0, 7, 8, 1, 2, 3, 4, 5, 6, 9]) then panic("a run that stands at its place already was moved")
+end 'runs that end a list are put where each is to stand'
+
+test 'what is remembered of a reading holds for a variable declared again alike'
+	let was = ast.LocalEntry.make("x", ty: 7 as ast.TypeID, isVar: false, isParam: true, conv: ast.Convention.convLet, definedAt: 3 as ast.NodeID)
+	var again = was.clone()
+	again.id = 9 as ast.LocalID
+	if not readsAlike(again, b: was) then panic("a variable declared again alike is taken for another")
+	again.ty = 8 as ast.TypeID
+	if readsAlike(again, b: was) then panic("a variable of another type is taken for the one it was")
+	var changed = was.clone()
+	changed.conv = ast.Convention.convMutates
+	if readsAlike(changed, b: was) then panic("a variable that may be changed is taken for one that may not")
+end 'what is remembered of a reading holds for a variable declared again alike'

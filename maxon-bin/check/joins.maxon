@@ -161,7 +161,8 @@ end 'JoinStand'
 // what the place joined them at. reading is its first reading where another may give it another type, settled is whether the
 // value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
 // what it is not, an interface that boxes it say, and slot is which of the columns or the parameters of the place the value
-// is for.
+// is for. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
+// waits where a value that has no type alone, and so none here, is to stand once it is read (typesAlone).
 type JoinedPart
 	var node as ast.NodeID
 	var ty as ast.TypeID
@@ -170,10 +171,24 @@ type JoinedPart
 	var stands as JoinStand
 	var settled as bool
 	var slot as Count
+	var statedAt as ast.TypeID
+	var waits as Option with LeftMarks
 
-	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot}
+	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none}
 	end 'make'
+
+	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
+		var part = Self.make(node, ty: ast.noType, reading: Option.none, settled: true, slot: slot, statedAt: ast.noType)
+		part.waits = Option.some(stood)
+		return part
+	end 'waiting'
+
+	// movePast moves what the part says of the lists past what run, a reading put before it there, left.
+	function movePast(mutates self, run Reading)
+		if reading.isSome() then reading = Option.some(reading.clone().unwrap().movedPast(run))
+		if waits.isSome() then waits = Option.some(waits.clone().unwrap().movedPast(run))
+	end 'movePast'
 end 'JoinedPart'
 
 typealias JoinedParts = Array with JoinedPart
@@ -196,22 +211,48 @@ function notePart(c Checker, p ast.Project, ms ast.ModuleState, mutates parts Jo
 	if not holdsMessages(p, ms: ms, t: t) then return
 	var reading = Option.none as Option with Reading
 	if marks.isSome() and not erred then reading = Option.some(Reading.since(node, from: marks.unwrap(), c: c))
-	parts.push(JoinedPart.make(node, ty: t, reading: reading, settled: erred, slot: slot))
+	parts.push(JoinedPart.make(node, ty: t, reading: reading, settled: erred, slot: slot, statedAt: statedAt(c, node: node)))
 end 'notePart'
 
 function noReading() returns Option with Reading
 	return Option.none
 end 'noReading'
 
+// placeWaiting puts what reading, the last one made, left where the one of parts that waits to be read there says, if one
+// does, and moves on what those of the arguments after it left.
+function placeWaiting(mutates c Checker, mutates parts JoinedParts, reading Reading)
+	var stood = LeftMarksList.create(0)
+	var slot = 0 as Count
+	for part in parts 'waiting'
+		if part.node != reading.node or not part.waits.isSome() then continue 'waiting'
+		stood.push(part.waits.clone().unwrap())
+		slot = part.slot
+	end 'waiting'
+	if stood.isEmpty() then return
+	var readings = Readings.create(0)
+	readings.push(reading.clone())
+	placeReadings(c, readings: readings, at: stood)
+	for i in 0 upto parts.count() 'after'
+		if parts.get(i).slot > slot then parts.get(i).movePast(reading)
+	end 'after'
+end 'placeWaiting'
+
 // rereadParts reads again, with what it wants stated, each of parts, which stand in the order they were read, that is still
-// open where that is not, and is whether each has a type. All of them are forgotten before one is read (forgetReadings).
+// open where that is not, and is whether each has a type. All of them are forgotten before one is read (forgetReadings). One
+// that was read for that already (readStated) is not read again.
 function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
 	var again = table.Places.create(0)
 	var readings = Readings.create(0)
 	for i in 0 upto parts.count() 'waiting'
 		let ty = parts.get(i).ty
 		let want = parts.get(i).want
-		if want == ast.noType or ty == want or joinOpen(p, ms: ms, a: ty, b: want) != want then continue 'waiting'
+		let stated = parts.get(i).statedAt
+		if stated != ast.noType and stated == want 'stated'
+			parts.get(i).ty = ast.nodeType(c.typing, node: parts.get(i).node)
+			continue 'waiting'
+		end 'stated'
+		// What was read as another type than its place wants of it now is read for that.
+		if stated == ast.noType and (want == ast.noType or ty == want or joinOpen(p, ms: ms, a: ty, b: want) != want) then continue 'waiting'
 		let first = exchange(parts.get(i).reading, value: noReading())
 		match consumes first 'reading'
 			none then continue 'waiting'
@@ -220,13 +261,23 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		again.push(i)
 	end 'waiting'
 	if again.isEmpty() then return true
-	forgetReadings(c, p: p, ms: ms, readings: readings)
+	let stood = forgetReadings(c, p: p, ms: ms, readings: readings)
+	var made = Readings.create(0)
+	var typed = true
 	for i in again 'again'
-		let t = readStanding(c, p: p, ms: ms, part: table.itemAt(parts, at: i), errs: errs)
-		if t == ast.noType then return false
+		let part = table.itemAt(parts, at: i).clone()
+		let from = leftNow(c)
+		let t = readStanding(c, p: p, ms: ms, part: part, errs: errs)
+		made.push(Reading.since(part.node, from: from, c: c))
+		if t == ast.noType 'untyped'
+			typed = false
+			break 'again'
+		end 'untyped'
+		c.partsStated.push(StatedPart.make(part.node, first: part.ty, want: part.want))
 		(try parts.get(i) otherwise panic("joins: a part past the last")).ty = t
 	end 'again'
-	return true
+	placeReadings(c, readings: made, at: stood)
+	return typed
 end 'rereadParts'
 
 // readStanding types the value of part as what it wants, where it stands.

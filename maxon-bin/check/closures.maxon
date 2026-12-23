@@ -291,7 +291,7 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	entry.retTy = result
 	entry.isClosure = true
 	entry.facts.mutatesCaptures = mutating
-	let fid = closureFunction(c, p: p, ms: ms, e: e, read: read, entry: entry, types: types, convs: convs)
+	let fid = closureFunction(c, ms: ms, read: read, entry: entry)
 	let frame = enterNested(c, fid: fid)
 	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).mutatesCaptures = mutating
 	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).resultHint = resultHint
@@ -317,28 +317,17 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	return fid
 end 'enterClosure'
 
-// closureFunction gives the closure e a function with the entry entry: a new one, or read, the one it made when it was read
+// closureFunction gives a closure a function with the entry entry: a new one, or read, the one it made when it was read
 // before, whose handle and name it keeps, so that a closure is one function however often it is read.
-function closureFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, read ast.FuncID, consumes entry ast.FuncEntry, types ast.TypeIDList, convs ast.ConventionList) returns ast.FuncID
+function closureFunction(mutates c Checker, mutates ms ast.ModuleState, read ast.FuncID, consumes entry ast.FuncEntry) returns ast.FuncID
 	if read == ast.noFunc 'first'
 		c.bodiesMade = table.successor(c.bodiesMade)
 		return ast.allocFunc(ms.funcs, module: c.modID, f: entry)
 	end 'first'
-	if not readsAlike(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: read), again: entry, types: types, convs: convs) then forgetFailuresIn(c, t: ms.tree(), e: e)
 	ast.replaceFunc(ms.funcs, f: read, entry: entry)
 	ms.tables.forgetLocals(read)
 	return read
 end 'closureFunction'
-
-// readsAlike is whether a closure whose function had the entry was is read for the same parameters, of types and convs, and
-// the same result as again has, so that its body is found right or wrong as it was.
-function readsAlike(was ast.FuncEntry, again ast.FuncEntry, types ast.TypeIDList, convs ast.ConventionList) returns bool
-	if was.retTy != again.retTy or was.facts.mutatesCaptures != again.facts.mutatesCaptures or not was.paramTypes.equals(types) then return false
-	for i in 0 upto types.count() 'params'
-		if was.paramAt(i).conv != try convs.get(i) otherwise panic("convs: index out of range") then return false
-	end 'params'
-	return true
-end 'readsAlike'
 
 // leaveClosure finishes the function of a closure's body and gives it. What the body captured is kept for the closure, and
 // read from it, never passed.
