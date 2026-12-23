@@ -865,7 +865,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if not ofLibrary and c.hasLibrary() 'program'
 		work.words = programWords(ms.parsed.tree, decls: ms.parsed.decls, library: libraryWords(c, known: known), everyTarget: c.options.everyTarget)
 	end 'program'
-	if makesSurface(c, tree: ms.parsed.tree) and not view.moduleAt(m).tier.isRuntime then work.draft = ast.SurfaceDraft.of(ms.parsed)
+	if makesSurface(c, tree: ms.parsed.tree) and not view.moduleAt(m).tier.isRuntime then work.draft = ast.SurfaceDraft.of(ms.parsed, resolves: true)
 	let keepsNames = makesSurface(c, tree: ms.parsed.tree) or (ofProgram and c.taker.rechecks())
 	if not keepsNames then ms.parsed.tree.nameUses = ast.NameUses.create(0)
 	ms.parsed.leftOut = ast.Extents.create(0)
@@ -1175,7 +1175,7 @@ function resolveTask(c Compile, mutates work ModuleWork, known Known, reader Str
 	noteEarlySites(work, errs: errs)
 	work.words = ast.StringList.create(0)
 	work.qualifiers = ast.StringList.create(0)
-	if makesSurface(c, tree: view.moduleAt(ast.modIndex(work.home.module)).tree) then closeSurface(c, work: work, p: view, known: known)
+	if makesSurface(c, tree: view.moduleAt(ast.modIndex(work.home.module)).tree) then closeSurface(c, work: work, p: view, known: known, resolved: ms.resolution)
 	return giveTask(work, ms: ms, stage: Stage.resolve)
 end 'resolveTask'
 
@@ -1195,9 +1195,10 @@ end 'keysShown'
 
 // closeSurface makes the surface of the module of work, which waits on the names of every module of the compile, and the digest
 // of the text it shows. The runtime's module has neither: its compile names no module, and no module is keyed by it.
-function closeSurface(c Compile, mutates work ModuleWork, p ast.Project, known Known)
+function closeSurface(c Compile, mutates work ModuleWork, p ast.Project, known Known, resolved ast.Resolution)
 	let m = ast.modIndex(work.home.module)
 	if p.moduleAt(m).tier.isRuntime then return
+	work.draft.resolveExtensions(p, m: p.moduleAt(m), resolved: resolved)
 	let surface = freeze(exchange(work.draft, value: ast.SurfaceDraft.none()).closed(known.names, language: check.languageMembers(), t: p.moduleAt(m).tree))
 	if keysShown(c) then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, places: ast.KeyedPlaces.of(p, m: p.moduleAt(m))), claims: work.claims, defines: c.options.defines)
 	work.home.setSurface(surface)

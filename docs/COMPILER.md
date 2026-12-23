@@ -2664,11 +2664,12 @@ The check of the first target compiles every module the program reaches. The che
   changed, the first target's check did not check it, or a module it names *moved*. Any other is the first target's from there on, and its
   stages after `settle` do nothing.
 - **What moved.** A module that is checked again moved where what it shows the others changed, or where a module it names moved. What it
-  shows is its *surface*, the two digests that its summary is made of in the build cache: the text of it that another module can read,
-  with the branches the target takes, and the facts its check inferred (see "Build cache"), with what its declarations read of the target
-  (`ast.Module.declaredReads`), which no text shows. So a branch in the body of a function that no other module copies costs its own module,
-  and a field or a signature its readers. The modules that name a moved one read it as the target has it. They read every other module as the
-  first target left it, with the facts of its functions, its references and its untaken branches as this target has them (`settledLower`).
+  shows includes the text another module can read, with the branches the target takes, and the facts its check inferred. The check
+  compares those two digests (see "Build cache") and what the declarations read of the target (`ast.Module.declaredReads`).
+  A branch that changes only a local flag in `File.replace`, a method of an extension, costs the check of its own module alone.
+  A change to its signature or to whether it waits reaches its callers. The modules that name a moved one read it as the target
+  has it. They read every other module as the first target left it. The audits still use the effects, references and untaken
+  branches of the target being checked (`settledLower`).
 
 A module that is checked again is resolved once more where it names a module that the target parsed otherwise and that did not move, since
 the places of that module's declarations are then those of the first target's parse (`resolvedAgain`). The words by which the program
@@ -3148,9 +3149,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   module's source and nothing that a module that names it is keyed by. It leaves out:
   - the comments, the directives and the branches that the build does not compile;
   - the body of each function, method or test that no other module copies, but for the preconditions the body starts with.
-    A body is copied (`copiesBody`, which says of the text what `ast.readsBodyAcross` says of the declared function) where the
-    function or the type it stands in has `uses`, where it stands in an `interface` or an `extension`, where it has a lazy
-    parameter, and where it is one `return` of a record literal, which a constant of another module may fold;
+    The surface keeps the body where the function or its type has `uses`, the function has a lazy parameter or its one statement
+    returns a record literal that another module's constant may fold (`copiesBody`, `ast.readsBodyAcross`). When the resolve
+    binds an extension to a record, enum or union without type parameters, its methods follow the same rule as methods declared
+    in the type. The surface keeps all method bodies of interfaces and of extensions of interfaces, generic types and targets
+    with no bound declaration, including primitive families.
   - each unexported constant, top-level function, static function and static `let` whose name stands nowhere in the rest of the
     shown text, taken to a fixpoint, so that a constant that only another hidden function names is hidden with it. A name in a
     comment or in the text of a string does not count, and one in an interpolation does. A module that sees another's unexported
@@ -3233,7 +3236,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   `ir.addFunction` hashes the instructions, blocks, nested bodies, pools and calling convention directly, with each list's length,
   each function's link name and each type's identity) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
-  module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
+  module copies of it, its declarations, layouts, constants, the bodies its surface keeps and the leaves it inlines, and,
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
   fold in). In a build that keeps spans the leaves' part also holds the debug information copied with the leaf

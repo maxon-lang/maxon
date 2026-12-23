@@ -466,6 +466,13 @@ end 'heldRuntimeTest'
 // directory.
 function heldRun(name String, source HeldSource, consumes made TestDirectory, environment StringArray, input StandardInput, what String, target ast.Target, choice RunnerChoice) returns ExecutableRun
 	var held = made
+	let (run, _) = heldRunIn(name, source: source, held: held, environment: environment, input: input, what: what, target: target, choice: choice)
+	held.ended()
+	return run
+end 'heldRun'
+
+// heldRunIn leaves the executable and its sidecar in held for a test that reads them after the run.
+function heldRunIn(name String, source HeldSource, held TestDirectory, environment StringArray, input StandardInput, what String, target ast.Target, choice RunnerChoice) returns (ExecutableRun, String)
 	let runner = runnerIn(choice, target: target, held: held)
 	let signal = heldSignalFor(runner, root: held.root)
 	let exe = heldExecutable(held, name: name, source: source, signal: signal, what: what, target: target, runner: runner)
@@ -477,9 +484,8 @@ function heldRun(name String, source HeldSource, consumes made TestDirectory, en
 	signalEnded(listening)
 	runEnd.handle.shutdown()
 	runEnd.wait()
-	held.ended()
-	return run
-end 'heldRun'
+	return (run, exe)
+end 'heldRunIn'
 
 let runnerUse = "runner-runs"
 
@@ -528,13 +534,21 @@ end 'acceptSource'
 // requireDump holds the report of a program that the deadline ended while it was parked on an event entry to the dump of its
 // runtime's state that the deadline asked it for, whole: its first and last lines, the line of the parked entry and the stacks of the
 // green threads before its end, which the program names and the runner does not.
-function requireDump(report String, route String)
+function requireDump(report String, route String, named String = "")
 	requireEach(report, wanted: ["timed out: ", "stdout:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\nstack trace, build ", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state"], what: "a program parked at its deadline, run {route}")
 	if findText(report, needle: "(in export::main)").isSome() then panic("runners: the runner names the calls of the dump of a program parked at its deadline, run {route}: {report}")
 	let traces = match consumes splitTraces(report) 'split'
 		parted(found, _) gives found
 		malformed(reason) gives panic("runners: the dump of a program parked at its deadline, run {route}, holds a trace that is refused, {reason}: {report}")
 	end 'split'
+	if not named.isEmpty() 'sidecar'
+		var foundMain = false
+		for line in named.lines() 'resolved'
+			if line.contains("(in export::main)") and line.contains("parked.maxon:") then foundMain = true
+		end 'resolved'
+		if not foundMain then panic("runners: the calls of the parked program run {route} include no line of export::main in parked.maxon: {named}")
+		if not namesUnderAHead(traces, call: "in export::main") then return
+	end 'sidecar'
 	if not namesUnderAHead(traces, call: "in export::main") then panic("runners: the dump of a program parked at its deadline, run {route}, names `export::main` under no thread's head: {report}")
 	for line in report.lines() 'lines'
 		if line.startsWith("  in export::main at ") and line.contains("parked.maxon:") then return
@@ -660,27 +674,35 @@ test 'a fed program parked at its deadline is reported with the dump of its runt
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
 end 'a fed program parked at its deadline is reported with the dump of its runtime state'
 
+// Reading the sidecar across the WSL mount may spend the runtime's two seconds for names before it gets to main.
+// The offsets are whole. Name them again on the host and check the program's own block of names where it gave one.
+function requireWslDump(name String, linux LinuxHost, environment StringArray, input StandardInput, route String)
+	var held = TestDirectory.make(runnerUse, of: name)
+	let what = "the parked Linux program"
+	let (run, exe) = heldRunIn(name, source: HeldSource.program(acceptSource()), held: held, environment: environment, input: input, what: what, target: linux.target, choice: linux.choice)
+	let report = timedOutOf(run, what: what)
+	let named = match consumes loadSidecar(exe) 'loaded'
+		loaded(reader, _) gives namedText(reader, exe: exe, text: report)
+		refused(reason) gives panic("runners: the sidecar of {name} is refused: {reason}")
+	end 'loaded'
+	held.ended()
+	requireDump(report, route: route, named: named)
+end 'requireWslDump'
+
 // Through WSL the run's own process is wsl.exe, which runs no Maxon scheduler: the deadline asks the Linux program for its dump, and
 // ends its tree, through the run's launcher route.
 test 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 	let host = wslHost()
 	if not host.isSome() then return
-	let linux = host.unwrap()
-	let made = TestDirectory.make(runnerUse, of: "wsl-parked")
-	let report = timedOutOf(heldRun("wsl-parked", source: HeldSource.program(acceptSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked Linux program", target: linux.target, choice: linux.choice), what: "the parked Linux program")
-	requireDump(report, route: "through WSL")
+	requireWslDump("wsl-parked", linux: host.unwrap(), environment: StringArray.create(0), input: StandardInput.text(""), route: "through WSL")
 end 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
 test 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 	let host = wslHost()
 	if not host.isSome() then return
-	let linux = host.unwrap()
-	let made = TestDirectory.make(runnerUse, of: "wsl-fed-parked")
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = heldRun("wsl-fed-parked", source: HeldSource.program(acceptSource()), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked Linux program", target: linux.target, choice: linux.choice)
-	let report = timedOutOf(run, what: "the fed parked Linux program")
-	requireDump(report, route: "through WSL with a fed standard input")
+	requireWslDump("wsl-fed-parked", linux: host.unwrap(), environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), route: "through WSL with a fed standard input")
 end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
 // notStartedReason is why a run that must not have started did not: the run of what ended some other way is a fault of the test's.

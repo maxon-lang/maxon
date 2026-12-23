@@ -45,12 +45,13 @@ export type SurfaceDraft
 	var readsSlots as bool
 	var hideables as Hideables
 	var named as NameSet
+	var awaitsExtensions as bool
 
 	export static function none() returns SurfaceDraft
-		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), panics: U32List.create(0), readsSlots: false, hideables: Hideables.create(0), named: NameSet.new()}
+		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), panics: U32List.create(0), readsSlots: false, hideables: Hideables.create(0), named: NameSet.new(), awaitsExtensions: false}
 	end 'none'
 
-	export static function of(m ParsedModule) returns SurfaceDraft
+	export static function of(m ParsedModule, resolves bool) returns SurfaceDraft
 		var draft = SurfaceDraft.none()
 		draft.omitted = m.leftOut.clone()
 		for decl in m.decls 'decls'
@@ -61,19 +62,49 @@ export type SurfaceDraft
 				typeDecl(td) then draft.addRecord(m.tree, td: td)
 				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, copied: false)
 				unionDecl(ud) then draft.addMembers(m.tree, owner: ud.name, statics: ud.statics, methods: ud.methods, copied: ud.typeParams.count() > 0)
-				extensionDecl(xd) then draft.addExtension(m.tree, xd: xd)
+				extensionDecl(xd) then draft.noteExtension(m.tree, xd: xd, resolves: resolves)
 				interfaceDecl(ifd) then draft.addRequirements(m.tree, ifd: ifd)
 				aliasDecl(_) then continue 'decls'
 			end 'decl'
 		end 'decls'
-		draft.omitted = merged(draft.omitted)
-		draft.placed = merged(draft.placed)
 		draft.readsSlots = namesSlots(m.tree)
-		draft.addPanics(m.tree)
 		draft.hideables.sortBy(function(a Hideable, b Hideable) gives table.countOrder(a.extent.begin as Count, b: b.extent.begin as Count))
-		draft.nameUses(m)
+		if not draft.awaitsExtensions then draft.finishText(m.tree)
 		return draft
 	end 'of'
+
+	function noteExtension(mutates self, t Tree, xd ExtensionDecl, resolves bool)
+		if resolves 'later'
+			self.awaitsExtensions = true
+		end 'later' else 'unbound'
+			self.addExtension(t, xd: xd, copied: true)
+		end 'unbound'
+	end 'noteExtension'
+
+	// An extension takes its type parameters from the declaration its target names. Only the resolve knows which one.
+	export function resolveExtensions(mutates self, p Project, m Module, resolved Resolution)
+		if not awaitsExtensions then return
+		for decl in m.decls 'decls'
+			match decl 'decl'
+				extensionDecl(xd) then self.addExtension(m.tree, xd: xd, copied: copiesExtension(p, resolved: resolved, xd: xd))
+				funcDecl(_) then continue 'decls'
+				constDecl(_) then continue 'decls'
+				typeDecl(_) then continue 'decls'
+				enumDecl(_) then continue 'decls'
+				unionDecl(_) then continue 'decls'
+				interfaceDecl(_) then continue 'decls'
+				aliasDecl(_) then continue 'decls'
+			end 'decl'
+		end 'decls'
+		self.finishText(m.tree)
+	end 'resolveExtensions'
+
+	function finishText(mutates self, t Tree)
+		self.omitted = merged(self.omitted)
+		self.placed = merged(self.placed)
+		self.addPanics(t)
+		self.nameUses(t)
+	end 'finishText'
 
 	function addPanics(mutates self, t Tree)
 		for record in t.records 'records'
@@ -98,12 +129,12 @@ export type SurfaceDraft
 	end 'addMembers'
 
 	// addExtension adds an extension, whose every member another module sees through the type it extends.
-	function addExtension(mutates self, t Tree, xd ExtensionDecl)
+	function addExtension(mutates self, t Tree, xd ExtensionDecl, copied bool)
 		for member in xd.statics 'statics'
 			self.placeStored(t, value: member.value)
 		end 'statics'
 		for method in xd.methods 'methods'
-			self.placed.push(functionExtent(t, f: method))
+			self.addFunctionText(t, f: method, copied: copied)
 		end 'methods'
 	end 'addExtension'
 
@@ -116,16 +147,20 @@ export type SurfaceDraft
 	// addFunction adds the function f, a member of the type owner or of none, whose body every other module that uses it copies
 	// where copied says so of its owner.
 	function addFunction(mutates self, t Tree, f FuncDecl, copied bool, consumes owner Option with String)
+		self.addFunctionText(t, f: f, copied: copied)
+		// A test and a message's policy are read by what they are, not by a name.
+		if f.testName != "" or f.isAnnotated or f.closer == 0 or owner.isSome() and not f.isStatic then return
+		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
+	end 'addFunction'
+
+	function addFunctionText(mutates self, t Tree, f FuncDecl, copied bool)
 		if copied or copiesBody(t, f: f) 'copied'
 			self.placed.push(functionExtent(t, f: f))
 		end 'copied' else 'stays'
 			self.leaveBody(t, f: f)
 			self.placeDefaults(t, params: f.params)
 		end 'stays'
-		// A test and a message's policy are read by what they are, not by a name.
-		if f.testName != "" or f.isAnnotated or f.closer == 0 or owner.isSome() and not f.isStatic then return
-		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
-	end 'addFunction'
+	end 'addFunctionText'
 
 	// addTopLevelConstant adds the constant cd unless it is a type's static let, which the type adds.
 	function addTopLevelConstant(mutates self, t Tree, cd ConstDecl)
@@ -197,16 +232,16 @@ export type SurfaceDraft
 
 	// nameUses files each name that the module's code writes where another module may read it, and that a hideable has, under
 	// the hideable whose text writes it, or under named.
-	function nameUses(mutates self, m ParsedModule)
+	function nameUses(mutates self, t Tree)
 		var hidden = NameSet.new()
 		var extents = Extents.create(0)
 		for hideable in self.hideables 'hideables'
 			hidden.insert(hideable.name.clone(), value: true)
 			extents.push(hideable.extent.clone())
 		end 'hideables'
-		for use in m.tree.nameUses 'uses'
+		for use in t.nameUses 'uses'
 			if holding(self.omitted, at: use.start as Count).isSome() then continue 'uses'
-			let name = m.tree.text.sliceBytes(use.start as Count, endPos: use.endOffset())
+			let name = t.text.sliceBytes(use.start as Count, endPos: use.endOffset())
 			if not hidden.has(name) then continue 'uses'
 			match holding(extents, at: use.start as Count) 'holder'
 				some(i) then (try self.hideables.get(i) otherwise panic("hideables: index out of range")).names.push(name.clone())
@@ -529,6 +564,17 @@ end 'stopAtHidden'
 
 // hiddenReadFix is what a guard that stops at a read of a hidden declaration says the surface is to show.
 export let hiddenReadFix = "The surface is to show what the name that found it finds: a name that the language calls is a check.LanguageMember, and a requirement's is in ProjectNames.metsMember; and a reader that sees the module's unmarked declarations is one that seesUnexported says so of, which the reader's key holds the module's whole source for (addNamedSummaries)"
+
+// An interface extension is generic over the conformer, and an unbound target may be a primitive family.
+function copiesExtension(p Project, resolved Resolution, xd ExtensionDecl) returns bool
+	if xd.isInt then return true
+	let owner = resolved.decls.copied(xd.target as Count)
+	if not owner.isSome() then return true
+	let ref = owner.unwrap()
+	let kind = declKindOf(p, ref: ref)
+	if kind != DeclKind.typeDecl and kind != DeclKind.enumDecl and kind != DeclKind.unionDecl then return true
+	return not moduleDecl(p, ref: ref).declaredTypeParams().isEmpty()
+end 'copiesExtension'
 
 // copiesBody is whether another module copies the body of f, which stands in no declaration whose every body it copies: what
 // readsBodyAcross says of the function's entry once it is declared. A function with a vector in its signature is copied into its
