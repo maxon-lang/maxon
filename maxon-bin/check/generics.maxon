@@ -870,6 +870,7 @@ end 'signatureText'
 function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bounds PendingBoundList, mutates errs diag.ErrorList)
 	var failedSame = false
 	var judged = ast.StringList.create(0)
+	c.givenAncestors = GivenAncestors.opened()
 	for i in 0 upto bounds.count() 'each'
 		if bounds.get(i).memberArgs.count() > 0 then continue 'each'
 		if i > 0 and failedSame and bounds.get(i).receiverTy != ast.noType and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
@@ -909,6 +910,7 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	c.boundedFn = ast.noFunc
 	c.boundCallee = ast.noFunc
 	judgeNamedAssociatedBounds(c, p: p, ms: ms, judged: judged, errs: errs)
+	c.givenAncestors = GivenAncestors.shut()
 end 'verifyBounds'
 
 // requireCarried holds, where a call of a method on the instance of bound is written, the bounds of its type's declaration
@@ -1292,7 +1294,14 @@ end 'requireConformsAsking'
 function refuseHeadBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, own ast.Brand, iface ast.TypeID, bound ast.Brand, mutates errs diag.ErrorList)
 	// A frozen value meets the bounds that the type it holds meets.
 	let held = ast.contentType(ms.types, reads: p.types, t: arg) if isFrozenType(p, ms: ms, t: arg) else arg
-	let seen = implementedThrough(c, p: p, ms: ms, t: held, own: own, want: iface)
+	var seen = Option.none as Option with Through
+	if typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.typeParam) and indexesBoundsOf(c, p: p, ms: ms, t: held) 'indexed'
+		let root = ast.originOf(ms.types, reads: p.types, t: iface)
+		let bound = c.givenAncestors.reaching(p, ms: ms, boundedFn: c.boundedFn, t: held, root: root)
+		seen = boundThrough(p, ms: ms, bound: bound, root: root)
+	end 'indexed' else 'scanned'
+		seen = implementedThrough(c, p: p, ms: ms, t: held, own: own, want: iface)
+	end 'scanned'
 	if not seen.isSome() then return
 	let said = seen.unwrap().brand
 	if not brandsConflict(c, p: p, ms: ms, expected: bound, got: said) then return
@@ -1406,7 +1415,7 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return
 	end 'ofIntegers'
 	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'parameter'
-		if not ast.isBounded(ms.types, reads: p.types, asked: asked, t: arg, iface: iface) 'unbounded'
+		if not isBoundedHere(c, p: p, ms: ms, t: arg, iface: iface, asked: asked) 'unbounded'
 			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 			failUnlessRefused(c, p: p, ms: ms, t: arg, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface)), off: off, code: diag.errBoundNotMet, msg: "the type parameter '{names.arg}' is not known to be {names.iface}, which the type argument for '{names.param}' must be: add the bound, '{names.arg} implements {names.iface}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: names.iface), errs: errs)
 		end 'unbounded'

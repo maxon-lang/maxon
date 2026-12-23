@@ -215,7 +215,8 @@ function resolveTarget(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		let recv = boundContent(p, ms: ms, t: info.receiverTy, params: bindParams, args: bindArgs)
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).name.clone()
 		let param = ast.contentType(ms.types, reads: p.types, t: info.receiverTy)
-		let at = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: param, iface: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy)
+		var once = ast.PassedBounds.new()
+		let at = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: param, iface: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy, passed: once)
 		return witnessFor(p, ms: ms, module: module, site: site, recv: recv, name: name, witness: ast.witnessOf(bindWitnesses, at: at), errs: errs)
 	end 'bound'
 	panic("call kind {info.kind.name} has no function to resolve")
@@ -331,7 +332,8 @@ function logSinkWriter(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	end 'notRecord'
 	var witness = ast.WitnessList.create(0)
 	if ast.typeKind(ms.types, reads: p.types, t: written) == ast.TypeKind.typeParam 'passed'
-		let at = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: written, iface: requiringInterface(p, ms: ms, enclosing: bindWitnesses, param: written, name: ast.logWriteMethod))
+		var once = ast.PassedBounds.new()
+		let at = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: written, iface: requiringInterface(p, ms: ms, enclosing: bindWitnesses, param: written, name: ast.logWriteMethod), passed: once)
 		witness = ast.witnessOf(bindWitnesses, at: at)
 	end 'passed' else 'called'
 		let called = codeWitness(p, ms: ms, module: module, site: site, view: module, written: written, arg: writer, enclosing: bindWitnesses, errs: errs)
@@ -393,12 +395,12 @@ function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 end 'witnessFor'
 
 // passedWitness is the place, in the list of the conformances that the code around a call was given, of the one for its type
-// parameter param to an interface that is iface or extends it.
-function passedWitness(p ast.Project, ms ast.ModuleState, enclosing ast.WitnessList, param ast.TypeID, iface ast.TypeID) returns Count
-	let want = ast.originOf(ms.types, reads: p.types, t: iface)
-	for given in ast.boundsMet(enclosing) 'each'
-		if given.paramTy == param and ast.reachesInterface(ms.types, reads: p.types, have: given.ifaceTy, want: want) then return given.at
-	end 'each'
+// parameter param to an interface that is iface or extends it. passed is what was found of that list before.
+function passedWitness(p ast.Project, mutates ms ast.ModuleState, enclosing ast.WitnessList, param ast.TypeID, iface ast.TypeID, mutates passed ast.PassedBounds) returns Count
+	let before = passed.compared
+	let found = passed.find(ms.types, reads: p.types, enclosing: enclosing, param: param, iface: iface)
+	ms.funcs.noteCompared(try passed.compared - before otherwise panic("ir: a count of bounds looked at that fell"))
+	if found.isSome() then return found.unwrap()
 	panic("no conformance was given for {ast.typeName(ms.types, reads: p.types, t: param)} implements {ast.typeName(ms.types, reads: p.types, t: iface)}")
 end 'passedWitness'
 
@@ -425,7 +427,7 @@ function decideWitness(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	var content = ast.contentType(ms.types, reads: p.types, t: written)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: content) then content = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: arg))
 	if ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.typeParam 'passed'
-		let from = passedWitness(p, ms: ms, enclosing: enclosing, param: content, iface: writtenIface)
+		let from = passedWitness(p, ms: ms, enclosing: enclosing, param: content, iface: writtenIface, passed: build.passed)
 		let carries = build.copyCarried(enclosing, at: from)
 		return Decision.met(build.add(ast.Witness.make(arg, ifaceTy: iface, module: ast.witnessAt(enclosing, at: from).module, carries: carries)))
 	end 'passed'
@@ -466,6 +468,7 @@ function codeWitness(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	var build = ast.WitnessBuild.new(enclosing)
 	var carries = ast.MetBoundList.create(0)
 	if not meetCarried(p, ms: ms, module: module, site: site, view: view, written: ast.contentType(ms.types, reads: p.types, t: written), arg: arg, conditions: ast.ParamBoundList.create(0), enclosing: enclosing, build: build, met: carries, errs: errs) then return Option.none
+	ms.funcs.noteCompared(build.compared())
 	return Option.some(build.builtFor(module, carries: carries))
 end 'codeWitness'
 
@@ -515,6 +518,7 @@ function builtWitnesses(p ast.Project, mutates ms ast.ModuleState, module diag.M
 	var build = ast.WitnessBuild.new(enclosing)
 	var met = ast.MetBoundList.create(0)
 	if not meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: bounds, params: params, written: written, args: args, enclosing: enclosing, build: build, met: met, errs: errs) then return Option.none
+	ms.funcs.noteCompared(build.compared())
 	return Option.some(build.builtFor(declaring, carries: met))
 end 'builtWitnesses'
 
@@ -539,12 +543,16 @@ end 'instantiateWith'
 // requireOneConformance refuses two bounds of one type parameter that both extend an interface where the type argument
 // meets them by conformances of two modules: a call of a method of that interface through the bounds would find the
 // methods each of those modules sees, and no order chooses between them.
-function requireOneConformance(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, args ast.TypeIDList, witnesses ast.WitnessList, mutates errs diag.ErrorList) returns bool
+function requireOneConformance(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, args ast.TypeIDList, witnesses ast.WitnessList, mutates errs diag.ErrorList) returns bool
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 	let given = ast.boundsMet(witnesses)
+	// One module's conformances cannot clash, and nearly every instance is given those of one.
+	ms.funcs.noteCompared(given.count())
+	if not ofTwoModules(witnesses, given: given) then return true
 	for i in 0 upto given.count() 'later'
 		let b = given.get(i)
 		for j in 0 upto i 'earlier'
+			ms.funcs.noteCompared(1)
 			let a = given.get(j)
 			let ofA = ast.witnessAt(witnesses, at: a.at).module
 			let ofB = ast.witnessAt(witnesses, at: b.at).module
@@ -559,6 +567,14 @@ function requireOneConformance(p ast.Project, ms ast.ModuleState, module diag.Mo
 	end 'later'
 	return true
 end 'requireOneConformance'
+
+// ofTwoModules is whether the conformances of witnesses that meet the bounds given are of more than one module.
+function ofTwoModules(witnesses ast.WitnessList, given ast.MetBoundList) returns bool
+	for i in 1 upto given.count() 'others'
+		if ast.witnessAt(witnesses, at: table.itemAt(given, at: i).at).module != ast.witnessAt(witnesses, at: table.itemAt(given, at: 0).at).module then return true
+	end 'others'
+	return false
+end 'ofTwoModules'
 
 // sharesInterface is whether the interfaces a and b are, or extend, one interface.
 function sharesInterface(tt ast.TypeSlot, reads ast.TypeTable, a ast.TypeID, b ast.TypeID) returns bool

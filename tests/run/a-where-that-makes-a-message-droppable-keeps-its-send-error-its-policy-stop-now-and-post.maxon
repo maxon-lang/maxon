@@ -1,5 +1,7 @@
 // A message of a generic service whose own 'where' says its type argument is Droppable is droppable at the declaration: its
 // send fails with SendError, it may name a policy that drops it, its service may stop at once, and it may be posted.
+// with: waiters
+// with: latches
 //> handled
 //> posted
 //> send failed: serviceStopped
@@ -21,8 +23,10 @@ type Tag uses T
 end 'Tag'
 
 service Keeper uses T implements StopsNow
-	static function create(consumes like Tag with T) returns Self
-		return Self{}
+	var latch as Latch.handle
+
+	static function create(consumes like Tag with T, consumes latch Latch.handle) returns Self
+		return Self{latch: latch}
 	end 'create'
 
 	export function take(consumes crate Crate with T) where T implements Droppable
@@ -36,6 +40,7 @@ service Keeper uses T implements StopsNow
 
 	export function told(consumes crate Crate with T) where T implements Droppable
 		print("posted\n")
+		try self.latch.arrived() otherwise ignore
 	end 'told'
 
 	export function count() returns Id
@@ -52,12 +57,13 @@ function offer(h Keeper.handle with Id, n Id) throws SendError
 end 'offer'
 
 function main() returns ExitCode
-	let k = spawn Keeper.create(IdTag.make())
+	let latch = spawn Latch.create()
+	let k = spawn Keeper.create(IdTag.make(), latch: latch.handle.clone())
 	let h = k.handle
 	try offer(h, n: 1) otherwise panic("stopped")
 	try h.shed(Crate.make(2)) otherwise panic("stopped")
 	let timer = Timer.notifyAfter(1, message: h.post(IdKeeper.Message.told(Crate.make(3))))
-	sleep(50)
+	awaitArrivals(latch.handle, n: 1)
 	timer.cancel()
 	let p = try h.count() otherwise panic("stopped")
 	let ran = try await p otherwise panic("stopped")
@@ -67,6 +73,8 @@ function main() returns ExitCode
 	try offer(h, n: 4) otherwise (e) 'late'
 		print("send failed: {e.name}\n")
 	end 'late'
+	latch.handle.shutdown()
+	latch.wait()
 	print("done\n")
 	return 0
 end 'main'

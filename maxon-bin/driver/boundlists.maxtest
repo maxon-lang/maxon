@@ -1,0 +1,64 @@
+// What the check of long 'where' lists costs: each bound is judged against what the others of its parameter reach, found once,
+// so the check of a fixed count of generic functions is linear in the count of bounds that each has.
+
+// boundedChain is how many generic functions of boundedProgram call each the next.
+let boundedChain = 8 as Count
+
+// boundedProgram is a program of count interfaces and of generic functions that are each bounded by all of them and call each
+// the next.
+function boundedProgram(count Count) returns String
+	var text = "typealias Tag = int(0 to 1000000)\n"
+	var bounds = "T implements Droppable"
+	for i in 0 upto count 'interfaces'
+		text = "{text}\ninterface I{i}\n\tfunction m{i}() returns Tag\nend 'I{i}'\n"
+		bounds = "{bounds}, T implements I{i}"
+	end 'interfaces'
+	for i in 0 upto boundedChain 'functions'
+		let onward = "r{i + 1}(x)" if i + 1 < boundedChain else "x.m0()"
+		text = "{text}\nfunction r{i}(x T) uses T returns Tag where {bounds}\n\treturn {onward}\nend 'r{i}'\n"
+	end 'functions'
+	return "{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'boundedProgram'
+
+test 'generic functions with long where lists are checked linearly in the count of bounds'
+	let fewest = 40 as Count
+	var work = TestDirectory.make("boundlists", of: "check")
+	_ = checkAllocations(work, name: "warm", source: boundedProgram(fewest))
+	let one = checkAllocations(work, name: "bounds{fewest}", source: boundedProgram(fewest)) as FullRangeFloat
+	let two = checkAllocations(work, name: "bounds{2 * fewest}", source: boundedProgram(2 * fewest)) as FullRangeFloat
+	let four = checkAllocations(work, name: "bounds{4 * fewest}", source: boundedProgram(4 * fewest)) as FullRangeFloat
+	work.ended()
+	let g = growthRatio(one, second: two, third: four, figure: "check's allocations")
+	if g > linearGrowthBound then panic("boundlists: the allocations grow {g:.3} times as fast from {2 * fewest} to {4 * fewest} bounds as from {fewest} to {2 * fewest}, past {linearGrowthBound} ({one}, {two}, {four})")
+end 'generic functions with long where lists are checked linearly in the count of bounds'
+
+// boundMetProgram is a program of count generic interfaces, of generic functions that are each bounded by all of them, binding
+// the associated type of each, and call each the next, and of a type that meets them all and is given to the first.
+function boundMetProgram(count Count) returns String
+	var text = "typealias Tag = int(0 to 1000000)\ntypealias Tags = Array with Tag\n"
+	var bounds = "T implements Droppable"
+	var implemented = "I0 with Tags"
+	var methods = ""
+	for i in 0 upto count 'interfaces'
+		text = "{text}\ninterface I{i} uses E\n\tfunction m{i}() returns E\nend 'I{i}'\n"
+		bounds = "{bounds}, T implements I{i} with Tags"
+		if i > 0 then implemented = "{implemented}, I{i} with Tags"
+		methods = "{methods}\n\tfunction m{i}() returns Tags\n\t\treturn [self.v]\n\tend 'm{i}'\n"
+	end 'interfaces'
+	for i in 0 upto boundedChain 'functions'
+		let onward = "r{i + 1}(x)" if i + 1 < boundedChain else "x.m0()"
+		text = "{text}\nfunction r{i}(x T) uses T returns Tags where {bounds}\n\treturn {onward}\nend 'r{i}'\n"
+	end 'functions'
+	return "{text}\ntype All implements {implemented}\n\tvar v as Tag\n\n\tstatic function make() returns Self\n\t\treturn Self\{v: 1\}\n\tend 'make'\n{methods}end 'All'\n\nfunction main() returns ExitCode\n\tprint(\"\{r0(All.make()).count()\}\")\n\treturn 0\nend 'main'\n"
+end 'boundMetProgram'
+
+// boundsComparedBy is how many bounds and conformances the check of a boundMetProgram of count interfaces looked at to find
+// the ones that its questions name.
+function boundsComparedBy(count Count) returns FullRangeFloat
+	return acceptedProgram(boundMetProgram(count), named: "a program of {count} bounds").funcs.boundsCompared() as FullRangeFloat
+end 'boundsComparedBy'
+
+test 'what the finding of a bound among the bounds of long where lists looks at is linear in their count'
+	let g = growthRatio(boundsComparedBy(40), second: boundsComparedBy(80), third: boundsComparedBy(160), figure: "bounds looked at")
+	if g > linearGrowthBound then panic("boundlists: the bounds looked at grow {g:.3} times as fast from 80 to 160 bounds as from 40 to 80, past {linearGrowthBound}")
+end 'what the finding of a bound among the bounds of long where lists looks at is linear in their count'

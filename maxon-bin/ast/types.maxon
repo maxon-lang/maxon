@@ -2218,7 +2218,10 @@ export function extendsInterface(tt TypeSlot, reads TypeTable, have TypeID, want
 	if have == want then return true
 	let wantOrig = typeEntry(tt, reads: reads, t: want).effectiveOrigin()
 	// The bare declaration of an interface claims nothing of its associated types, so every instance of it is one.
-	if want == wantOrig and typeEntry(tt, reads: reads, t: have).effectiveOrigin() == want then return true
+	let haveOrig = typeEntry(tt, reads: reads, t: have).effectiveOrigin()
+	if want == wantOrig and haveOrig == want then return true
+	// An interface that extends none has no ancestor, with no walk made for one.
+	if typeEntry(tt, reads: reads, t: haveOrig).conforms.count() == 0 then return false
 	return match consumes ancestorBindings(tt, reads: reads, have: have, want: wantOrig) 'ancestor'
 		some(bindings) gives want == wantOrig or bindings.equals(typeEntry(tt, reads: reads, t: want).typeArgs)
 		none gives false
@@ -2227,7 +2230,7 @@ end 'extendsInterface'
 
 // ancestorBindings are what the associated types of the interface declaration want stand for where it is an interface that
 // the interface have extends, directly or through others, at the associated types that have binds; none where have does not
-// extend it. The first reach found is the only one: an interface reaches each declaration at one binding (reachConflict).
+// extend it. The first reach found is the only one: an interface reaches each declaration at one binding (ClauseReach.add).
 function ancestorBindings(tt TypeSlot, reads TypeTable, have TypeID, want TypeID) returns Option with TypeIDList
 	var walked = BindingsWalked.new()
 	return ancestorBindingsOf(tt, reads: reads, orig: typeEntry(tt, reads: reads, t: have).effectiveOrigin(), bindings: typeArgsOf(tt, reads: reads, t: have), want: want, walked: walked)
@@ -3770,17 +3773,24 @@ export type FuncSlot implements SealedSlot
 	var phase as Count
 	// instCache are the instances of generic functions that the stages of the slot's module made, by their key.
 	var instCache as FuncInternMap
+	// compared is how many bounds and conformances the stages of the slot's module looked at to find the ones that a question of a
+	// type parameter's bounds names (FuncTable.boundsCompared).
+	var compared as Count
 
 	static function make(slot Count) returns FuncSlot
 		var lists = FuncEntryLists.create(0)
 		lists.push(FuncEntryList.create(0))
-		return FuncSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, instCache: FuncInternMap.new()}
+		return FuncSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0}
 	end 'make'
 
 	// none is the slot of no module, as TypeSlot.none is.
 	export static function none() returns FuncSlot
-		return FuncSlot{slot: noneSlot, sealed: Array.create(0), lists: FuncEntryLists.create(0), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new()}
+		return FuncSlot{slot: noneSlot, sealed: Array.create(0), lists: FuncEntryLists.create(0), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0}
 	end 'none'
+
+	export function noteCompared(mutates self, count Count)
+		compared = try compared + count otherwise panic("ast: more bounds looked at than a count")
+	end 'noteCompared'
 
 	// seen is the slot slot as a task that holds another reads it, as TypeSlot.seen is.
 	static function seen(slot Count, consumes lists Array with frozen with FuncEntryList) returns FuncSlot
@@ -3863,6 +3873,16 @@ export type FuncTable
 	static function view(consumes slots FuncSlots, consumes views TaskViews) returns FuncTable
 		return FuncTable{slots: slots, views: views}
 	end 'view'
+
+	// boundsCompared is how many bounds and conformances the stages of the modules looked at (FuncSlot.noteCompared), for the
+	// measure of that.
+	export function boundsCompared() returns Count
+		var compared = 0 as Count
+		for at in 0 upto self.slotCount() 'slots'
+			compared = try compared + self.slotAt(at).compared otherwise panic("ast: more bounds looked at than a count")
+		end 'slots'
+		return compared
+	end 'boundsCompared'
 
 	// instancesMade is how many instances of generic functions the stages of the modules made, asked for or refused.
 	export function instancesMade() returns Count

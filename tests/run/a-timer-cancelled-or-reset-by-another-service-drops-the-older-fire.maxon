@@ -23,6 +23,8 @@ export typealias HolderOwners = Array with Holder.owner
 
 export typealias Runs = Array with Promise with Amount
 
+typealias Waiting = Array with Reply with Amount
+
 let replacedKind = 3 as Amount
 
 let earlierKind = 2 as Amount
@@ -69,10 +71,36 @@ export service Sink
 	var firedAt as Instants
 	var movedUntil as Instants
 	var violations as Amount
+	// due marks each timer whose new deadline, at most 20 ms out, has a fire that is not handled yet, and dueCount counts them.
+	var due as Amounts
+	var dueCount as Amount
+	var waiting as Waiting
 
 	static function create(n Amount) returns Self
-		return Self{handled: zeros(n), replacedHandled: zeros(n), cancelled: zeros(n), spent: zeros(n), rearmed: zeros(n), hastened: zeros(n), firedAt: instants(n), movedUntil: instants(n), violations: 0}
+		return Self{handled: zeros(n), replacedHandled: zeros(n), cancelled: zeros(n), spent: zeros(n), rearmed: zeros(n), hastened: zeros(n), firedAt: instants(n), movedUntil: instants(n), violations: 0, due: zeros(n), dueCount: 0, waiting: Waiting.create(0)}
 	end 'create'
+
+	function expects(mutates self, at Amount)
+		if isSet(self.handled, at: at) then return
+		_ = bump(self.due, at: at)
+		self.dueCount = try self.dueCount + 1 otherwise self.dueCount
+	end 'expects'
+
+	function answerOnceNoneIsDue(mutates self)
+		if self.dueCount > 0 then return
+		while not self.waiting.isEmpty() 'waiters'
+			let pending = self.waiting.pop()
+			pending.answer(self.dueCount)
+		end 'waiters'
+	end 'answerOnceNoneIsDue'
+
+	// allFired answers once no fire is due.
+	export function allFired(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.answerOnceNoneIsDue()
+		return
+	end 'allFired'
 
 	function violated(mutates self, what String, at Amount)
 		if self.violations < 5 then print("timer {at}: {what}\n")
@@ -93,6 +121,11 @@ export service Sink
 			if until != 0 and now < until 'early'
 				self.violated("a fire came before the deadline its reset moved it to", at: at)
 			end 'early'
+			if isSet(self.due, at: at) 'wasDue'
+				try self.due.set(at as ElementIndex, value: 0) otherwise ignore
+				self.dueCount = try self.dueCount - 1 otherwise 0
+				self.answerOnceNoneIsDue()
+			end 'wasDue'
 		end 'final'
 		if isSet(self.cancelled, at: at) then self.violated("a fire was handled after its timer's cancel", at: at)
 		if isSet(self.spent, at: at) 'afterSpent'
@@ -110,14 +143,17 @@ export service Sink
 
 	export function wasRearmed(mutates self, at Amount)
 		_ = bump(self.rearmed, at: at)
+		self.expects(at)
 	end 'wasRearmed'
 
 	export function wasHastened(mutates self, at Amount)
 		_ = bump(self.hastened, at: at)
+		self.expects(at)
 	end 'wasHastened'
 
 	export function wasMoved(mutates self, at Amount, until InstantMs)
 		try self.movedUntil.set(at as ElementIndex, value: until) otherwise ignore
+		self.expects(at)
 		if isSet(self.handled, at: at) 'handled'
 			let handledAt = try self.firedAt.get(at as ElementIndex) otherwise 0
 			if handledAt < until then self.violated("a fire came before the deadline its reset moved it to", at: at)
@@ -168,9 +204,17 @@ export service Holder implements Ends
 		self.held.push(timer)
 	end 'take'
 
-	// settle waits for the fires of the resets, then cancels every timer it holds.
+	// taken answers with how many timers it holds, once it has taken each that was handed to it before the ask.
+	export function taken() returns Amount
+		var n = 0 as Amount
+		for _ in self.held 'held'
+			n = try n + 1 otherwise n
+		end 'held'
+		return n
+	end 'taken'
+
+	// settle cancels every timer it holds.
 	export function settle(mutates self) returns Amount
-		sleep(80)
 		var n = 0 as Amount
 		while self.held.count() > 0 'cancel'
 			let t = self.held.pop()
@@ -234,6 +278,18 @@ function main() returns ExitCode
 		let r = runs.pop()
 		_ = await r
 	end 'runs'
+	var takes = Runs.create(0)
+	for h in 0 upto armers 'taken'
+		let holder = try holders.get(h as ElementIndex) otherwise panic("a holder")
+		takes.push(try holder.taken() otherwise panic("a send to a service that runs"))
+	end 'taken'
+	while not takes.isEmpty() 'takes'
+		let t = takes.pop()
+		_ = await t
+	end 'takes'
+	// Each holder has told the sink of its resets by now, so that the sink knows every fire that is due.
+	let fired = try sink.allFired() otherwise panic("a send to a service that runs")
+	_ = try await fired otherwise panic("the sink ended before its fires")
 	var finishes = Runs.create(0)
 	for h in 0 upto armers 'finish'
 		let holder = try holders.get(h as ElementIndex) otherwise panic("a holder")

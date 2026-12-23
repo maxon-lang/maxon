@@ -1075,7 +1075,7 @@ function seenBindingsAsking(p Project, mutates ms ModuleState, from diag.ModuleI
 end 'seenBindingsAsking'
 
 // boundBindings are the instances of the interface declaration origin that the bounds have, of a type parameter or an
-// interface value, reach: a bound names one binding of an interface (reachConflict), so it holds at most one.
+// interface value, reach: a bound names one binding of an interface (ClauseReach.add), so it holds at most one.
 export function boundBindings(p Project, mutates ms ModuleState, recv TypeID, have TypeIDList, origin TypeID) returns ConformanceList
 	var out = ConformanceList.create(0)
 	appendBindings(p, ms: ms, recv: recv, written: have, origin: origin, source: Conformance.make(diag.stdlibID, inBody: false, conditions: ParamBoundList.create(0), reached: noType), out: out)
@@ -1158,6 +1158,38 @@ end 'boundsExtend'
 export function isBounded(tt TypeSlot, reads TypeTable, asked BoundsAsked, t TypeID, iface TypeID) returns bool
 	return boundsExtend(tt, reads: reads, bounds: paramBounds(tt, reads: reads, given: asked.given, t: t), iface: iface)
 end 'isBounded'
+
+// AncestorBounds are the bounds of one type parameter by each declaration that one of them is or extends, so that whether one of
+// them extends an interface asks those alone that reach its declaration. It holds only while the parameter's bounds and the
+// parents of interfaces stand still.
+export type AncestorBounds
+	var places as table.IntMap with Count
+	var lists as TypeIDLists
+
+	// of are the bounds that isBounded would judge t by in code that puts the bounds given on its type parameters.
+	export static function of(tt TypeSlot, reads TypeTable, given ParamBoundList, t TypeID) returns Self
+		var out = Self{places: table.IntMap.new(), lists: TypeIDLists.create(0)}
+		for bound in paramBounds(tt, reads: reads, given: given, t: t) 'bounds'
+			for origin in interfaceOrigins(tt, reads: reads, iface: bound) 'origins'
+				out.add(origin, bound: bound)
+			end 'origins'
+		end 'bounds'
+		return out
+	end 'of'
+
+	function add(mutates self, origin TypeID, bound TypeID)
+		let at = table.placeFor(places, key: origin as Count, fresh: lists.count())
+		if at == lists.count() then lists.push(TypeIDList.create(0))
+		(try lists.get(at) otherwise panic("ast: a place past the lists of bounds")).push(bound)
+	end 'add'
+
+	// extend is whether one of the bounds is the interface iface or extends it.
+	export function extend(tt TypeSlot, reads TypeTable, iface TypeID) returns bool
+		var slot as Count
+		if not places.find(originOf(tt, reads: reads, t: iface) as Count, slot: slot) then return false
+		return boundsExtend(tt, reads: reads, bounds: table.itemAt(lists, at: places.valueAt(slot)), iface: iface)
+	end 'extend'
+end 'AncestorBounds'
 
 // widening is how a value of t is put in a value of iface, an interface instance that t implements at other associated
 // types: where each one iface binds is the one t's declaration binds, or an interface that that type implements, and each
@@ -1592,6 +1624,9 @@ typealias LinkPlaces = table.IntMap with Count
 
 // interfaceOrigins are the declarations of iface and of the interfaces it extends, each once, in the order of interfaceLinks.
 export function interfaceOrigins(tt TypeSlot, reads TypeTable, iface TypeID) returns TypeIDList
+	// An interface that extends none is its own chain, with no links made for it.
+	let orig = originOf(tt, reads: reads, t: iface)
+	if typeEntry(tt, reads: reads, t: orig).conforms.count() == 0 then return oneType(orig)
 	var out = TypeIDList.create(0)
 	for link in interfaceLinks(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface)) 'links'
 		out.push(link.origin)
@@ -1629,7 +1664,7 @@ function writingRequirement(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads
 end 'writingRequirement'
 
 // chainFrom adds iface and the interfaces it extends to out, past those out holds, which places finds. An interface, a type's conformances and a type
-// parameter's bounds each reach a declaration at one binding (reachConflict is what refuses a clause that does not), so a
+// parameter's bounds each reach a declaration at one binding (ClauseReach.add is what refuses a clause that does not), so a
 // declaration reached again adds nothing, since its first reach added it and every interface it extends. A reach that binds
 // the associated types otherwise than the first is what clash is given, once, for the clause that made it to refuse.
 function chainFrom(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out InterfaceLinks, mutates places LinkPlaces, mutates clash Option with BindingClash)
@@ -1677,52 +1712,79 @@ typealias LinkCounts = Array with Count
 
 // ReachConflict is an interface declaration that one clause reaches at two bindings of its associated types: origin, as the
 // instance first, which the entry firstRoot of the clause reaches (it is firstRoot, or one it extends), and as the instance
-// second, which the entry secondRoot, added after the others, reaches.
+// second, which the entry secondRoot, added after the others, reaches. firstAt is the place of firstRoot among the entries.
 export type ReachConflict
 	export var origin as TypeID
 	export var first as TypeID
 	export var firstRoot as TypeID
+	export var firstAt as Count
 	export var second as TypeID
 	export var secondRoot as TypeID
 
-	export static function make(origin TypeID, first TypeID, firstRoot TypeID, second TypeID, secondRoot TypeID) returns Self
-		return Self{origin: origin, first: first, firstRoot: firstRoot, second: second, secondRoot: secondRoot}
+	export static function make(origin TypeID, first TypeID, firstRoot TypeID, firstAt Count, second TypeID, secondRoot TypeID) returns Self
+		return Self{origin: origin, first: first, firstRoot: firstRoot, firstAt: firstAt, second: second, secondRoot: secondRoot}
 	end 'make'
 end 'ReachConflict'
 
-// reachConflict is the first interface declaration that adding reaches at other bindings of its associated types than an entry
-// of have does. An entry reaches the declaration it is and each one it extends, at the types its clause writes: have and
-// adding are the entries of one clause (an interface's `extends`, a type's `implements`, the declarations that a module sees
-// say a type implements, or the bounds of one type parameter), adding the one added after the rest. A type implements an
-// interface once, at one binding, so no walk of a chain has two bindings to choose between, and the clause is refused for
-// adding. The entries of have are not compared with one another.
-export function reachConflict(mutates tt TypeSlot, reads TypeTable, have TypeIDList, adding TypeID) returns Option with ReachConflict
-	var out = InterfaceLinks.create(0)
-	var places = LinkPlaces.new()
-	var ends = LinkCounts.create(0)
-	var ignored = Option.none as Option with BindingClash
-	for each in have 'have'
-		chainFrom(tt, reads: reads, iface: each, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: each).typeArgs), out: out, places: places, clash: ignored)
-		ends.push(out.count())
-	end 'have'
-	var found = Option.none as Option with BindingClash
-	chainFrom(tt, reads: reads, iface: adding, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: adding).typeArgs), out: out, places: places, clash: found)
-	if not found.isSome() then return Option.none
-	let clash = found.unwrap()
-	let link = try out.get(clash.at) otherwise panic("ast: a reach of no link")
-	let first = instantiateType(tt, reads: reads, origin: link.origin, args: cloneTypeArgs(link.bindings))
-	let second = instantiateType(tt, reads: reads, origin: link.origin, args: cloneTypeArgs(clash.bindings))
-	return Option.some(ReachConflict.make(link.origin, first: first, firstRoot: rootOfLink(have, ends: ends, link: clash.at, adding: adding), second: second, secondRoot: adding))
-end 'reachConflict'
+// ClauseReach is what the entries of one clause reach: an interface's `extends`, a type's `implements`, the declarations that a
+// module sees say a type implements, or the bounds of one type parameter. An entry reaches the declaration it is and each one it
+// extends, at the types its clause writes, and each declaration is walked once however many entries reach it, so that judging
+// the entries one after another costs what their chains hold.
+export type ClauseReach
+	var entries as TypeIDList
+	var links as InterfaceLinks
+	var places as LinkPlaces
+	// ends are, for each entry, how many links there were once it was walked.
+	var ends as LinkCounts
 
-// rootOfLink is the entry of have whose walk added the link at link, adding where adding's own walk did: ends holds, for each
-// entry, how many links there were once it was walked.
-function rootOfLink(have TypeIDList, ends LinkCounts, link Count, adding TypeID) returns TypeID
-	for k in 0 upto ends.count() 'roots'
-		if link < ends.get(k) then return try have.get(k) otherwise panic("ast: a link past the entries that were walked")
-	end 'roots'
-	return adding
-end 'rootOfLink'
+	export static function new() returns Self
+		return Self{entries: TypeIDList.create(0), links: InterfaceLinks.create(0), places: LinkPlaces.new(), ends: LinkCounts.create(0)}
+	end 'new'
+
+	// over is the reach of entries that are not judged against one another.
+	export static function over(tt TypeSlot, reads TypeTable, entries TypeIDList) returns Self
+		var reach = Self.new()
+		for entry in entries 'entries'
+			reach.take(tt, reads: reads, entry: entry)
+		end 'entries'
+		return reach
+	end 'over'
+
+	// take adds entry without judging it against those before it.
+	export function take(mutates self, tt TypeSlot, reads TypeTable, entry TypeID)
+		var ignored = Option.none as Option with BindingClash
+		self.walk(tt, reads: reads, entry: entry, clash: ignored)
+	end 'take'
+
+	// add adds entry, and is the first interface declaration that it reaches at other bindings of its associated types than an
+	// entry before it does. A type implements an interface once, at one binding, so no walk of a chain has two bindings to choose
+	// between, and the clause is refused for entry; nothing is added to a reach after a conflict.
+	export function add(mutates self, mutates tt TypeSlot, reads TypeTable, entry TypeID) returns Option with ReachConflict
+		var found = Option.none as Option with BindingClash
+		self.walk(tt, reads: reads, entry: entry, clash: found)
+		if not found.isSome() then return Option.none
+		let clash = found.unwrap()
+		let link = try links.get(clash.at) otherwise panic("ast: a reach of no link")
+		let first = instantiateType(tt, reads: reads, origin: link.origin, args: cloneTypeArgs(link.bindings))
+		let second = instantiateType(tt, reads: reads, origin: link.origin, args: cloneTypeArgs(clash.bindings))
+		let root = self.entryOfLink(clash.at)
+		return Option.some(ReachConflict.make(link.origin, first: first, firstRoot: table.itemAt(entries, at: root), firstAt: root, second: second, secondRoot: entry))
+	end 'add'
+
+	function walk(mutates self, tt TypeSlot, reads TypeTable, entry TypeID, mutates clash Option with BindingClash)
+		chainFrom(tt, reads: reads, iface: entry, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: entry).typeArgs), out: links, places: places, clash: clash)
+		entries.push(entry)
+		ends.push(links.count())
+	end 'walk'
+
+	// entryOfLink is the place of the entry whose walk added the link at link.
+	function entryOfLink(link Count) returns Count
+		for k in 0 upto ends.count() 'entries'
+			if link < table.itemAt(ends, at: k) then return k
+		end 'entries'
+		panic("ast: a link past the entries that were walked")
+	end 'entryOfLink'
+end 'ClauseReach'
 
 // inheritedBindings are what the associated types of an interface that the interface child extends stand for where child's
 // own stand for bindings. parent is how child holds it (its conforms): at the types its 'extends' clause binds, each of

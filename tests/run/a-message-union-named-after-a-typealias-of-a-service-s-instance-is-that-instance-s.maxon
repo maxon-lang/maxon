@@ -2,6 +2,8 @@
 // a parameter and before a case, its lookup and its companion. A case whose payload says no instance goes with those of the bare
 // name and of another instance, in either order: in an array, a branch, a match, an assignment, a field, an inferred argument
 // and a post.
+// with: waiters
+// with: latches
 //> took
 //> tick
 //> tick
@@ -28,13 +30,15 @@ end 'Tag'
 
 service Box uses T
 	var last as Box.Message
+	var latch as Latch.handle
 
-	static function create(like T) returns Self
-		return Self{last: Box.Message.tick}
+	static function create(like T, consumes latch Latch.handle) returns Self
+		return Self{last: Box.Message.tick, latch: latch}
 	end 'create'
 
 	export function tick(mutates self)
 		print("tick\n")
+		try self.latch.arrived() otherwise ignore
 	end 'tick'
 
 	export function took(mutates self, consumes x Tag with T)
@@ -147,7 +151,8 @@ function mixTaggedName(m WordBox.Message) returns String
 end 'mixTaggedName'
 
 function main() returns ExitCode
-	let h = spawn Box.create("s")
+	let latch = spawn Latch.create()
+	let h = spawn Box.create("s", latch: latch.handle.clone())
 	var m = WordBox.Message.took(Tag.make())
 	print("{named(m)}\n")
 	m = WordBox.Message.tick
@@ -160,13 +165,18 @@ function main() returns ExitCode
 	h.wait()
 	mixFree(true)
 	mixTagged(true)
-	let other = spawn Box.create(5 as Tally)
+	let ticked = spawn Latch.create()
+	let other = spawn Box.create(5 as Tally, latch: ticked.handle.clone())
 	let sent = WordBox.Message.tick
 	let timer = Timer.notifyAfter(1, message: other.handle.post(sent))
-	sleep(30)
+	awaitArrivals(ticked.handle, n: 1)
 	timer.cancel()
 	other.handle.shutdown()
 	other.wait()
+	latch.handle.shutdown()
+	latch.wait()
+	ticked.handle.shutdown()
+	ticked.wait()
 	print("done\n")
 	return 0
 end 'main'

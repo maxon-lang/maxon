@@ -1,0 +1,29 @@
+// The latch of a test that waits for messages to be handled: each handler that the test waits for tells the latch that it has
+// run, and the test waits until so many have.
+// with: waiters
+
+export service Latch
+	var arrivals as Amount
+	var waiting as Waiters
+
+	static function create() returns Self
+		return Self{arrivals: 0, waiting: Waiters.none()}
+	end 'create'
+
+	@policy Keep
+	export function arrived(mutates self)
+		self.arrivals = try self.arrivals + 1 otherwise 0
+		self.waiting.reached(self.arrivals)
+	end 'arrived'
+
+	export function until(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: n, now: self.arrivals)
+		return
+	end 'until'
+end 'Latch'
+
+export function awaitArrivals(latch Latch.handle, n Amount)
+	let pending = try latch.until(n) otherwise panic("a send to a service that runs")
+	_ = try await pending otherwise panic("the latch ended before the arrivals")
+end 'awaitArrivals'

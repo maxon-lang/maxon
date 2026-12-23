@@ -1491,14 +1491,8 @@ function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState
 	if t == ast.noType then return Option.none
 	let root = ast.originOf(ms.types, reads: p.types, t: want)
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) 'bounded'
-		var bounds = ast.typeEntry(ms.types, reads: p.types, t: t).bounds.clone()
-		if c.boundedFn != ast.noFunc then bounds.append(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundedFn).bounds.clone())
-		for bound in bounds 'each'
-			if bound.paramTy != t or not ast.reachesInterface(ms.types, reads: p.types, have: bound.ifaceTy, want: root) then continue 'each'
-			let alone = argumentsAlone(p, ms: ms, b: bound.brand)
-			return extendedThrough(p, ms: ms, at: Through.make(alone, ty: bound.ifaceTy), want: root)
-		end 'each'
-		return Option.none
+		let bound = scannedBound(c, p: p, ms: ms, t: t, root: root)
+		return boundThrough(p, ms: ms, bound: bound, root: root)
 	end 'bounded'
 	if typeHasKind(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t), kind: ast.TypeKind.interfaceTy) 'interfaceValue'
 		if not ast.reachesInterface(ms.types, reads: p.types, have: t, want: root) then return Option.none
@@ -1514,6 +1508,15 @@ function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState
 	let head = argumentsAlone(p, ms: ms, b: carried)
 	return extendedThrough(p, ms: ms, at: Through.make(head, ty: written.ty), want: root)
 end 'implementedThrough'
+
+// boundThrough is implementedThrough of a type parameter by bound, the first of its bounds that reaches root, none where it has
+// none.
+function boundThrough(p ast.Project, mutates ms ast.ModuleState, bound Option with ast.ParamBound, root ast.TypeID) returns Option with Through
+	if not bound.isSome() then return Option.none
+	let found = bound.clone().unwrap()
+	let alone = argumentsAlone(p, ms: ms, b: found.brand)
+	return extendedThrough(p, ms: ms, at: Through.make(alone, ty: found.ifaceTy), want: root)
+end 'boundThrough'
 
 // madeCursorThrough is what the cursor that factory, a requirement of a bound, makes of a value seen through collection is
 // seen through as a value of the interface want: the bound that the interface puts on the factory's result, seen through the

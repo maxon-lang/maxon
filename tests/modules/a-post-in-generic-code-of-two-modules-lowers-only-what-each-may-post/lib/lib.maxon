@@ -42,9 +42,50 @@ export interface Taker uses Item
 	function take(consumes crate Crate with Item)
 end 'Taker'
 
+typealias Held = Array with Reply with Id
+
+// Latch is what an arm waits at for its message to be handled, one waiter at a time: an arrival that nothing waits for yet is
+// held for the next that does.
+export service Latch
+	var early as Id
+	var waiting as Held
+
+	export static function create() returns Self
+		return Self{early: 0, waiting: Held.create(0)}
+	end 'create'
+
+	@policy Keep
+	export function arrived(mutates self)
+		if self.waiting.isEmpty() 'early'
+			self.early = try self.early + 1 otherwise panic("more arrivals than the latch counts")
+			return
+		end 'early'
+		let pending = self.waiting.pop()
+		pending.answer(self.early)
+	end 'arrived'
+
+	export function next(mutates self) returns Id throws ReplyStopped
+		let pending = reply.later()
+		if self.early > 0 'come'
+			self.early = self.early - 1
+			pending.answer(self.early)
+		end 'come' else 'later'
+			self.waiting.push(pending)
+		end 'later'
+		return
+	end 'next'
+end 'Latch'
+
+export function awaitArrival(latch Latch.handle)
+	let pending = try latch.next() otherwise panic("a send to a service that runs")
+	_ = try await pending otherwise panic("the latch ended before the arrival")
+end 'awaitArrival'
+
 export service Keeper uses T implements Taker with T
-	export static function create(consumes like Tag with T) returns Self
-		return Self{}
+	var latch as Latch.handle
+
+	export static function create(consumes like Tag with T, consumes latch Latch.handle) returns Self
+		return Self{latch: latch}
 	end 'create'
 
 	export function take(consumes crate Crate with T)
@@ -53,10 +94,12 @@ export service Keeper uses T implements Taker with T
 
 	export function ping()
 		print("ping\n")
+		try self.latch.arrived() otherwise ignore
 	end 'ping'
 
 	export function pong(n Id)
 		print("pong {n}\n")
+		try self.latch.arrived() otherwise ignore
 	end 'pong'
 end 'Keeper'
 

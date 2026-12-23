@@ -81,6 +81,138 @@ export function givenBounds(ws WitnessList) returns ParamBoundList
 	return given
 end 'givenBounds'
 
+// witnessHash is a hash of what two conformances that are the same share (Witness.isSame).
+function witnessHash(w Witness) returns Count
+	var hash = table.WordHash.start()
+	hash.add(w.argTy as Count)
+	hash.add(w.ifaceTy as Count)
+	return hash.finish()
+end 'witnessHash'
+
+// fewWitnesses is the most conformances that are looked through one by one; a longer list is indexed.
+let fewWitnesses = 8 as Count
+
+typealias PlaceMap = table.IntMap with Count
+
+typealias PlaceMapList = Array with PlaceMap
+
+// FirstReaching is, of a list of bounds, by type parameter, the place in declarations of its map, which is, by a declaration,
+// the place that the first bound of the parameter that reaches it was filed with.
+export type FirstReaching
+	var params as PlaceMap
+	var declarations as PlaceMapList
+
+	static function new() returns Self
+		return Self{params: PlaceMap.new(), declarations: PlaceMapList.create(0)}
+	end 'new'
+
+	// ofMet files each of the bounds that code was given conformances for with the place of its conformance.
+	static function ofMet(tt TypeSlot, reads TypeTable, carried MetBoundList) returns Self
+		var out = Self.new()
+		for given in carried 'each'
+			out.file(tt, reads: reads, param: given.paramTy, iface: given.ifaceTy, at: given.at)
+		end 'each'
+		return out
+	end 'ofMet'
+
+	// ofBounds files each of bounds with its place among them.
+	export static function ofBounds(tt TypeSlot, reads TypeTable, bounds ParamBoundList) returns Self
+		var out = Self.new()
+		for (at, bound) in bounds.enumerated() 'each'
+			out.file(tt, reads: reads, param: bound.paramTy, iface: bound.ifaceTy, at: at as Count)
+		end 'each'
+		return out
+	end 'ofBounds'
+
+	function file(mutates self, tt TypeSlot, reads TypeTable, param TypeID, iface TypeID, at Count)
+		let of = table.placeFor(params, key: param as Count, fresh: declarations.count())
+		if of == declarations.count() then declarations.push(PlaceMap.new())
+		for origin in interfaceOrigins(tt, reads: reads, iface: iface) 'origins'
+			if not table.itemAt(declarations, at: of).has(origin as Count) then (try declarations.get(of) otherwise panic("ast: a parameter whose map was not made")).insert(origin as Count, value: at)
+		end 'origins'
+	end 'file'
+
+	export function find(param TypeID, origin TypeID) returns Option with Count
+		var slot as Count
+		if not params.find(param as Count, slot: slot) then return Option.none
+		let of = params.valueAt(slot)
+		var held as Count
+		if not table.itemAt(declarations, at: of).find(origin as Count, slot: held) then return Option.none
+		return Option.some(table.itemAt(declarations, at: of).valueAt(held))
+	end 'find'
+end 'FirstReaching'
+
+typealias FirstReachingList = Array with FirstReaching
+
+// PassedBounds finds, among the bounds that code was given conformances for, the one of a type parameter to an interface. Every
+// question it is asked is of one list, enclosing.
+export type PassedBounds
+	// made holds the index of enclosing once one is made.
+	var made as FirstReachingList
+	var asked as bool
+	// compared is how many of the bounds were looked at, for the measure of that.
+	export var compared as Count
+
+	export static function new() returns Self
+		return Self{made: FirstReachingList.create(0), asked: false, compared: 0}
+	end 'new'
+
+	// find is the place in enclosing of the conformance that meets the first bound of param that is iface or extends it, none
+	// where no bound does.
+	export function find(mutates self, tt TypeSlot, reads TypeTable, enclosing WitnessList, param TypeID, iface TypeID) returns Option with Count
+		if enclosing.count() == 0 then return Option.none
+		let want = originOf(tt, reads: reads, t: iface)
+		let last = lastWitness(enclosing)
+		// The first question is answered by the list itself: an index costs more than one look through it.
+		if not asked or witnessAt(enclosing, at: last).carries.count() <= fewWitnesses 'few'
+			asked = true
+			for given in witnessAt(enclosing, at: last).carries 'each'
+				compared = table.successor(compared)
+				if given.paramTy == param and reachesInterface(tt, reads: reads, have: given.ifaceTy, want: want) then return Option.some(given.at)
+			end 'each'
+			return Option.none
+		end 'few'
+		if made.count() == 0 'unindexed'
+			compared = try compared + witnessAt(enclosing, at: last).carries.count() otherwise panic("ast: more bounds looked at than a count")
+			made.push(FirstReaching.ofMet(tt, reads: reads, carried: witnessAt(enclosing, at: last).carries))
+		end 'unindexed'
+		compared = table.successor(compared)
+		return table.itemAt(made, at: 0).find(param, origin: want)
+	end 'find'
+end 'PassedBounds'
+
+// WitnessIndex is the conformances of a list by their hash: latest is, from a hash, one more than the place of the last
+// conformance of it, and earlier the same of the one before each. The list is only ever added to.
+type WitnessIndex
+	var latest as PlaceMap
+	var earlier as table.Places
+	// compared is how many conformances were filed or compared with one asked of it, for the measure of that.
+	var compared as Count
+
+	static function empty() returns Self
+		return Self{latest: PlaceMap.new(), earlier: table.Places.create(0), compared: 0}
+	end 'empty'
+
+	function find(mutates self, list WitnessList, w Witness) returns Option with Count
+		for at in earlier.count() upto list.count() 'index'
+			let key = witnessHash(witnessAt(list, at: at))
+			earlier.push(latest.getOr(key, fallback: 0))
+			latest.insert(key, value: table.successor(at))
+			compared = table.successor(compared)
+		end 'index'
+		var past = latest.getOr(witnessHash(w), fallback: 0)
+		while past > 0 'hash'
+			let at = table.predecessor(past)
+			compared = table.successor(compared)
+			if witnessAt(list, at: at).isSame(w) then return Option.some(at)
+			past = table.itemAt(earlier, at: at)
+		end 'hash'
+		return Option.none
+	end 'find'
+end 'WitnessIndex'
+
+typealias WitnessIndexList = Array with WitnessIndex
+
 // WitnessBuild is a WitnessList as one decision after another fills it, for one instance or one table: the code it is made for
 // was given one list of conformances, enclosing, and one module decides them all.
 export type WitnessBuild
@@ -88,20 +220,43 @@ export type WitnessBuild
 	// copied is, for each place of enclosing that was copied to the list, one more than its place there, and 0 for any other.
 	var copied as table.Places
 	export var asked as BoundsAsked
+	// passed finds what enclosing was given.
+	export var passed as PassedBounds
+	// hashed holds the index of a list of more than fewWitnesses, once one is made.
+	var hashed as WitnessIndexList
+	// scanned is how many conformances of a list not yet indexed were compared, for the measure of that.
+	var scanned as Count
 
 	export static function new(enclosing WitnessList) returns Self
-		return Self{list: WitnessList.create(0), copied: table.Places.create(0), asked: BoundsAsked.inCode(givenBounds(enclosing))}
+		return Self{list: WitnessList.create(0), copied: table.Places.create(0), asked: BoundsAsked.inCode(givenBounds(enclosing)), passed: PassedBounds.new(), hashed: WitnessIndexList.create(0), scanned: 0}
 	end 'new'
 
 	// add is the place in the list of the conformance w, one that the list holds already where it is the same.
 	export function add(mutates self, consumes w Witness) returns Count
-		for (place, held) in list.enumerated() 'held'
-			if held.isSame(w) then return place as Count
-		end 'held'
+		let found = self.place(w)
+		if found.isSome() then return found.unwrap()
 		let at = list.count()
 		list.push(w)
 		return at
 	end 'add'
+
+	function place(mutates self, w Witness) returns Option with Count
+		if list.count() <= fewWitnesses 'few'
+			for (at, held) in list.enumerated() 'held'
+				scanned = table.successor(scanned)
+				if held.isSame(w) then return Option.some(at as Count)
+			end 'held'
+			return Option.none
+		end 'few'
+		if hashed.count() == 0 then hashed.push(WitnessIndex.empty())
+		return hashed.get(0).find(list, w: w)
+	end 'place'
+
+	// compared is how many conformances add compared with the one it was given.
+	export function compared() returns Count
+		if hashed.count() == 0 then return scanned
+		return try scanned + table.itemAt(hashed, at: 0).compared otherwise panic("ast: more conformances compared than a count")
+	end 'compared'
 
 	// noteCarrying notes that arg, which the code writes as written, meets writtenIface by the conformance at `at` of the list, where
 	// that one carries others, which another way to arg would decide again.
