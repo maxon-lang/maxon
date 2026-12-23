@@ -1,0 +1,143 @@
+// Pins what a 'for' or a 'match' over a value that owns nothing gives: its variable or binding borrows only what that
+// value does, so what is made from it may be returned, or thrown to a handler, where the value itself is a temporary or a
+// local.
+// with: overwrites
+//> l0 in text of its own that is long enough to lie on the heap
+//> l0 in text of its own that is long enough to lie on the heap
+//> l
+//> l
+//> n
+//> n
+//> n
+//> n
+//> k
+//> 7
+
+typealias Lists = Array with Names
+
+typealias Walk = ArrayIterator with String
+
+union Walker
+	one(c Walk)
+	none
+end 'Walker'
+
+union Failed implements Error
+	at(s StringIterator)
+	none
+end 'Failed'
+
+function walkOf(names Names) returns Walk
+	return try names.cursor() otherwise panic("empty")
+end 'walkOf'
+
+function ofATemporaryView(lists Lists) returns Walk
+	for names in try lists.slice(0, endIndex: 1) otherwise panic("range") 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'ofATemporaryView'
+
+function ofAViewInALet(lists Lists) returns Walk
+	let view = try lists.slice(0, endIndex: 1) otherwise panic("range")
+	let inner = try view.slice(0, endIndex: 1) otherwise panic("range")
+	for names in inner 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'ofAViewInALet'
+
+function ofATemporaryCursor(lists Lists) returns StringIterator
+	for text in walkOf(try lists.get(0) otherwise panic("range")) 'texts'
+		return try text.createIterator() otherwise panic("empty")
+	end 'texts'
+
+	panic("no text")
+end 'ofATemporaryCursor'
+
+function ofACursorInAVar(lists Lists) returns StringIterator
+	var walk = walkOf(try lists.get(0) otherwise panic("range"))
+	for text in walk 'texts'
+		return try text.createIterator() otherwise panic("empty")
+	end 'texts'
+
+	panic("no text")
+end 'ofACursorInAVar'
+
+function ofAUnionInALet(names Names) returns StringIterator
+	let walker = Walker.one(walkOf(names))
+	match walker 'held'
+		one(c) then return try c.current().createIterator() otherwise panic("empty")
+		none then panic("none")
+	end 'held'
+end 'ofAUnionInALet'
+
+function ofATemporaryUnion(names Names) returns StringIterator
+	match Walker.one(walkOf(names)) 'held'
+		one(c) then return try c.current().createIterator() otherwise panic("empty")
+		none then panic("none")
+	end 'held'
+end 'ofATemporaryUnion'
+
+function givenByAUnionInALet(names Names) returns StringIterator
+	let walker = Walker.one(walkOf(names))
+	let text = match walker 'held'
+		one(c) gives try c.current().createIterator() otherwise panic("empty")
+		none panic("none")
+	end 'held'
+	return text
+end 'givenByAUnionInALet'
+
+function givenByATemporaryUnion(names Names) returns StringIterator
+	let text = match Walker.one(walkOf(names)) 'held'
+		one(c) gives try c.current().createIterator() otherwise panic("empty")
+		none panic("none")
+	end 'held'
+	return text
+end 'givenByATemporaryUnion'
+
+function throwFirst(lists Lists) throws Failed
+	for names in try lists.slice(0, endIndex: 1) otherwise panic("range") 'lists'
+		throw Failed.at(try (try names.get(0) otherwise panic("range")).createIterator() otherwise panic("empty"))
+	end 'lists'
+end 'throwFirst'
+
+function caught()
+	let lists = [[long("k0")]] as Lists
+	try 'guard'
+		throwFirst(lists)
+	end 'guard' otherwise (e) 'handle'
+		let over = overwrite()
+		match e 'failed'
+			at(s) then print("{s.current()}\n")
+			none then print("{over}\n")
+		end 'failed'
+	end 'handle'
+end 'caught'
+
+function main() returns ExitCode
+	let lists = [[long("l0")], [long("l1")]] as Lists
+	let names = [long("n0"), long("n1")] as Names
+	let temporaryView = ofATemporaryView(lists)
+	let letView = ofAViewInALet(lists)
+	let temporaryCursor = ofATemporaryCursor(lists)
+	let varCursor = ofACursorInAVar(lists)
+	let letUnion = ofAUnionInALet(names)
+	let temporaryUnion = ofATemporaryUnion(names)
+	let givenLet = givenByAUnionInALet(names)
+	let givenTemporary = givenByATemporaryUnion(names)
+	let over = overwrite()
+	print("{temporaryView.current()}\n")
+	print("{letView.current()}\n")
+	print("{temporaryCursor.current()}\n")
+	print("{varCursor.current()}\n")
+	print("{letUnion.current()}\n")
+	print("{temporaryUnion.current()}\n")
+	print("{givenLet.current()}\n")
+	print("{givenTemporary.current()}\n")
+	caught()
+	print("{over}\n")
+	return 0
+end 'main'

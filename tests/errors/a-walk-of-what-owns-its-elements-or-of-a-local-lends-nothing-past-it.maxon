@@ -1,0 +1,100 @@
+// What a 'for' or a 'match' stands for is refused past the function where the value it walks or takes owns what it lends,
+// or borrows what ends with the function.
+typealias Names = Array with String
+
+typealias Lists = Array with Names
+
+typealias Walk = ArrayIterator with String
+
+typealias Level = int(0 to 100)
+
+union Walker
+	one(c Walk)
+	none
+end 'Walker'
+
+// An iterator that owns what its 'current' lends, beside the cursor it holds.
+type Owning implements Iterator with Names
+	var walk as Walk
+	var at as Names
+	var left as Level
+
+	static function make(names Names) returns Self
+		return Self{walk: try names.cursor() otherwise panic("empty"), at: ["own"], left: 1}
+	end 'make'
+
+	function current() returns borrowed Names
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.left == 0 then throw IterationError.exhausted
+		self.left = self.left - 1
+		self.at = ["next"]
+	end 'advance'
+end 'Owning'
+
+function lists() returns Lists
+	return [["a"]]
+end 'lists'
+
+function ofAnOwningTemporary(names Names) returns Walk
+	for own in Owning.make(names) 'walk'
+		return try own.cursor() otherwise panic("empty")
+	end 'walk'
+
+	panic("none")
+end 'ofAnOwningTemporary'
+
+function ofAnOwningLocal(names Names) returns Walk
+	var owning = Owning.make(names)
+	for own in owning 'walk'
+		return try own.cursor() otherwise panic("empty")
+	end 'walk'
+
+	panic("none")
+end 'ofAnOwningLocal'
+
+function ofAViewOfALocal() returns Walk
+	let made = lists()
+	for names in try made.slice(0, endIndex: 1) otherwise panic("range") 'walk'
+		return try names.cursor() otherwise panic("empty")
+	end 'walk'
+
+	panic("none")
+end 'ofAViewOfALocal'
+
+function ofAViewOfATemporary() returns Walk
+	for names in try lists().slice(0, endIndex: 1) otherwise panic("range") 'walk'
+		return try names.cursor() otherwise panic("empty")
+	end 'walk'
+
+	panic("none")
+end 'ofAViewOfATemporary'
+
+function ofACursorOfALocal() returns StringIterator
+	let made = ["m"] as Names
+	for text in try made.cursor() otherwise panic("empty") 'walk'
+		return try text.createIterator() otherwise panic("empty")
+	end 'walk'
+
+	panic("none")
+end 'ofACursorOfALocal'
+
+function ofAUnionOverATemporary() returns StringIterator
+	match Walker.one(try (["m"] as Names).cursor() otherwise panic("empty")) 'held'
+		one(c) then return try c.current().createIterator() otherwise panic("empty")
+		none then panic("none")
+	end 'held'
+end 'ofAUnionOverATemporary'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 43:18 containing cannot follow
+// expect-error: E3927 at 52:18 containing borrows 'owning'
+// expect-error: E3927 at 61:20 containing borrows 'made'
+// expect-error: E3927 at 69:20 containing cannot follow
+// expect-error: E3927 at 78:19 containing borrows 'made'
+// expect-error: E3927 at 86:38 containing cannot follow

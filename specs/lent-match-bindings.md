@@ -695,7 +695,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-let-field-of-a-binding-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, and 'r.label' lies in the let field 'label', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver, which lends it to be read
+error E3926: specs/lent-match-bindings/error.a-let-field-of-a-binding-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, and 'r.label' lies in the let field 'label', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver and drop 'mutates', which lends it to be read
 ```
 
 <!-- test: error.what-lies-in-a-frozen-payload-is-lent-to-be-changed -->
@@ -738,7 +738,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.what-lies-in-a-frozen-payload-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, and 'r.label' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read
+error E3926: specs/lent-match-bindings/error.what-lies-in-a-frozen-payload-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, and 'r.label' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let and drop 'mutates' to lend it to be read
 ```
 
 <!-- test: error.a-subject-in-a-parameter-is-lent-to-be-changed -->
@@ -1113,4 +1113,224 @@ end 'main'
 ```
 ```maxoncstderr
 error E3926: specs/lent-match-bindings/error.a-view-that-carries-what-a-binding-borrows-of-a-local.maxon:22:22: 'c' is part of the subject of its 'match': 'made' lies in the local 'made', which ends when 'firstOf' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+```
+
+<!-- test: error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed -->
+### A plain binding of a subject that cannot be lent to be changed
+Writing `mutates` before the binding would not help, so the message is what stands in the way of the subject.
+
+```maxon
+type Box
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "b"}
+	end 'make'
+end 'Box'
+
+union Boxed
+	some(value Box)
+	nothing
+end 'Boxed'
+
+typealias Boxes = Array with Boxed
+
+type Holder
+	let fixed as Boxed
+	var held as Boxed
+	var all as Boxes
+
+	static function make() returns Self
+		return Self{fixed: Boxed.some(Box.make()), held: Boxed.some(Box.make()), all: [Boxed.nothing]}
+	end 'make'
+
+	function fromParameter(mutates self, other Boxed) returns borrowed String
+		match other 'held'
+			some(b) then return b.name
+			nothing then panic("nothing")
+		end 'held'
+	end 'fromParameter'
+
+	function fromLetField(mutates self) returns borrowed String
+		match fixed 'held'
+			some(b) then return b.name
+			nothing then panic("nothing")
+		end 'held'
+	end 'fromLetField'
+
+	function fromValue(mutates self) returns borrowed String
+		match Boxed.some(Box.make()) 'held'
+			some(b) then return b.name
+			nothing then panic("nothing")
+		end 'held'
+	end 'fromValue'
+
+	function fromFallback(mutates self) returns borrowed String
+		match try all.get(0) otherwise held 'held'
+			some(b) then return b.name
+			nothing then panic("nothing")
+		end 'held'
+	end 'fromFallback'
+end 'Holder'
+
+function main() returns ExitCode
+	var holder = Holder.make()
+	print("{holder.fromLetField()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:28:26: 'b' is part of the subject of its 'match': 'fromParameter' lends a place to be changed, which lies in 'self', and 'other' lies in 'other'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:35:26: 'b' is part of the subject of its 'match': 'fromLetField' lends a place to be changed, and 'self.fixed' lies in the let field 'fixed', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver, which lends it to be read
+error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:42:26: 'b' is part of the subject of its 'match': 'fromValue' returns a borrowed place, and that subject is a value made here, which nothing owns once it returns; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:49:26: 'b' is part of the subject of its 'match': 'fromFallback' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value
+```
+
+<!-- test: error.a-frozen-payload-itself-is-lent-to-be-changed -->
+### A frozen payload itself, lent to be changed
+Nothing changes a frozen value, so nothing of it is lent to be changed.
+
+```maxon
+type Rec
+	export var label as String
+
+	static function make() returns Self
+		return Self{label: "a"}
+	end 'make'
+end 'Rec'
+
+union Held
+	some(value frozen with Rec)
+	nothing
+end 'Held'
+
+type Holder
+	var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.some(freeze(Rec.make()))}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Rec
+		match held 'held'
+			some(mutates r) then return r
+			nothing then panic("nothing")
+		end 'held'
+	end 'lent'
+end 'Holder'
+
+function main() returns ExitCode
+	var holder = Holder.make()
+	print("{holder.lent().label}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.a-frozen-payload-itself-is-lent-to-be-changed.maxon:24:32: 'lent' lends a place to be changed, and 'r' is the whole payload, of the type 'frozen with Rec', which nothing changes; return a place outside it, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' and return a copy, 'thaw(r)'
+```
+
+<!-- test: error.the-subject-is-a-let-bound-to-a-borrowed-result -->
+### The subject is a `let` bound to a borrowed result
+A match on the call itself is judged by what the call lends from.
+
+```maxon
+type Rec
+	export var label as String
+
+	static function make() returns Self
+		return Self{label: "a"}
+	end 'make'
+end 'Rec'
+
+union Held
+	some(value Rec)
+	nothing
+end 'Held'
+
+type Holder
+	var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.some(Rec.make())}
+	end 'make'
+
+	function all() returns borrowed Held
+		return held
+	end 'all'
+
+	function read() returns borrowed String
+		let it = self.all()
+		match it 'held'
+			some(r) then return r.label
+			nothing then panic("nothing")
+		end 'held'
+	end 'read'
+
+	function changed(mutates self) returns borrowed String
+		let it = self.all()
+		match it 'held'
+			some(r) then return r.label
+			nothing then panic("nothing")
+		end 'held'
+	end 'changed'
+end 'Holder'
+
+function main() returns ExitCode
+	var holder = Holder.make()
+	print("{holder.read()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-let-bound-to-a-borrowed-result.maxon:29:26: 'r' is part of the subject of its 'match': 'it' lies in the local 'it', which ends when 'read' returns; match on the call that 'it' is bound to in place of 'it', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-let-bound-to-a-borrowed-result.maxon:37:26: 'r' is part of the subject of its 'match': 'changed' lends a place to be changed, which lies in 'self', and 'it' lies in 'it'; match on the call that 'it' is bound to in place of 'it', or declare 'returns T' to give a value
+```
+
+<!-- test: error.a-tuple-that-only-an-instance-makes-is-lent-to-be-changed -->
+### A tuple that only an instance makes, lent to be changed
+The method and each payload it binds take `mutates`, and lending to be read takes neither.
+
+```maxon
+union Slot uses T
+	full(value Pack with T)
+	empty
+end 'Slot'
+
+type Pack uses T
+	export var value as T
+
+	static function of(consumes value T) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Pack'
+
+type Case uses T
+	var slot as Slot with T
+
+	static function of(consumes value T) returns Self
+		return Self{slot: Slot.full(Pack.of(value))}
+	end 'of'
+
+	function lent(mutates self) returns borrowed T
+		match slot 'held'
+			full(mutates pack) then return pack.value
+			empty then panic("empty")
+		end 'held'
+	end 'lent'
+end 'Case'
+
+typealias Count = int(0 to 1000)
+
+typealias Pair = (String, Count)
+
+typealias PairCase = Case with Pair
+
+function main() returns ExitCode
+	var pair = PairCase.of(("a", 1))
+	print("{pair.lent().1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E9000: specs/lent-match-bindings/error.a-tuple-that-only-an-instance-makes-is-lent-to-be-changed.maxon:22:11: 'lent' lends a tuple to be changed for a 'Case with (String, Count)', whose result is the tuple '(String, Count)', and a tuple, a box of borrows, is lent only to be read; lend each place from a method of its own, or drop 'mutates', from the method and from each payload it binds, to lend the tuple to be read
 ```

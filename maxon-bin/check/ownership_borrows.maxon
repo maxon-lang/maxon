@@ -309,13 +309,10 @@ end 'lendsArgumentPlace'
 // borrow or is a function value whose closure does, and each place it is or is lent from (lentPaths), if it is a managed
 // value the call is lent that a cursor could point into, as a function value's closure is. A scalar, a value the call owns,
 // a function value that captured nothing and a String literal or a constant of the data, which last the whole run, lend
-// nothing. A value of a type that holds a borrow lends its own place as well only where it owns storage (ownsLendableOf).
+// nothing.
 function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, conv ast.Convention, fallback bool, mutates out OwnBorrows)
+	if not addCarriedBorrows(o, p: p, ms: ms, e: arg, fallback: fallback, out: out) then return
 	let t = ownType(o, node: arg)
-	if holdsBorrow(p, ms: ms, t: t) 'holds'
-		addValueBorrows(o, p: p, ms: ms, e: arg, fallback: fallback, out: out)
-		if not ownsLendableOf(o, p: p, ms: ms, t: t) then return
-	end 'holds'
 	if not lendsArgumentPlace(o, p: p, ms: ms, arg: arg, conv: conv) then return
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) 'function'
 		if capturesNothing(o, p: p, ms: ms, e: arg) then return
@@ -331,6 +328,15 @@ function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.M
 		out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
 	end 'lent'
 end 'addArgumentBorrows'
+
+// addCarriedBorrows adds what the value of e borrows, where its type holds a borrow, and is whether what is made from e
+// may point into e's own places too: a value that holds a borrow owns none unless its type says so (ownsLendableOf).
+function addCarriedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows) returns bool
+	let t = ownType(o, node: e)
+	if not holdsBorrowOf(o, p: p, ms: ms, t: t) then return true
+	addValueBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+	return ownsLendableOf(o, p: p, ms: ms, t: t)
+end 'addCarriedBorrows'
 
 // walkedBorrows is what the value of e borrows that a statement holds while it runs, as a for holds its source: its
 // temporaries last as long, so they are no borrow of what ends.
@@ -396,11 +402,10 @@ function addMatchBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	end 'arms'
 end 'addMatchBorrows'
 
-// addSubjectBorrows adds what the subject of a match holds, which a binding carries, and, where place, the places its
-// payload may lie in.
+// addSubjectBorrows adds what the subject of a match, or what a for walks, holds, which a binding or the variable carries,
+// and, where place, the places its payload or element may lie in.
 function addSubjectBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, subject ast.NodeID, place bool, mutates out OwnBorrows)
-	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: subject)) then addValueBorrows(o, p: p, ms: ms, e: subject, fallback: false, out: out)
-	if not place then return
+	if not addCarriedBorrows(o, p: p, ms: ms, e: subject, fallback: false, out: out) or not place then return
 	for path in lentPaths(o, p: p, ms: ms, e: subject) 'lent'
 		out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
 	end 'lent'

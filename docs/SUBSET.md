@@ -1054,9 +1054,10 @@ and an index, and nothing counts references.
   changing or moving one there is `E3186`. It is passed to any parameter, which lends it or hands it on to what the call
   gives. It is returned only where everything it borrows is lent by the caller: a `let` or `mutates` parameter or `self`,
   or what a parameter of a type that holds a borrow carries (`E3927` otherwise, for a local or a `consumes` parameter it
-  borrows). A binding of a `match` that does not consume its subject owns
-  nothing, it stands for a part of the subject, and is judged by what the subject borrows. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a type that holds a
-  borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
+  borrows). A name that stands for something else is judged there by what that borrows: a binding of a `match` that does
+  not consume its subject by the subject, the variable of a `for` by what it walks, and a `let` bound to a borrowed
+  result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a
+  type that holds a borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
   (`E3927`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other
   captures among it, so the closure gives it only what the variable carries already. No variable, parameter, `self` or
   capture is given a value that borrows its own place, since a change of it would free what the value points into
