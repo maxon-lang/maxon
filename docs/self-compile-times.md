@@ -1400,6 +1400,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 22:20:30 | 0fb93fe1 | Read literal maps in key order and scope the /proc case to Linux | 401914 | 26661 | 38636 | 8686 | 18811940 | 1641.1 | 1719.7 | eric-pc x64-windows | C2 +23.8% since 6bdddc27, Cached +38.0% since cf5def37, Peak MB +3.8% since 9fc50c13, Lint +17.8% since f6d02133 | 5623 | 93399 | 12.0 | 1.4 | 2.2 | 20327 | — | 203067495422 (index 100.067736, 30583219) |
 | 2026-12-23 22:36:06 | b6fc8680 | The gate holds every Maxon program that a document shows (#943) | 402265 | 7618 | 9225 | 8751 | 18869860 | 1599.9 | 1679.2 | eric-pc x64-windows | busy machine | 5695 | 93347 | 7.0 | 1.0 | 0.7 | 20888 | — | 202322838619 (index 99.524752, 0fb93fe1) |
 | 2026-12-23 22:38:51 | 3a7910f3 | An if on what an array holds its elements as lowers only the arm the element type takes | 402486 | 7961 | 9044 | 9044 | 18896292 | 1599.6 | 1678.6 | eric-pc x64-windows | busy machine | 5921 | 93350 | 8.2 | 0.6 | 0.2 | 22818 | — | 202545652416 (index 99.598588, 0fb93fe1) |
+| 2026-12-23 22:41:31 | bbce6a0b | The fuzzer writes the shapes of the holes that reading found | 404049 | 8082 | 8915 | 8606 | 19035492 | 1604.2 | 1684.3 | eric-pc x64-windows | C2 +22.1% since 6bdddc27, Cached +41.5% since cf5def37, Lint +23.8% since f6d02133 | 5788 | 93350 | 1.0 | 0.7 | 0.3 | 21455 | — | 203738326514 (index 99.550531, 0fb93fe1) |
 
 ## Accepted rises
 
@@ -1959,6 +1960,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 22:20:30 | 0fb93fe1 | eric-pc x64-windows | 6 | 89467341 | 11466.7 | 14078 | 1218.9 | 2.020 | 2.11 | 1.84 | — | 64443033 | 2.025 |
 | 2026-12-23 22:36:06 | b6fc8680 | eric-pc x64-windows | 6 | 87697097 | 11444.7 | 15390 | 1209.5 | 2.020 | 2.10 | 1.84 | — | 63679040 | 2.025 |
 | 2026-12-23 22:38:51 | 3a7910f3 | eric-pc x64-windows | 6 | 87703576 | 11444.9 | 17484 | 1209.5 | 2.020 | 2.16 | 1.92 | — | 63751688 | 2.025 |
+| 2026-12-23 22:41:31 | bbce6a0b | eric-pc x64-windows | 6 | 87705087 | 11445.0 | 14765 | 1209.7 | 2.020 | 2.03 | 1.83 | — | 63753170 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
