@@ -402,3 +402,27 @@ end 'main'
 ```maxoncstderr
 error E3919: <fragment>:37:27: a value of 'Pending' cannot be put in a 'Shape' value, which crosses between threads with what it holds: 'Promise with Tally' is a promise, whose coroutine belongs to the strand that started it; keep it at 'Pending'
 ```
+
+<!-- test: error.distinguishes-a-record-holding-a-promise-from-an-interface-of-the-same-name -->
+```maxon
+// --- file: api/view.maxon
+export interface View
+	function size() returns Count
+end 'View'
+
+// --- file: main.maxon
+type View
+	var job as Promise with String
+end 'View'
+
+function show(v View) returns api.View
+	return v
+end 'show'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: <fragment>:13:2: a value of 'View' cannot be put in a 'api.View' value, which crosses between threads with what it holds: 'Promise with String' is a promise, whose coroutine belongs to the strand that started it; keep it at 'View'
+```

@@ -33,7 +33,8 @@ end 'boxHandleInto'
 function handleValue(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, queue bool, mutates errs diag.ErrorList) returns bool
 	let state = ast.serviceState(ms.types, reads: p.types, t: src)
 	if ast.typeKind(ms.types, reads: p.types, t: state) != ast.TypeKind.record 'notService'
-		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.conformWords(nameOfType(p, ms: ms, t: src), iface: nameOfType(p, ms: ms, t: target)), errs: errs)
+		let names = clashTypes(p, ms: ms, a: src, b: target)
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.conformWords(names.first, iface: names.second), errs: errs)
 		return false
 	end 'notService'
 	if queue then c.pendingHandles.push(PendingHandle.make(at, state: state, iface: ast.serviceState(ms.types, reads: p.types, t: target)))
@@ -48,9 +49,10 @@ function ownerIntoHandle(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let valueNode = ast.through(ms.tree(), e: node)
 	let state = ast.serviceState(ms.types, reads: p.types, t: src)
 	if not ast.isStorage(ms.tree(), typing: c.typing, node: valueNode) 'dropped'
+		let names = clashTypes(p, ms: ms, a: src, b: target)
 		let what = "a spawn gives" if ms.tree().kindOf(valueNode) == ast.NodeKind.spawnExpr else "this gives"
 		let fix = ownerBindFix(ms, p: p, fn: c.rootFn, e: valueNode, base: bindingName(nameOfType(p, ms: ms, t: state)), skip: bindsMade(errs))
-		checkFailFixed(c.modID, off: at, code: diag.errNotDroppable, msg: "{what} the owner of a service, '{nameOfType(p, ms: ms, t: src)}', and only a '{nameOfType(p, ms: ms, t: target)}' is kept here, so the owner would be dropped, but an owner ends its service and is never dropped: bind it with 'let' first and pass its '.{ast.serviceHandleMember}'", fix: fix, errs: errs)
+		checkFailFixed(c.modID, off: at, code: diag.errNotDroppable, msg: "{what} the owner of a service, '{names.first}', and only a '{names.second}' is kept here, so the owner would be dropped, but an owner ends its service and is never dropped: bind it with 'let' first and pass its '.{ast.serviceHandleMember}'", fix: fix, errs: errs)
 		return false
 	end 'dropped'
 	let handle = instantiateOver(c, p: p, ms: ms, off: at, orig: p.builtins.serviceOrigin, arg: state, errs: errs)
@@ -91,12 +93,12 @@ function verifyHandles(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	for i in 0 upto handles.count() 'each'
 		let state = handles.get(i).state
 		let iface = handles.get(i).iface
-		let stateName = nameOfType(p, ms: ms, t: state)
-		let ifaceName = spelled(c, p: p, ms: ms, iface: iface)
+		let names = clashTypes(p, ms: ms, a: state, b: iface)
+		let ifaceName = names.second.clone() if names.apart else spelled(c, p: p, ms: ms, iface: iface)
 		match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: state, iface: iface) 'source'
 			found(conformance) then requireHandleMessages(c, p: p, ms: ms, off: handles.get(i).off, state: state, declaring: conformance.module, iface: iface, errs: errs)
-			ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: handles.get(i).off, subject: stateName, ifaceName: ifaceName, first: first, second: second, what: "the handle", fix: "write the handle at one binding of the interface", errs: errs)
-			absent then failUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface)), off: handles.get(i).off, code: diag.errTypeMismatch, msg: "'{stateName}' does not implement '{ifaceName}', so its handle is no handle of '{ifaceName}': declare 'service {stateName} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'", fix: diag.Fix.none(), errs: errs)
+			ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: handles.get(i).off, subject: names.first, ifaceName: ifaceName, first: first, second: second, what: "the handle", fix: "write the handle at one binding of the interface", errs: errs)
+			absent then failUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance(nameOfOrigin(p, ms: ms, t: iface)), off: handles.get(i).off, code: diag.errTypeMismatch, msg: "'{names.first}' does not implement '{ifaceName}', so its handle is no handle of '{ifaceName}': declare 'service {names.first} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'", fix: diag.Fix.none(), errs: errs)
 		end 'source'
 	end 'each'
 end 'verifyHandles'
@@ -106,8 +108,7 @@ end 'verifyHandles'
 // the interface handle passes and awaits what the requirement says. The method is the one that the module declaring the
 // conformance finds (ast.methodLookup).
 function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, declaring diag.ModuleID, iface ast.TypeID, mutates errs diag.ErrorList)
-	let stateName = nameOfType(p, ms: ms, t: state)
-	let ifaceName = nameOfType(p, ms: ms, t: iface)
+	let names = clashTypes(p, ms: ms, a: state, b: iface)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'requirements'
@@ -117,21 +118,21 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 		if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused 'conformance'
 			// The conformance or the declaration refuses a requirement the state lacks, that two extensions add, or whose
 			// declaration an error refused, and says why; the handle has no message to send for it.
-			diag.pushConsequence(errs, code: diag.errNotAMessage, message: "'{name}' is not a message of '{stateName}'", module: c.modID, offset: off)
+			diag.pushConsequence(errs, code: diag.errNotAMessage, message: "'{name}' is not a message of '{names.first}'", module: c.modID, offset: off)
 			continue 'requirements'
 		end 'conformance'
 		if not isMessage(p, ms: ms, method: method) 'notMessage'
 			let declared = bodyDeclares(p, ms: ms, owner: origin, name: name)
 			let how = ", but not as an `export` or `public` instance method" if declared else " in an extension, not as an `export` or `public` method of the service"
-			let place = "on `{stateName}`" if declared else "in `service {stateName}`"
-			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {ifaceName}` requires `{name}`, and `service {stateName}` implements it{how} — so it is not a message of `{stateName}`, and `{ifaceName}.handle` cannot send it to every service behind it. Declare `{name}` {place} as an `export` or `public` instance method", errs: errs)
+			let place = "on `{names.first}`" if declared else "in `service {names.first}`"
+			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {names.second}` requires `{name}`, and `service {names.first}` implements it{how} — so it is not a message of `{names.first}`, and `{names.second}.handle` cannot send it to every service behind it. Declare `{name}` {place} as an `export` or `public` instance method", errs: errs)
 			continue 'requirements'
 		end 'notMessage'
 		if not givesBackAsRequired(c, p: p, ms: ms, off: off, state: state, iface: iface, req: reqs.get(i), method: method, errs: errs) then continue 'requirements'
 		let disagreement = messageDisagreement(p, ms: ms, method: method)
 		if disagreement.isSome() 'disagrees'
 			let why = disagreement.unwrap()
-			checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{stateName}.{name}' {why}, and a send through '{ifaceName}.handle' fails and is awaited only as '{ifaceName}.{name}' declares for every service behind it: send it through '{stateName}.handle', whose sender handles what it may fail with", errs: errs)
+			checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{names.first}.{name}' {why}, and a send through '{names.second}.handle' fails and is awaited only as '{names.second}.{name}' declares for every service behind it: send it through '{names.first}.handle', whose sender handles what it may fail with", errs: errs)
 		end 'disagrees'
 	end 'requirements'
 end 'requireHandleMessages'
@@ -143,24 +144,23 @@ end 'requireHandleMessages'
 // requirement that gives its arguments back is one of a message that gives them back.
 function givesBackAsRequired(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, iface ast.TypeID, req ast.Requirement, method ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).sendErrTy == ast.noType or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).sendErrTy != ast.noType then return true
-	let stateName = nameOfType(p, ms: ms, t: state)
+	let names = clashTypes(p, ms: ms, a: state, b: ast.originOf(ms.types, reads: p.types, t: req.iface))
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name.clone()
-	let declaring = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: req.iface))
 	let bound = match consumes boundParamOf(p, ms: ms, iface: req.iface, sig: req.sig) 'bound'
 		some(b) gives b
 		none gives panic("check: a requirement met by a message whose send gives its arguments back made no error of its own, yet takes no type a conformance binds")
 	end 'bound'
 	let through = boundTypeText(p, ms: ms, iface: req.iface, bound: bound.bound)
 	let atBound = (try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.get(bound.at) otherwise panic("check: a message has fewer parameters than the requirement it meets, after the conformance held them equal")).clone()
-	var takes = "{linearText(p, ms: ms, param: atBound)}, a value that cannot be dropped, through {through} of '{declaring}.{name}'"
+	var takes = "{linearText(p, ms: ms, param: atBound)}, a value that cannot be dropped, through {through} of '{names.second}.{name}'"
 	if not holdsDestructor(c, p: p, ms: ms, t: atBound.ty) 'elsewhere'
 		let linear = match consumes linearParam(c, p: p, ms: ms, f: method) 'linear'
 			some(param) gives param
 			none gives panic("check: a message whose send gives its arguments back takes no value that cannot be dropped")
 		end 'linear'
-		takes = "{linearText(p, ms: ms, param: linear)}, a value that cannot be dropped, and '{declaring}.{name}' takes '{bound.param.name}' through {through}"
+		takes = "{linearText(p, ms: ms, param: linear)}, a value that cannot be dropped, and '{names.second}.{name}' takes '{bound.param.name}' through {through}"
 	end 'elsewhere'
-	checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{stateName}.{name}' takes {takes}, so a failed send would hand back an error that differs for each binding of '{declaring}': send it through '{stateName}.handle', whose send gives the arguments back in '{stateName}.{name}.{ast.ServiceMember.sendError.word()}'", errs: errs)
+	checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{names.first}.{name}' takes {takes}, so a failed send would hand back an error that differs for each binding of '{names.second}': send it through '{names.first}.handle', whose send gives the arguments back in '{names.first}.{name}.{ast.ServiceMember.sendError.word()}'", errs: errs)
 	return false
 end 'givesBackAsRequired'
 

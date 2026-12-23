@@ -1654,11 +1654,15 @@ function uncheckedText(mutates r Ranges, p ast.Project, ms ast.ModuleState, why 
 		run(receiver, start, endIndex, ordered, within, count, guardable) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guardable: guardable)
 		operation(op, fails, node, ty) gives "{failureText(p, ms: ms, op: op, fails: fails, ty: ty, targetReads: r.reads)}{operandFix(guardAdvice(ms.tree(), fails: fails, e: node))}"
 		cast(ty) gives castText(p, ms: ms, ty: ty, targetReads: r.reads)
-		recovered(iface, ty) gives "the value of '{nameOfType(p, ms: ms, t: iface)}' may hold a value of another type than '{nameOfType(p, ms: ms, t: ty)}', and then the cast fails with CastError.otherType; handle the failure with 'try'"
+		recovered(iface, ty) gives recoveredText(clashTypes(p, ms: ms, a: iface, b: ty))
 		returned(ty, _) gives castText(p, ms: ms, ty: ty, targetReads: r.reads)
 		thrown panic("ranges: a throw is always covered")
 	end 'why'
 end 'uncheckedText'
+
+function recoveredText(names ClashNames) returns String
+	return "the value of '{names.first}' may hold a value of another type than '{names.second}', and then the cast fails with CastError.otherType; handle the failure with 'try'"
+end 'recoveredText'
 
 // accessText is the error for an access at call whose precondition on the count of the collection receiver is not proven
 // where no try covers it: what it needs, and the two ways to give it.
@@ -1814,10 +1818,11 @@ function rangeOneError(mutates r Ranges, p ast.Project, ms ast.ModuleState, at C
 		return true
 	end 'same'
 	let t = ms.tree()
-	let named = "the handler's '({handlerBinding(t, site: handlerSite)})' takes '{nameOfType(p, ms: ms, t: takes)}'"
-	let firstText = caughtText(p, ms: ms, source: first, err: takes) if first != 0 else named
+	let names = clashTypes(p, ms: ms, a: takes, b: err)
+	let named = "the handler's '({handlerBinding(t, site: handlerSite)})' takes '{names.first}'"
+	let firstText = caughtText(t, source: first, err: names.first) if first != 0 else named
 	let droppable = ast.tryStmtBinding(t, id: handlerSite).clone() if t.kindOf(handlerSite) == ast.NodeKind.tryStmt else ""
-	rangeRaise(r, p: p, ms: ms, node: site, code: diag.errTryCoversTwoErrors, msg: twoErrorsText(firstText, second: caughtText(p, ms: ms, source: site, err: err), droppable: droppable))
+	rangeRaise(r, p: p, ms: ms, node: site, code: diag.errTryCoversTwoErrors, msg: twoErrorsText(firstText, second: caughtText(t, source: site, err: names.second), droppable: droppable))
 	return false
 end 'rangeOneError'
 

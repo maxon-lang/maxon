@@ -3438,14 +3438,20 @@ end 'Qualifier'
 typealias QualifierList = Array with Qualifier
 
 // Qualifiers are the words that tell apart the names that a message gives two types: the module before a declaration of
-// another module, the file or "built in" after one that has no other. They are made by the one renderer of such a pair
-// (check.clashNames), which every name reads.
+// another module, the file or "built in" after one that has no other. Every name in the message reads the same qualifiers.
 export type Qualifiers
 	var entries as QualifierList
 
 	export static function none() returns Qualifiers
 		return Qualifiers{entries: QualifierList.create(0)}
 	end 'none'
+
+	// between gives the qualifiers of a single pair of types. A message with several pairs adds each with tellTypes.
+	export static function between(p Project, ms ModuleState, a TypeID, b TypeID) returns Qualifiers
+		var q = Qualifiers.none()
+		tellTypes(p, ms: ms, a: a, b: b, q: q)
+		return q
+	end 'between'
 
 	export function isEmpty() returns bool
 		return entries.count() == 0
@@ -3915,30 +3921,36 @@ function keepFuncSlot(mutates ft FuncTable, consumes held FuncSlot)
 	try ft.slots.set(s, value: held) otherwise panic("FuncTable.slots: an index past the end")
 end 'keepFuncSlot'
 
-// typeParamOwnerName is the name of the generic type or function that declares the type parameter param, for a message.
+// A bound has a declaring type or function. A synthesized parameter in a signature need not have either.
 export function typeParamOwnerName(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, param TypeID) returns String
+	let owner = parameterOwner(tt, reads: reads, ft: ft, funcReads: funcReads, param: param)
+	if owner.isSome() then return owner.unwrap()
+	panic("the type parameter '{typeName(tt, reads: reads, t: param)}' is declared by no type or function")
+end 'typeParamOwnerName'
+
+function parameterOwner(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, param TypeID) returns Option with String
 	match consumes typeParamOwnerIn(tt, param: param) 'held'
-		some(name) then return name
+		some(name) then return Option.some(name)
 		none then break
 	end 'held'
 	for s in 0 upto reads.slotCount() 'typeSlots'
 		match consumes typeParamOwnerIn(reads.slotAt(s), param: param) 'read'
-			some(name) then return name
+			some(name) then return Option.some(name)
 			none then break
 		end 'read'
 	end 'typeSlots'
 	match consumes funcParamOwnerIn(ft, param: param) 'heldFunc'
-		some(name) then return name
+		some(name) then return Option.some(name)
 		none then break
 	end 'heldFunc'
 	for s in 0 upto funcReads.slotCount() 'funcSlots'
 		match consumes funcParamOwnerIn(funcReads.slotAt(s), param: param) 'readFunc'
-			some(name) then return name
+			some(name) then return Option.some(name)
 			none then break
 		end 'readFunc'
 	end 'funcSlots'
-	panic("the type parameter '{typeName(tt, reads: reads, t: param)}' is declared by no type or function")
-end 'typeParamOwnerName'
+	return Option.none
+end 'parameterOwner'
 
 function typeParamOwnerIn(slot TypeSlot, param TypeID) returns Option with String
 	for l in 0 upto slot.listCount() 'lists'

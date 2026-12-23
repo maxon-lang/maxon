@@ -1181,3 +1181,43 @@ end 'main'
 ```exitcode
 3
 ```
+
+<!-- test: error.distinguishes-the-messages-of-two-services-with-the-same-name -->
+```maxon
+// --- file: remote/desk.maxon
+export service Desk
+	var n as Count
+
+	export static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function update(mutates self, value Count)
+		self.n = value
+	end 'update'
+end 'Desk'
+
+// --- file: main.maxon
+service Desk
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function update(mutates self, value Count)
+		self.n = value
+	end 'update'
+end 'Desk'
+
+function main() returns ExitCode
+	let desk = spawn Desk.create()
+	desk.handle.post(remote.Desk.Message.update(1)).cancel()
+	desk.handle.shutdown()
+	desk.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3954: <fragment>:30:39: the message posted to 'Desk' is a 'remote.Desk.Message', and a service is posted only a value of its own message union, 'Desk.Message': name a kind of 'Desk', or post to the service the message is of
+```

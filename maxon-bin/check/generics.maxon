@@ -466,14 +466,14 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		noteRequirementMet(c, p: p, ms: ms, site: site, req: req, method: m)
 		return true
 	end 'matches'
-	let wanted = requiredSignatureText(p, ms: ms, req: req, own: own)
+	let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)
 	if m == ast.noFunc 'absent'
 		let from = " (from {ifaceName})" if inherited else ""
 		if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(sigName.clone())) 'excused'
 			lacks.excused = table.successor(lacks.excused)
 			return true
 		end 'excused'
-		lacks.missing.push("{wanted}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
+		lacks.missing.push("{pair.second}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
 		return true
 	end 'absent'
 	// A method that meets the requirement but for a receiver it does not declare mutable is mended by declaring it so, as
@@ -495,10 +495,10 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
 		end 'here'
-		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {wanted}): declare it 'returns borrowed', or drop 'borrowed' from {ifaceName}'s requirement", fix: fix)
+		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {pair.second}): declare it 'returns borrowed', or drop 'borrowed' from {ifaceName}'s requirement", fix: fix)
 		return true
 	end 'lends'
-	lacks.addWrong("{methodSignatureText(p, ms: ms, m: m)} (expected {wanted})", fix: diag.Fix.none())
+	lacks.addWrong("{pair.first} (expected {pair.second})", fix: diag.Fix.none())
 	return true
 end 'requireImplements'
 
@@ -579,16 +579,28 @@ function refusesElementwiseWitness(mutates c Checker, p ast.Project, mutates ms 
 	return true
 end 'refusesElementwiseWitness'
 
-// methodSignatureText is the signature of the method m as an incomplete implementation lists it.
-function methodSignatureText(p ast.Project, ms ast.ModuleState, m ast.FuncID) returns String
-	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand)
-end 'methodSignatureText'
+function witnessSignatures(c Checker, p ast.Project, ms ast.ModuleState, m ast.FuncID, sig ast.FuncID, want ast.RequirementAt) returns ClashNames
+	if m == ast.noFunc 'missing'
+		let wanted = signatureText(p, ms: ms, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig), specs: want.specs, ret: want.result, err: want.thrown)
+		return ClashNames.make("", second: wanted, apart: false)
+	end 'missing'
+	return signaturePair(c, p: p, ms: ms, actual: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m), required: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig), specs: want.specs, ret: want.result, err: want.thrown)
+end 'witnessSignatures'
 
-// requiredSignatureText is the signature that the requirement req asks of the type own, as requireImplements expects it.
-function requiredSignatureText(p ast.Project, mutates ms ast.ModuleState, req ast.Requirement, own ast.TypeID) returns String
-	let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
-	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).selfConv, specs: want.specs, ret: want.result, err: want.thrown, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
-end 'requiredSignatureText'
+// The types of the requirement can be the bindings at the conformance. Compare those same types before spelling
+// either signature, so a substitution can introduce a name shared with a type the method declares.
+function signaturePair(c Checker, p ast.Project, ms ast.ModuleState, actual ast.FuncEntry, required ast.FuncEntry, specs ast.ParamSpecList, ret ast.TypeID, err ast.TypeID) returns ClashNames
+	var q = ast.Qualifiers.none()
+	for i in 0 upto specs.count() 'params'
+		if i >= actual.params.count() then break 'params'
+		tellApart(c, p: p, ms: ms, a: ClashSide.make(actual.params.get(i).ty, brand: actual.params.get(i).brand), b: ClashSide.make(specs.get(i).ty, brand: specs.get(i).brand), q: q)
+	end 'params'
+	tellApart(c, p: p, ms: ms, a: ClashSide.make(actual.retTy, brand: actual.retBrand), b: ClashSide.make(ret, brand: required.retBrand), q: q)
+	tellApart(c, p: p, ms: ms, a: ClashSide.make(actual.errTy, brand: ast.noBrand), b: ClashSide.make(err, brand: ast.noBrand), q: q)
+	let first = signatureText(p, ms: ms, f: actual, specs: actual.params, ret: actual.retTy, err: actual.errTy, q: q)
+	let second = signatureText(p, ms: ms, f: required, specs: specs, ret: ret, err: err, q: q)
+	return ClashNames.make(first, second: second, apart: not q.isEmpty())
+end 'signaturePair'
 
 // witnessMatches is whether the method m, which meets a requirement for the type own, takes and gives what the requirement
 // does there. A method that an extension of an interface adds does at its instance for own, and one that an extension of the
@@ -665,7 +677,8 @@ function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		if m == ast.noFunc or not ast.isIntegerSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).ownerTy) then continue 'requirements'
 		let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: arg, req: req)
 		if witnessMatches(c, p: p, ms: ms, m: m, own: arg, at: WitnessAt.instance, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv, wantBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand) then continue 'requirements'
-		return Option.some("its method {methodSignatureText(p, ms: ms, m: m)} is generic over its `Self`, which is '{nameOfType(p, ms: ms, t: arg)}' here, and does not meet {requiredSignatureText(p, ms: ms, req: req, own: arg)}")
+		let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)
+		return Option.some("its method {pair.first} is generic over its `Self`, which is '{nameOfType(p, ms: ms, t: arg)}' here, and does not meet {pair.second}")
 	end 'requirements'
 	return Option.none
 end 'instanceWitnessLack'
@@ -718,11 +731,32 @@ function interfaceRequirementsTaking(p ast.Project, ms ast.ModuleState, iface as
 	return requirementsTaking(p, ms: ms, named: ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: name), node: node)
 end 'interfaceRequirementsTaking'
 
-// requirementText is a requirement as maxon names it beside another: its interface and its signature.
-function requirementText(p ast.Project, ms ast.ModuleState, req ast.Requirement) returns String
-	let f = req.sig
-	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).selfConv, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
-end 'requirementText'
+function failAmbiguousRequirements(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, named ast.RequirementList, name String, through String, mutates errs diag.ErrorList)
+	if named.count() < 2 then panic("check: an ambiguous requirement has no second candidate")
+	let pair = requirementPair(c, p: p, ms: ms, first: named.get(0), second: named.get(1))
+	let count = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named.get(0).sig).params.count()
+	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {count} argument(s) is provided by both {pair.first} and {pair.second} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
+end 'failAmbiguousRequirements'
+
+function requirementPair(c Checker, p ast.Project, mutates ms ast.ModuleState, first ast.Requirement, second ast.Requirement) returns ClashNames
+	let left = ast.originOf(ms.types, reads: p.types, t: first.iface)
+	let right = ast.originOf(ms.types, reads: p.types, t: second.iface)
+	let owners = clashTypes(p, ms: ms, a: left, b: right)
+	let actual = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: first.sig)
+	let required = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: second.sig)
+	var pair = signaturePair(c, p: p, ms: ms, actual: actual, required: required, specs: required.params, ret: required.retTy, err: required.errTy)
+	// An inherited requirement can spell the same associated type as the child's and bind it differently.
+	if (pair.apart or pair.first == pair.second) and (not first.bindings.isEmpty() or not second.bindings.isEmpty()) 'bound'
+		let a = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: ast.typeEntry(ms.types, reads: p.types, t: left).selfParam, req: first)
+		let b = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: ast.typeEntry(ms.types, reads: p.types, t: right).selfParam, req: second)
+		var bound = actual.clone()
+		bound.params = a.specs.clone()
+		bound.retTy = a.result
+		bound.errTy = a.thrown
+		pair = signaturePair(c, p: p, ms: ms, actual: bound, required: required, specs: b.specs, ret: b.result, err: b.thrown)
+	end 'bound'
+	return ClashNames.make("{owners.first}.{pair.first}", second: "{owners.second}.{pair.second}", apart: owners.apart or pair.apart)
+end 'requirementPair'
 
 // sameSpecs is whether two parameter lists take the same types under the same conventions, as maxon matches a conformer's
 // method to a requirement: the names a conformer gives its parameters are its own.
@@ -736,11 +770,11 @@ end 'sameSpecs'
 
 // signatureText is a method as an incomplete implementation lists it: the convention of its receiver and of each parameter is
 // written as the declaration writes it, since two signatures that differ only by one are told apart by it alone.
-function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic bool, selfConv ast.Convention, specs ast.ParamSpecList, ret ast.TypeID, err ast.TypeID, result ast.ResultConv, retBrand ast.Brand) returns String
+function signatureText(p ast.Project, ms ast.ModuleState, f ast.FuncEntry, specs ast.ParamSpecList, ret ast.TypeID, err ast.TypeID, q ast.Qualifiers = ast.Qualifiers.none()) returns String
 	var parts = ast.StringList.create(0)
-	if not isStatic and selfConv != ast.Convention.convLet then parts.push("{selfConv.keyword()} self")
+	if not f.isStatic and f.selfConv != ast.Convention.convLet then parts.push("{f.selfConv.keyword()} self")
 	for i in 0 upto specs.count() 'each'
-		let typed = "{specs.get(i).name} {sourceOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}"
+		let typed = "{specs.get(i).name} {sourceOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand, q: q)}"
 		if specs.get(i).conv != ast.Convention.convLet 'written'
 			parts.push("{specs.get(i).conv.keyword()} {typed}")
 		end 'written' else 'read'
@@ -748,10 +782,10 @@ function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic 
 		end 'read'
 	end 'each'
 	var lent = ""
-	if result == ast.ResultConv.resultBorrowed then lent = "borrowed "
-	var text = "{name}({parts.joined(separator: ", ")}) returns {lent}{sourceOfType(p, ms: ms, t: ret, b: retBrand)}"
-	if isStatic then text = "static {text}"
-	if err != ast.noType then text = "{text} throws {sourceOfType(p, ms: ms, t: err)}"
+	if f.result == ast.ResultConv.resultBorrowed then lent = "borrowed "
+	var text = "{f.name}({parts.joined(separator: ", ")}) returns {lent}{sourceOfType(p, ms: ms, t: ret, b: f.retBrand, q: q)}"
+	if f.isStatic then text = "static {text}"
+	if err != ast.noType then text = "{text} throws {sourceOfType(p, ms: ms, t: err, q: q)}"
 	return text
 end 'signatureText'
 
@@ -1029,22 +1063,23 @@ function refusesCondition(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		errs.append(refused)
 		return true
 	end 'other'
-	let msg = diag.conditionalExtensionWithheld(nameOfType(p, ms: ms, t: receiver), methodName: written, clause: conditionText(p, ms: ms, bounds: conditions, count: count), bindingName: nameOfType(p, ms: ms, t: arg), interfaceName: nameOfType(p, ms: ms, t: iface))
+	let q = ast.Qualifiers.between(p, ms: ms, a: arg, b: iface)
+	let msg = diag.conditionalExtensionWithheld(nameOfType(p, ms: ms, t: receiver, q: q), methodName: written, clause: conditionText(p, ms: ms, bounds: conditions, count: count, q: q), bindingName: nameOfType(p, ms: ms, t: arg, q: q), interfaceName: nameOfType(p, ms: ms, t: iface, q: q))
 	checkFail(c.modID, off: off, code: diag.errInvalidFieldAccess, msg: msg, errs: errs)
 	return true
 end 'refusesCondition'
 
 // conditionText is the 'where' that the first count of bounds are, as a conditional extension writes it.
-function conditionText(p ast.Project, ms ast.ModuleState, bounds ast.ParamBoundList, count Count) returns String
+function conditionText(p ast.Project, ms ast.ModuleState, bounds ast.ParamBoundList, count Count, q ast.Qualifiers = ast.Qualifiers.none()) returns String
 	var parts = ast.StringList.create(0)
 	var param = ast.noType
 	for i in 0 upto count 'each'
 		let b = (try bounds.get(i) otherwise panic("check: fewer bounds than a 'where' has")).clone()
 		if b.paramTy == param 'same'
 			let last = table.predecessor(parts.count())
-			try parts.set(last, value: "{try parts.get(last) otherwise panic("parts: index out of range")} and {sourceOfType(p, ms: ms, t: b.ifaceTy)}") otherwise panic("check: no element {last} in parts")
+			try parts.set(last, value: "{try parts.get(last) otherwise panic("parts: index out of range")} and {sourceOfType(p, ms: ms, t: b.ifaceTy, q: q)}") otherwise panic("check: no element {last} in parts")
 		end 'same' else 'next'
-			parts.push("{nameOfType(p, ms: ms, t: b.paramTy)} implements {sourceOfType(p, ms: ms, t: b.ifaceTy)}")
+			parts.push("{nameOfType(p, ms: ms, t: b.paramTy)} implements {sourceOfType(p, ms: ms, t: b.ifaceTy, q: q)}")
 			param = b.paramTy
 		end 'next'
 	end 'each'
@@ -1180,13 +1215,14 @@ type BoundNames
 	let subject as String
 
 	static function of(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, param ast.TypeID, iface ast.TypeID) returns Self
-		let argName = nameOfType(p, ms: ms, t: arg)
+		let pair = clashTypes(p, ms: ms, a: arg, b: ast.originOf(ms.types, reads: p.types, t: iface))
+		let argName = pair.first.clone()
 		let paramName = nameOfType(p, ms: ms, t: param)
 		var subject = "the type argument '{argName}' for '{paramName}'"
 		if c.boundCallee != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundCallee).intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundCallee).ownerTy == ast.noType 'builtIn'
 			subject = "the value given to '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundCallee).name}'"
 		end 'builtIn'
-		return Self{arg: argName, param: paramName, iface: ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone(), subject: subject}
+		return Self{arg: argName, param: paramName, iface: pair.second.clone(), subject: subject}
 	end 'of'
 end 'BoundNames'
 
@@ -1215,7 +1251,7 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		// A value of an interface meets a bound of that interface: a call through the bound runs the method of the value it
 		// holds, through its table. Of another interface, even one it extends, it has no table.
 		if not ast.sameType(ms.types, reads: p.types, a: arg, b: iface) 'other'
-			let wanted = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+			let wanted = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface).iface.clone()
 			// No value of an interface that extends Ends can be made: a service's state stays with its service.
 			let instead = "pass the state of a service that implements {wanted}" if ast.ends(p, tt: ms.types, reads: p.types, nt: iface) else "pass a value of a type that implements {wanted}, or put it in a {wanted} value"
 			failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "the interface value type ", why: ", but a value of an interface meets a bound of that interface alone: {instead}", errs: errs)
@@ -1312,7 +1348,8 @@ end 'unendingBoundText'
 // every module that sees them sees.
 function unseenConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID, param ast.TypeID) returns String
 	let orig = ast.originOf(ms.types, reads: p.types, t: arg)
-	let head = "'{nameOfType(p, ms: ms, t: arg)}' must be {ast.typeEntry(ms.types, reads: p.types, t: iface).name} for '{nameOfType(p, ms: ms, t: param)}'"
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+	let head = "'{names.arg}' must be {names.iface} for '{names.param}'"
 	let missing = missingMethods(c, p: p, ms: ms, t: arg, iface: iface)
 	let typeModule = ast.declaringModuleIn(ms.types, reads: p.types, t: orig)
 	if typeModule == c.modID then return "{head}: declare '{declarationWord(p, ms: ms, t: arg)} {ast.typeEntry(ms.types, reads: p.types, t: orig).name} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'{missing}"
@@ -1415,13 +1452,24 @@ function failBindingDisagrees(c Checker, p ast.Project, ms ast.ModuleState, off 
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() 'each'
 		let claimed = ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgAt(i)
 		if claimed == ast.typeEntry(ms.types, reads: p.types, t: first).typeArgAt(i) then continue 'each'
-		var supplied = ast.StringList.create(0)
+		// Distinct bindings can have one bare name. Qualify all of them before discarding repeated spellings.
+		var q = ast.Qualifiers.none()
+		var types = ast.TypeIDList.create(0)
+		types.push(claimed)
 		for binding in declared 'bindings'
-			let named = nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: binding.reached).typeArgAt(i))
-			if not supplied.contains(named) then supplied.push(named)
+			let given = ast.typeEntry(ms.types, reads: p.types, t: binding.reached).typeArgAt(i)
+			for other in types 'prior'
+				ast.tellTypes(p, ms: ms, a: other, b: given, q: q)
+			end 'prior'
+			types.push(given)
 		end 'bindings'
+		var supplied = ast.StringList.create(0)
+		for j in 1 upto types.count() 'supplied'
+			let named = nameOfType(p, ms: ms, t: types.get(j), q: q)
+			if not supplied.contains(named) then supplied.push(named)
+		end 'supplied'
 		let associated = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: orig).typeParamAt(i)).name.clone()
-		let msg = diag.boundBindingDisagrees(ast.typeParamOwnerName(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: param), param: nameOfType(p, ms: ms, t: param), claimed: nameOfType(p, ms: ms, t: iface), argName: nameOfType(p, ms: ms, t: arg), interfaceName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, supplied: supplied.joined(separator: "' and '"))
+		let msg = diag.boundBindingDisagrees(ast.typeParamOwnerName(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: param), param: nameOfType(p, ms: ms, t: param), claimed: nameOfType(p, ms: ms, t: iface, q: q), argName: nameOfType(p, ms: ms, t: arg), interfaceName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, supplied: supplied.joined(separator: "' and '"))
 		checkFail(c.modID, off: off, code: diag.errBoundBindingDisagrees, msg: msg, errs: errs)
 		return
 	end 'each'

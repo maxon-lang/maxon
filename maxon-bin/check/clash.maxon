@@ -28,23 +28,6 @@ type ClashSide
 	end 'make'
 end 'ClashSide'
 
-// A ClashOrigin is what made a name: a declaration, or the type itself where no declaration made it.
-type ClashOrigin
-	var hasDecl as bool
-	var decl as ast.DeclRef
-	var ty as ast.TypeID
-
-	static function ofType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ClashOrigin
-		let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
-		if entry.hasDecl then return Self{hasDecl: true, decl: ast.DeclRef.make(entry.decl.module, ordinal: entry.decl.ordinal), ty: t}
-		return Self{hasDecl: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), ty: t}
-	end 'ofType'
-
-	static function ofDecl(ref ast.DeclRef) returns ClashOrigin
-		return Self{hasDecl: true, decl: ast.DeclRef.make(ref.module, ordinal: ref.ordinal), ty: ast.noType}
-	end 'ofDecl'
-end 'ClashOrigin'
-
 // clashNames names the type a, of the brand aBrand, and the type b, of the brand bBrand, against each other. Every message
 // that names two types it holds against each other goes through it.
 function clashNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Brand = ast.noBrand, bBrand ast.Brand = ast.noBrand) returns ClashNames
@@ -63,8 +46,7 @@ end 'clashNames'
 function clashTypes(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ClashNames
 	let first = nameOfType(p, ms: ms, t: a)
 	let second = nameOfType(p, ms: ms, t: b)
-	var q = ast.Qualifiers.none()
-	tellTypes(p, ms: ms, a: a, b: b, q: q)
+	let q = ast.Qualifiers.between(p, ms: ms, a: a, b: b)
 	if q.isEmpty() then return ClashNames.make(first, second: second, apart: false)
 	return ClashNames.make(nameOfType(p, ms: ms, t: a, q: q), second: nameOfType(p, ms: ms, t: b, q: q), apart: true)
 end 'clashTypes'
@@ -97,7 +79,7 @@ end 'tellDeclarer'
 
 function tellVisibleType(p ast.Project, ms ast.ModuleState, declared ast.DeclRef, other ast.DeclRef, mutates q ast.Qualifiers)
 	if not ast.declIsType(p, ref: other) or not ast.declVisibleFrom(p, ref: other, from: ms.module) then return
-	tellOrigins(p, ms: ms, a: ClashOrigin.ofDecl(declared), b: ClashOrigin.ofDecl(other), q: q)
+	ast.tellDeclarations(p, ms: ms, a: declared, b: other, q: q)
 end 'tellVisibleType'
 
 // operandClash is clashNames of the types l and r of the operands of the operator e, each as its value is named.
@@ -138,19 +120,19 @@ end 'spelledAlike'
 
 // tellApart finds the parts of the two sides that are spelled alike and are not one declaration, and puts in q the words
 // that tell each from the other. A tuple is told by its items, each of the brand it carries.
-function tellApart(mutates c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers)
+function tellApart(c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers)
 	var told = table.StringMap.new() as table.StringMap with bool
 	tellSides(c, p: p, ms: ms, a: a, b: b, q: q, told: told)
 end 'tellApart'
 
 // tellSides is tellApart of the sides at one place of each, each pair of them told once: told holds those told.
-function tellSides(mutates c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers, mutates told table.StringMap with bool)
+function tellSides(c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers, mutates told table.StringMap with bool)
 	if a.t == ast.noType or b.t == ast.noType then return
 	let pair = "{a.t} {a.brand} {b.t} {b.brand}"
 	if told.has(pair) then return
 	told.insert(pair.clone(), value: true)
 	if a.brand == ast.noBrand or b.brand == ast.noBrand or a.brand == b.brand or ast.isViewBrand(a.brand) or ast.isViewBrand(b.brand) 'unbranded'
-		tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
+		ast.tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
 		return
 	end 'unbranded'
 	if isTupleKind(p, ms: ms, b: a.brand) and isTupleKind(p, ms: ms, b: b.brand) 'tuples'
@@ -165,160 +147,6 @@ function tellSides(mutates c Checker, p ast.Project, ms ast.ModuleState, a Clash
 		end 'same'
 	end 'tuples'
 	if brandName(p, ms: ms, b: a.brand, t: a.t) == brandName(p, ms: ms, b: b.brand, t: b.t) and not ast.brandDecl(a.brand).equals(ast.brandDecl(b.brand)) 'alike'
-		tellOrigins(p, ms: ms, a: ClashOrigin.ofDecl(ast.brandDecl(a.brand)), b: ClashOrigin.ofDecl(ast.brandDecl(b.brand)), q: q)
+		ast.tellDeclarations(p, ms: ms, a: ast.brandDecl(a.brand), b: ast.brandDecl(b.brand), q: q)
 	end 'alike'
 end 'tellSides'
-
-// tellTypes is tellApart of two types of no brand. Two instances of one generic are told apart argument by argument, and two
-// function types parameter by parameter (tellFunctions); two types of other shapes, a function type and another among them,
-// by every part of one against every part of the other (tellParts).
-function tellTypes(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers)
-	var met = ast.TypeIDList.create(0)
-	tellPositions(p, ms: ms, a: a, b: b, q: q, met: met)
-end 'tellTypes'
-
-// tellPositions is tellTypes of the types at one position of each side, each pair of them told once: met holds those told.
-function tellPositions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers, mutates met ast.TypeIDList)
-	if a == b or ast.metPair(met, a: a, b: b) then return
-	met.push(a)
-	met.push(b)
-	let aIsFunction = ast.typeKind(ms.types, reads: p.types, t: a) == ast.TypeKind.funcTy
-	let bIsFunction = ast.typeKind(ms.types, reads: p.types, t: b) == ast.TypeKind.funcTy
-	if aIsFunction and bIsFunction 'functions'
-		tellFunctions(p, ms: ms, a: a, b: b, q: q, met: met)
-		return
-	end 'functions'
-	if aIsFunction or bIsFunction or ast.originOf(ms.types, reads: p.types, t: a) != ast.originOf(ms.types, reads: p.types, t: b) 'shapes'
-		tellParts(p, ms: ms, a: a, b: b, q: q)
-		return
-	end 'shapes'
-	let count = ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count()
-	if count == 0 or count != ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() then return
-	for i in 0 upto count 'args'
-		tellPositions(p, ms: ms, a: ast.typeEntry(ms.types, reads: p.types, t: a).typeArgAt(i), b: ast.typeEntry(ms.types, reads: p.types, t: b).typeArgAt(i), q: q, met: met)
-	end 'args'
-end 'tellPositions'
-
-// tellParts tells apart, of two types of other shapes, each part of one that is spelled as a part of the other and is another
-// declaration: no position of one stands for a position of the other.
-function tellParts(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers)
-	var left = ast.TypeIDList.create(0)
-	collectParts(p, ms: ms, t: a, parts: left)
-	var right = ast.TypeIDList.create(0)
-	collectParts(p, ms: ms, t: b, parts: right)
-	for x in left 'left'
-		for y in right 'right'
-			tellPart(p, ms: ms, a: x, b: y, q: q)
-		end 'right'
-	end 'left'
-end 'tellParts'
-
-// collectParts adds to parts the type t and every type its name spells: the arguments of an instance, and the parameters and
-// the result of a function type.
-function collectParts(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates parts ast.TypeIDList)
-	if t == ast.noType or parts.contains(t) then return
-	parts.push(t)
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.funcTy 'function'
-		for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: t) 'params'
-			collectParts(p, ms: ms, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i), parts: parts)
-		end 'params'
-		collectParts(p, ms: ms, t: ast.funcResult(ms.types, reads: p.types, t: t), parts: parts)
-		return
-	end 'function'
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() 'args'
-		collectParts(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: t).typeArgAt(i), parts: parts)
-	end 'args'
-end 'collectParts'
-
-// tellPart tells two types apart by what names them where they are spelled alike and are two declarations (partOrigin).
-function tellPart(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers)
-	let left = partOrigin(p, ms: ms, t: a)
-	let right = partOrigin(p, ms: ms, t: b)
-	if not left.isSome() or not right.isSome() then return
-	let l = left.unwrap()
-	let r = right.unwrap()
-	if sameOrigin(l, other: r) or originName(p, ms: ms, o: l) != originName(p, ms: ms, o: r) then return
-	tellOrigins(p, ms: ms, a: l, b: r, q: q)
-end 'tellPart'
-
-// partOrigin is what names the type t: the typealias that brands a function type, and the origin of any other type. A function
-// type of no brand is spelled by its parameters and its result alone, which have origins of their own.
-function partOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ClashOrigin
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.funcTy then return Option.some(ClashOrigin.ofType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)))
-	if ast.funcIsBrand(ms.types, reads: p.types, t: t) then return Option.some(ClashOrigin.ofDecl(ast.funcBrandDecl(ms.types, reads: p.types, t: t)))
-	return Option.none
-end 'partOrigin'
-
-// sameOrigin is whether two origins are one: one declaration, or one type that no declaration made.
-function sameOrigin(a ClashOrigin, other ClashOrigin) returns bool
-	if a.hasDecl and other.hasDecl then return a.decl.equals(other.decl)
-	return not a.hasDecl and not other.hasDecl and a.ty == other.ty
-end 'sameOrigin'
-
-// originName is how the origin o is spelled: the name of its type, or of its declaration where it is only one.
-function originName(p ast.Project, ms ast.ModuleState, o ClashOrigin) returns String
-	if o.ty != ast.noType then return nameOfType(p, ms: ms, t: o.ty)
-	return ast.declName(p, ref: o.decl).clone()
-end 'originName'
-
-// tellFunctions is tellTypes of two function types: two typealiases of function types of one name, or the types of the
-// parameters and the result.
-function tellFunctions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers, mutates met ast.TypeIDList)
-	tellPart(p, ms: ms, a: a, b: b, q: q)
-	let n = ast.funcParamCount(ms.types, reads: p.types, t: a)
-	if n != ast.funcParamCount(ms.types, reads: p.types, t: b) then return
-	for i in 0 upto n 'params'
-		tellPositions(p, ms: ms, a: ast.funcParamType(ms.types, reads: p.types, t: a, index: i), b: ast.funcParamType(ms.types, reads: p.types, t: b, index: i), q: q, met: met)
-	end 'params'
-	tellPositions(p, ms: ms, a: ast.funcResult(ms.types, reads: p.types, t: a), b: ast.funcResult(ms.types, reads: p.types, t: b), q: q, met: met)
-end 'tellFunctions'
-
-// tellOrigins puts in q the words that tell each of two origins that are named alike from the other.
-function tellOrigins(p ast.Project, ms ast.ModuleState, a ClashOrigin, b ClashOrigin, mutates q ast.Qualifiers)
-	qualifyOrigin(p, ms: ms, mine: a, other: b, q: q)
-	qualifyOrigin(p, ms: ms, mine: b, other: a, q: q)
-end 'tellOrigins'
-
-// qualifyOrigin puts in q how the name of the origin mine is told from the name of other: as built in where no declaration made
-// it, with the file where the other is of its module, and with its module before it otherwise.
-function qualifyOrigin(p ast.Project, ms ast.ModuleState, mine ClashOrigin, other ClashOrigin, mutates q ast.Qualifiers)
-	var before = ""
-	var after = ""
-	if not mine.hasDecl 'builtIn'
-		after = " ({builtInOrigin})"
-	end 'builtIn' else if other.hasDecl and mine.decl.module == other.decl.module 'sameModule'
-		after = " (declared in {declaringPlace(p, ms: ms, ref: mine.decl)})"
-	end 'sameModule' else 'module'
-		before = modulePrefix(p, module: mine.decl.module)
-	end 'module'
-	if mine.hasDecl 'decl'
-		q.addDecl(mine.decl, before: before, after: after)
-	end 'decl' else 'type'
-		q.addType(mine.ty, before: before, after: after)
-	end 'type'
-end 'qualifyOrigin'
-
-// builtInOrigin is what a message says of a type that no declaration of the program or of the library made.
-let builtInOrigin = "built in"
-
-// modulePrefix is what the name of a declaration of module has before it to tell it from the other of the same name: `stdlib.`
-// for any module of the library, another module's path, and nothing for the root module's own, as maxon names them.
-function modulePrefix(p ast.Project, module diag.ModuleID) returns String
-	if module == diag.stdlibID or ast.isLibraryModule(p, modID: module) then return "{ast.stdlibQualifier}."
-	if p.moduleAt(ast.modIndex(module)).isQualifierRoot() then return ""
-	return "{ast.qualifierOf(p, m: p.moduleAt(ast.modIndex(module)))}."
-end 'modulePrefix'
-
-// declaringPlace says which file declares ref where the other of its name is of its module: the file of the module being
-// checked that holds it, or the module.
-function declaringPlace(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns String
-	if ref.module == ms.module then return declFileName(p, ms: ms, ref: ref)
-	return "the module {p.moduleAt(ast.modIndex(ref.module)).path}"
-end 'declaringPlace'
-
-// declFileName is the name of the file of the module being checked that holds the declaration ref, without its directory.
-function declFileName(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns String
-	let m = ast.modIndex(ms.module)
-	let off = p.moduleAt(m).declAt(ref.ordinal as Count).offset(ms.tree())
-	return ast.lastComponent(p.moduleAt(m).fileAt(ast.findFileIndex(p.moduleAt(m).files, offset: off)).path).clone()
-end 'declFileName'

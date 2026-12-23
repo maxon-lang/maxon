@@ -359,9 +359,13 @@ no cost, and `return` re-brands implicitly.
 - A diagnostic names each type as source would qualify it: the standard library's as `stdlib.Name`,
   another directory's as `dir.Name`, the root's bare. In the two sides of one mismatch, each
   part spelled as its counterpart is told apart, however the rest of the sides read: by its module (`stdlib.Byte`, `dir.Byte`, the root's bare), by
-  `(declared in <file>)` where two files of one module declare it, and by `(built in)` where no declaration made it, so
+  `(declared in <file>)` where two files of one module declare it, by the declaring function or type for a type parameter
+  (for example, `T (type parameter of 'convert')`), and by `(built in)` for a compiler-provided type, so
   `'__ManagedMemory with stdlib.Byte'` stands beside `'__ManagedMemory with Byte'` and beside `'__ManagedMemory (the view of Bytes)'`. A slice of an array is always named as the
-  view (`ArrayView with Int`), never by the alias of the array it was cut from. A view of a buffer prints as
+  view (`ArrayView with Int`), never by the alias of the array it was cut from. The same rule applies inside
+  generic arguments and function signatures. For example, if a program declares its own `Count`, a diagnostic
+  can show `clientOf(message Api.Message) returns Count` beside the required
+  `clientOf(message Api.Message) returns stdlib.Count`. A view of a buffer prints as
   `__ManagedMemory with <element>`, noted `(the view of 'Name')` where two views read alike.
 - The base of a generic-instance alias is read as [Generic Types](/docs/language/composite-types/#generic-types) says: a directory-qualified
   base (`typealias Good = lib.Pair with (Integer, Integer)`) names that directory's type, and a bare base that a

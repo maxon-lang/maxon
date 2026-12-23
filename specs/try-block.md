@@ -2965,3 +2965,40 @@ end 'main'
 ```stdout
 40
 ```
+
+<!-- test: error.distinguishes-two-failures-that-share-a-name -->
+```maxon
+// --- file: remote/request.maxon
+export enum Failure implements Error
+	lost
+end 'Failure'
+
+export function fetch() throws Failure
+	throw Failure.lost
+end 'fetch'
+
+// --- file: main.maxon
+enum Failure implements Error
+	stopped
+end 'Failure'
+
+function save() throws Failure
+	throw Failure.stopped
+end 'save'
+
+function main() returns ExitCode
+	try 'work'
+		remote.fetch()
+		save()
+	end 'work' otherwise (e) 'handle'
+		match e 'kind'
+			lost then return 1
+			stopped then return 2
+		end 'kind'
+	end 'handle'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3991: <fragment>:23:3: 'remote.fetch()' fails with 'remote.Failure' and 'save()' fails with 'Failure', but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...', or drop '(e)', since a 'try' block whose handler names no error takes every error
+```

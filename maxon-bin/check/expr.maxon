@@ -1549,8 +1549,8 @@ end 'CastSide'
 
 // castWord is how maxon's messages about a cast name a type: its kind, or the name of a named type. A source names a ranged
 // alias and a record by its name and an enum and a union by its kind; a target the other way about.
-function castWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, side CastSide) returns String
-	let name = nameOfType(p, ms: ms, t: t)
+function castWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, side CastSide, q ast.Qualifiers = ast.Qualifiers.none()) returns String
+	let name = nameOfType(p, ms: ms, t: t, q: q)
 	let source = side == CastSide.source
 	return match kindOfType(p, ms: ms, t: t) 'k'
 		invalid gives panic("a cast names a type that is no type")
@@ -1588,16 +1588,16 @@ end 'castWord'
 
 // failCast refuses a cast that has no conversion, with the words maxon uses for it.
 function failCast(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList)
-	let source = castWord(p, ms: ms, t: src, side: CastSide.source)
-	let tName = nameOfType(p, ms: ms, t: target)
-	var msg = diag.invalidCast(source, target: castWord(p, ms: ms, t: target, side: CastSide.target))
+	let q = ast.Qualifiers.between(p, ms: ms, a: src, b: target)
+	let source = castWord(p, ms: ms, t: src, side: CastSide.source, q: q)
+	let tName = nameOfType(p, ms: ms, t: target, q: q)
+	var msg = diag.invalidCast(source, target: castWord(p, ms: ms, t: target, side: CastSide.target, q: q))
 	if kindOfType(p, ms: ms, t: target) == ast.TypeKind.enumTy 'toEnum'
 		msg = diag.castFormsAValue(source, target: "enum '{tName}'", remedy: diag.castToEnumRemedy(tName))
 	end 'toEnum' else if kindOfType(p, ms: ms, t: target) == ast.TypeKind.unionTy 'toUnion'
 		msg = diag.castFormsAValue(source, target: "union '{tName}'", remedy: diag.castToUnionRemedy())
 	end 'toUnion' else if kindOfType(p, ms: ms, t: target) == ast.TypeKind.funcTy and kindOfType(p, ms: ms, t: src) == ast.TypeKind.funcTy 'toFunction'
-		let shapes = clashTypes(p, ms: ms, a: target, b: src)
-		msg = diag.functionShapeCast(shapes.first, got: shapes.second)
+		msg = diag.functionShapeCast(tName, got: nameOfType(p, ms: ms, t: src, q: q))
 	end 'toFunction'
 	checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: msg, errs: errs)
 end 'failCast'

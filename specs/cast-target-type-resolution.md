@@ -379,3 +379,27 @@ end 'main'
 ```maxoncstderr
 error E3009: <fragment>:29:12: Cannot cast from interface 'A' to interface 'B' — an interface value converts to no other interface
 ```
+
+<!-- test: error.distinguishes-the-types-of-a-cast-from-an-interface-to-a-record-of-the-same-name -->
+```maxon
+// --- file: api/view.maxon
+export interface View
+	function size() returns Count
+end 'View'
+
+// --- file: main.maxon
+type View
+	var count as Count
+end 'View'
+
+function unpack(v api.View) returns View
+	return try v as View otherwise panic("not a View")
+end 'unpack'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3009: <fragment>:13:15: Cannot cast from interface 'api.View' to 'View' — 'View' does not implement 'api.View', so no value of 'api.View' holds one
+```

@@ -1156,7 +1156,8 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 		return false
 	end 'function'
 	if ast.hasTypeKind(ms.types, reads: p.types, t: src, kind: ast.TypeKind.builtinPromise) and ast.hasTypeKind(ms.types, reads: p.types, t: target, kind: ast.TypeKind.builtinPromise) 'promise'
-		checkFail(c.modID, off: at, code: diag.errPromiseStorageMismatch, msg: diag.promiseStorageMismatch(promiseClaim(p, ms: ms, t: src), slot: tName, claim: promiseClaim(p, ms: ms, t: target)), errs: errs)
+		let q = ast.Qualifiers.between(p, ms: ms, a: src, b: target)
+		checkFail(c.modID, off: at, code: diag.errPromiseStorageMismatch, msg: diag.promiseStorageMismatch(promiseClaim(p, ms: ms, t: src, q: q), slot: nameOfType(p, ms: ms, t: target, b: brand, q: q), claim: promiseClaim(p, ms: ms, t: target, q: q)), errs: errs)
 		return false
 	end 'promise'
 	var fix = diag.Fix.none()
@@ -1373,11 +1374,11 @@ function refusesRefusedConstant(mutates c Checker, p ast.Project, ms ast.ModuleS
 end 'refusesRefusedConstant'
 
 // promiseClaim is what a promise type says it gives: its result, and the error it throws if it throws.
-function promiseClaim(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-	let result = "'{nameOfType(p, ms: ms, t: ast.promiseResult(ms.types, reads: p.types, t: t))}'"
+function promiseClaim(p ast.Project, ms ast.ModuleState, t ast.TypeID, q ast.Qualifiers) returns String
+	let result = "'{nameOfType(p, ms: ms, t: ast.promiseResult(ms.types, reads: p.types, t: t), q: q)}'"
 	let failure = ast.promiseError(ms.types, reads: p.types, t: t)
 	if failure == ast.noType then return result
-	return "{result} throwing '{nameOfType(p, ms: ms, t: failure)}'"
+	return "{result} throwing '{nameOfType(p, ms: ms, t: failure, q: q)}'"
 end 'promiseClaim'
 
 // castNameable is whether a cast to the integer type target can be written: a range that no alias names (a column of
@@ -1546,17 +1547,16 @@ function unifyInts(mutates c Checker, p ast.Project, ms ast.ModuleState, off dia
 		return ast.commonSupertype(ms.types, reads: p.types, a: l, b: r)
 	end 'related'
 	if not assignable(p, ms: ms, src: other, dst: alias, targetReads: c.reads) 'notFit'
-		let oName = nameOfType(p, ms: ms, t: other)
-		let aName = nameOfType(p, ms: ms, t: alias)
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: operandDoesNotFit(oName, alias: aName), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: operandDoesNotFit(p, ms: ms, operand: other, alias: alias), errs: errs)
 		return ast.noType
 	end 'notFit'
 	return alias
 end 'unifyInts'
 
 // operandDoesNotFit is the words of an integer operand that the integer type alias does not hold.
-function operandDoesNotFit(operand String, alias String) returns String
-	return "an operand of {operand} does not fit {alias}; cast it with 'as {alias}'"
+function operandDoesNotFit(p ast.Project, ms ast.ModuleState, operand ast.TypeID, alias ast.TypeID) returns String
+	let names = clashTypes(p, ms: ms, a: operand, b: alias)
+	return "an operand of {names.first} does not fit {names.second}; cast it with 'as {names.second}'"
 end 'operandDoesNotFit'
 
 // aliasOperand refuses integer operands of two aliases with no common ancestor, and otherwise sets named to whichever of the

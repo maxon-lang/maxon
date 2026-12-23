@@ -9008,3 +9008,27 @@ end 'main'
 error E3005: <fragment>:56:25: argument type mismatch for 'first': expected 'frozen with Named', got 'Named'
 ```
 
+<!-- test: error.distinguishes-a-borrowing-record-from-an-interface-of-the-same-name -->
+```maxon
+// --- file: api/view.maxon
+export interface View
+	function size() returns Count
+end 'View'
+
+// --- file: main.maxon
+type View
+	var items as ArrayView with String
+end 'View'
+
+function show(v View) returns api.View
+	return v
+end 'show'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: <fragment>:13:2: a value of 'View' holds a borrow, so it cannot be put in a 'api.View' value, which owns what it holds and may outlive what it borrows; pass it where a 'View' is taken
+```
+

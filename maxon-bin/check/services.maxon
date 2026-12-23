@@ -277,7 +277,7 @@ end 'callStopped'
 // requirePostedMessageType sets posted to the library's PostedMessage, and is false where the project has none: phrase says what
 // the call does with it.
 function requirePostedMessageType(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, phrase String, sets posted ast.TypeID, mutates errs diag.ErrorList) returns bool
-	posted = postedMessageType(p, ms: ms)
+	posted = libraryTypeNamed(p, ms: ms, module: ast.libraryServiceModule, name: ast.libraryPostedName)
 	if posted != ast.noType then return true
 	failAt(c, p: p, ms: ms, node: call, code: diag.errPostedMessageOfOtherType, msg: "{phrase} the library's PostedMessage, which this project does not have", errs: errs)
 	return false
@@ -323,17 +323,17 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return posted
 end 'callPost'
 
-// postedMessageType is the library's PostedMessage, which `h.post(m)` gives, or noType where the project has no library.
-function postedMessageType(p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	let found = ast.libraryModuleNamed(p, name: ast.libraryServiceModule)
+// libraryTypeNamed is the type that module of the library declares as name, or noType where it has none.
+function libraryTypeNamed(p ast.Project, ms ast.ModuleState, module String, name String) returns ast.TypeID
+	let found = ast.libraryModuleNamed(p, name: module)
 	if not found.isSome() then return ast.noType
 	let library = found.unwrap()
-	let o = try p.moduleAt(ast.modIndex(library)).names.get(ast.libraryPostedName) otherwise return ast.noType
+	let o = try p.moduleAt(ast.modIndex(library)).names.get(name) otherwise return ast.noType
 	return match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(library, ordinal: o)) 'type'
 		some(t) gives t
 		none gives ast.noType
 	end 'type'
-end 'postedMessageType'
+end 'libraryTypeNamed'
 
 // postedUnion is the message union of the service of a handle, `Sup.Message` at the service's instance, which a message posted
 // to it is a value of. A service whose member `Message` is its own has none (E3954).
@@ -356,8 +356,9 @@ end 'postedUnion'
 // union is messages (E3954): one that is open (openParams) is of no instance.
 function refuseOtherMessage(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, state ast.TypeID, given ast.TypeID, messages ast.TypeID, mutates errs diag.ErrorList)
 	let stateName = nameOfType(p, ms: ms, t: state)
+	let names = clashTypes(p, ms: ms, a: given, b: messages)
 	let open = ast.originOf(ms.types, reads: p.types, t: given) == ast.originOf(ms.types, reads: p.types, t: messages) and ast.mentionsType(ms.types, reads: p.types, t: given, target: p.builtins.erasedTy)
-	let why = "the message posted to '{stateName}' was made where nothing says which instance of '{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: state))}' it is for: write its case in the post, or make it of a typealias of '{writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: messages), t: messages)}'" if open else "the message posted to '{stateName}' is a '{nameOfType(p, ms: ms, t: given)}', and a service is posted only a value of its own message union, '{nameOfType(p, ms: ms, t: messages)}': name a kind of '{stateName}', or post to the service the message is of"
+	let why = "the message posted to '{stateName}' was made where nothing says which instance of '{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: state))}' it is for: write its case in the post, or make it of a typealias of '{writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: messages), t: messages)}'" if open else "the message posted to '{stateName}' is a '{names.first}', and a service is posted only a value of its own message union, '{names.second}': name a kind of '{stateName}', or post to the service the message is of"
 	failAt(c, p: p, ms: ms, node: e, code: diag.errPostedMessageOfOtherType, msg: why, errs: errs)
 end 'refuseOtherMessage'
 

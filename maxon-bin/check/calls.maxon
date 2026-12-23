@@ -2126,7 +2126,7 @@ end 'BoundRequirement'
 // node. Two bounds that declare it are an error, refused, since a witness dispatch binds one table slot. The call has a
 // receiver, so a static requirement is no candidate, as in maxon: the first one is found only where every requirement of the
 // name is static, for the caller to refuse.
-function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, param ast.TypeID, name String, mutates errs diag.ErrorList) returns BoundRequirement
+function uniqueBoundRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, param ast.TypeID, name String, mutates errs diag.ErrorList) returns BoundRequirement
 	let bounds = ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
 	var hits = ast.RequirementList.create(0)
 	var chosen = 0 as Count
@@ -2135,7 +2135,8 @@ function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleS
 	for i in 0 upto bounds.count() 'candidates'
 		let named = requirementsTaking(p, ms: ms, named: instanceRequirementsNamed(p, ms: ms, iface: bounds.get(i), name: name, firstStatic: firstStatic), node: node)
 		if named.count() > 1 'inheritedTwice'
-			failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named.get(0).sig).params.count()} argument(s) is provided by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))} through the constraints on type parameter '{nameOfType(p, ms: ms, t: param)}' — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
+			let through = "the constraints on type parameter '{nameOfType(p, ms: ms, t: param)}'"
+			failAmbiguousRequirements(c, p: p, ms: ms, node: node, named: named, name: name, through: through, errs: errs)
 			return BoundRequirement.refused
 		end 'inheritedTwice'
 		if named.count() == 0 then continue 'candidates'
@@ -2152,7 +2153,8 @@ function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleS
 			if (try hits.get(chosen) otherwise panic("check: the chosen bound requirement is past the hits")).bindings.count() == 0 then chosen = hit
 			continue 'candidates'
 		end 'again'
-		failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "the bounds '{nameOfType(p, ms: ms, t: try bounds.get(chosenBound) otherwise panic("check: the chosen bound is past the bounds"))}' and '{nameOfType(p, ms: ms, t: bounds.get(i))}' of '{nameOfType(p, ms: ms, t: param)}' both declare '{name}'; keep only one bound that declares it", errs: errs)
+		let pair = clashTypes(p, ms: ms, a: try bounds.get(chosenBound) otherwise panic("check: the chosen bound is past the bounds"), b: bounds.get(i))
+		failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "the bounds '{pair.first}' and '{pair.second}' of '{nameOfType(p, ms: ms, t: param)}' both declare '{name}'; keep only one bound that declares it", errs: errs)
 		return BoundRequirement.refused
 	end 'candidates'
 	if not hits.isEmpty() then return BoundRequirement.found((try hits.get(chosen) otherwise panic("check: the chosen bound requirement is past the hits")).clone())

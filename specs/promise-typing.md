@@ -440,3 +440,36 @@ end 'main'
 ```exitcode
 42
 ```
+
+<!-- test: error.distinguishes-the-results-and-errors-of-two-promises -->
+```maxon
+// --- file: remote/request.maxon
+export typealias Value = int(0 to 12)
+
+export enum Failure implements Error
+	lost
+end 'Failure'
+
+// --- file: main.maxon
+typealias Value = int(0 to 24)
+
+enum Failure implements Error
+	stopped
+end 'Failure'
+
+typealias LocalJob = Promise with (Value, Failure)
+
+typealias Jobs = Array with LocalJob
+
+function park(p Promise with (remote.Value, remote.Failure))
+	var jobs = Jobs.create(0)
+	jobs.push(p)
+end 'park'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3098: <fragment>:22:7: a promise of 'remote.Value' throwing 'remote.Failure' cannot be stored in 'LocalJob', which holds 'Value' throwing 'Failure'
+```

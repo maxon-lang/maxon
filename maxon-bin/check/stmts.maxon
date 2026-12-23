@@ -934,7 +934,8 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			return ast.noType
 		end 'none'
 		if factory.thrown != ast.noType and factory.thrown != p.builtins.iterationErrorTy 'otherError'
-			failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{nameOfType(p, ms: ms, t: factory.thrown)}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `IterationError`; a factory throwing anything else must be called with an explicit `try` and its result iterated", errs: errs)
+			let errors = clashTypes(p, ms: ms, a: factory.thrown, b: p.builtins.iterationErrorTy)
+			failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{errors.first}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `{errors.second}`; a factory throwing anything else must be called with an explicit `try` and its result iterated", errs: errs)
 			return ast.noType
 		end 'otherError'
 		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.noType
@@ -1063,7 +1064,7 @@ end 'interfacesReached'
 
 // refusesAmbiguous refuses at node the method name that a protocol calls on a value of the type t, where two requirements or two
 // extensions give it, as a written call of it is refused (E3114, E3942), and says whether it did.
-function refusesAmbiguous(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, takesText bool, mutates errs diag.ErrorList) returns bool
+function refusesAmbiguous(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, takesText bool, mutates errs diag.ErrorList) returns bool
 	if not isDispatched(p, ms: ms, t: t) 'nominal'
 		var method as ast.FuncID
 		return typeIsNominal(ms.types, reads: p.types, t: t) and not requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, method: method, errs: errs)
@@ -1072,7 +1073,7 @@ function refusesAmbiguous(c Checker, p ast.Project, ms ast.ModuleState, node ast
 	let found = fittingRequirements(p, ms: ms, ifaces: interfacesReached(c, p: p, ms: ms, t: t), name: name, takesText: takesText)
 	if found.count() < 2 then return false
 	let through = "the constraints on type parameter '{nameOfType(p, ms: ms, t: t)}'" if bounded else "interface '{nameOfType(p, ms: ms, t: t)}'"
-	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {1 if takesText else 0} argument(s) is provided by both {requirementText(p, ms: ms, req: found.get(0))} and {requirementText(p, ms: ms, req: found.get(1))} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
+	failAmbiguousRequirements(c, p: p, ms: ms, node: node, named: found, name: name, through: through, errs: errs)
 	return true
 end 'refusesAmbiguous'
 
@@ -1329,7 +1330,7 @@ function selfVariableType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let selfTy = lowerTy if selfBelow else upperTy
 	let otherTy = upperTy if selfBelow else lowerTy
 	if otherTy != selfTy and not isConstInt(p, ms: ms, t: otherTy) 'mixed'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: upperNode if selfBelow else lowerNode), code: diag.errTypeMismatch, msg: operandDoesNotFit(nameOfType(p, ms: ms, t: otherTy), alias: nameOfType(p, ms: ms, t: selfTy)), errs: errs)
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: upperNode if selfBelow else lowerNode), code: diag.errTypeMismatch, msg: operandDoesNotFit(p, ms: ms, operand: otherTy, alias: selfTy), errs: errs)
 		return ast.noType
 	end 'mixed'
 	if not literalIsSigned(c, p: p, ms: ms, e: lowerNode, t: lowerTy, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: upperNode, t: upperTy, errs: errs) then return ast.noType
@@ -2121,8 +2122,9 @@ function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if caught.errors.count() == 1 then return caught.errors.get(0)
 	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors)
 	if merged != ast.noType then return merged
-	let first = caughtText(p, ms: ms, source: caught.sourceAt(0), err: caught.errors.get(0))
-	let second = caughtText(p, ms: ms, source: caught.sourceAt(1), err: caught.errors.get(1))
+	let names = clashTypes(p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1))
+	let first = caughtText(ms.tree(), source: caught.sourceAt(0), err: names.first)
+	let second = caughtText(ms.tree(), source: caught.sourceAt(1), err: names.second)
 	let droppable = binding.clone() if ms.tree().kindOf(s) == ast.NodeKind.tryStmt else ""
 	failAt(c, p: p, ms: ms, node: caught.sourceAt(1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, droppable: droppable), errs: errs)
 	return ast.noType
@@ -2137,10 +2139,9 @@ function twoErrorsText(first String, second String, droppable String) returns St
 end 'twoErrorsText'
 
 // caughtText names a failure that a try covers: the node that fails, as the source writes it, and its error.
-function caughtText(p ast.Project, ms ast.ModuleState, source ast.NodeID, err ast.TypeID) returns String
-	let t = ms.tree()
+function caughtText(t ast.Tree, source ast.NodeID, err String) returns String
 	let text = "throw {exprText(t, e: ast.throwStmtValue(t, id: source))}" if t.kindOf(source) == ast.NodeKind.throwStmt else exprText(t, e: source)
-	return "'{text}' fails with '{nameOfType(p, ms: ms, t: err)}'"
+	return "'{text}' fails with '{err}'"
 end 'caughtText'
 
 // mergedAwaitError is the error that the handler of the try expression s binds where s covers one awaited send of a message

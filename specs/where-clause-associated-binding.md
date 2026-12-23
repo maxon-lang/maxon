@@ -381,7 +381,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3133: app/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit.maxon:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
+error E3133: app/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit.maxon:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with pkg.Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'app.Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
 error E3167: pkg/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit.maxon:9:13: exported type 'pkg.Wrap' names unexported typealias 'Limit' in its where clause
 ```
 
@@ -427,7 +427,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3133: app/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range.maxon:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
+error E3133: app/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range.maxon:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with pkg.Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'app.Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
 error E3167: pkg/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range.maxon:9:13: exported type 'pkg.Wrap' names unexported typealias 'Limit' in its where clause
 ```
 

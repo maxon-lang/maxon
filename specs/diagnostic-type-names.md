@@ -1863,3 +1863,47 @@ end 'main'
 ```maxoncstderr
 error E3059: <fragment>:11:9: type mismatch: 'try propagates 'stdlib.ParseError' but enclosing function throws 'ParseError' — add 'otherwise' to convert'
 ```
+
+<!-- test: error.distinguishes-a-record-from-an-interface-of-the-same-name -->
+```maxon
+// --- file: api/view.maxon
+export interface View
+	function size() returns Count
+end 'View'
+
+// --- file: main.maxon
+type View
+	var count as Count
+end 'View'
+
+function show(v View) returns api.View
+	return v
+end 'show'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:13:2: return type mismatch: type 'View' does not implement interface 'api.View'
+```
+
+<!-- test: error.comparing-types-a-type-parameter-and-a-record -->
+```maxon
+// --- file: remote/lib.maxon
+export type T
+	var value as Count
+end 'T'
+
+// --- file: main.maxon
+function convert(item Array with T) uses T returns Array with remote.T
+	return item
+end 'convert'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:9:2: Cannot return 'Array with T (type parameter of 'convert')' from function declared to return 'Array with remote.T'
+```
