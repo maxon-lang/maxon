@@ -1,0 +1,105 @@
+function parsedOverlayFiles(base FilePath, memory SourceFiles) returns ast.StringList
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new(base.path.clone(), home: ast.Home.none(), target: ast.Target.linuxX64())
+	var walk = Walk.new()
+	if not discoverFilesInto(p, rootPath: base.path, files: memory, walk: walk, errs: errs) then panic("missing project")
+	parseModules(p, first: 0, memory: memory, errs: errs)
+	if errs.count() > 0 then panic("overlay: {errs.get(0).format()}")
+	return p.moduleAt(0).filePaths.clone()
+end 'parsedOverlayFiles'
+
+test 'an editor spelling of a disk source reaches discovery once and supplies its text'
+	let base = linkScratch("overlay-source")
+	let disk = base.join("Main.maxon")
+	let held = base.join("main.maxon")
+	let editor = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	try File.writeText(disk, content: "let saved = 1\n") otherwise panic("cannot write {disk.path}")
+	let alias = File.exists(held)
+	if alias then try File.writeText(disk, content: "invalid disk syntax\n") otherwise panic("cannot change {disk.path}")
+	let memory = SourceFiles.overDisk([SourceFile.make(held.path.clone(), text: editor.clone())])
+	let files = parsedOverlayFiles(base, memory: memory)
+	_ = Directory.removeTree(base)
+	let expected = 1 if alias else 2
+	if files.count() != expected or not files.contains(disk.path) then panic("discovered {files.count()} files")
+	if not alias and not files.contains(held.path) then panic("lost the distinct held source")
+end 'an editor spelling of a disk source reaches discovery once and supplies its text'
+
+test 'a directory and a file of tests keep the disk spelling and read the editor text'
+	let base = linkScratch("overlay-tests")
+	let dir = base.join("tools")
+	table.madeDirectory(dir)
+	let disk = dir.join("Case.maxtest")
+	let held = base.join("Tools").join("case.maxtest")
+	try File.writeText(disk, content: "saved") otherwise panic("cannot write {disk.path}")
+	let alias = File.exists(held)
+	var memory = SourceFiles.overDisk([SourceFile.make(held.path.clone(), text: "held")])
+	let added = base.join("Tools").join("Added.maxon")
+	memory.add(SourceFile.make(added.path.clone(), text: "unsaved"))
+	var walk = Walk.new()
+	var errs = diag.ErrorList.create(0)
+	let root = listingOrRefused(listDirectory(base.path, memory: memory, walk: walk), reached: DirectoryReached.given, errs: errs).unwrap()
+	let listing = listingOrRefused(listDirectory(dir.path, memory: memory, walk: walk), reached: DirectoryReached.given, errs: errs).unwrap()
+	let read = memory.readText(disk.path, walk: walk).unwrap()
+	_ = Directory.removeTree(base)
+	let expected = 1 if alias else 2
+	if root.dirs.count() != expected or not root.dirs.contains("tools") then panic("discovered {root.dirs.count()} directories")
+	if listing.tests.count() != 1 or not listing.tests.contains(disk.path) then panic("the disk test was lost or listed twice")
+	if listing.files.contains(added.path) != alias then panic("the unsaved source was placed in the wrong directory")
+	let text = "held" if alias else "saved"
+	if read != text then panic("read {read}")
+end 'a directory and a file of tests keep the disk spelling and read the editor text'
+
+test 'case alone can distinguish a link to a directory from the directory itself'
+	let base = linkScratch("overlay-link")
+	let real = base.join("real")
+	let link = base.join("Real")
+	moduleMade(real, name: "Real")
+	var places = Places.new()
+	if not Directory.exists(link) 'distinct'
+		table.plantedLink(link, target: real)
+		let merged = places.sameEntry(link.join("Real.maxon").path, b: real.join("Real.maxon").path)
+		table.removedLink(link)
+		if merged then panic("conflated a link with its target")
+	end 'distinct' else if not places.sameEntry(real.path, b: link.path) 'alias'
+		panic("a single directory was held twice")
+	end 'alias'
+	_ = Directory.removeTree(base)
+end 'case alone can distinguish a link to a directory from the directory itself'
+
+function checkSeparateBuffers(mutates memory SourceFiles, upper FilePath, lower FilePath)
+	if memory.holds(lower.path) then panic("the first buffer covered a distinct entry")
+	memory.add(SourceFile.make(lower.path.clone(), text: "let lower = 2\n"))
+	if memory.textOf(upper.path).unwrap() != "let upper = 1\n" then panic("lost the upper buffer")
+	if memory.textOf(lower.path).unwrap() != "let lower = 2\n" then panic("lost the lower buffer")
+end 'checkSeparateBuffers'
+
+test 'separate disk entries differing only in case keep separate buffers and claims'
+	let base = linkScratch("overlay-distinct")
+	let upper = base.join("Main.maxon")
+	let lower = base.join("main.maxon")
+	try File.writeText(upper, content: "saved") otherwise panic("cannot write {upper.path}")
+	if not File.exists(lower) 'distinct'
+		try File.writeText(lower, content: "saved") otherwise panic("cannot write {lower.path}")
+		var memory = SourceFiles.overDisk([SourceFile.make(upper.path.clone(), text: "let upper = 1\n")])
+		checkSeparateBuffers(memory, upper: upper, lower: lower)
+		if parsedOverlayFiles(base, memory: memory).count() != 2 then panic("lost a distinct claim")
+		let a = base.join("Tools")
+		let b = base.join("tools")
+		table.madeDirectory(a)
+		table.madeDirectory(b)
+		memory.add(SourceFile.make(a.join("One.maxon").path.clone(), text: "one"))
+		memory.add(SourceFile.make(b.join("Two.maxon").path.clone(), text: "two"))
+		if memory.listed(a.path).files.count() != 1 or memory.listed(b.path).files.count() != 1 then panic("merged directories")
+	end 'distinct'
+	_ = Directory.removeTree(base)
+end 'separate disk entries differing only in case keep separate buffers and claims'
+
+test 'whole projects look up synthetic files by their exact names'
+	let base = linkScratch("overlay-whole")
+	let upper = base.join("Main.maxon")
+	let lower = base.join("main.maxon")
+	var memory = SourceFiles.whole([SourceFile.make(upper.path.clone(), text: "let upper = 1\n")])
+	checkSeparateBuffers(memory, upper: upper, lower: lower)
+	if memory.listed(base.path).files.count() != 2 then panic("merged synthetic files")
+	_ = Directory.removeTree(base)
+end 'whole projects look up synthetic files by their exact names'

@@ -343,6 +343,8 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count
+  the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
 - `Random` throws `RandomError.unavailable` where the system refuses it random bytes, and so a TLS connection fails with
   `entropyUnavailable`, where the program ended with a panic about a hash seed.
 - `maxon coverage` named each branch of a module that a `--coverage` build took from the build cache at line 1, column 1, and not where

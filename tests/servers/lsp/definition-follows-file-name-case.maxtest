@@ -1,0 +1,40 @@
+let CaseDiskName = "Main.maxon"
+
+let CaseEditorName = "main.maxon"
+
+test 'definition follows edits and close across file name case only when the names share a file'
+	let root = stagedProjectDiagnosticsRoot("definition-follows-file-name-case")
+	harness.writeCorpusFile(root, fileName: ReaderFileName, content: SharedHelperMainSource)
+	harness.writeCorpusFile(root, fileName: CaseDiskName, content: SharedHelperSource)
+	let sameFile = File.exists(root.join(CaseEditorName))
+	if not sameFile 'distinct'
+		harness.writeCorpusFile(root, fileName: CaseEditorName, content: SharedHelperSource)
+		harness.writeCorpusFile(root, fileName: CaseDiskName, content: "")
+	end 'distinct'
+	var client = LspClient.start()
+	if let answers = try definitionsAcrossCase(client, root: root, sameFile: sameFile) 'asked'
+		client.release()
+		harness.discardStagedDir(root)
+		let (opened, changed, closed) = answers
+		try Expect.isTrue(opened.isPresent and changed.isPresent and closed.isPresent, message: "the sibling call lost its definition during open, change or close.")
+		try Expect.equal(opened.range.startLine, expected: 1, message: "the sibling saw the saved declaration instead of the open buffer.")
+		try Expect.equal(changed.range.startLine, expected: 2 if sameFile else 1, message: "a change under the disk spelling reached the wrong buffer.")
+		try Expect.equal(closed.range.startLine, expected: 0 if sameFile else 1, message: "closing the disk spelling dropped the wrong buffer.")
+	end 'asked' else (e) 'failed'
+		abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'definition follows edits and close across file name case only when the names share a file'
+
+function definitionsAcrossCase(mutates client LspClient, root FilePath, sameFile bool) returns (DefinitionResult, DefinitionResult, DefinitionResult) throws LspClientError
+	let reader = fileUriOf(root.join(ReaderFileName))
+	let disk = fileUriOf(root.join(CaseDiskName))
+	try client.openedAtRoot(root, uri: reader, content: SharedHelperMainSource)
+	if not sameFile then try client.openDocument(disk, content: "")
+	try client.openDocument(fileUriOf(root.join(CaseEditorName)), content: "\n{SharedHelperSource}")
+	let opened = try client.definition(reader, line: SiblingCallLine, character: SiblingCallCharacter)
+	try client.changeDocument(disk, content: "\n\n{SharedHelperSource}" if sameFile else "\n", version: 2)
+	let changed = try client.definition(reader, line: SiblingCallLine, character: SiblingCallCharacter)
+	try client.closeDocument(disk)
+	let closed = try client.definition(reader, line: SiblingCallLine, character: SiblingCallCharacter)
+	return (opened, changed, closed)
+end 'definitionsAcrossCase'

@@ -1789,7 +1789,7 @@ type Session
 	// documentPlace is the place of the open document the client named uri.
 	function documentPlace(uri String) returns Option with Count
 		for (at, document) in documents.enumerated() 'documents'
-			if document.uri == uri then return Option.some(at as Count)
+			if sameDocument(document.uri, b: uri) then return Option.some(at as Count)
 		end 'documents'
 		return Option.none
 	end 'documentPlace'
@@ -2309,6 +2309,11 @@ function noticeExit(mutates session Session, call jsonrpc.Call)
 	session.exited = true
 end 'noticeExit'
 
+function replaceOpening(mutates session Session, at Count, uri String)
+	let previous = try session.documents.remove(at) otherwise panic("replaceOpening: the document was just found")
+	if previous.uri != uri then publishCleared(previous.uri)
+end 'replaceOpening'
+
 function noticeOpened(mutates session Session, call jsonrpc.Call)
 	let named = try namedDocumentOf(call.doc, params: call.params) otherwise return
 	let item = named.item
@@ -2316,7 +2321,7 @@ function noticeOpened(mutates session Session, call jsonrpc.Call)
 	let text = try call.doc.getString(item, key: TextKey) otherwise return
 	let version = try call.doc.getInt(item, key: VersionKey) otherwise 0
 	match session.documentPlace(uri) 'open'
-		some(at) then _ = try session.documents.remove(at) otherwise panic("noticeOpened: the document was just found")
+		some(at) then replaceOpening(session, at: at, uri: uri)
 		none then break 'open'
 	end 'open'
 	var document = Document.opened(uri, text: text, version: version)

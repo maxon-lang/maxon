@@ -3496,6 +3496,10 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   as `maxon check` does, over `project.SourceFiles` that say where each file's text is read from (`whole`: every file from
   memory; `overDisk`: the open documents' texts over the disk's; `disk`: the disk alone), so the diagnostics are `maxon check`'s
   for the same texts. A run of the store uses no build cache.
+- **Document names.** When the file system treats `Main.maxon` and `main.maxon` as the same entry, opening one
+  spelling and sending changes or a close for the other updates one document. The project lists the file once,
+  with its spelling on disk, and reads the editor's text until the document closes. The server and its relay ask
+  `project.Places.sameEntry` about case variants. Distinct entries and different paths through links stay separate.
 - **The store keeps what a check found.** Each module of the project is *fresh* when its reach part (the path, the index and the
   source digest of the module and of every module it reaches) is the one it was checked under, and its check ran whole. The
   next check compiles a `ast.CompiledSet` of the fresh modules, whose tasks give what each found when it last ran

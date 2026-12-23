@@ -936,18 +936,30 @@ function listOverDisk(dir String, memory SourceFiles, mutates walk Walk) returns
 	let held = memory.listed(dir)
 	for path in held.files 'files'
 		if endsWithMaxon(path) 'source'
-			if not listing.files.contains(path) then listing.files.push(path.clone())
-		end 'source' else if not listing.tests.contains(path) 'tests'
+			if not listsEntry(listing.files, path: path, places: walk.places) then listing.files.push(path.clone())
+		end 'source' else if not listsEntry(listing.tests, path: path, places: walk.places) 'tests'
 			listing.tests.push(path.clone())
 		end 'tests'
 	end 'files'
 	for name in held.dirs 'dirs'
-		if not listing.dirs.contains(name) then listing.dirs.push(name.clone())
+		if not listsEntry(listing.dirs, path: name, places: walk.places, dir: dir) then listing.dirs.push(name.clone())
 	end 'dirs'
 	listing.ignored = listing.ignored or held.ignored
 	listing.sort()
 	return DirectoryListed.listed(listing)
 end 'listOverDisk'
+
+// A listing spells files in full and directories by their last component. Compare each at the entry the walk
+// found, keeping that spelling for ordering and for the identity of a link.
+function listsEntry(names ast.StringList, path String, mutates places Places, dir String = "") returns bool
+	if names.contains(path) then return true
+	let full = path.clone() if dir.isEmpty() else FilePath.joinedSpelling(dir, name: path)
+	for listed in names 'each'
+		let entry = listed.clone() if dir.isEmpty() else FilePath.joinedSpelling(dir, name: listed)
+		if places.sameEntry(entry, b: full) then return true
+	end 'each'
+	return false
+end 'listsEntry'
 
 // DirectoryListing is what a directory holds, each list in order: the paths of its source files, of its files of tests, of
 // its project files and of its other files, the names of the directories below it that may be modules, and whether it
@@ -1366,12 +1378,12 @@ export type SourceFiles
 	var index as HeldFiles
 
 	export static function whole(consumes files SourceFileList) returns SourceFiles
-		let index = HeldFiles.of(files)
+		let index = HeldFiles.of(files, mode: SourceMode.whole)
 		return SourceFiles{mode: SourceMode.whole, files: files, index: index}
 	end 'whole'
 
 	export static function overDisk(consumes files SourceFileList) returns SourceFiles
-		let index = HeldFiles.of(files)
+		let index = HeldFiles.of(files, mode: SourceMode.overDisk)
 		return SourceFiles{mode: SourceMode.overDisk, files: files, index: index}
 	end 'overDisk'
 
@@ -1383,7 +1395,7 @@ export type SourceFiles
 
 	// take is the files held, which are no longer held.
 	export function take(mutates self) returns SourceFileList
-		index = HeldFiles.of(SourceFileList.create(0))
+		index = HeldFiles.of(SourceFileList.create(0), mode: mode)
 		return exchange(files, value: SourceFileList.create(0))
 	end 'take'
 
@@ -1494,42 +1506,53 @@ typealias HeldDirectories = Array with HeldDirectory
 
 // HeldFiles index the files that are held in memory, which a program names itself, and so its files of tests are among its
 // source files. A project held in memory is the one project, so it has no project files. Each directory above a held file is
-// found by its absolute path as the host compares it (FilePath.canonicalForCompare), in the one pass that makes the index.
+// found by its absolute path. Whole projects use the host's spelling rule and overlays consult the directory on a case match.
 type HeldFiles
+	var mode as SourceMode
+	var spellings as FoldedNames
 	var places as table.StringMap with Count
 	var directories as table.StringMap with Count
 	var entries as HeldDirectories
-	var named as NameSet
 
-	static function of(files SourceFileList) returns HeldFiles
-		var held = HeldFiles{places: table.StringMap.new(), directories: table.StringMap.new(), entries: HeldDirectories.create(0), named: NameSet.new()}
+	static function of(files SourceFileList, mode SourceMode) returns HeldFiles
+		var held = HeldFiles{mode: mode, spellings: table.StringMap.new(), places: table.StringMap.new(), directories: table.StringMap.new(), entries: HeldDirectories.create(0)}
 		for i in 0 upto files.count() 'each'
 			held.include(files.get(i).path, at: i)
 		end 'each'
 		return held
 	end 'of'
 
+	function rememberDirectory(mutates self, path String) returns String
+		if mode == SourceMode.whole then return FilePath.canonicalForCompare(path)
+		return rememberEntry(spellings, key: path.toLower(), path: path)
+	end 'rememberDirectory'
+
+	function directoryKey(path String) returns String
+		if mode == SourceMode.whole then return FilePath.canonicalForCompare(path)
+		return matchingEntry(spellings, key: path.toLower(), path: path)
+	end 'directoryKey'
+
 	// include enters the file held at place at, spelled path: the first file at a path is the one found there. The file goes
 	// into the directory above it and each directory above that: a name of its absolute path is a directory of the one before
 	// it, or, the last, a file of it.
 	function include(mutates self, path String, at Count)
-		if not places.has(path) then places.insert(path.clone(), value: at)
+		let file = path.clone() if mode == SourceMode.whole else rememberEntry(spellings, key: path.toLower(), path: path)
+		if places.has(file) then return
+		places.insert(file, value: at)
 		let full = absolutePath(path)
 		let n = full.byteLength()
-		var dirEnd = FilePath.rootLengthOf(full) as Count
-		var nameStart = dirEnd
+		var nameStart = FilePath.rootLengthOf(full) as Count
+		var key = self.rememberDirectory(full.sliceBytes(0, endPos: nameStart))
 		while nameStart < n 'names'
 			var nameEnd = nameStart
 			while nameEnd < n and not FilePath.isSeparator(full.byteAt(nameEnd)) 'name'
 				nameEnd = nameEnd + 1
 			end 'name'
 			let name = full.sliceBytes(nameStart, endPos: nameEnd)
-			let key = FilePath.canonicalForCompare(full.sliceBytes(0, endPos: dirEnd))
 			let entry = self.entryAt(key)
 			if nameEnd < n 'directory'
-				let childKey = "{key}{FilePath.separator()}{name}"
-				if not self.named.has(childKey) 'first'
-					self.named.insert(childKey, value: 0)
+				key = self.rememberDirectory(full.sliceBytes(0, endPos: nameEnd))
+				if not self.directories.has(key) 'first'
 					(try entries.get(entry) otherwise panic("project: a held directory past the entries")).dirs.push(name.clone())
 				end 'first'
 			end 'directory' else if isSourceFile(path) 'source'
@@ -1537,7 +1560,6 @@ type HeldFiles
 			end 'source' else if name == ignoreMarkerName 'marker'
 				(try entries.get(entry) otherwise panic("project: a held directory past the entries")).ignored = true
 			end 'marker'
-			dirEnd = nameEnd
 			nameStart = nameEnd + 1
 		end 'names'
 	end 'include'
@@ -1555,20 +1577,24 @@ type HeldFiles
 	// placeOf is the place among the files of the first file held at path.
 	function placeOf(path String) returns Option with Count
 		var slot as Count
+		if places.isEmpty() then return Option.none
 		if places.find(path, slot: slot) then return Option.some(places.valueAt(slot))
+		if spellings.isEmpty() then return Option.none
+		var alias as Count
+		if places.find(matchingEntry(spellings, key: path.toLower(), path: path), slot: alias) then return Option.some(places.valueAt(alias))
 		return Option.none
 	end 'placeOf'
 
 	// holdsBelow is whether a held file lies below the directory dir.
 	function holdsBelow(dir String) returns bool
-		return directories.has(FilePath.canonicalForCompare(absolutePath(dir)))
+		return directories.has(directoryKey(absolutePath(dir)))
 	end 'holdsBelow'
 
 	// listed is listDirectory for the directory dir of the files that are held in memory.
 	function listed(dir String) returns DirectoryListing
 		var listing = DirectoryListing.empty()
 		var slot as Count
-		if directories.find(FilePath.canonicalForCompare(absolutePath(dir)), slot: slot) 'held'
+		if directories.find(directoryKey(absolutePath(dir)), slot: slot) 'held'
 			let entry = try entries.get(directories.valueAt(slot)) otherwise panic("project: a held directory past the entries")
 			listing.files = entry.files.clone()
 			listing.dirs = entry.dirs.clone()

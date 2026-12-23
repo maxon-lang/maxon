@@ -19,6 +19,26 @@ export type Places
 		return sameSpelling(self.identityOf(fullA), b: self.identityOf(fullB))
 	end 'samePlace'
 
+	// sameEntry compares two spellings of an editor path. A difference in case can name one entry on a volume
+	// that ignores case. Ask the volume through samePlace, keeping distinct names through links apart.
+	export function sameEntry(mutates self, a String, b String) returns bool
+		if a == b then return true
+		if a.toLower() != b.toLower() or not self.samePlace(a, b: b) then return false
+		var first = absolutePath(a)
+		var second = absolutePath(b)
+		while first != second 'names'
+			let above = parentDir(first)
+			if above == first then break 'names'
+			let left = try FilePath.from(first) otherwise return false
+			let right = try FilePath.from(second) otherwise return false
+			if File.exists(left) != File.exists(right) then return false
+			if namesBoth(above, a: ast.lastComponent(first), b: ast.lastComponent(second)) then return false
+			first = above
+			second = parentDir(second)
+		end 'names'
+		return true
+	end 'sameEntry'
+
 	// placeBelow is what of path lies below the directory dir, its names apart by the native separator, where path is dir or lies
 	// below it by spelling or through a lexical ancestor that is the same place as dir, as the walk reaches a file below a link
 	// under the link's name. The rest is path's own spelling below that ancestor, so a path is re-spelled under another spelling
@@ -110,6 +130,22 @@ export type Places
 		return FilePath.joinedSpelling(try self.physicalIdentityOf(parent), name: ast.lastComponent(full))
 	end 'identityBelowAncestor'
 end 'Places'
+
+// Even two names differing only in case can be separate links to one target. Only the directory's own
+// listing distinguishes those entries from a single name on a volume that ignores case.
+function namesBoth(dir String, a String, b String) returns bool
+	if a == b then return false
+	let directory = try FilePath.from(dir) otherwise return false
+	let listed = try Directory.list(directory) otherwise return false
+	var first = false
+	var second = false
+	for path in listed 'entries'
+		if ast.lastComponent(path.path) == a then first = true
+		if ast.lastComponent(path.path) == b then second = true
+		if first and second then return true
+	end 'entries'
+	return false
+end 'namesBoth'
 
 // UnresolvedPlace is a path that exists, or lies below one that does, whose physical spelling the system will not give.
 export union UnresolvedPlace implements Error
@@ -226,12 +262,41 @@ export type Walk
 	end 'digest'
 end 'Walk'
 
+// A folded spelling only selects candidates. A directory can hold several of them even on Windows.
+typealias FoldedNames = table.StringMap with ast.StringList
+
+function matchingEntry(names FoldedNames, key String, path String) returns String
+	var slot as Count
+	if not names.find(key, slot: slot) then return path.clone()
+	let candidates = names.valueAt(slot)
+	if candidates.contains(path) then return path.clone()
+	var physical = Places.new()
+	for candidate in candidates 'names'
+		if physical.sameEntry(path, b: candidate) then return candidate.clone()
+	end 'names'
+	return path.clone()
+end 'matchingEntry'
+
+function rememberEntry(mutates names FoldedNames, consumes key String, path String) returns String
+	let entry = matchingEntry(names, key: key, path: path)
+	var slot as Count
+	if names.find(key, slot: slot) and names.valueAt(slot).contains(entry) then return entry
+	var candidates = match consumes names.remove(key) 'prior'
+		some(found) gives found
+		none gives ast.StringList.create(0)
+	end 'prior'
+	candidates.push(path.clone())
+	names.insert(key, value: candidates)
+	return entry
+end 'rememberEntry'
+
 // Claims are the places one walk of a load has reached, each by the spelling that first reached it.
 type Claims
 	var claimed as table.StringMap with Claim
+	var names as FoldedNames
 
 	static function new() returns Claims
-		return Claims{claimed: table.StringMap.new()}
+		return Claims{claimed: table.StringMap.new(), names: FoldedNames.new()}
 	end 'new'
 
 	// claim claims the place of identity, reached by spelling, which passed through a link where linked, by the walk of tier, none
@@ -239,7 +304,7 @@ type Claims
 	// naming both spellings. Where neither did, the walks of two roots of one load overlap: the program's root holds a tier's, or
 	// lies in it, and the reach is refused at the program's spelling, naming the tier.
 	function claim(mutates self, identity String, spelling String, linked bool, tier Option with SourceTier, mutates errs diag.ErrorList) returns bool
-		let key = FilePath.canonicalForCompare(identity)
+		let key = rememberEntry(names, key: FilePath.canonicalForCompare(identity), path: identity)
 		var slot as Count
 		if not claimed.find(key, slot: slot) 'unclaimed'
 			claimed.insert(key, value: Claim.make(spelling.clone(), linked: linked, tier: tier.clone()))

@@ -171,3 +171,40 @@ test 'a replayed document is opened with its last text and version'
 	document.changedTo("three", stated: DocumentVersion.none)
 	expectText(document.openedText(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":5,\"text\":\"three\"\}\}\}", what: "a change with no version")
 end 'a replayed document is opened with its last text and version'
+
+function remembered(mutates relay Relay, method String, params String)
+	let doc = initializeDocOf(params)
+	let node = try doc.getChild(doc.root, key: ParamsKey) otherwise panic("missing params")
+	try relay.rememberDocument(doc, method: method, params: node) otherwise panic("the relay lost the document at {method}")
+end 'remembered'
+
+test 'the relay replays one document through changes of case on a disk that ignores case'
+	let root = scratchRoot("relay-case")
+	let file = root.join("Main.maxon")
+	let other = root.join("main.maxon")
+	writtenFile(file, text: "disk")
+	let first = fileUriOf(file)
+	let second = fileUriOf(other)
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = Relay.make(input.handle, route: SessionRoute.unrouted, slot: root, childArguments: StringArray.create(0), initializeBody: "", initializeId: jsonrpc.RequestId.number(1), inProcessAnswer: "", watch: WatchSupport.unsupported, gates: project.WorkGates.ofEnvironment())
+	for uri in [first.clone(), second] 'open'
+		remembered(relay, method: MethodDidOpen, params: "\{\"textDocument\":\{\"uri\":\"{uri}\",\"languageId\":\"maxon\",\"version\":1,\"text\":\"one\"\}\}")
+	end 'open'
+	let same = File.exists(other)
+	expectTrue(relay.documents.count() == (1 if same else 2), what: "open document count")
+	if same then try File.rename(file, to: other) otherwise panic("case change failed")
+	remembered(relay, method: MethodDidChange, params: "\{\"textDocument\":\{\"uri\":\"{first}\",\"version\":2\},\"contentChanges\":[\{\"text\":\"two\"\}]\}")
+	expectText((try relay.documents.get(0) otherwise panic("no document")).text, expected: "two", what: "changed text")
+	remembered(relay, method: MethodDidClose, params: "\{\"textDocument\":\{\"uri\":\"{first}\"\}\}")
+	expectTrue(relay.documents.isEmpty() == same, what: "closed the named file")
+	input.handle.shutdown()
+	input.wait()
+	_ = Directory.removeTree(root)
+end 'the relay replays one document through changes of case on a disk that ignores case'
+
+test 'a drive letter has either case and an untitled uri keeps its case'
+	#if os(Windows)
+		expectTrue(sameDocument("file:///C:/Main.maxon", b: "file:///c:/Main.maxon"), what: "drive letter")
+	#endif
+	expectTrue(not sameDocument("untitled:Main", b: "untitled:main"), what: "untitled documents")
+end 'a drive letter has either case and an untitled uri keeps its case'
