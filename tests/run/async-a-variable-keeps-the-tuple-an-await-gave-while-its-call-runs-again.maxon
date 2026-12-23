@@ -1,0 +1,92 @@
+//> rack 1 1, rack 2 2
+//> rack 2 2, rack 3 3
+//> rack 3 3, rack 4 4
+//> rack 3 at 2
+//> b2 a1, a1 b2
+//> a1 b2, b2 a1
+//> b2 a1, a1 b2
+// The coroutine of a function that lends a tuple writes it when it finishes, which may be before its await, or though its promise
+// is cancelled: a variable that took the tuple of the pass before keeps it until it is assigned, as with the call without 'async'.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+type Rack
+	export var nums as Nums
+	export var name as String
+
+	static function make(n Num) returns Self
+		return Self{nums: Nums from [n, n], name: "rack {n}"}
+	end 'make'
+end 'Rack'
+
+typealias Racks = Array with Rack
+
+function rackAt(rs Racks, i ElementIndex) returns borrowed Rack
+	return try rs.get(i) otherwise panic("index")
+end 'rackAt'
+
+function partsAt(rs Racks, i ElementIndex) returns borrowed (String, Nums)
+	Scheduler.yield()
+	return (rackAt(rs, i: i).name, rackAt(rs, i: i).nums)
+end 'partsAt'
+
+function numberedAt(rs Racks, i ElementIndex, index Num) returns borrowed (String, Num)
+	Scheduler.yield()
+	return (rackAt(rs, i: i).name, index)
+end 'numberedAt'
+
+function swap(p (String, String)) returns borrowed (String, String)
+	Scheduler.yield()
+	return (p.1, p.0)
+end 'swap'
+
+function first(p (String, Nums)) returns Num
+	return try p.1.first() otherwise 0
+end 'first'
+
+function replaced(rs Racks)
+	var z = partsAt(rs, i: 0)
+	for i in 1 upto 4 'each'
+		let p = async partsAt(rs, i: i)
+		sleep(1)
+		let before = first(z)
+		print("{z.0} {before}, ")
+		z = await p
+		print("{z.0} {first(z)}\n")
+	end 'each'
+end 'replaced'
+
+function cancelled(rs Racks)
+	var best = numberedAt(rs, i: 0, index: 10)
+	for i in 1 upto 4 'each'
+		let p = async numberedAt(rs, i: i, index: i)
+		sleep(1)
+		if i == 2 'take'
+			best = await p
+		end 'take' else 'leave'
+			p.cancel()
+		end 'leave'
+	end 'each'
+	print("{best.0} at {best.1}\n")
+end 'cancelled'
+
+function turned(t (String, String))
+	var z = swap(t)
+	for _ in 0 upto 3 'each'
+		let p = async swap(z)
+		sleep(1)
+		print("{z.0} {z.1}, ")
+		z = await p
+		print("{z.0} {z.1}\n")
+	end 'each'
+end 'turned'
+
+function main() returns ExitCode
+	let rs = [Rack.make(1), Rack.make(2), Rack.make(3), Rack.make(4)]
+	replaced(rs)
+	cancelled(rs)
+	turned(("a{1}", "b{2}"))
+	return 0
+end 'main'

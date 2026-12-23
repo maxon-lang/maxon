@@ -1,0 +1,59 @@
+// A 'mutates' parameter may take the promise out of the variable it is given, and what holds it then may leave the scope of what
+// the coroutine reads, so the variable of a tied promise is passed to none, exchange's place among them (E3212).
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias Weight = Promise with Tag
+
+function weigh(x Tags) returns Tag
+	sleep(1)
+	return try x.count() as Tag otherwise 0
+end 'weigh'
+
+function pick(x Tags) returns borrowed Tags
+	return x
+end 'pick'
+
+function made() returns Tags
+	return Tags from [4]
+end 'made'
+
+function swapped(mutates p Weight, consumes q Weight) returns Weight
+	return exchange(p, value: q)
+end 'swapped'
+
+function exchanged() returns Weight
+	let tags = Tags from [1, 2]
+	var p = async weigh(tags)
+	let old = exchange(p, value: async weigh(Tags from [3]))
+	_ = await p
+	return old
+end 'exchanged'
+
+function passed() returns Weight
+	let tags = Tags from [1, 2]
+	var p = async weigh(tags)
+	let old = swapped(p, q: async weigh(Tags from [3]))
+	_ = await p
+	return old
+end 'passed'
+
+function exchangedLent()
+	let tags = Tags from [1, 2]
+	var p = async pick(tags)
+	let old = exchange(p, value: async made())
+	print("{(await p).count()} {(await old).count()}\n")
+end 'exchangedLent'
+
+function main() returns ExitCode
+	print("{await exchanged()} {await passed()}\n")
+	exchangedLent()
+	return 0
+end 'main'
+
+// expect-error: E3212 at 29:21
+// expect-error: E3212 at 37:20
+// expect-error: E3212 at 45:21
+
+// unsupported-targets: wasm32-wasi

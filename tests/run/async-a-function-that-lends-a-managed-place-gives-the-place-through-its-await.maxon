@@ -1,0 +1,109 @@
+// The await of a function that returns a managed place 'borrowed' gives the place that the call without async gives, whatever
+// lends it: a variable, a field, a method's lend, or a generic function's argument at a String, a record held in place, a tuple
+// or a number. The place keeps its owner, which drops it once.
+//> direct 3 awaited 3 owner 3
+//> bound 3
+//> shelf-1
+//> shelf-1
+//> record 3 4 shelf-1
+//> number 7
+//> tuple 4 shelf-1
+//> generic shelf-1 2 9
+//> still 4 shelf-1
+// unsupported-targets: wasm32-wasi
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+type Point
+	export var x as Tag
+	export var y as Tag
+
+	static function at(x Tag, y Tag) returns Self
+		return Self{x: x, y: y}
+	end 'at'
+end 'Point'
+
+type Shelf
+	export var name as String
+	export var corner as Point
+	export var tags as Tags
+
+	static function make() returns Self
+		return Self{name: "shelf-{1}", corner: Point.at(3, y: 4), tags: Tags from [1, 2, 3]}
+	end 'make'
+
+	function title() returns borrowed String
+		return self.name
+	end 'title'
+
+	static function named(s Shelf) returns borrowed String
+		return s.name
+	end 'named'
+end 'Shelf'
+
+function pick(x Tags) returns borrowed Tags
+	return x
+end 'pick'
+
+function same(x T) uses T returns borrowed T
+	Scheduler.yield()
+	return x
+end 'same'
+
+function cornerOf(s Shelf) returns borrowed Point
+	return s.corner
+end 'cornerOf'
+
+function through(x T) uses T returns borrowed T
+	return await async same(x)
+end 'through'
+
+function ofVariable(tags Tags)
+	let picked = async pick(tags)
+	print("direct {pick(tags).count()} awaited {(await picked).count()} owner {tags.count()}\n")
+	let bound = await async pick(tags)
+	print("bound {bound.count()}\n")
+end 'ofVariable'
+
+function ofStatic(s Shelf)
+	print("{await async Shelf.named(s)}\n")
+end 'ofStatic'
+
+function ofLend(s Shelf)
+	let title = async same(s.title())
+	print("{await title}\n")
+end 'ofLend'
+
+function ofRecord(s Shelf)
+	let starting = async cornerOf(s)
+	let corner = await starting
+	let name = await async Shelf.named(s)
+	print("record {corner.x} {corner.y} {name}\n")
+end 'ofRecord'
+
+function ofGeneric(s Shelf)
+	let number = 7 as Tag
+	print("number {await async same(number)}\n")
+	let pair = (4 as Tag, s.name.clone())
+	let started = async same(pair)
+	let got = await started
+	print("tuple {got.0} {got.1}\n")
+	let tags = Tags from [1, 2]
+	print("generic {through(s.name)} {through(tags).count()} {through(9 as Tag)}\n")
+end 'ofGeneric'
+
+function round()
+	ofVariable([1, 2, 3])
+	let s = Shelf.make()
+	ofStatic(s)
+	ofLend(s)
+	ofRecord(s)
+	ofGeneric(s)
+	print("still {s.corner.y} {s.name}\n")
+end 'round'
+
+function main() returns ExitCode
+	round()
+	return 0
+end 'main'

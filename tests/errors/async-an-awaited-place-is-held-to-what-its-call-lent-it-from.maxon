@@ -1,0 +1,100 @@
+// What the await of a function that returns a managed place 'borrowed' gives is held to what its call may lend it from, as what
+// the call without async gives is: a change of the lender while a let still reads the place is E3186, also in a loop, and a var
+// that views one lender is given no place of another. The place is moved nowhere, and a function that returns it 'borrowed'
+// lends it only from what its caller lent it.
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+type Rack
+	export var tags as Tags
+
+	static function make() returns Self
+		return Self{tags: Tags from [1, 2]}
+	end 'make'
+end 'Rack'
+
+function pick(x Tags) returns borrowed Tags
+	return x
+end 'pick'
+
+function keep(consumes x Tags) returns Count
+	return x.count()
+end 'keep'
+
+function direct()
+	var tags = Tags from [1, 2, 3]
+	let got = pick(tags)
+	tags.push(4)
+	print("{got.count()}\n")
+end 'direct'
+
+function bound()
+	var tags = Tags from [1, 2, 3]
+	let starting = async pick(tags)
+	let got = await starting
+	tags.push(4)
+	print("{got.count()}\n")
+end 'bound'
+
+function atOnce()
+	var rack = Rack.make()
+	let got = await async pick(rack.tags)
+	rack.tags.push(4)
+	print("{got.count()}\n")
+end 'atOnce'
+
+function looped()
+	var tags = Tags from [1, 2, 3]
+	for _ in 0 upto 2 'passes'
+		let got = await async pick(tags)
+		tags.push(4)
+		print("{got.count()}\n")
+	end 'passes'
+end 'looped'
+
+function viewed(a Tags, b Tags)
+	var view = pick(a)
+	let starting = async pick(b)
+	view = await starting
+	print("{view.count()}\n")
+end 'viewed'
+
+function stored(tags Tags)
+	var rack = Rack.make()
+	rack.tags = await async pick(tags)
+	print("{keep(await async pick(rack.tags))}\n")
+end 'stored'
+
+function returned(tags Tags) returns Tags
+	return await async pick(tags)
+end 'returned'
+
+function lentOn() returns borrowed Tags
+	let own = Tags from [1]
+	return await async pick(own)
+end 'lentOn'
+
+function main() returns ExitCode
+	direct()
+	bound()
+	atOnce()
+	looped()
+	let tags = Tags from [1, 2]
+	viewed(tags, b: tags)
+	stored(tags)
+	print("{returned(tags).count()} {lentOn().count()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3186 at 28:2
+// expect-error: E3186 at 36:2
+// expect-error: E3186 at 43:7
+// expect-error: E3186 at 51:3
+// expect-error: E3927 at 59:9
+// expect-error: E3900 at 65:14
+// expect-error: E3901 at 66:15
+// expect-error: E3900 at 70:9
+// expect-error: E3926 at 75:26
+
+// unsupported-targets: wasm32-wasi

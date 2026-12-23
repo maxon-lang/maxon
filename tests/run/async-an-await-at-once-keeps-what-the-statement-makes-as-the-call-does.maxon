@@ -1,0 +1,110 @@
+// The await of a coroutine in the statement that starts it takes every argument that the call without async takes: one that lies
+// in a value the statement makes, and one that borrows it, written or left to a default. The statement drops the value once, after
+// the coroutine has ended, whether it returned, threw into a try of the same statement, or was cancelled before or after it
+// started, also where the green thread that awaits is itself cancelled.
+//> lies in 5 5 borrows 5 5 temporary 5
+//> tried 5 0 5 0 text late
+//> cancelled
+//> outer 5
+//> both 7 3
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias Seen = ArrayView with Num
+
+enum Refusal implements Error
+	late
+end 'Refusal'
+
+function numbers(n Num) returns Nums
+	var out = Nums.create(0)
+	for i in 0 upto n 'each'
+		out.push(i)
+	end 'each'
+	return out
+end 'numbers'
+
+function pick(b Nums = numbers(5)) returns borrowed Nums
+	return b
+end 'pick'
+
+function walkOf(b Nums) returns Seen
+	return b.slice(0, endIndex: b.count())
+end 'walkOf'
+
+function size(b Nums) returns Count
+	sleep(1)
+	return b.count()
+end 'size'
+
+function head(w Seen = walkOf(numbers(5))) returns Count
+	sleep(1)
+	return w.count()
+end 'head'
+
+function sized(b Nums, fails bool) returns Count throws Refusal
+	sleep(1)
+	if fails then throw Refusal.late
+	return b.count()
+end 'sized'
+
+function headed(w Seen, fails bool) returns Count throws Refusal
+	sleep(1)
+	if fails then throw Refusal.late
+	return w.count()
+end 'headed'
+
+function text(b Nums, fails bool) returns String throws Refusal
+	sleep(1)
+	if fails then throw Refusal.late
+	return "text {b.count()}"
+end 'text'
+
+function both(b Nums, w Seen) returns Count
+	sleep(1)
+	return b.count() + w.count()
+end 'both'
+
+function tried()
+	let a = try await async sized(pick(numbers(5)), fails: false) otherwise 0
+	let b = try await async sized(pick(numbers(5)), fails: true) otherwise 0
+	let c = try await async headed(walkOf(numbers(5)), fails: false) otherwise 0
+	let d = try await async headed(walkOf(numbers(5)), fails: true) otherwise 0
+	print("tried {a} {b} {c} {d} ")
+	let e = try await async text(pick(), fails: true) otherwise (e) 'late'
+		print("text {e.name}\n")
+		return
+	end 'late'
+	print("unreached {e}\n")
+end 'tried'
+
+function cancelled()
+	(async size(pick(numbers(5)))).cancel()
+	(async head(walkOf(numbers(5)))).cancel()
+	(async size(pick())).cancel()
+	(async head()).cancel()
+	print("cancelled\n")
+end 'cancelled'
+
+function outer() returns Count
+	return try await async size(pick(numbers(3))) + await async head(walkOf(numbers(2))) otherwise 0
+end 'outer'
+
+function cancelledOuter()
+	let running = async outer()
+	Scheduler.yield()
+	running.cancel()
+	print("outer {await async outer()}\n")
+end 'cancelledOuter'
+
+function main() returns ExitCode
+	print("lies in {await async size(pick(numbers(5)))} {await async size(pick())} borrows {await async head(walkOf(numbers(5)))} {await async head()} temporary {await async size(numbers(5))}\n")
+	tried()
+	cancelled()
+	cancelledOuter()
+	let kept = numbers(4)
+	print("both {await async both(pick(kept), w: walkOf(numbers(3)))} {await async both(pick(numbers(1)), w: walkOf(numbers(2)))}\n")
+	return 0
+end 'main'

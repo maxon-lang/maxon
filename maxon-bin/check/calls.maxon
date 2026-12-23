@@ -1666,7 +1666,13 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if not infer(c, p: p, ms: ms, node: call, callee: callee, params: generics, specs: declared, ordered: ordered, result: result, erasable: erasable, code: code, args: inferred, errs: errs) then return ast.noType
 		args = inferred
 	end 'infer'
-	if instanced 'given'
+	if instanced and intrinsic == ast.Intrinsic.intrPromiseCancel 'cancel'
+		noteAwaitedLend(c, p: p, ms: ms, at: call, promise: ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call)))
+		// A cancel drops what the coroutine gave, which the promise owns but where its function lends it.
+		var dropped = args.clone()
+		if ast.awaitedLend(c.typing, at: call) != 0 then try dropped.set(0, value: p.builtins.erasedTy) otherwise panic("check: a promise with no result type")
+		queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: dropped)
+	end 'cancel' else if instanced 'given'
 		queueInstanceBounds(c, p: p, ms: ms, off: off, method: target, args: args)
 	end 'given' else 'checks'
 		queueInstanceChecks(c, p: p, ms: ms, off: off, callee: target, params: generics, args: args)

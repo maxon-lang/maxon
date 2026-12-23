@@ -753,6 +753,86 @@ end 'main'
 error E3943: <fragment>:28:2: 'token' is lent to the coroutine of the `async` call at 27:16, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the await, or pass the coroutine a copy
 ```
 
+<!-- test: error.a-change-of-what-a-lent-promise-reads-names-a-copy-a-variable-holds -->
+What the await of `pick` gives lies in what `pick` was given, so a copy that the statement makes would end too soon (E3927): the fix names one that a variable holds.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+function pick(x Nums) returns borrowed Nums
+	sleep(1)
+	return x
+end 'pick'
+
+function main() returns ExitCode
+	var n = Nums from [1, 2]
+	let copy = n.clone()
+	let p = async pick(n)
+	n.push(3)
+	print("{(await p).count()} {copy.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3943: <fragment>:15:2: 'n' is lent to the coroutine of the `async` call at 14:10, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the last use of what that await gives, or bind a copy to a variable and pass the coroutine that variable
+```
+
+<!-- test: error.a-place-a-function-value-reads-is-changed-by-no-coroutine-and-the-fix-names-a-copy-a-variable-holds -->
+`read` could run while a coroutine changes what it reads. A `mutates` parameter takes no copy that is made in the call (E2013), and what `renamed` lends from one would end with the statement (E3927), so the fix names a copy that a variable holds.
+
+```maxon
+type Jar
+	export var name as String
+
+	static function make(n Count) returns Self
+		return Self{name: "jar {n}"}
+	end 'make'
+end 'Jar'
+
+type Tree
+	var j as Jar
+
+	static function make() returns Self
+		return Self{j: Jar.make(1)}
+	end 'make'
+
+	function jar() returns borrowed Jar
+		return self.j
+	end 'jar'
+end 'Tree'
+
+function renamed(mutates j Jar) returns borrowed Jar
+	sleep(1)
+	j.name = "renamed {1}"
+	return j
+end 'renamed'
+
+function rename(mutates j Jar) returns Count
+	sleep(1)
+	j.name = "again {1}"
+	return 5
+end 'rename'
+
+function use(mutates t Tree)
+	let read = function() gives "{t.jar().name}"
+	let p = async renamed(t.jar())
+	let n = await async rename(t.jar())
+	print("{(await p).name} {n} {read()}\n")
+end 'use'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	use(t)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: <fragment>:36:26: 't' is borrowed by 'read', a function value that lives while the coroutine of this `async` call has it, and could reach it then; bind a copy to a variable and pass the coroutine that variable, or end the function value's scope first
+error E3186: <fragment>:37:31: 't' is borrowed by 'read', a function value that lives while the coroutine of this `async` call has it, and could reach it then; bind a copy to a variable and pass the coroutine that variable, or end the function value's scope first
+```
+
 <!-- test: a-unique-parameter-is-usable-and-closable-after-the-await -->
 Once `promise` is awaited the lend has ended: `over` reads `token` and closes it, and `after` is the value the coroutine saw, so the sum is 11.
 

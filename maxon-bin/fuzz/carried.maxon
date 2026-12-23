@@ -16,6 +16,10 @@ enum CarriedStep
 	nested
 	// changed changes the tuples of an array of its own through the variable of a for mutates.
 	changed
+	// awaited and awaitedOwn start the call as a coroutine, which runs before the variable is read and is then awaited, or in a
+	// pass the step does not run in cancelled.
+	awaited
+	awaitedOwn
 end 'CarriedStep'
 
 function carriedStepText(step CarriedStep) returns String
@@ -27,6 +31,8 @@ function carriedStepText(step CarriedStep) returns String
 		fellBack gives "read after a change through a fallback that is the variable"
 		nested gives "read after a change through a tuple in a tuple"
 		changed gives "beside tuples a for mutates changes"
+		awaited gives "given a row's by an await or not, its promise cancelled"
+		awaitedOwn gives "turned round by an await or not, its promise cancelled"
 	end 'step'
 end 'carriedStepText'
 
@@ -129,8 +135,10 @@ type CarriedCase
 			picked gives self.given(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at)
 			kept gives joined(["{kwLet} kept{at} = {own}"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: [noted("kept{at}")]))
 			fellBack gives self.fellBack(drawn, name: name, at: at)
-			nested gives joined(["{kwLet} nest{at} = {helper}Nest({name})"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: ["_ = {helper}Nest({name})", noted("nest{at}.0")]))
+			nested gives joined(["{kwLet} nest{at} = {"{kwAwait} {kwAsync} " if drawn.on == 1 else ""}{helper}Nest({name})"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: ["_ = {helper}Nest({name})", noted("nest{at}.0")]))
 			changed gives self.changed(at)
+			awaited gives self.started(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at)
+			awaitedOwn gives self.started(drawn, name: name, lent: own, at: at)
 		end 'step'
 	end 'lines'
 
@@ -163,6 +171,17 @@ type CarriedCase
 		end 'pass'
 	end 'given'
 
+	// started starts the coroutine of the call lent, reads the variable name once it ran, and gives the variable what the await gives
+	// in the passes the step runs in.
+	function started(drawn DrawnStep, name String, lent String, at Count) returns StringList
+		let taken = "{kwAwait} q{at}"
+		let ends = match drawn.pass 'pass'
+			some(only) gives ["{kwIf} i == {only} 'only{at}'", "\t{name} = {taken}", "{kwEnd} 'only{at}' {kwElse} 'left{at}'", "\tq{at}.cancel()", "{kwEnd} 'left{at}'"]
+			none gives ["{name} = {taken}"]
+		end 'pass'
+		return joined(["{kwLet} q{at} = {kwAsync} {lent}", "sleep(1)", noted(name)], after: ends)
+	end 'started'
+
 	// run runs the step in the pass numbered at, and is what it reads.
 	function run(mutates self, drawn DrawnStep, at Count) returns String
 		let own = self.varAt(drawn.on).turned("")
@@ -174,10 +193,12 @@ type CarriedCase
 		let given = match drawn.step 'step'
 			turned or
 			nested or
+			awaitedOwn or
 			kept gives own.clone()
 			crossed gives self.varAt(drawn.other()).turned("")
 			picked or
 			changed or
+			awaited or
 			fellBack gives self.rowAt(at).clone()
 		end 'step'
 		if drawn.runs(at) then (try vars.get(drawn.on) otherwise panic("fuzz: a variable a case has not")).holding(given)
@@ -189,6 +210,8 @@ type CarriedCase
 			kept or
 			nested gives own.wanted()
 			fellBack gives "{before}{own.wanted()}" if drawn.on == 1 else before
+			awaited or
+			awaitedOwn gives before
 		end 'read'
 	end 'run'
 end 'CarriedCase'
@@ -226,9 +249,10 @@ function tupleCarriedCase(d CaseDraw, helper String, number Count) returns CaseT
 	end 'rows'
 	let first = try rows.get(0) otherwise panic("fuzz: a case of no rows")
 	let second = try rows.get(1) otherwise panic("fuzz: a case of one row")
-	let vars = [first.turned("z"), CarriedVar.make("w", first: second.first, second: second.second)]
+	let vars = [CarriedVar.make("z", first: first.first, second: first.second), CarriedVar.make("w", first: second.first, second: second.second)]
 	var c = CarriedCase.make(helper, texts: texts, rows: rows.clone(), vars: vars)
-	body.append(["{kwVar} z = {helper}Turn({helper}Take(rows, at: 0))", "{kwVar} w = {helper}Take(rows, at: 1)", "{kwVar} seen = {quoted("")}"])
+	// Both are bound to what lies in the rows, which a var may then be given another of: a Turn of numbers lends from nothing.
+	body.append(["{kwVar} z = {helper}Take(rows, at: 0)", "{kwVar} w = {helper}Take(rows, at: 1)", "{kwVar} seen = {quoted("")}"])
 	let made = "({quoted("c")}, {quoted("d")})" if texts else "(3, 4)"
 	body.append(["{kwVar} changed = {helper}Rows.create(0)", "changed.push({made})", "changed.push({made})"])
 	var steps = DrawnSteps.create(0)

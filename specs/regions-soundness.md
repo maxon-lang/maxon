@@ -5001,7 +5001,7 @@ error E3900: <fragment>:37:28: 'echo' returns a place it borrows from its argume
 ```
 
 <!-- test: error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call -->
-A closure that captures a borrowed payload cannot be given to the parameter of an `async` call (E3925), and its body cannot give the payload (E3900). A function that returns the payload `borrowed` cannot be started (E2015).
+A closure that captures a borrowed payload cannot be given to the parameter of an `async` call that is awaited later (E3925), and its body cannot give the payload, also where the call is awaited at once (E3900). What the await of a function that returns the payload `borrowed` gives is moved into no owner either (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5032,6 +5032,17 @@ function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
+function finished(consumes making Promise with ByteArray) returns ByteArray
+	return await making
+end 'finished'
+
+function returnFromLaterCoroutine(holder Holder) returns ByteArray
+	match holder.slot 'take'
+		full(bytes) then return finished(async apply(function() gives bytes))
+		empty then return ByteArray.create(0)
+	end 'take'
+end 'returnFromLaterCoroutine'
+
 function returnFromCoroutine(holder Holder) returns ByteArray
 	match holder.slot 'take'
 		full(bytes) then return await async apply(function() gives bytes)
@@ -5052,15 +5063,16 @@ end 'returnEchoedField'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	print("{returnFromCoroutine(holder).count()} {returnEchoedPayload(holder).count()} {returnEchoedField(holder).count()}\n")
+	print("{returnFromLaterCoroutine(holder).count()} {returnFromCoroutine(holder).count()} {returnEchoedPayload(holder).count()} {returnEchoedField(holder).count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3925: <fragment>:32:45: this function value borrows 'bytes', which it captured, so it cannot be moved into parameter 'make': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
-error E3900: <fragment>:32:62: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E2015: <fragment>:39:33: `async echo(…)` gives a place that 'echo' returns 'borrowed', and the promise carries it past what lends it: start a function that returns a value of its own, '.clone()' of the place for one
-error E2015: <fragment>:45:15: `async echo(…)` gives a place that 'echo' returns 'borrowed', and the promise carries it past what lends it: start a function that returns a value of its own, '.clone()' of the place for one
+error E3925: <fragment>:36:48: this function value borrows 'bytes', which it captured, so it cannot be moved into parameter 'make': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: <fragment>:36:65: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:43:62: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:50:27: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:56:9: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-coroutine-over-a-closure-giving-a-copy-of-a-moved-out-payload-returns-it -->

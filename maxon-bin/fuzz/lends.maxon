@@ -1062,15 +1062,21 @@ function asyncGivenText(given AsyncGiven) returns String
 	end 'given'
 end 'asyncGivenText'
 
+// coroutineDraw is the draw of a lender whose place a coroutine is given or gives: one that owns it, held by a var.
+function coroutineDraw(d CaseDraw) returns LentDraw
+	var s = d.lent.clone()
+	if s.place == LentPlace.view then s.place = LentPlace.element
+	s.fixed = false
+	return s
+end 'coroutineDraw'
+
 // lendAsyncCase lends a place to a coroutine to read, the receiver of one that then changes through a lend, or a place to
 // change. A change before the await is E3186 or E3943, and a use of a receiver lent to be changed is E3102. Calmed,
 // the coroutine is given a copy, or the use is left out.
 function lendAsyncCase(d CaseDraw, number Count, calm bool) returns CaseText
-	var s = d.lent.clone()
+	var s = coroutineDraw(d)
 	let forms = AsyncUse.allCases
 	let use = try forms.get(s.formOf(forms.count())) otherwise panic("fuzz: a form past what a coroutine is lent")
-	if s.place == LentPlace.view then s.place = LentPlace.element
-	s.fixed = false
 	let ways = AsyncGiven.allCases
 	let way = try ways.get(s.formAfter(forms.count(), count: ways.count())) otherwise panic("fuzz: a form past how a coroutine is given a lend")
 	if use == AsyncUse.receiver then s.settleOwned()
@@ -1129,6 +1135,126 @@ function lendAsyncFilled(l Lending, d CaseDraw, calm bool) returns LendUse
 	let lines = awaited(l, started: "{l.helper("Fill")}({lend(l, root: "s")}, pick: pick)", before: used)
 	return LendUse.coded(lines, facts: "changed by a coroutine{writtenText(d.changes, what: "read of the receiver before the await")}", ruled: d.changes, breaks: false, code: diag.errUseAfterMove)
 end 'lendAsyncFilled'
+
+// AwaitedUse is what a case does with the promise of a function that lends a place: binds what the await gives and changes the
+// receiver after it, starts it on a receiver the statement makes and awaits it later, hands it on where it was lent nothing, or
+// gives its variable the promise of a value.
+enum AwaitedUse
+	bound
+	made
+	handedOn
+	replaced
+end 'AwaitedUse'
+
+function awaitedUseText(use AwaitedUse) returns String
+	return match use 'use'
+		bound gives "what its await gives bound"
+		made gives "started before its await"
+		handedOn gives "its promise returned"
+		replaced gives "its variable awaited a second time"
+	end 'use'
+end 'awaitedUseText'
+
+// lendAwaitedCase starts a function that lends the place of a receiver it is given, and uses what the await gives. A change of
+// the receiver while the place is read is E3186, a promise over a receiver that ends with its statement E3927, and a promise
+// handed on, or a variable that is given a second one, E3212. The first two break where the place is read after what it lies in
+// ended, and the last where nobody drops the value it gives. A scalar is a value by the await, so the rules hold nothing of it. Calmed, the place is copied, the receiver is bound first, the
+// promise is awaited where it is made, or the second one has a variable of its own.
+function lendAwaitedCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = coroutineDraw(d)
+	let forms = AwaitedUse.allCases
+	let use = try forms.get(s.formOf(forms.count())) otherwise panic("fuzz: a form past the uses of a lent promise")
+	// An async call starts no function that gives a float (E2015).
+	if s.word == LentWord.real then s.word = LentWord.tag
+	s.converts = 0
+	s.mutating = false
+	s.settleOwned()
+	let l = Lending.make(s, number: number)
+	let give = l.helper("Give")
+	let given = match use 'use'
+		bound gives awaitedBound(l, d: d, calm: calm)
+		made gives awaitedMade(l, d: d, calm: calm)
+		handedOn gives awaitedHandedOn(l, d: d, calm: calm)
+		replaced gives awaitedReplaced(l, d: d, calm: calm)
+	end 'use'
+	var out = staged(l, use: given)
+	let place = "s.{l.usedName()}()"
+	out.helpers.push(block("{kwFunction} {give}(s {l.rootType()}) {kwReturns} {kwBorrowed} {l.givenType()}", label: give, body: ["Scheduler.yield()", "{kwReturn} {tried(place, fallback: panicking("lent")) if s.throwing else place}"]))
+	if use == AwaitedUse.replaced 'replaced'
+		let own = l.helper("Own")
+		out.helpers.push(block("{kwFunction} {own}(s {l.rootType()}) {kwReturns} {l.givenType()}", label: own, body: ["{kwReturn} {copiedIf(lend(l, root: "s"), calm: s.managed())}"]))
+	end 'replaced'
+	if use == AwaitedUse.handedOn then out.helpers.append(handedOnHelpers(l, d: d, awaits: calm and d.same))
+	return out
+end 'lendAwaitedCase'
+
+// startedOn is the start of the coroutine that lends the place of the receiver root.
+function startedOn(l Lending, root String) returns String
+	return "{kwAsync} {l.helper("Give")}({root})"
+end 'startedOn'
+
+// awaitedBound binds what the await gives, at once or after the promise was bound, and changes the receiver after it.
+function awaitedBound(l Lending, d CaseDraw, calm bool) returns LendUse
+	let direct = d.same
+	let given = "{kwAwait} {startedOn(l, root: "s") if direct else "q"}"
+	var use = lendBound(l, d: d, introduced: kwLet, lent: copiedIf(given, calm: calm and l.d.managed()))
+	if not direct then use.lines = joined(["{kwLet} q = {startedOn(l, root: "s")}"], after: use.lines)
+	use.facts = "{awaitedUseText(AwaitedUse.bound)}, {use.facts}"
+	return use
+end 'awaitedBound'
+
+// awaitedMade starts the coroutine on a receiver that the statement makes or on a let's, and reads the place in a later
+// statement, straight from the await.
+function awaitedMade(l Lending, d CaseDraw, calm bool) returns LendUse
+	let ends = d.changes and l.d.managed()
+	let receiver = madeReceiver(l, k: changedValue)
+	let apart = calm or not d.changes
+	var lines = onlyIf(apart, line: "{kwLet} t = {receiver}")
+	lines.push("{kwLet} q = {startedOn(l, root: "t" if apart else receiver)}")
+	lines.append(lentReads(l, e: "({kwAwait} q)"))
+	let on = "that ends with its start" if d.changes else "of a let"
+	return LendUse.coded(lines, facts: "{awaitedUseText(AwaitedUse.made)} on a receiver {on}", ruled: ends, breaks: ends, code: diag.errBorrowEscapes)
+end 'awaitedMade'
+
+// awaitedHandedOn returns the promise of a function that is given nothing: one that lends a literal, which only an await in the
+// function that started it takes, or one that gives a String of its own (handedOnHelpers).
+function awaitedHandedOn(l Lending, d CaseDraw, calm bool) returns LendUse
+	let hand = "{l.helper("Hand")}()"
+	let read = hand if calm and d.same else "{kwAwait} {hand}"
+	let given = "a place" if d.same else "a value"
+	return LendUse.coded([readText(read)], facts: "{awaitedUseText(AwaitedUse.handedOn)}, its function giving {given}", ruled: d.same, breaks: false, code: diag.errTiedPromise)
+end 'awaitedHandedOn'
+
+// handedOnHelpers are the function that awaitedHandedOn starts and the one that returns its promise, or where awaits what the
+// await gives.
+function handedOnHelpers(l Lending, d CaseDraw, awaits bool) returns Blocks
+	let fixed = l.helper("Fixed")
+	let hand = l.helper("Hand")
+	let lends = "{kwBorrowed} " if d.same else ""
+	let given = quoted("handed") if d.same else made("handed", from: "1")
+	let start = "{kwAsync} {fixed}()"
+	let result = "String" if awaits else "Promise {kwWith} String"
+	let returned = "({kwAwait} {start}).clone()" if awaits else start
+	return [block("{kwFunction} {fixed}() {kwReturns} {lends}String", label: fixed, body: ["{kwReturn} {given}"]), block("{kwFunction} {hand}() {kwReturns} {result}", label: hand, body: ["{kwReturn} {returned}"])]
+end 'handedOnHelpers'
+
+// awaitedReplaced awaits a variable's promise, gives it that of a function that gives a copy of its own, which nothing drops
+// where the await is taken for a place of the first receiver, and awaits it again.
+function awaitedReplaced(l Lending, d CaseDraw, calm bool) returns LendUse
+	let ruled = d.changes and l.d.managed()
+	let apart = calm or not d.changes
+	let second = "w" if apart else "q"
+	let bound = "{kwLet} w" if apart else "q"
+	var lines = ["{introducer(not apart)} q = {startedOn(l, root: "s")}"]
+	lines.append(lentReads(l, e: "({kwAwait} q)"))
+	lines.push("{bound} = {kwAsync} {l.helper("Own")}({madeReceiver(l, k: changedValue)})")
+	lines.push("{kwLet} v = {kwAwait} {second}")
+	lines.append(lentReads(l, e: "v"))
+	let on = "by a promise of a value" if d.changes else "in a variable of its own"
+	var use = LendUse.coded(lines, facts: "{awaitedUseText(AwaitedUse.replaced)} {on}", ruled: ruled, breaks: ruled, code: diag.errTiedPromise)
+	use.kinds = [ir.leakViolation]
+	return use
+end 'awaitedReplaced'
 
 // ClosureUse is what a closure does with a lend of a receiver it captures: writes through it, reads through it while the place
 // changes, writes through it where its type does not let it, or reads through it once the receiver was replaced.

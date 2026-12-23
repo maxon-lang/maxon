@@ -1,0 +1,78 @@
+// The promise of a function that lends from the default of an argument the call leaves out is not bound: the default ends with the
+// statement, as the call without 'async' has it. So is what an await gives of one, also where the coroutine is awaited at once.
+// A default that the function never lends is the coroutine's, and one that lies in the data lasts.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+let shared = [4, 5, 6] as Nums
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function pickDefault(b Nums = numbers(5)) returns borrowed Nums
+	Scheduler.yield()
+	return b
+end 'pickDefault'
+
+function either(a Nums, other bool = false, b Nums = numbers(5)) returns borrowed Nums
+	Scheduler.yield()
+	if other then return b
+	return a
+end 'either'
+
+function read(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	Scheduler.yield()
+	if b.count() > 100 then panic("a long default")
+	return a
+end 'read'
+
+function constant(b Nums = shared) returns borrowed Nums
+	Scheduler.yield()
+	return b
+end 'constant'
+
+function boundLater()
+	let p = async pickDefault()
+	let got = await p
+	print("{got.count()}\n")
+end 'boundLater'
+
+function boundAtOnce()
+	let got = await async pickDefault()
+	print("{got.count()}\n")
+end 'boundAtOnce'
+
+function mayLieInIt(v Nums)
+	let p = async either(v)
+	print("{(await p).count()}\n")
+end 'mayLieInIt'
+
+function handedOn(v Nums)
+	let got = await async read(pickDefault())
+	print("{got.count()} {v.count()}\n")
+end 'handedOn'
+
+function kept(v Nums)
+	let p = async read(v)
+	let q = async constant()
+	print("{(await p).count()} {(await q).count()}\n")
+end 'kept'
+
+function main() returns ExitCode
+	let v = numbers(7)
+	boundLater()
+	boundAtOnce()
+	mayLieInIt(v)
+	handedOn(v)
+	kept(v)
+	return 0
+end 'main'
+
+// expect-error: E3927 at 37:16
+// expect-error: E3927 at 43:24
+// expect-error: E3927 at 48:16
+// expect-error: E3927 at 53:29
+
+// unsupported-targets: wasm32-wasi

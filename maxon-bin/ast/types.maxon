@@ -4488,9 +4488,7 @@ export function isStorage(tree Tree, typing Typing, node NodeID) returns bool
 		let kind = typing.members.expect(e as Count, what: "member").kind
 		return kind == MemberKind.memberField or (kind == MemberKind.memberView and isStorage(tree, typing: typing, node: memberExprObj(tree, id: e)))
 	end 'member'
-	if k == NodeKind.callExpr then return isProjectionCall(typing, call: e)
-	if k == NodeKind.tryExpr then return isLentTry(typing, e: e)
-	return false
+	return lendingCall(tree, typing: typing, e: e) != 0 or isLentTry(typing, e: e)
 end 'isStorage'
 
 // rebrandsPlace is whether e is a cast that re-brands its operand (Typing.rebrands), the place or value of the operand under
@@ -4579,12 +4577,23 @@ export function placeLocal(mutates locals NodeLocalListMap, site NodeID, place C
 	locals.insert(site as Count, value: placed)
 end 'placeLocal'
 
-// isProjectionCall is whether a call gives a place that its callee borrows from the arguments, as a get gives an
-// element of its collection, rather than a value of its own.
-export function isProjectionCall(typing Typing, call NodeID) returns bool
+// lendingCall is the call whose borrowed place e is, and 0 where e is no such place: e itself, where it is a call that gives a
+// place its callee borrows from the arguments, as a get gives an element of its collection, and for an await the call that the
+// coroutine it awaits makes (awaitedLend). Every rule of a borrowed result asks it, so an await is held to what its call is.
+export function lendingCall(tree Tree, typing Typing, e NodeID) returns NodeID
+	let k = tree.kindOf(e)
+	if k == NodeKind.awaitExpr then return awaitedLend(typing, at: e)
+	if k != NodeKind.callExpr then return 0 as NodeID
 	var slot as Count
-	return typing.calls.find(call as Count, slot: slot) and typing.calls.valueAt(slot).result == ResultConv.resultBorrowed
-end 'isProjectionCall'
+	let lends = typing.calls.find(e as Count, slot: slot) and typing.calls.valueAt(slot).result == ResultConv.resultBorrowed
+	return e if lends else 0 as NodeID
+end 'lendingCall'
+
+// awaitedLend is the call that lends what the await or the cancel at at takes from its promise (Typing.awaitedLends), and 0
+// where the promise gives a value of its own.
+export function awaitedLend(typing Typing, at NodeID) returns NodeID
+	return typing.awaitedLends.getOr(at as Count, fallback: 0 as NodeID)
+end 'awaitedLend'
 
 // lendsToChange is whether a function of a result convention and a receiver convention lends a place that the caller may
 // change: one that returns a borrowed place and takes `mutates self`, as Hylo's inout accessor does. Any other borrowed
@@ -4768,6 +4777,7 @@ export function byteStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mu
 	let owner = funcEntry(ft, funcReads: funcReads, f: f).ownerTy
 	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: f, owner: owner, does: "given the bytes {byteParams.joined(separator: ",")}")
 	ft.openEntry(stub).byteParams = byteParams.clone()
+	ft.openEntry(stub).result = funcEntry(ft, funcReads: funcReads, f: f).result
 	ft.openEntry(stub).facts.takesCount = takesCount
 	return stub
 end 'byteStub'

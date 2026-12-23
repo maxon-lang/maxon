@@ -145,9 +145,23 @@ release's version as its heading when the release is cut.
   Reading it through the type itself, as `Box.held`, is `E2056`. 0.6.0 compiled these programs where the value needed no
   type argument.
   Fix: read it through an instance, as `Items.held` after `typealias Items = Box with ...`.
-- An `async` call of a function that returns a managed place `borrowed` (`async pick(tags)`) is `E2015`: whoever awaited the
-  promise dropped a value that still had its owner. Such a program compiled, and read or freed memory that was freed.
-  Fix: start a function that returns a value of its own, `return tags.clone()` in one that `returns Tags`.
+- The await of a function that returns a managed place `borrowed` (`await async pick(tags)`) gives the borrowed place that the
+  call without `async` gives, held to the same lenders: a change of `tags` while the place is still read is `E3186`, and moving
+  the place into an owner is `E3900` or `E3901`. In 0.6.0 whoever awaited the promise dropped a value that still had its owner, so such
+  a program compiled, and read or freed memory that was freed.
+  Fix: change `tags` after the last use of the place, or copy the place, as `(await async pick(tags)).clone()`.
+- The promise of such a call is tied to its scope whatever the call was given (`E3212`): it is awaited or cancelled in the
+  function that started it, never returned, stored or passed on, and its variable is given no other promise. 0.6.0 tied it only
+  where the call was lent something.
+  Fix: start a function that returns a value of its own, `return tags.clone()` in one that `returns Tags`, and give each
+  promise a variable of its own.
+- The promise of such a call is not bound where the call lends its result from a value that the statement makes
+  (`let p = async pick(makeTags())`): it is `E3927`, as `let got = pick(makeTags())` is. 0.6.0 compiled it.
+  Fix: bind the value to a variable first, or read the place in the statement that starts the call, as
+  `(await async pick(makeTags())).count()`.
+- The variable of a promise whose `async` call was lent anything is not passed to a `mutates` parameter, `exchange` among them
+  (`E3212`): what it took out of the variable could leave the scope of what the coroutine reads. 0.6.0 compiled these programs.
+  Fix: await or cancel the promise in the variable, and give the other promise a variable of its own.
 - A key of a table that is stored, by any door, through a method that lends a place in a value that holds the table's owner inside it
   (`w.keys().push(k)`, where `w` holds the owner whose array `keys()` lends), or through a requirement on a value of a type
   parameter or an interface (`s.lent().push(k)`), is `E3057`, whatever the key: the call does not name the owner, so nothing
@@ -1171,7 +1185,7 @@ release's version as its heading when the release is cut.
   awaited or cancelled, where 0.6.0 moved it into the coroutine. The caller may read it but not change it, move it or pass it
   `mutates` before the await (`E3943`), and the promise stays in the scope of the local (`E3212`), so a promise returned,
   stored or sent on while it holds a lent local is refused. What a view argument borrows is lent the same way, and a view of a
-  value the statement makes (`makeBytes().slice(0, endIndex: 4)`) is `E3927`. A temporary or a managed default the
+  value the statement makes (`makeBytes().slice(0, endIndex: 4)`) is `E3927` where the statement does not await the call. A temporary or a managed default the
   statement makes for a `let` parameter, of a built-in or of a function, belongs to the coroutine, which drops it once the call
   has ended or the promise is cancelled before it started, where the parameter of a function refused it (`E2015`).
   Fix: pass `x.clone()` where the promise leaves the scope of the local or the local changes before the await, and bind what a

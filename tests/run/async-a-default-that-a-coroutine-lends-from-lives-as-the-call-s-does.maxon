@@ -1,0 +1,175 @@
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+// A default of an argument that an 'async' call leaves out lives as it does for the call without 'async': until the statement ends where the
+// function may lend from it and the statement awaits, in the data for good, and with the coroutine where the function never lends it.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+let shared = [4, 5, 6] as Nums
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function pick(b Nums = numbers(5)) returns borrowed Nums
+	Scheduler.yield()
+	return b
+end 'pick'
+
+function either(a Nums, other bool = false, b Nums = numbers(5)) returns borrowed Nums
+	Scheduler.yield()
+	if other then return b
+	return a
+end 'either'
+
+function unlent(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	sleep(1)
+	let n = b.count()
+	if n > 100 then panic("")
+	return a
+end 'unlent'
+
+function constantly(b Nums = shared) returns borrowed Nums
+	Scheduler.yield()
+	return b
+end 'constantly'
+
+function first(b Nums = pick(numbers(6))) returns borrowed Nums
+	Scheduler.yield()
+	return b
+end 'first'
+
+function parts(a Nums, b Nums = numbers(5)) returns borrowed (Nums, Num)
+	Scheduler.yield()
+	return (b, a.count() mod 100)
+end 'parts'
+
+enum Miss implements Error
+	absent
+end 'Miss'
+
+function pickOr(fails bool, b Nums = numbers(5)) returns borrowed Nums throws Miss
+	Scheduler.yield()
+	if fails then throw Miss.absent
+	return b
+end 'pickOr'
+
+function size(a Nums) returns Count
+	Scheduler.yield()
+	return a.count()
+end 'size'
+
+function churn() returns Count
+	let a = numbers(1)
+	let b = numbers(2)
+	return a.count() + b.count()
+end 'churn'
+
+function readAtOnce(v Nums)
+	print("{(await async pick()).count()}\n")
+end 'readAtOnce'
+
+function unlentLater(v Nums)
+	let p = async unlent(v)
+	_ = churn()
+	let g = await p
+	print("{g.count()}\n")
+end 'unlentLater'
+
+function unlentAtOnce(v Nums)
+	let g = await async unlent(v)
+	_ = churn()
+	print("{g.count()}\n")
+end 'unlentAtOnce'
+
+function unlentcancelLater(v Nums)
+	let p = async unlent(v)
+	p.cancel()
+	_ = churn()
+end 'unlentcancelLater'
+
+function unlentcancelAtOnce(v Nums)
+	(async unlent(v)).cancel()
+	_ = churn()
+end 'unlentcancelAtOnce'
+
+function constantlyLater(v Nums)
+	let p = async constantly()
+	let g = await p
+	print("{g.count()}\n")
+end 'constantlyLater'
+
+function constantlyAtOnce(v Nums)
+	let g = await async constantly()
+	print("{g.count()}\n")
+end 'constantlyAtOnce'
+
+function firstreadAtOnce(v Nums)
+	print("{(await async first()).count()}\n")
+end 'firstreadAtOnce'
+
+function partsreadAtOnce(v Nums)
+	print("{(await async parts(v)).0.count()}\n")
+end 'partsreadAtOnce'
+
+function tryreadAtOnce(v Nums)
+	print("{(try await async pickOr(false) otherwise v).count()}\n")
+end 'tryreadAtOnce'
+
+function trydefaultLater(v Nums)
+	let p = async pickOr(true, b: v)
+	let g = try await p otherwise numbers(3)
+	_ = churn()
+	print("{g.count()}\n")
+end 'trydefaultLater'
+
+function trydefaultAtOnce(v Nums)
+	let g = try await async pickOr(true, b: v) otherwise numbers(3)
+	_ = churn()
+	print("{g.count()}\n")
+end 'trydefaultAtOnce'
+
+function argAtOnce(v Nums)
+	print("{await async size(pick())}\n")
+end 'argAtOnce'
+
+function argtwoAtOnce(v Nums)
+	print("{await async size((await async pick()))}\n")
+end 'argtwoAtOnce'
+
+function argreadAtOnce(v Nums)
+	print("{(await async unlent(pick())).count()}\n")
+end 'argreadAtOnce'
+
+function main() returns ExitCode
+	let v = numbers(7)
+	readAtOnce(v)
+	unlentLater(v)
+	unlentAtOnce(v)
+	unlentcancelLater(v)
+	unlentcancelAtOnce(v)
+	constantlyLater(v)
+	constantlyAtOnce(v)
+	firstreadAtOnce(v)
+	partsreadAtOnce(v)
+	tryreadAtOnce(v)
+	trydefaultLater(v)
+	trydefaultAtOnce(v)
+	argAtOnce(v)
+	argtwoAtOnce(v)
+	argreadAtOnce(v)
+	return 0
+end 'main'

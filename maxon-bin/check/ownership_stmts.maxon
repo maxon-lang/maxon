@@ -172,6 +172,7 @@ function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	end 'uninitialised'
 	let name = o.c.typing.localAt(sym as Count).name.clone()
 	if o.c.typing.localAt(sym as Count).projected then return lentLetOwn(o, p: p, ms: ms, sym: sym, init: init, s: s)
+	refuseTemporaryPromised(o, p: p, ms: ms, local: sym, init: init)
 	let out = consume(o, p: p, ms: ms, e: init, dest: OwnDest.make(OwnDestKind.destBinding, name: name), s: s)
 	bindHolder(o, p: p, ms: ms, local: sym, e: init)
 	bindBorrowHolder(o, p: p, ms: ms, local: sym, e: init)
@@ -216,9 +217,7 @@ end 'lentLetOwn'
 // (temporaryIn), as maxon refuses `let t = name().trim()`. It keeps for the binding each value e lies in through the
 // fallback of a lent try, or a constant built where it is read (keepValue), which the binding then holds as a place.
 function refuseTemporaryLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, e ast.NodeID, call ast.NodeID, t ast.TypeID, binding OwnBinding)
-	let outer = exchange(o.keeping, value: Option.some(OwnBinding.make(binding.holder, at: binding.at)))
-	let found = temporaryIn(o, p: p, ms: ms, e: e, fallback: false)
-	o.keeping = outer
+	let found = temporaryUnkept(o, p: p, ms: ms, e: e, binding: binding)
 	if not found.isSome() then return
 	let outlives = "which ends with the statement, so '{name}' would outlive it"
 	let lender = projectionName(o, p: p, ms: ms, call: call)
@@ -239,6 +238,14 @@ function refuseOmittedLender(mutates o Ownership, p ast.Project, mutates ms ast.
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: at)) then lead = "'{name}' is bound to what '{lender}' lends, and '{projectionName(o, p: p, ms: ms, call: at)}' may return a place in its parameter '{param}', which this call leaves out: its default ends with the statement, so '{name}' would outlive it"
 	failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: lead, e: e, t: t, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "pass '{param}' a variable that holds the value")
 end 'refuseOmittedLender'
+
+// temporaryUnkept is temporaryIn of e for binding, which keeps what a binding may (keepValue).
+function temporaryUnkept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, binding OwnBinding) returns Option with Lender
+	let outer = exchange(o.keeping, value: Option.some(OwnBinding.make(binding.holder, at: binding.at)))
+	let found = temporaryIn(o, p: p, ms: ms, e: e, fallback: false)
+	o.keeping = outer
+	return found
+end 'temporaryUnkept'
 
 // viewAssignOwn checks an assignment st to a var bound to a borrowed result (check.bindsLent), such as a view of a String's
 // bytes. It owns nothing and holds the places its binding lends from for its scope, so it is given only another result
@@ -550,11 +557,13 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			return viewAssignOwn(o, p: p, ms: ms, local: name.local, value: value, st: st, site: site, s: s)
 		end 'view'
 		if name.kind == ast.NameKind.nameLocal 'local'
+			let said = o.errs.count()
 			let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.make(OwnDestKind.destVariable, name: targetName), s: s)
 			requireChangeable(o, p: p, ms: ms, site: site, path: AccessPath.at(name.local), call: ast.noType, change: ChangeKind.rebinding)
 			requireUnlent(o, p: p, ms: ms, root: name.local, site: site, s: out)
 			if not out.dead 'live'
 				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
+				if o.errs.count() == said then refuseLentReassigned(o, p: p, ms: ms, local: name.local, site: site)
 			end 'live'
 			let cleared = unemptied(out, path: AccessPath.at(name.local))
 			return afterTransfer(o, local: name.local, e: value, s: cleared)
@@ -1572,7 +1581,7 @@ end 'drainElementHeld'
 // variable while it still holds the current one.
 function promiseDrainText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, d OwnDrain, held Option with String) returns String
 	match held 'held'
-		some(element) then return diag.promiseHeldInDrain(d.name, element: element, ends: promiseEnds(o, p: p, ms: ms, t: d.ty, name: element, joint: " or "))
+		some(element) then return diag.promiseHeldInDrain(d.name, element: element, ends: promiseEnds(o, p: p, ms: ms, t: d.ty, name: element, joint: " or ", lent: false))
 		none then return diag.promiseLeftInDrain(d.name)
 	end 'held'
 end 'promiseDrainText'

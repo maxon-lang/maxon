@@ -47,9 +47,8 @@ run at once.
 
 - `sleep(milliseconds)` parks the current green thread; it takes a `Milliseconds` value.
 - `async` applies to a direct call of a function or a static function. A method of a value, a closure, a function
-  value, a built-in of the raw surface (`__Builtins.*`), a function that returns a float and one that returns a place
-  `borrowed` (but a number, a `bool` or an enum, which is read as a value) are **E2015**; a call may pass any number of
-  arguments. A built-in the library declares (`File.readText`, `Subprocess.run`, ...) may be
+  value, a built-in of the raw surface (`__Builtins.*`) and a function that returns a float are **E2015**; a call may
+  pass any number of arguments. A built-in the library declares (`File.readText`, `Subprocess.run`, ...) may be
   started like any function.
 - `async` may start any function, one that never waits too: a coroutine that only computes simply runs when its caller
   waits. To spread computation over the processors, use a [parallel loop](#the-parallel-loop--parallel) or services.
@@ -62,13 +61,17 @@ run at once.
   in (the collection, or the method's receiver), moving it or passing it `mutates` is **E3943**. An element of a value the
   statement makes is no place to lend: bind the value to a local first;
 - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the coroutine,
-  which drops them when the function has returned, or at a cancel before it started;
+  which drops them when the function has returned, or at a cancel before it started. Where the function returns a place
+  `borrowed`, what it may lie in stays the statement's, as in the call without `async`;
 - an argument that holds a borrow, such as a view of an array, lends what it borrows, as a place is lent: the array's
   local is the coroutine's to read until the await. A view of a value the statement makes is **E3927**: bind it to a local
   first;
+- where the statement awaits the coroutine it starts, as in `await async head(makeBytes().slice(0, endIndex: 4))`, what the
+  statement makes lasts until the statement ends, so an argument may lie in it or borrow it, as in the call without `async`;
 - a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to the coroutine to
   change until the await: any use of it before then is **E3102**. Anything else passed by reference (an element, a
-  field of `self`, a capture) is **E2015**;
+  field of `self`, a capture) is **E2015**, and a variable that a live function value borrows is **E3186**, both also where
+  the statement awaits the coroutine it starts;
 - a promise is taken only by a `consumes` parameter (**E3141** at a `let` one).
 
 ```maxon
@@ -102,6 +105,38 @@ is awaited as a statement: `await p`. `await` of what is not a promise is **E300
 A promise is consumed exactly once. Awaiting it again, or using it after `.cancel()`, is **E3142**; awaiting inside a
 loop a promise that was started outside the loop is **E3100**. `p.isComplete()` asks whether the coroutine has
 finished, without waiting and without consuming the promise.
+
+**A borrowed result.** The await of a function that `returns borrowed T` gives the place that the call without `async`
+gives, with the same lenders, the same life and the same errors: a change of what lends it while it is still read is
+**E3186**, and moving it into an owner is **E3900** or **E3901**.
+
+```maxon
+typealias Level = int(0 to 100)
+
+typealias Levels = Array with Level
+
+function higher(a Levels, b Levels) returns borrowed Levels
+	sleep(1)
+	if a.count() < b.count() then return b
+	return a
+end 'higher'
+
+function main() returns ExitCode
+	let day = Levels from [3, 4]
+	var night = Levels from [1]
+	let comparing = async higher(day, b: night)
+	let longest = await comparing
+	print("{longest.count()}\n")
+	night.push(2)
+	return 0
+end 'main'
+```
+
+A `night.push(2)` before the `print` is **E3186**, and one before the `await` **E3943**. The promise of such a call never
+leaves the function that started it, whatever the call was given: returning it, storing it, passing it on, or giving its
+variable another promise is **E3212**. Bound to a variable, it lends from nothing that its statement makes: `let p = async
+higher(day, b: makeLevels())` is **E3927**, as `let got = higher(day, b: makeLevels())` is, while `(await async higher(day,
+b: makeLevels())).count()` reads the place before the statement ends.
 
 ## Throwing Async Functions
 

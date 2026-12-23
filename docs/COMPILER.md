@@ -4681,7 +4681,9 @@ what a later pass such as reference counting or an optimization changes.
   function the call reaches was lowered with, and, for an `async`, from what the checker says its coroutine owns
   (`ast.Typing.asyncOwned`); `ir.callOwnership` is the one reader of the set. A call of a runtime entry states the same in
   its row's `owns` column (`ir.rtTakes`, `ir.rtResult`): the arguments it takes, and whether the caller owns what it
-  gives, only where `rt.async.error` gave 0 for the same promise, or not at all.
+  gives, only where `rt.async.error` gave 0 for the same promise, or not at all. The row says what the entry can give, and the call's
+  own flag whether this one gives it: the await or the cancel of a coroutine whose function lends its result has no
+  `OwnedResult`, whatever the row says.
   `ir.CallUses.result` answers for any call whether its result is owned, borrowed or owned under that condition, and
   `ir.CallUses.given` and `ir.CallUses.thrown` what value and what error it gives its caller. `ir.CallUses.learnFunction` reads
   what they ask of a function and its bodies, so one record answers for a whole module. The interpreter holds what a call takes and lends
@@ -5970,12 +5972,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
   output. The doors of a method that lends a place (`maxon-bin/fuzz/lends.maxon`) compose a case from what is lent, where it
   lies, how the caller reaches the method and how the method lends it, and then use it: read it, write through it, pass it
-  beside another argument, hold it across a change, give it to a coroutine or a closure, lend one of two by a `try`, walk it,
+  beside another argument, hold it across a change, give it to a coroutine or a closure, take it from the await of a coroutine
+  whose function lends it, lend one of two by a `try`, walk it,
   change what a test or a push proved, or store a key into the record that owns its table, by its name or through a lend that hides it.
   Other doors, whose cases are composed from drawn parts (`maxon-bin/fuzz/ownedcalls.maxon`), test the calls that
   nobody writes (an interpolation's `toString`, an operator's `equals` or `compare`, a `for`'s iteration protocol, the drop
   at the end of a scope), a copy of a field made before the field is assigned, and the layouts of generic records and unions,
-  every field read back. One door gives variables lent tuples from pass to pass of a loop, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
+  every field read back. One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
   generator runs the case as it writes it, and the program panics where a read is not what that run gave. Each seed enables half
   of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
   so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`

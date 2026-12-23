@@ -111,7 +111,7 @@ function isResultOf(vm Vm, f ir.IrFunction, x ir.Instr, o Count) returns bool
 	return dst != ir.noReg and isManaged(f, r: dst) and vm.ref(dst) == o
 end 'isResultOf'
 
-// requireResult holds a result the table says the caller owns to have no owner yet, and one it does not say so of to be
+// requireResult holds a result the call says its caller owns to have no owner yet, and one it does not say so of to be
 // owned by someone, or by no one ever: a constant, or words of a frame. One the runtime keeps and lends is owned by it.
 function requireResult(vm Vm, f ir.IrFunction, x ir.Instr, symbol ir.Rt)
 	let dst = x.dst
@@ -119,8 +119,10 @@ function requireResult(vm Vm, f ir.IrFunction, x ir.Instr, symbol ir.Rt)
 	let o = vm.ref(dst)
 	if o == 0 or vm.h.oImmortalAt(o) or vm.h.oFrameAreaAt(o) or vm.h.oFreedFlagAt(o) or vm.kept.contains(o) then return
 	let unowned = inFlight(vm, o: o, held: Owners.of(vm, o: o))
-	let stated = ir.rtResult(symbol) != ir.RtResult.unowned
-	if stated == unowned then return
+	let stated = ir.callRuntimeOwnedResult(x)
+	// What a coroutine lends may lie in a temporary of the statement, which only a register holds.
+	let lends = not stated and ir.rtResult(symbol) != ir.RtResult.unowned
+	if stated == unowned or lends then return
 	if stated then panic("interp: {ir.rtText(symbol)} says its caller owns what it gives, and {objectText(vm, o: o)} is owned already")
 	panic("interp: {ir.rtText(symbol)} does not say its caller owns what it gives, and nothing else owns {objectText(vm, o: o)}")
 end 'requireResult'

@@ -1,0 +1,183 @@
+// An await of a function that returns a managed place 'borrowed' stands wherever the call does: under a 'try' with a value for a
+// failure, taken apart into names, matched, walked by a 'for', in an interpolation, given to a 'let' parameter, given to a var
+// that views what lends it, and returned from a function that returns 'borrowed'. The place of a tuple is the caller's own box of
+// borrows.
+//> found 2 3 missed 1 9 thrown away 1
+//> held 1 fallback
+//> pair box 5
+//> pair later 5
+//> matched full 2
+//> walked 1 2 3
+//> text <box>
+//> read 3
+//> narrowed 3 2 1
+//> returned 3
+//> bytes 5 box 4 box 5
+// unsupported-targets: wasm32-wasi
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias Lists = Array with Tags
+
+typealias Small = int(0 to 100)
+
+type Dial
+	export var at as Small
+
+	static function make() returns Self
+		return Self{at: 1}
+	end 'make'
+
+	function level() returns borrowed Small
+		return self.at
+	end 'level'
+end 'Dial'
+
+union Slot
+	full(tags Tags)
+	empty
+end 'Slot'
+
+enum Miss implements Error
+	absent
+end 'Miss'
+
+type Crate
+	export var name as String
+	export var size as Tag
+	export var slot as Slot
+
+	static function make() returns Self
+		return Self{name: "box".clone(), size: 5, slot: Slot.full(Tags from [1, 2])}
+	end 'make'
+
+	static function parts(c Crate) returns borrowed (String, Tag)
+		Scheduler.yield()
+		return (c.name, c.size)
+	end 'parts'
+end 'Crate'
+
+function rowOf(lists Lists, index ElementIndex) returns borrowed Tags throws Miss
+	Scheduler.yield()
+	return try lists.get(index) otherwise throw Miss.absent
+end 'rowOf'
+
+function nameOf(c Crate, fails bool) returns borrowed String throws Miss
+	if fails then throw Miss.absent
+	return c.name
+end 'nameOf'
+
+function slotOf(c Crate) returns borrowed Slot
+	return c.slot
+end 'slotOf'
+
+function pick(x Tags) returns borrowed Tags
+	return x
+end 'pick'
+
+function rest(v String) returns borrowed String
+	return v.sliceBytes(1, endPos: v.byteLength())
+end 'rest'
+
+function again(x Tags) returns borrowed Tags
+	let starting = async pick(x)
+	return await starting
+end 'again'
+
+function raised(mutates at Small, c Crate) returns borrowed String
+	at = 5
+	return c.name
+end 'raised'
+
+function lowered(mutates at Small, c Crate) returns borrowed (String, Tag)
+	at = 4
+	return (c.name, c.size)
+end 'lowered'
+
+function sizeOf(tags Tags) returns Count
+	return tags.count()
+end 'sizeOf'
+
+function tried(lists Lists)
+	let other = Tags from [9]
+	let starting = async rowOf(lists, index: 0)
+	let found = try await starting otherwise other
+	let missed = try await async rowOf(lists, index: 7) otherwise other
+	print("found {found.count()} {try found.get(1) otherwise 0} missed {missed.count()} {try missed.get(0) otherwise 0}")
+	var thrown = 0 as Tag
+	let got = try await async rowOf(lists, index: 8) otherwise (e) 'handler'
+		match e 'e'
+			absent then thrown = 1
+		end 'e'
+		print(" thrown away {thrown}\n")
+		return
+	end 'handler'
+	print("unreached {got.count()}\n")
+end 'tried'
+
+function fellBack(c Crate)
+	let name = try await async nameOf(c, fails: true) otherwise "fall{"back"}"
+	let kept = try await async nameOf(c, fails: false) otherwise "fall{"back"}"
+	print("held {1 if kept == c.name else 0} {name}\n")
+end 'fellBack'
+
+function takenApart(c Crate)
+	let (name, size) = await async Crate.parts(c)
+	print("pair {name} {size}\n")
+	let starting = async Crate.parts(c)
+	let pair = await starting
+	print("pair {"later" if pair.0 == name else "?"} {pair.1}\n")
+end 'takenApart'
+
+function matched(c Crate)
+	match await async slotOf(c) 'slot'
+		full(tags) then print("matched full {tags.count()}\n")
+		empty then print("matched empty\n")
+	end 'slot'
+end 'matched'
+
+function walked(tags Tags)
+	print("walked")
+	for tag in await async pick(tags) 'tags'
+		print(" {tag}")
+	end 'tags'
+	print("\n")
+end 'walked'
+
+function narrowed(text String)
+	var view = rest(text)
+	print("narrowed {text.byteLength()}")
+	while view.byteLength() > 1 'more'
+		print(" {view.byteLength()}")
+		let next = async rest(view)
+		view = await next
+	end 'more'
+	print(" {view.byteLength()}\n")
+end 'narrowed'
+
+function bytes(c Crate)
+	var dial = Dial.make()
+	let raising = async raised(dial.level(), c: c)
+	let name = await raising
+	print("bytes {dial.at} {name}")
+	let lowering = async lowered(dial.level(), c: c)
+	let pair = await lowering
+	print(" {dial.at} {pair.0} {pair.1}\n")
+end 'bytes'
+
+function main() returns ExitCode
+	let c = Crate.make()
+	tried([Tags from [2, 3], Tags from [4]])
+	fellBack(c)
+	takenApart(c)
+	matched(c)
+	let tags = Tags from [1, 2, 3]
+	walked(tags)
+	print("text <{await async rest("a{c.name}")}>\n")
+	print("read {sizeOf(await async pick(tags))}\n")
+	narrowed("abc".clone())
+	print("returned {again(tags).count()}\n")
+	bytes(c)
+	return 0
+end 'main'

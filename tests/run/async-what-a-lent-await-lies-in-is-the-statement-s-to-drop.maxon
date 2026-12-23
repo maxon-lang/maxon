@@ -1,0 +1,135 @@
+// What a function lends its result from is never its coroutine's: a temporary or a managed default that the statement makes is the
+// statement's, which drops it after the await as it does after the call, a constant that is built where it is read is kept by the
+// binding that would keep it for the call. A
+// cancelled promise drops nothing of what its function lent, whether the coroutine ran or never started, and it may be cancelled
+// where the type of the place has a destructor.
+//> named two 2 temporary 2 default 3 argument 4
+//> part 2 3
+//> kept 11 22 11
+//> before the cancel
+//> cancelled 2 last
+//> token 7
+//> closed 7
+// unsupported-targets: wasm32-wasi
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+type Point
+	export var n as Tag
+	static let origins = [Point{n: 11}]
+	static let backup = [Point{n: 22}]
+end 'Point'
+
+type Points
+	export var all as Array with Point
+end 'Points'
+
+type Rack
+	export var tags as Tags
+
+	static function make() returns Self
+		return Self{tags: makeTags(2)}
+	end 'make'
+end 'Rack'
+
+type Token
+	export var id as Tag
+	export var name as String
+
+	static function make(id Tag) returns Self
+		return Self{id: id, name: "token {id}"}
+	end 'make'
+
+	function close(destructs self) returns Tag
+		return self.id
+	end 'close'
+end 'Token'
+
+function makeTags(n Tag) returns Tags
+	var tags = Tags.create(0)
+	for i in 0 upto n 'each'
+		tags.push(i as Tag)
+	end 'each'
+	return tags
+end 'makeTags'
+
+function pick(x Tags) returns borrowed Tags
+	return x
+end 'pick'
+
+function pickDefault(x Tags = makeTags(3)) returns borrowed Tags
+	Scheduler.yield()
+	return x
+end 'pickDefault'
+
+function beside(x Tags, size Tag) returns borrowed Tags
+	Scheduler.yield()
+	if size == 0 then panic("no size")
+	return x
+end 'beside'
+
+function firstOf(points Array with Point) returns borrowed Point
+	Scheduler.yield()
+	return try points.get(0) otherwise panic("empty")
+end 'firstOf'
+
+function same(t Token) returns borrowed Token
+	return t
+end 'same'
+
+function inStatement()
+	print("named {await async lastOf(["one {1}", "two {2}"])} temporary {(await async pick(makeTags(2))).count()} default {(await async pickDefault()).count()} argument {(await async beside(makeTags(4), size: 1)).count()}\n")
+	print("part {(await async pick(Rack.make().tags)).count()} {(await async pick(try [makeTags(1), makeTags(3)].get(1) otherwise panic("empty"))).count()}\n")
+end 'inStatement'
+
+function keptConstants()
+	let starting = async firstOf(Point.origins)
+	let direct = firstOf(Point.origins)
+	let first = await starting
+	let second = await async firstOf(Point.backup)
+	print("kept {first.n} {second.n} {direct.n}\n")
+end 'keptConstants'
+
+function cancelled()
+	let tags = makeTags(2)
+	let words = ["first".clone(), "la{"st"}"]
+	let ran = async beside(tags, size: 1)
+	let last = async lastOf(words)
+	Scheduler.yield()
+	print("before the cancel\n")
+	ran.cancel()
+	last.cancel()
+	let never = async pick(tags)
+	never.cancel()
+	(async pick(makeTags(5))).cancel()
+	print("cancelled {tags.count()} {lastOf(words)}\n")
+end 'cancelled'
+
+function lastOf(words Array with String) returns borrowed String
+	return try words.last() otherwise panic("empty")
+end 'lastOf'
+
+function destroyed(noisy bool)
+	let token = Token.make(7)
+	let ran = async same(token)
+	Scheduler.yield()
+	ran.cancel()
+	let again = async same(token)
+	if noisy 'noisy'
+		print("{(await again).name}\n")
+	end 'noisy' else 'quiet'
+		again.cancel()
+	end 'quiet'
+	let id = token.close()
+	if noisy then print("closed {id}\n")
+end 'destroyed'
+
+function main() returns ExitCode
+	inStatement()
+	keptConstants()
+	cancelled()
+	destroyed(true)
+	destroyed(false)
+	return 0
+end 'main'
