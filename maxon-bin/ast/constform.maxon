@@ -51,13 +51,14 @@ export function constantFormIn(p Project, ms ModuleState, typing Typing, tree Tr
 	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
 end 'constantFormIn'
 
-// resolvedForm is constantFormIn as the walk w meets ref. A constant met inside its own value is taken to be in the data,
-// which ends the walk there: the build of its module refuses it (ir.refuseEndlessConstants).
+// resolvedForm is constantFormIn as the walk w meets ref. A constant met inside its own value holds itself without end, which
+// no datum does, so it is built, and so is all that holds it. The build of its module refuses it (ir.refuseEndlessConstants),
+// but a module that names that one, and a lint past a failure of the check, lower their reads of it without that refusal.
 function resolvedForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
 	let form = storedForm(p, ms: ms, ref: ref)
 	if form != ConstForm.assumed then return form
 	for outer in w.open 'open'
-		if outer.module == ref.module and outer.ordinal == ref.ordinal then return ConstForm.box
+		if outer.module == ref.module and outer.ordinal == ref.ordinal then return ConstForm.built
 	end 'open'
 	let node = constantValueNode(p, ref: ref)
 	if ref.module != typing.module then enterExpr(p, module: ref.module, node: node)
@@ -208,6 +209,7 @@ function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, 
 		var form = ConstForm.box
 		for value in info.ordered 'each'
 			form = boxWith(form, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value))
+			if form == ConstForm.built then return form
 		end 'each'
 		return form
 	end 'ctor'

@@ -1,0 +1,41 @@
+// A constant, or a raw value, that would hold itself is refused by the build of its module, and no lowering lays it out in the
+// data: neither a lint past a failure of the check, which refuses no loop, nor the build of a module that reads another's.
+
+let LintLoopCaseDirName = "cli-lint-a-constant-that-holds-itself"
+
+let LintLoopHead = "typealias Num = int(0 to 1000)\n\ntypealias Boxes = Array with Box\n\ntype Box\n\texport var n as Num\n\texport var others = [shared] as Boxes\n\n\tstatic function create(n Num) returns Self\n\t\treturn Self\{n: n\}\n\tend 'create'\nend 'Box'\n\nenum Kind\n\tfirst = Box.create(2)\nend 'Kind'\n\nlet shared = Box.create(1)\n\nfunction main() returns ExitCode\n\tprint(\"\{shared.n\} \{Kind.first.rawValue.n\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintLoopReport = "error E2012: app/main.maxon:18:5: Circular dependency detected among global constants: shared\n"
+
+let LintLoopOtherError = "\nfunction other() returns Num\n\treturn missing()\nend 'other'\n"
+
+let LintLoopOtherReport = "error E3004: app/main.maxon:26:9: call to undefined function 'missing'\n"
+
+let LintLoopExportedModule = "export typealias Num = int(0 to 1000)\n\nexport typealias Boxes = Array with Box\n\nexport type Box\n\texport var n as Num\n\texport var others = [shared] as Boxes\n\n\tstatic function create(n Num) returns Self\n\t\treturn Self\{n: n\}\n\tend 'create'\nend 'Box'\n\nexport let shared = Box.create(1)\n"
+
+let LintLoopReader = "function main() returns ExitCode\n\tprint(\"\{a.shared.n\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintLoopExportedReport = "error E2012: app/a/a.maxon:14:12: Circular dependency detected among global constants: shared\n"
+
+function requireLoopLinted(name String, source String, report String)
+	requireLoopReported(name, files: [harness.TreeFile.make("app/main.maxon", content: source)], report: report)
+end 'requireLoopLinted'
+
+function requireLoopReported(name String, files harness.TreeFileArray, report String)
+	let treeCase = harness.TreeCase.staged("{LintLoopCaseDirName}-{name}", files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: report, left: files, what: "`maxon lint app` of a program with a constant that holds itself")
+	treeCase.discard()
+end 'requireLoopReported'
+
+test 'lint reports a constant that holds itself'
+	requireLoopLinted("refused", source: LintLoopHead, report: LintLoopReport)
+end 'lint reports a constant that holds itself'
+
+test 'lint reads no constant that holds itself where another error stops the check before refusing it'
+	requireLoopLinted("unrefused", source: "{LintLoopHead}{LintLoopOtherError}", report: LintLoopOtherReport)
+end 'lint reads no constant that holds itself where another error stops the check before refusing it'
+
+test 'lint lays out no constant of another module that holds itself'
+	let files = [harness.TreeFile.make("app/a/a.maxon", content: LintLoopExportedModule), harness.TreeFile.make("app/main.maxon", content: LintLoopReader)]
+	requireLoopReported("read", files: files, report: LintLoopExportedReport)
+end 'lint lays out no constant of another module that holds itself'
