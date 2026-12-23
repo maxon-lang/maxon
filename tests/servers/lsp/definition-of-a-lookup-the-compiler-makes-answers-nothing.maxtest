@@ -1,0 +1,30 @@
+// The lookup of a case by its raw value or its name is a function the compiler makes: no source declares it, so a name that
+// calls it is declared nowhere, and there is nothing to rename.
+let LookupCalls = "enum Color\n\tred = 1\n\tgreen = 2\nend 'Color'\n\nfunction main() returns ExitCode\n\tlet found = try Color.fromRawValue(1) otherwise Color.green\n\tlet named = try Color.fromName(\"red\") otherwise Color.green\n\tprint(\"\{found.name\} \{named.name\}\")\n\treturn 0\nend 'main'\n"
+
+function lookupAnswers(mutates client LspClient, root FilePath, uri String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: uri, content: LookupCalls)
+	var answers = StringArray.create(0)
+	let raw = try client.definition(uri, line: 6, character: columnOn(LookupCalls, line: 6, word: "fromRawValue"))
+	answers.push("{raw.isPresent}")
+	let named = try client.definition(uri, line: 7, character: columnOn(LookupCalls, line: 7, word: "fromName"))
+	answers.push("{named.isPresent}")
+	answers.push(try client.references(uri, line: 6, character: columnOn(LookupCalls, line: 6, word: "fromRawValue"), includeDeclaration: true))
+	let renamed = try client.rename(uri, line: 6, character: columnOn(LookupCalls, line: 6, word: "fromRawValue"), newName: "other", edited: uri)
+	answers.push("{renamed.edits.count()}")
+	return answers
+end 'lookupAnswers'
+
+test 'a lookup the compiler makes has no declaration to go to, to list the uses of or to rename'
+	let root = stagedProjectDiagnosticsRoot("compiler-lookups")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: LookupCalls)
+	let uri = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try lookupAnswers(client, root: root, uri: uri) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking about the compiler's lookups")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(answers.joined(separator: "\n"), expected: ["false", "false", "", "0"].joined(separator: "\n"), message: "no definition, no uses and no rename")
+end 'a lookup the compiler makes has no declaration to go to, to list the uses of or to rename'

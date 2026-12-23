@@ -1,0 +1,53 @@
+// stagedCallProject is a project root of its own holding the program, its declarations in the first file.
+function stagedCallProject(dirName String) returns FilePath
+	let root = stagedProjectDiagnosticsRoot(dirName)
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: CallDeclarations)
+	harness.writeCorpusFile(root, fileName: harness.SecondSiblingFileName, content: CallUses)
+	return root
+end 'stagedCallProject'
+
+function preparedOn(mutates client LspClient, uri String, content String, line Count, word String) returns String throws LspClientError
+	let at = try line as LspCoordinate otherwise panic("preparedOn: a line past the protocol's")
+	return entryTexts(try client.preparedCalls(uri, line: at, character: columnOn(content, line: line, word: word)))
+end 'preparedOn'
+
+function prepareProbes(mutates client LspClient, root FilePath, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	var answers = StringArray.create(0)
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 6, word: "paint"))
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 14, word: "size"))
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 10, word: "size"))
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 5, word: "direct"))
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 9, word: "Crate"))
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 59, word: "pick"))
+	let whole = try preparedItem(client, uri: b, content: CallUses, line: 6, word: "paint")
+	answers.push(whole.whole)
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{CallUses}{CallUnparsed}", version: BrokenEditVersion)
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 5, word: "direct"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{CallUses}{CallUnchecked}", version: FixedEditVersion)
+	answers.push(try preparedOn(client, uri: b, content: CallUses, line: 5, word: "direct"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'prepareProbes'
+
+test 'preparing a call hierarchy names the function at a use or a declaration, and warns where a module may hide calls'
+	let root = stagedCallProject("prepare-calls")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try prepareProbes(client, root: root, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "preparing a call hierarchy")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let paint = "paint|12||{a}:{spanOn(CallDeclarations, line: 30, word: "paint")}"
+	let required = "Sized.size|6||{a}:{spanOn(CallDeclarations, line: 3, word: "size")}"
+	let method = "Crate.size|6||{a}:{spanOn(CallDeclarations, line: 13, word: "size")}"
+	let direct = "direct|12||{b}:{spanOn(CallUses, line: 5, word: "direct")}"
+	let warned = "Call hierarchy may be incomplete in root module."
+	let wanted = [paint, required, method, direct.clone(), "", "", "30:0-32:11", "", direct.clone(), warned.clone(), direct, warned]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "a free function, a requirement, a method, a declaration, and neither a type nor a variable")
+end 'preparing a call hierarchy names the function at a use or a declaration, and warns where a module may hide calls'

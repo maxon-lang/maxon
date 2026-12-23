@@ -24,6 +24,18 @@ let MethodPublishDiagnostics = "textDocument/publishDiagnostics"
 
 let MethodProjectLoading = "maxon/projectLoading"
 
+let MethodCancelRequest = "$/cancelRequest"
+
+let CancelledIdKey = "id"
+
+// KeptAfterQuestionMs is how long the session keeps a project with its tests, which no document holds, after the last question of
+// the whole program it answered: a check of a large project takes longer than a reader pauses between two questions, and the
+// snapshot takes as much memory as the one its documents hold.
+let KeptAfterQuestionMs = 600000 as Milliseconds
+
+// QuietGatePollMs is how often a held quiet gate (project.WorkGate) is looked at.
+let QuietGatePollMs = 10 as Milliseconds
+
 let MethodFormatting = "textDocument/formatting"
 
 let ServerInfoKey = "serverInfo"
@@ -66,6 +78,9 @@ let NewTextKey = "newText"
 
 let ProjectCheckLead = "maxon: project check"
 
+// QuestionsLapsedLead begins the log line of each project dropped because no question kept it any longer.
+let QuestionsLapsedLead = "maxon: dropped, with its tests, after its last question:"
+
 let OutcomePublished = "published"
 
 let OutcomeAbandoned = "abandoned"
@@ -77,8 +92,9 @@ let OutcomeUnloadable = "unloadable"
 // for itself; any other decides on `initialize` whether to relay to the compiler its client's checkout builds (relayRouteOf).
 export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	let methods = sessionMethods()
-	let records = spawn DiskRecords.create(project.WorkGates.ofEnvironment(), home: compiler.home())
-	var session = Session.make(compiler, capabilities: capabilitiesText(methods), records: records.handle)
+	let gates = project.WorkGates.ofEnvironment()
+	let records = spawn DiskRecords.create(gates.clone(), home: compiler.home())
+	var session = Session.make(compiler, capabilities: capabilitiesText(methods), records: records.handle, gates: gates)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
 	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, and the record's
@@ -114,9 +130,12 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			checkEnded(ident, ending) then session.checkFinished(ident, ending: ending)
 			resolved(ident, ending) then session.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
+			quiet(ident, gated) then session.questionsLapsed(ident, gated: gated)
 		end 'event'
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
+		// Refused before the projects are looked over, so that a project only a refused question waited for goes.
+		session.refuseOutdated()
 		// A run whose project file's check settled begins before the parked requests are answered again, so that a request on a
 		// document under it waits for that run, and one that such a request prompts begins after, as no later event need come; checks
 		// start last, of every project these left due, and none of a project that nothing holds any more.
@@ -129,16 +148,11 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 	return exitCodeOf(session.shutdownRequested)
 end 'served'
 
-// reanswerParked answers again, in the order they came, the requests parked since the last event: each whose document changed
-// or closed meanwhile is refused as content modified, and each other is dispatched again, which parks it again where its
+// reanswerParked dispatches again, in the order they came, the requests parked since the last event, which parks each again whose
 // project is still not settled.
 function reanswerParked(mutates session Session, methods SessionMethods)
 	var held = exchange(session.parked, value: Parkeds.create(0))
 	for mutates parked in held 'parked'
-		if session.outdated(parked.on) 'outdated'
-			writeContentLengthFrame(outdatedText(parked.call.id, method: parked.call.method))
-			continue 'parked'
-		end 'outdated'
 		let message = jsonrpc.Message.request(parked.call.id.clone(), method: parked.call.method.clone(), params: parked.call.params)
 		let doc = exchange(parked.call.doc, value: JsonDoc.create())
 		match consumes methods.dispatch(session, doc: doc, message: message) 'handled'
@@ -155,9 +169,14 @@ function outdatedText(id jsonrpc.RequestId, method String) returns String
 	return contentModifiedText(id, text: "Content modified - {method} was asked of a document that changed or closed before its answer")
 end 'outdatedText'
 
-// cancelledText refuses the request id, of method, that the session ended before it could be answered.
-function cancelledText(id jsonrpc.RequestId, method String) returns String
-	return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.requestCancelled, text: "Request cancelled - {method} was not answered before the session ended"))
+// SessionEndedCause and ClientCancelledCause say, after the method of a request refused as cancelled, why it is.
+let SessionEndedCause = "was not answered before the session ended"
+
+let ClientCancelledCause = "was cancelled by the client before its project was checked"
+
+// cancelledText refuses the request id, of method, as cancelled for cause.
+function cancelledText(id jsonrpc.RequestId, method String, cause String) returns String
+	return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.requestCancelled, text: "Request cancelled - {method} {cause}"))
 end 'cancelledText'
 
 // readArrived handles what a read of the client gave: a frame, after which the next is asked for unless the frame ended the
@@ -222,6 +241,7 @@ function sessionMethods() returns SessionMethods
 	methods.add(SessionMethod.notification(MethodDidChangeWorkspaceFolders, capability: jsonrpc.Capability.options(WorkspaceKey, json: WorkspaceCapability), handler: noticeFoldersChanged))
 	methods.notification(MethodWatchedFilesChanged, handler: noticeFilesChanged)
 	methods.notification(MethodWorkspaceTrust, handler: noticeTrust)
+	methods.notification(MethodCancelRequest, handler: noticeCancelled)
 	methods.request(MethodListProjects, handler: answerListProjects)
 	methods.request(MethodCompiler, handler: answerCompiler)
 	methods.request(MethodGenerateIr, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.generateIr))
@@ -251,6 +271,14 @@ enum FirstLoad
 	ended
 end 'FirstLoad'
 
+// QuestionHold is whether questions of the whole program keep a project that no document holds (Session.questionAnswered): none was
+// answered from it, the last one less than KeptAfterQuestionMs ago, or that time has passed since.
+enum QuestionHold
+	unasked
+	recent
+	lapsed
+end 'QuestionHold'
+
 // ProjectEntry is a project the session holds: its checker, which a running check holds instead, beside the request that
 // stops that check, the snapshot of its last check that was not superseded, whether a document of it changed since its last
 // check began, and its first load.
@@ -260,16 +288,18 @@ type ProjectEntry
 	var checker as HeldChecker
 	var stop as Option with projectfile.StopRequest.handle
 	var snapshot as Option with frozen with Snapshot
-	// Built on demand. Only a check whose snapshot we accept invalidates the index.
+	// Built on demand. Only a check whose snapshot we accept invalidates the indexes.
 	var useIndex as Option with frozen with UseIndex
+	var callIndex as Option with frozen with CallIndex
 	var due as bool
 	var version as Count
 	var load as FirstLoad
+	var questions as QuestionHold
 	// outside are the files, none of them open, that the last publish of its snapshot published diagnostics on.
 	var outside as ast.StringList
 
 	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
-		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, useIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, outside: ast.StringList.create(0)}
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
 	end 'make'
 
 	function checking() returns bool
@@ -413,22 +443,37 @@ export union ProjectRunEnd
 end 'ProjectRunEnd'
 
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
-// of the run ident of a project file, or the answer of the generate request id.
+// of the run ident of a project file, or the answer of the generate request id, or the end of the time that the last question
+// answered from the project ident keeps it (quietEvent).
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
 	resolved(ident ProjectIdent, ending ProjectRunEnd)
 	generated(id jsonrpc.RequestId, answer IrAnswer)
+	quiet(ident ProjectIdent, gated bool)
 end 'SessionEvent'
 
 // EventSource is what an event awaited comes from, by the place of its promise among the session's events; each
-// but the client's holds the request that stops its work, which takeEvent ends.
+// but the client's and a quiet time's holds the request that stops its work, which takeEvent ends. A quiet time does no work, and
+// is cancelled where it is not awaited (Session.endQuiet).
 union EventSource
 	client
 	check(stop projectfile.StopRequest.owner)
 	run(stop projectfile.StopRequest.owner)
 	generate(stop projectfile.StopRequest.owner)
+	quiet(ident ProjectIdent)
 end 'EventSource'
+
+// endSource ends the request that stops the work of an event no longer awaited, where it has one.
+function endSource(consumes source EventSource)
+	match consumes source 'source'
+		check(stop) then endRequest(stop)
+		run(stop) then endRequest(stop)
+		generate(stop) then endRequest(stop)
+		client or
+		quiet then return
+	end 'source'
+end 'endSource'
 
 function endRequest(consumes stop projectfile.StopRequest.owner)
 	stop.handle.shutdown()
@@ -442,13 +487,15 @@ union ParkedOn
 	session
 end 'ParkedOn'
 
-// Parked is a request that came while the project it asks of was not settled, which the session answers again after each event.
+// Parked is a request that came while the project it asks of was not settled, which the session answers again after each event, and
+// the roots of the projects it waits for the checks of, which it keeps (Session.keeps).
 type Parked
 	var call as jsonrpc.Call
 	var on as ParkedOn
+	var waits as ProjectRoots
 
-	static function make(consumes call jsonrpc.Call, consumes on ParkedOn) returns Parked
-		return Parked{call: call, on: on}
+	static function make(consumes call jsonrpc.Call, consumes on ParkedOn, consumes waits ProjectRoots) returns Parked
+		return Parked{call: call, on: on, waits: waits}
 	end 'make'
 end 'Parked'
 
@@ -460,6 +507,20 @@ union Readiness
 	settled(project Count)
 	parked
 end 'Readiness'
+
+// AnswerReach is what the answer of a request on a document reads: the document's own project, whose check publishes the document's
+// diagnostics, or the whole program, its files of tests too (Session.questionRootOf).
+enum AnswerReach
+	document
+	program
+end 'AnswerReach'
+
+// quietEvent ends the time that a question keeps the project ident, or, where a gate is gated and stands for that time, one pause
+// between two looks at it: a cancel ends a sleep and no loop, so the session looks (questionsLapsed).
+function quietEvent(ident ProjectIdent, gated bool) returns SessionEvent
+	sleep(QuietGatePollMs if gated else KeptAfterQuestionMs)
+	return SessionEvent.quiet(ident, gated: gated)
+end 'quietEvent'
 
 // generatedEvent runs the generate the request id asks for beside the session, which waits for its compile's service.
 function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.handle) returns SessionEvent
@@ -548,6 +609,8 @@ type Session
 	var exited as bool
 	var trusted as bool
 	var editor as bool
+	// symbolWarning is the warning of the last symbol search that had one, none after a search without.
+	var symbolWarning as Option with String
 	var projectFiles as ProjectFiles
 	var loads as Loads
 	var route as SessionRoute
@@ -569,9 +632,10 @@ type Session
 	var parked as Parkeds
 	// speculations are the completions whose speculative checks run, each answered when its check ends.
 	var speculations as Speculations
+	var gates as project.WorkGates
 
-	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0)}
+	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle, consumes gates project.WorkGates) returns Session
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -580,10 +644,13 @@ type Session
 		return ident
 	end 'newIdent'
 
+	// placementAt is where the document at i stands (placementOf). A session of one question publishes no diagnostics, so its document
+	// is checked with its project's tests from the start, in the one check that the question is answered from.
 	function placementAt(mutates self, i Count) returns Placement
 		let climb = self.climbAt(i)
 		if i >= documents.count() then panic("Session.placementAt: no document is at the place")
-		return placementOf(documents.get(i), climb: climb, files: projectFiles, trusted: trusted, places: places)
+		let placement = placementOf(documents.get(i), climb: climb, files: projectFiles, trusted: trusted, places: places)
+		return placement if editor else placement.withItsTests()
 	end 'placementAt'
 
 	// placementOfFile is the placement of the file at path, an open document's or, where none is open at it, the one a document
@@ -1266,29 +1333,159 @@ type Session
 		return Option.none
 	end 'awaitedRun'
 
-	// readinessAt is whether the request call on the document at `at` can be answered now, from its project settled as of the
-	// document's text; where it cannot, the request is parked.
-	function readinessAt(mutates self, call jsonrpc.Call, at Count) returns Readiness
-		let ready = self.readyProject(at)
-		if ready.isSome() then return Readiness.settled(ready.unwrap())
-		let document = try documents.get(at) otherwise panic("Session.readinessAt: no document is at the place")
-		self.park(call, on: ParkedOn.document(document.uri.clone(), arrival: document.arrival))
-		return Readiness.parked
+	// questionRootOf is the one place that decides which project answers a question of the whole program that root is of: the
+	// selection with its tests, where the session holds it or the directory has a file of tests. Where neither is so, the two
+	// selections are one set of files, and root's own project answers.
+	function questionRootOf(mutates self, root ProjectRoot) returns ProjectRoot
+		let whole = root.withItsTests()
+		if whole.readsTests() == root.readsTests() or self.projectPlace(ProjectKey.root(whole.clone())).isSome() then return whole
+		let holdsTests = await (try records.holdsTests(root.path(), event: eventNumber) otherwise panic("Session.questionRootOf: the record of the disk ended before its question"))
+		return whole if holdsTests else root.clone()
+	end 'questionRootOf'
+
+	// questionRoots are the roots that a question of every program the session holds is answered from, each once.
+	function questionRoots(mutates self) returns ProjectRoots
+		var roots = ProjectRoots.create(0)
+		for at in 0 upto projects.count() 'projects'
+			if at >= projects.count() then panic("Session.questionRoots: a listing dropped a project")
+			let root = projects.get(at).root.clone()
+			let answering = self.questionRootOf(root)
+			if not holdsRoot(roots, root: answering, places: places) then roots.push(answering)
+		end 'projects'
+		return roots
+	end 'questionRoots'
+
+	// readinessAt is whether the request call on the document at `at` can be answered now, from the project of its reach settled as
+	// of the document's text; where it cannot, the request is parked.
+	function readinessAt(mutates self, call jsonrpc.Call, at Count, reach AnswerReach) returns Readiness
+		var held = 0 as Count
+		match self.projectFor(at, reach: reach) 'held'
+			some(found) then held = found
+			none then return self.parkedOnDocument(call, at: at, waits: ProjectRoots.create(0))
+		end 'held'
+		if not self.settled(held) 'unsettled'
+			let root = (try projects.get(held) otherwise panic("Session.readinessAt: the project was just held")).root.clone()
+			return self.parkedOnDocument(call, at: at, waits: [root])
+		end 'unsettled'
+		if reach == AnswerReach.program then self.questionAnswered(held)
+		return Readiness.settled(held)
 	end 'readinessAt'
 
-	function readyProject(mutates self, at Count) returns Option with Count
+	function parkedOnDocument(mutates self, call jsonrpc.Call, at Count, consumes waits ProjectRoots) returns Readiness
+		let document = try documents.get(at) otherwise panic("Session.parkedOnDocument: no document is at the place")
+		self.park(call, on: ParkedOn.document(document.uri.clone(), arrival: document.arrival), waits: waits)
+		return Readiness.parked
+	end 'parkedOnDocument'
+
+	// projectFor is the place of the project that answers a request of the reach on the document at `at`, held from now on, or none
+	// while the document waits for its project file's first run.
+	function projectFor(mutates self, at Count, reach AnswerReach) returns Option with Count
 		self.prompted(RunPrompt.request)
-		let root = self.answeringRootAt(at)
-		if not root.isSome() then return Option.none
-		let held = self.projectAtRoot(root.unwrap())
-		if not self.settled(held) then return Option.none
-		return Option.some(held)
+		var root as ProjectRoot
+		match consumes self.answeringRootAt(at) 'answering'
+			some(found) then root = found
+			none then return Option.none
+		end 'answering'
+		if reach == AnswerReach.program then root = self.questionRootOf(root)
+		return Option.some(self.projectAtRoot(root))
+	end 'projectFor'
+
+	function readyProject(mutates self, at Count) returns Option with Count
+		match self.projectFor(at, reach: AnswerReach.document) 'held'
+			some(held) then return Option.some(held) if self.settled(held) else Option.none
+			none then return Option.none
+		end 'held'
 	end 'readyProject'
 
-	// park holds the request call until it is answered again after a later event (reanswerParked).
-	function park(mutates self, call jsonrpc.Call, consumes on ParkedOn)
-		parked.push(Parked.make(call.clone(), on: on))
+	// questionAnswered keeps the project at `at`, from which a question of the whole program is about to be answered, for
+	// KeptAfterQuestionMs from now, where it holds the files of tests: any other is its documents' to keep. Its production twin may
+	// have answered questions before the directory had a file of tests, and answers none from now on, so its indexes go.
+	function questionAnswered(mutates self, at Count)
+		if at >= projects.count() then panic("Session.questionAnswered: no project is at the place")
+		let root = projects.get(at).root.clone()
+		if not editor or not root.readsTests() then return
+		let ident = projects.get(at).ident
+		projects.get(at).questions = QuestionHold.recent
+		self.endQuiet(ident)
+		self.awaitQuiet(ident, gated: self.isQuietHeld(root))
+		for other in 0 upto projects.count() 'twins'
+			if other == at or not root.reads(projects.get(other).root, places: places) then continue 'twins'
+			projects.get(other).useIndex = Option.none
+			projects.get(other).callIndex = Option.none
+		end 'twins'
+	end 'questionAnswered'
+
+	function awaitQuiet(mutates self, ident ProjectIdent, gated bool)
+		events.push(async quietEvent(ident, gated: gated))
+		sources.push(EventSource.quiet(ident))
+	end 'awaitQuiet'
+
+	// isQuietHeld is whether a gate stands for the time that the project of root is kept after a question, and has not opened.
+	function isQuietHeld(root ProjectRoot) returns bool
+		return gates.holds(project.WorkGate.quiet, name: ast.lastComponent(root.path()))
+	end 'isQuietHeld'
+
+	// endQuiet ends the wait for the quiet time of the project ident, where one is awaited.
+	function endQuiet(mutates self, ident ProjectIdent)
+		for at in 0 upto sources.count() 'sources'
+			let isQuiet = match try sources.get(at) otherwise panic("Session.endQuiet: a source past the session's") 'source'
+				quiet(held) gives held == ident
+				client or
+				check or
+				run or
+				generate gives false
+			end 'source'
+			if not isQuiet then continue 'sources'
+			endSource(try sources.remove(at) otherwise panic("Session.endQuiet: the source was just found"))
+			let pending = try events.remove(at) otherwise panic("Session.endQuiet: each source has its event")
+			pending.cancel()
+			return
+		end 'sources'
+	end 'endQuiet'
+
+	// questionsLapsed takes in the end of the quiet time of the project ident, or a pause of one that a gate still holds: once it
+	// has ended, only a document or a parked question keeps the project.
+	function questionsLapsed(mutates self, ident ProjectIdent, gated bool)
+		let at = match self.projectPlace(ProjectKey.ident(ident)) 'held'
+			some(found) gives found
+			none panic("Session.questionsLapsed: a project that left the session took its quiet time with it")
+		end 'held'
+		if at >= projects.count() then panic("Session.questionsLapsed: no project is at the place")
+		if gated and self.isQuietHeld(projects.get(at).root) 'closed'
+			self.awaitQuiet(ident, gated: true)
+			return
+		end 'closed'
+		projects.get(at).questions = QuestionHold.lapsed
+	end 'questionsLapsed'
+
+	// park holds the request call, which waits for the projects of waits, until it is answered again after a later event
+	// (reanswerParked).
+	function park(mutates self, call jsonrpc.Call, consumes on ParkedOn, consumes waits ProjectRoots)
+		parked.push(Parked.make(call.clone(), on: on, waits: waits))
 	end 'park'
+
+	// refuseOutdated refuses as content modified each parked request whose document changed or closed.
+	function refuseOutdated(mutates self)
+		for each in exchange(parked, value: Parkeds.create(0)) 'parked'
+			if not self.outdated(each.on) 'current'
+				parked.push(each.clone())
+				continue 'parked'
+			end 'current'
+			writeContentLengthFrame(outdatedText(each.call.id, method: each.call.method))
+		end 'parked'
+	end 'refuseOutdated'
+
+	// cancel refuses as cancelled the parked request id. What it alone waited for then goes (dropUnheldProjects). A request that is
+	// not parked is answered already, or its answer is being made.
+	function cancel(mutates self, id jsonrpc.RequestId)
+		for each in exchange(parked, value: Parkeds.create(0)) 'parked'
+			if not each.call.id.sameAs(id) 'other'
+				parked.push(each.clone())
+				continue 'parked'
+			end 'other'
+			writeContentLengthFrame(cancelledText(each.call.id, method: each.call.method, cause: ClientCancelledCause))
+		end 'parked'
+	end 'cancel'
 
 	// outdated is whether what the answer of a parked request is of has changed since it came: its document changed or closed.
 	function outdated(mutates self, on ParkedOn) returns bool
@@ -1301,24 +1498,59 @@ type Session
 		end 'on'
 	end 'outdated'
 
-	// listingReady is whether every project the session holds is settled, and every document placed: a document whose project
-	// file's first run decides its project waits for that run. A listing not ready is parked.
+	// listingReady is whether every document is placed and the project of each is settled, and parks the request of a listing where
+	// it is not so. A project that only questions keep is in no listing, and holds none up.
 	function listingReady(mutates self, call jsonrpc.Call) returns bool
-		var ready = true
+		var ready = self.documentsPlaced()
+		let placed = self.placedRoots()
+		// Every project is asked, with no early end, so that each one not settled is made due.
+		for at in 0 upto projects.count() 'projects'
+			if at >= projects.count() then panic("Session.listingReady: a read of the disk dropped a project")
+			let root = projects.get(at).root.clone()
+			if holdsRoot(placed, root: root, places: places) and not self.settled(at) then ready = false
+		end 'projects'
+		if not ready then self.park(call, on: ParkedOn.session, waits: ProjectRoots.create(0))
+		return ready
+	end 'listingReady'
+
+	// programsReady is programsSettled, and parks the question where it is not so.
+	function programsReady(mutates self, call jsonrpc.Call) returns bool
+		let ready = self.programsSettled()
+		let roots = self.questionRoots()
+		if not ready 'waits'
+			self.park(call, on: ParkedOn.session, waits: roots)
+			return false
+		end 'waits'
+		for root in roots 'answering'
+			self.questionAnswered(self.projectAtRoot(root))
+		end 'answering'
+		return true
+	end 'programsReady'
+
+	// programsSettled is whether a question of every program the session holds can be answered now: every document is placed, and
+	// the project of each of questionRoots settled.
+	function programsSettled(mutates self) returns bool
+		var ready = self.documentsPlaced()
+		// Every project is asked, with no early end, so that each one not settled is made due.
+		for root in self.questionRoots() 'roots'
+			if not self.settled(self.projectAtRoot(root)) then ready = false
+		end 'roots'
+		return ready
+	end 'programsSettled'
+
+	// documentsPlaced is whether every document is placed: one whose project file's first run decides its project waits for that
+	// run, which it makes sure of.
+	function documentsPlaced(mutates self) returns bool
+		var placed = true
 		for i in 0 upto documents.count() 'documents'
 			match consumes self.placementAt(i).awaited() 'awaited'
 				some(projectFile) then self.ensureRun(projectFile)
 				none then continue 'documents'
 			end 'awaited'
-			ready = false
+			placed = false
 		end 'documents'
-		// Every project is asked, with no early end, so that each one not settled is made due.
-		for at in 0 upto projects.count() 'projects'
-			if not self.settled(at) then ready = false
-		end 'projects'
-		if not ready then self.park(call, on: ParkedOn.session)
-		return ready
-	end 'listingReady'
+		return placed
+	end 'documentsPlaced'
 
 	// endRuns asks every run of a project file to stop, as a change of trust does: a running one is kept, ending, until its end is
 	// taken in, so that no second run of the project file begins while its program lives, and forgets what it settled. Every
@@ -1354,12 +1586,7 @@ type Session
 		let source = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let taken = await pending
-		match consumes source 'source'
-			check(stop) then endRequest(stop)
-			run(stop) then endRequest(stop)
-			generate(stop) then endRequest(stop)
-			client then break 'source'
-		end 'source'
+		endSource(source)
 		places = project.Places.new()
 		climbs = Climbs.create(0)
 		eventNumber = table.successor(eventNumber)
@@ -1458,6 +1685,7 @@ type Session
 		if at >= projects.count() then panic("Session.checkEnded: no project is at the place")
 		projects.get(at).snapshot = Option.some(share(snapshot))
 		projects.get(at).useIndex = Option.none
+		projects.get(at).callIndex = Option.none
 		if not editor then return
 		let root = projects.get(at).root.clone()
 		// Every open document of the project's places is published, each under its own uri, whatever spelling it was opened under.
@@ -1484,36 +1712,51 @@ type Session
 	end 'checkEnded'
 
 	// publishOutside publishes the snapshot's diagnostics on each file they lie in that no document holds, placed in the text
-	// its check read, and clears those of the files its last publish reached that they no longer lie in.
+	// its check read, and clears those of the files its last publish reached that they no longer lie in. A project that only
+	// questions keep publishes nothing, and clears what it published while a document held it: a question fills no problem list.
 	function publishOutside(mutates self, at Count, snapshot Snapshot)
 		if at >= projects.count() then panic("Session.publishOutside: no project is at the place")
-		let outside = outsideFilesOf(snapshot, documents: documents, places: places)
+		let root = projects.get(at).root.clone()
+		let publishes = holdsRoot(self.placedRoots(), root: root, places: places)
+		let outside = outsideFilesOf(snapshot, documents: documents, places: places) if publishes else ast.StringList.create(0)
 		for path in outside 'outside'
 			self.publishCheckedFile(snapshot, path: path)
 		end 'outside'
 		if at >= projects.count() then panic("Session.publishOutside: a publish dropped the project")
-		let previous = exchange(projects.get(at).outside, value: outside)
-		self.clearUnreached(previous)
+		var left = ast.StringList.create(0)
+		for path in projects.get(at).outside 'reached'
+			if not places.holdsPlace(outside, path: path) then left.push(path.clone())
+		end 'reached'
+		projects.get(at).outside = outside
+		self.clearUnreached(left)
 	end 'publishOutside'
 
-	// clearUnreached clears the diagnostics published on each of paths that no document holds and no project's last publish
-	// reached: what a project published on a file stays shown until a publish says otherwise, so every way a project's reach of a
-	// file ends comes here.
+	// clearUnreached takes what a project published off each of paths, which it reaches no more and no document holds: what is
+	// published on a file stays shown until a publish says otherwise, so every way a project's reach of a file ends comes here. A
+	// file that another project reaches shows that one's findings again, which the publish now gone may have replaced, and any
+	// other is cleared.
 	function clearUnreached(mutates self, paths ast.StringList)
 		if not editor then return
 		for path in paths 'paths'
-			if isOpenPath(documents, path: path, places: places) or self.reachedOutside(path) then continue 'paths'
-			publishCleared(uriOfPath(path))
+			if isOpenPath(documents, path: path, places: places) then continue 'paths'
+			match self.snapshotReaching(path) 'reached'
+				some(snapshot) then self.publishCheckedFile(snapshot, path: path)
+				none then publishCleared(uriOfPath(path))
+			end 'reached'
 		end 'paths'
 	end 'clearUnreached'
 
-	// reachedOutside is whether the last publish of a project held at present reached the file at path.
-	function reachedOutside(mutates self, path String) returns bool
+	// snapshotReaching is the snapshot of a project held at present whose last publish reached the file at path, where one did.
+	function snapshotReaching(mutates self, path String) returns Option with frozen with Snapshot
 		for entry in projects 'projects'
-			if places.holdsPlace(entry.outside, path: path) then return true
+			if not places.holdsPlace(entry.outside, path: path) then continue 'projects'
+			return match entry.snapshot 'snapshot'
+				some(held) gives Option.some(share(held))
+				none panic("Session.snapshotReaching: a project that published has a snapshot")
+			end 'snapshot'
 		end 'projects'
-		return false
-	end 'reachedOutside'
+		return Option.none
+	end 'snapshotReaching'
 
 	// awaitsRun is whether the document at i is, or lies under, a project file whose run is in progress or whose first run has
 	// not settled: it is checked and published once the run settles, since a check before would read a source list the run may
@@ -1593,7 +1836,8 @@ type Session
 			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
 			resolved(ident, ending) then self.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
-			client panic("Session.takeIn: only a check, a run or a generate is taken in")
+			client or
+			quiet panic("Session.takeIn: only a check, a run or a generate is taken in")
 		end 'event'
 	end 'takeIn'
 
@@ -1614,7 +1858,7 @@ type Session
 		let awaited = placement.awaited()
 		if awaited.isSome() 'awaiting'
 			self.ensureRun(awaited.unwrap())
-			self.park(call, on: ParkedOn.session)
+			self.park(call, on: ParkedOn.session, waits: ProjectRoots.create(0))
 			return jsonrpc.Reply.deferred
 		end 'awaiting'
 		var settings = projectfile.Settings.undescribed()
@@ -1631,10 +1875,10 @@ type Session
 	// them: the session ends with every request answered, no check running and no project file's program alive.
 	function stopWork(mutates self)
 		for each in exchange(parked, value: Parkeds.create(0)) 'parked'
-			writeContentLengthFrame(cancelledText(each.call.id, method: each.call.method))
+			writeContentLengthFrame(cancelledText(each.call.id, method: each.call.method, cause: SessionEndedCause))
 		end 'parked'
 		for each in exchange(speculations, value: Speculations.create(0)) 'speculations'
-			writeContentLengthFrame(cancelledText(each.id, method: MethodCompletion))
+			writeContentLengthFrame(cancelledText(each.id, method: MethodCompletion, cause: SessionEndedCause))
 		end 'speculations'
 		self.askGeneratesToStop()
 		// Every project file is forgotten, so that no run's end runs it again.
@@ -1647,6 +1891,10 @@ type Session
 		for mutates entry in projects 'projects'
 			if entry.checking() then entry.supersede()
 		end 'projects'
+		for at in 0 upto projects.count() 'quiet'
+			if at >= projects.count() then panic("Session.stopWork: a quiet time's end dropped a project")
+			self.endQuiet(projects.get(at).ident)
+		end 'quiet'
 		while not sources.isEmpty() 'awaited'
 			self.takeIn(self.takeEvent(0))
 		end 'awaited'
@@ -1660,7 +1908,8 @@ type Session
 				generate(stop) then stop.handle.shutdown()
 				client or
 				check or
-				run then continue 'sources'
+				run or
+				quiet then continue 'sources'
 			end 'source'
 		end 'sources'
 	end 'askGeneratesToStop'
@@ -1777,39 +2026,64 @@ type Session
 	end 'closedIn'
 
 	// removeProject is where a project leaves the session, whichever way: its running check is asked to stop, whose end then
-	// finds no project, and what its last publish showed on the files no document holds is cleared (clearUnreached).
+	// finds no project, its quiet time is awaited no longer, and what its last publish showed on the files no document holds is
+	// cleared (clearUnreached).
 	function removeProject(mutates self, at Count)
 		if at >= projects.count() then panic("Session.removeProject: no project is at the place")
 		projects.get(at).supersede()
 		let gone = projects.remove(at)
+		self.endQuiet(gone.ident)
 		self.clearUnreached(gone.outside)
 	end 'removeProject'
 
-	// dropUnheldProjects drops every project that nothing holds: no open document is placed in it or belongs to it, and no
-	// project file the session runs is the program it checks. A change of a project file's settings, a project file made or
+	// dropUnheldProjects drops every project that nothing holds (keeps). A change of a project file's settings, a project file made or
 	// removed above a document and a closed document leave a project so, which would otherwise keep checking and publishing.
 	function dropUnheldProjects(mutates self)
 		if projects.isEmpty() then return
-		let held = self.heldRoots()
+		let placed = self.placedRoots()
 		var at = 0 as Count
 		var dropped = false
 		while at < projects.count() 'projects'
-			if holdsRoot(held, root: projects.get(at).root.clone(), places: places) 'kept'
+			if self.keeps(at, placed: placed) 'kept'
 				at = table.successor(at)
 				continue 'projects'
 			end 'kept'
+			if at >= projects.count() then panic("Session.dropUnheldProjects: a look at a project dropped it")
+			if projects.get(at).questions == QuestionHold.lapsed then writeContentLengthFrame(logMessageText("{QuestionsLapsedLead} {projects.get(at).root.path()}"))
 			self.removeProject(at)
 			dropped = true
 		end 'projects'
 		if dropped then self.announceLoads()
 	end 'dropUnheldProjects'
 
-	// heldRoots are the roots of the projects something holds: the one each open document is answered from and the one it belongs
-	// to, and the program of each project file the session runs, whose own check is a project of its own.
-	function heldRoots(mutates self) returns ProjectRoots
+	// keeps is whether something holds the project at `at`: a root of placed, or, while its program is one of placed's, a question of
+	// that whole program, which waits for its check or was answered from it lately (questionAnswered).
+	function keeps(mutates self, at Count, placed ProjectRoots) returns bool
+		if at >= projects.count() then panic("Session.keeps: no project is at the place")
+		let root = projects.get(at).root.clone()
+		if holdsRoot(placed, root: root, places: places) then return true
+		if projects.get(at).questions != QuestionHold.recent and not self.isWaitedFor(root) then return false
+		for each in placed 'placed'
+			if each.withItsTests().sameAs(root, places: places) then return true
+		end 'placed'
+		return false
+	end 'keeps'
+
+	// isWaitedFor is whether a parked request waits for the check of the project of root.
+	function isWaitedFor(mutates self, root ProjectRoot) returns bool
+		for each in parked 'parked'
+			if holdsRoot(each.waits, root: root, places: places) then return true
+		end 'parked'
+		return false
+	end 'isWaitedFor'
+
+	// placedRoots are the roots that documents and project files hold: the one each open document is answered from and the one it
+	// belongs to, and the program of each project file the session runs, whose own check is a project of its own. Only their
+	// projects publish.
+	function placedRoots(mutates self) returns ProjectRoots
 		var held = ProjectRoots.create(0)
 		for i in 0 upto documents.count() 'documents'
-			if i >= documents.count() then panic("Session.heldRoots: a placement dropped a document")
+			if i >= documents.count() then panic("Session.placedRoots: a placement dropped a document")
 			let path = documents.get(i).path.clone()
 			let placement = self.placementAt(i)
 			match consumes placement.answeringRoot(path) 'answering'
@@ -1825,7 +2099,7 @@ type Session
 			held.push(ProjectRoot.program(entry.path.clone()))
 		end 'files'
 		return held
-	end 'heldRoots'
+	end 'placedRoots'
 
 	// forgetProjects drops every project and every project file's resolution, which a change of the workspace's trust reads
 	// anew, and checks each open document again in the project it now belongs to.
@@ -1872,11 +2146,22 @@ type Session
 		end 'documents'
 	end 'dropOutsideFolders'
 
-	// requestedDocument is the place of the open document a request's `textDocument` names.
+	// requestedDocument is the place of the open document a request is asked of: the one its `textDocument` names, or, for a
+	// request that expands a call hierarchy item, the one the item's hierarchy was prepared in, and else the item's own.
 	function requestedDocument(call jsonrpc.Call) returns Option with Count
+		if call.doc.hasChild(call.params, key: ItemKey) then return self.itemDocument(call)
 		let named = try namedDocumentOf(call.doc, params: call.params) otherwise return Option.none
 		return self.documentPlace(named.uri)
 	end 'requestedDocument'
+
+	function itemDocument(call jsonrpc.Call) returns Option with Count
+		let item = try call.doc.getChild(call.params, key: ItemKey) otherwise return Option.none
+		let uri = try call.doc.getString(item, key: UriKey) otherwise return Option.none
+		let data = try call.doc.getChild(item, key: DataKey) otherwise return self.documentPlace(uri)
+		let origin = try call.doc.getString(data, key: OriginKey) otherwise return self.documentPlace(uri)
+		let prepared = self.documentPlace(origin)
+		return prepared if prepared.isSome() else self.documentPlace(uri)
+	end 'itemDocument'
 end 'Session'
 
 // addOutcome adds what the run of one target gave to its project file's settlement: the root it describes, once, or its
@@ -2101,6 +2386,15 @@ function noticeTrust(mutates session Session, call jsonrpc.Call)
 	session.trusted = try call.doc.getBool(call.params, key: TrustedKey) otherwise true
 	session.forgetProjects()
 end 'noticeTrust'
+
+// noticeCancelled ends the wait of the request the client no longer wants an answer to.
+function noticeCancelled(mutates session Session, call jsonrpc.Call)
+	let named = try call.doc.getChild(call.params, key: CancelledIdKey) otherwise return
+	match jsonrpc.requestIdAt(call.doc, node: named) 'id'
+		some(id) then session.cancel(id)
+		none then return
+	end 'id'
+end 'noticeCancelled'
 
 function answerCompiler(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	var doc = JsonDoc.create()

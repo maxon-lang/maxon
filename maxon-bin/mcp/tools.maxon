@@ -36,6 +36,8 @@ let CharacterArgument = "character"
 
 let IncludeDeclarationArgument = "includeDeclaration"
 
+let QueryArgument = "query"
+
 let LastCoordinate = u32.max as JsonInt
 
 let FewestTimeoutSeconds = 1 as JsonInt
@@ -87,13 +89,15 @@ enum SchemaKey
 	items = "items"
 	minimum = "minimum"
 	maximum = "maximum"
+	minLength = "minLength"
 	additionalProperties = "additionalProperties"
 end 'SchemaKey'
 
-// ToolKind is how a call of a tool runs: as a child `maxon <command>`, answered in the server, or as a command of the client's
-// debug session.
+// ToolKind is how a call of a tool runs: as a child `maxon <command>`, as a child language server that answers one question
+// of a source file's project, answered in the server, or as a command of the client's debug session.
 union ToolKind
 	child(command ChildCommand)
+	question(asked commandline.LspQuestion)
 	lookupErrorCode
 	debug(tool DebugTool)
 end 'ToolKind'
@@ -108,7 +112,7 @@ enum ChildCommand
 	dumpIr
 	version
 	breakingChanges
-	references
+	question
 end 'ChildCommand'
 
 enum DebugTool
@@ -141,11 +145,13 @@ enum ArgumentKind
 	coordinate
 	environment
 	workerCount
+	symbolQuery
 
 	// schemaType is the JSON Schema type that says what the value is.
 	function schemaType() returns String
 		return match self 'kind'
-			text gives "string"
+			text or
+			symbolQuery gives "string"
 			flag gives "boolean"
 			textList gives "array"
 			environment gives "object"
@@ -204,6 +210,21 @@ function filterArgument(consumes description String) returns Argument
 	return textList(FilterArgument, description: description)
 end 'filterArgument'
 
+// positionArguments name a place in a source file, as the language server's requests take it.
+function positionArguments() returns Arguments
+	return [text(PathArgument, description: "Path to the source file.", required: true), Argument.make(LineArgument, kind: ArgumentKind.coordinate, description: "Zero-based line.", required: true), Argument.make(CharacterArgument, kind: ArgumentKind.coordinate, description: "Zero-based character on that line in UTF-16 code units.", required: true)]
+end 'positionArguments'
+
+function referencesArguments() returns Arguments
+	var arguments = positionArguments()
+	arguments.push(flag(IncludeDeclarationArgument, description: "Include the declaration among the locations (default false)."))
+	return arguments
+end 'referencesArguments'
+
+function workspaceSymbolsArguments() returns Arguments
+	return [text(PathArgument, description: "A source file of the project to search.", required: true), Argument.make(QueryArgument, kind: ArgumentKind.symbolQuery, description: "Part of the names to find, which must not be empty.", required: true)]
+end 'workspaceSymbolsArguments'
+
 function specTestArguments() returns Arguments
 	return [text(PathArgument, description: "Spec file (.md) or directory to run, which chooses the compiler through checkout routing; when absent, the server's working directory chooses the compiler and `spec-test` runs the specs nearest that compiler."), filterArgument("Case-sensitive substrings of `<spec>/<test>`, each passed as `--filter=<pattern>`."), textList(OnlyArgument, description: "Spec file names of the directory to run, each passed as `--only=<file.md>`."), text(ShardArgument, description: "Run only shard K of N (`--shard=K/N`), validated by `spec-test`."), flag(NetworkArgument, description: "Also run live network spec cases (`--network`)."), flag(SanitizeArgument, description: "Also compile each passing spec case again with the sanitizer's checks and run it, failing it only for a `sanitizer:` report or a timeout (`--sanitize`)."), flag(CasesArgument, description: "Also answer `cases`: every case the run covered, in run order, as `spec`, `test` and `status` (`passed`, `failed`, `skipped` or `manual`).")]
 end 'specTestArguments'
@@ -219,7 +240,11 @@ function toolRoster() returns Tools
 	tools.push(Tool.make(ToolKind.child(ChildCommand.check), name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.dumpIr), name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))
 	tools.push(Tool.make(ToolKind.lookupErrorCode, name: LookupToolName, description: LookupToolDescription, arguments: [text(CodeArgument, description: CodeArgumentDescription, required: true)]))
-	tools.push(Tool.make(ToolKind.child(ChildCommand.references), name: "references", description: "Find every resolved use of the name at a position in a source file. Returns LSP locations and the names of modules whose errors may hide uses.", arguments: [text(PathArgument, description: "Path to the source file.", required: true), Argument.make(LineArgument, kind: ArgumentKind.coordinate, description: "Zero-based line.", required: true), Argument.make(CharacterArgument, kind: ArgumentKind.coordinate, description: "Zero-based character on that line in UTF-16 code units.", required: true), flag(IncludeDeclarationArgument, description: "Include the declaration among the locations (default false).")]))
+	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.references), name: "references", description: "Find every resolved use, in the program and its files of tests, of the name at a position in a source file. Returns LSP locations and `incompleteModules`, the modules that may hide uses.", arguments: referencesArguments()))
+	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.incomingCalls), name: "incoming_calls", description: "List the callers, those in files of tests too, of the function, method or requirement at a position in a source file, with the ranges of their calls; `detail` says how a caller reaches it other than by writing its name. The callers of a generic library function are those for every type. `incompleteModules` names the modules that may hide more.", arguments: positionArguments()))
+	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.outgoingCalls), name: "outgoing_calls", description: "List what the function, method or requirement at a position in a source file calls, with the ranges of the calls; `detail` says how a callee is reached other than by writing its name. `incompleteModules` names the modules that may hide more.", arguments: positionArguments()))
+	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.implementations), name: "implementations", description: "List the types, those of files of tests too, that conform to the interface at a position in a source file, or the methods that may run for the interface requirement there. `incompleteModules` names the modules that may hide more.", arguments: positionArguments()))
+	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.workspaceSymbols), name: "workspace_symbols", description: "Find the declarations and members whose names contain `query`, ignoring case, in the project of a source file and its files of tests. An answer holds the {commandline.mostSymbolsAnswered} best matches and counts the others as `omitted`. `incompleteModules` names the modules that may hide more.", arguments: workspaceSymbolsArguments()))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.version), name: "version", description: "Answer the version, commit and host target of the compiler that answers for a path.", arguments: [text(PathArgument, description: "A path whose compiler answers: a checkout's own compiler inside it, the server's elsewhere; the working directory of the server when absent.")]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.breakingChanges), name: "breaking_changes", description: "List the breaking changes, each with its fix, since the compiler release that last built a project, as `maxon build` reports them, with `maxon breaking-changes --json`, answering its document as `report`. Writes nothing.", arguments: [text(PathArgument, description: "The project directory, or a file in it, whose record of the compiler release that last built it is read; the working directory of the server when absent."), text(SinceArgument, description: "A release, X.Y.Z, to list the changes since instead of the release the project's record holds (`--since=<release>`); no project is needed.")]))
 	// The debug tools share the client's one `maxon debug --batch --commands=-` child, which each call but debug_start sends
@@ -293,6 +318,7 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 		environment then schema.putNode(SchemaKey.additionalProperties.rawValue, node: textValueSchema(doc))
 		workerCount then putIntegerBounds(schema, doc: doc, least: debugger.fewestWorkers as JsonInt, most: debugger.mostWorkers as JsonInt)
 		text or
+		symbolQuery then schema.putNumber(doc, key: SchemaKey.minLength.rawValue, number: 1)
 		flag then break
 	end 'kind'
 	schema.putText(doc, key: SchemaKey.description.rawValue, text: argument.description)

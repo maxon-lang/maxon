@@ -22,6 +22,8 @@ public let ExitCodeKey = "exitCode"
 
 public let ErrorKey = "error"
 
+public let IncompleteModulesKey = "incompleteModules"
+
 public let StdoutKey = "stdout"
 
 public let StderrKey = "stderr"
@@ -75,15 +77,20 @@ public function toolNames(doc JsonDoc) returns StringArray
 end 'toolNames'
 
 public function toolPropertyKeys(doc JsonDoc, toolName String) returns StringArray
+	return doc.get(toolProperties(doc, toolName: toolName)).keys.clone()
+end 'toolPropertyKeys'
+
+// toolProperties are the schemas of the arguments that `tools/list` lists for the tool, each under the argument's name.
+public function toolProperties(doc JsonDoc, toolName String) returns JsonNodeId
 	for at in 0 upto entryCount(doc) 'entries'
 		let entry = entryAt(doc, at: at)
 		if entryName(doc, entry: entry) != toolName then continue 'entries'
 		let schema = try doc.getChild(entry, key: "inputSchema") otherwise panic("`{toolName}` lists no `inputSchema`: {Json.stringify(doc)}")
 		let properties = try doc.getChild(schema, key: "properties") otherwise panic("`{toolName}`'s `inputSchema` lists no `properties`: {Json.stringify(doc)}")
-		return doc.get(properties).keys.clone()
+		return properties
 	end 'entries'
 	panic("`{ToolsListMethod}` lists no tool `{toolName}`: {Json.stringify(doc)}")
-end 'toolPropertyKeys'
+end 'toolProperties'
 
 function structuredNode(doc JsonDoc) returns JsonNodeId
 	return try doc.getChild(resultNode(doc), key: "structuredContent") otherwise panic("a tool answer has no `structuredContent`: {Json.stringify(doc)}")
@@ -101,6 +108,17 @@ end 'structuredHas'
 public function structuredChild(doc JsonDoc, key String) returns JsonNodeId
 	return try doc.getChild(structuredNode(doc), key: key) otherwise panic("a tool answer's `structuredContent` has no `{key}`: {Json.stringify(doc)}")
 end 'structuredChild'
+
+// incompleteModulesOf are the answer's incomplete modules, each as `module: cause`, in the answer's order.
+public function incompleteModulesOf(doc JsonDoc) returns String
+	let modules = structuredArrayFields(doc, key: IncompleteModulesKey, field: "module")
+	let causes = structuredArrayFields(doc, key: IncompleteModulesKey, field: "cause")
+	var entries = StringArray.create(0)
+	for (at, module) in modules.enumerated() 'entries'
+		entries.push("{module}: {try causes.get(at) otherwise panic("an entry has a module and a cause")}")
+	end 'entries'
+	return entries.joined(separator: ", ")
+end 'incompleteModulesOf'
 
 public function structuredArrayCount(doc JsonDoc, key String) returns Count
 	let array = structuredChild(doc, key: key)

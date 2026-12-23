@@ -157,13 +157,32 @@ function checkedTextOf(snapshot Snapshot, path String) returns String
 	end 'checked'
 end 'checkedTextOf'
 
-// checkedTextIn is the text of the file at path as the snapshot's check read it, where it read one: a module's file.
+// checkedTextIn is the text of the file at path as the snapshot's check read it, where it read some of it: a module's file, or
+// the excerpts of it that modules are (project.excerptText).
 export function checkedTextIn(snapshot Snapshot, path String) returns Option with String
 	return match consumes moduleFileOf(snapshot, path: path) 'file'
 		some(file) gives Option.some(snapshot.project.moduleAt(file.module).tree.text.sliceBytes(file.start, endPos: file.finish).clone())
-		none gives Option.none
+		none gives excerptedTextOf(snapshot, path: path)
 	end 'file'
 end 'checkedTextIn'
+
+// excerptedTextOf are the lines the check read of the file at path as excerpts, each at its place and every other line empty.
+function excerptedTextOf(snapshot Snapshot, path String) returns Option with String
+	var lines = StringArray.create(0)
+	for m in 0 upto snapshot.project.moduleCount() 'modules'
+		let module = snapshot.project.moduleAt(m)
+		for file in module.files 'files'
+			if not project.excerptedFrom(file.path).isSome() or not project.sameSpelling(project.holdingFile(file.path), b: path) then continue 'files'
+			let own = module.tree.text.sliceBytes(file.start as Count, endPos: file.endOff as Count).split("\n")
+			for (at, line) in own.enumerated() 'lines'
+				if at as Count >= lines.count() then lines.push("")
+				if not line.trim().isEmpty() then try lines.set(at as Count, value: line.clone()) otherwise panic("excerptedTextOf: the line was just held")
+			end 'lines'
+		end 'files'
+	end 'modules'
+	if lines.isEmpty() then return Option.none
+	return Option.some(lines.joined(separator: "\n"))
+end 'excerptedTextOf'
 
 // fixSubject is what the first edit of the fix changes, as the check read it, or what it writes where it changes nothing:
 // the title of a quick fix names the code it repairs.

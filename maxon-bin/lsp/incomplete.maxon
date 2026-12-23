@@ -1,7 +1,80 @@
+// The modules an answer about the program may be short of, and why: those that did not parse or check whole, and those whose
+// code left out by `#if` may hold an entry of the answer.
+
+// IncompleteCause is why an answer may lack entries of a module: the module did not parse or check whole, or a place in it
+// cannot be named; or code that `#if` leaves out may hold one.
+enum IncompleteCause
+	unchecked
+	leftOut
+end 'IncompleteCause'
+
+type IncompleteModule
+	var module as String
+	var cause as IncompleteCause
+
+	static function of(consumes module String, cause IncompleteCause) returns IncompleteModule
+		return IncompleteModule{module: module, cause: cause}
+	end 'of'
+end 'IncompleteModule'
+
+typealias IncompleteEntries = Array with IncompleteModule
+
+// IncompleteModules holds each module once for each of its causes, in the causes' order.
+type IncompleteModules
+	var entries as IncompleteEntries
+
+	static function none() returns IncompleteModules
+		return IncompleteModules{entries: IncompleteEntries.create(0)}
+	end 'none'
+
+	function add(mutates self, module String, cause IncompleteCause)
+		var after = 0 as Count
+		for entry in entries 'held'
+			if entry.cause == cause and entry.module == module then return
+			if entry.cause.ordinal <= cause.ordinal then after = table.successor(after)
+		end 'held'
+		entries.insert(after, value: IncompleteModule.of(module.clone(), cause: cause))
+	end 'add'
+
+	function addAll(mutates self, other IncompleteModules)
+		for entry in other.entries 'entries'
+			self.add(entry.module, cause: entry.cause)
+		end 'entries'
+	end 'addAll'
+
+	function isEmpty() returns bool
+		return entries.isEmpty()
+	end 'isEmpty'
+
+	function named(cause IncompleteCause) returns StringArray
+		var names = StringArray.create(0)
+		for entry in entries 'entries'
+			if entry.cause == cause then names.push(entry.module.clone())
+		end 'entries'
+		return names
+	end 'named'
+end 'IncompleteModules'
+
+// mayBeIncomplete warns that what lead names may be short of entries of the modules, of which there is at least one.
+function mayBeIncomplete(lead String, incomplete IncompleteModules) returns String
+	let unchecked = incomplete.named(IncompleteCause.unchecked)
+	let leftOut = incomplete.named(IncompleteCause.leftOut)
+	var places = "in {unchecked.joined(separator: ", ")}"
+	if not leftOut.isEmpty() 'leftOut'
+		let hidden = "in {leftOut.joined(separator: ", ")}, where `#if` leaves code out"
+		places = hidden.clone() if unchecked.isEmpty() else "{places}, and {hidden}"
+	end 'leftOut'
+	return "{lead} may be incomplete {places}."
+end 'mayBeIncomplete'
+
 // A consequence can hide a use without adding a diagnostic to the snapshot. Keep the refusals of the parse
 // and resolve alongside the modules whose check reported an error.
-function incompleteModules(snapshot Snapshot) returns StringArray
-	if not snapshot.loaded() then return ["root module"]
+function incompleteModules(snapshot Snapshot) returns IncompleteModules
+	var incomplete = IncompleteModules.none()
+	if not snapshot.loaded() 'unloaded'
+		incomplete.add("root module", cause: IncompleteCause.unchecked)
+		return incomplete
+	end 'unloaded'
 	let p = share(snapshot.project)
 	var failed = table.IntMap.new() as table.IntMap with bool
 	for error in snapshot.errors 'errors'
@@ -18,7 +91,6 @@ function incompleteModules(snapshot Snapshot) returns StringArray
 		end 'site'
 		failed.insert(owner, value: true)
 	end 'errors'
-	var names = StringArray.create(0)
 	for m in 0 upto p.moduleCount() 'modules'
 		let module = p.moduleAt(m)
 		let partial = module.lostNames or not module.tree.refusedBodies.isEmpty() or not module.tree.abandoned.isEmpty()
@@ -26,8 +98,161 @@ function incompleteModules(snapshot Snapshot) returns StringArray
 		let undeclared = isOfProgram(module) and not module.files.isEmpty() and not typing.declared
 		let unsound = not typing.unsoundBodies.isEmpty() or not typing.unsoundValues.isEmpty() or not typing.refusedTypes.isEmpty()
 		if failed.has(m) or partial or undeclared or unsound or not p.resolutionAt(m).refusedNames.isEmpty() 'incomplete'
-			names.push(module.display())
+			incomplete.add(module.display(), cause: IncompleteCause.unchecked)
 		end 'incomplete'
 	end 'modules'
-	return names
+	return incomplete
 end 'incompleteModules'
+
+// Nameable is a declaration that code may name: the module that declares it, and how far its name reaches.
+type Nameable
+	var module as diag.ModuleID
+	var level as ast.Visibility
+
+	static function of(module diag.ModuleID, level ast.Visibility) returns Nameable
+		return Nameable{module: module, level: level}
+	end 'of'
+end 'Nameable'
+
+typealias Nameables = Array with Nameable
+
+// LeftOutSought is what code that `#if` leaves out could add to an answer. Nothing resolves such code, so the names it
+// writes are all there is to judge it by (ast.Tree.inactiveNames).
+union LeftOutSought
+	nothing
+	// declared are the uses, the calls or the implementations of what is called name. A module that could name one of
+	// visibleAs may write one; a module of the library only where library, as where the declaration is the library's or meets
+	// a requirement of it. A conformance of conforming adds to them without writing name.
+	declared(name String, visibleAs Nameables, library bool, conforming LeftOutConformances)
+	// local are the uses of a local, which only the bytes of the module that hold it can write.
+	local(name String, module Count, holder Bytes)
+	// parameter are the uses of a parameter or a payload: in the bytes that hold it, and in the label of a call, which is
+	// written beside called by a module that could name one of visibleAs.
+	parameter(name String, module Count, holder Bytes, called String, visibleAs Nameables, library bool)
+	// calls are those that the declaration of these bytes makes, which any name in them may write, and a conformance of
+	// conforming may add to.
+	calls(module Count, holder Bytes, conforming LeftOutConformances)
+	// symbols are the declarations of the program whose names hold query, which is lower case.
+	symbols(query String)
+end 'LeftOutSought'
+
+// NameSought is which of the names written in left-out code count.
+union NameSought
+	anyName
+	spelled(name String)
+	holding(query String)
+
+	function matches(written String) returns bool
+		return match self 'sought'
+			anyName gives true
+			// The left-out names list no reserved word, so any of them may stand beside one.
+			spelled(name) gives ast.isReserved(name) or written == name
+			holding(query) gives written.toLower().contains(query)
+		end 'sought'
+	end 'matches'
+end 'NameSought'
+
+// addLeftOut adds, in the modules' order, each module whose left-out code may hold what is sought, and standing, the module
+// in whose left-out code the request was asked.
+function addLeftOut(snapshot Snapshot, sought LeftOutSought, standing Option with Count, mutates into IncompleteModules)
+	if not snapshot.loaded() then return
+	let p = share(snapshot.project)
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if module.id == diag.stdlibID then continue 'modules'
+		var asked = false
+		match standing 'standing'
+			some(at) then asked = at == m
+			none then break
+		end 'standing'
+		if asked or mayHold(p, m: m, sought: sought) then into.add(module.display(), cause: IncompleteCause.leftOut)
+	end 'modules'
+end 'addLeftOut'
+
+function mayHold(p ast.Project, m Count, sought LeftOutSought) returns bool
+	let module = p.moduleAt(m)
+	if module.tree.inactiveNames.isEmpty() then return false
+	let whole = Bytes.of(0, until: module.tree.text.byteLength())
+	return match sought 'sought'
+		nothing gives false
+		declared(name, visibleAs, library, conforming) gives (couldName(p, module: module, declarations: visibleAs, library: library) and writesLeftOut(module.tree, bytes: whole, sought: NameSought.spelled(name.clone()))) or statesLeftOut(p, module: module, conforming: conforming)
+		local(name, home, holder) gives m == home and writesLeftOut(module.tree, bytes: holder, sought: NameSought.spelled(name.clone()))
+		parameter(name, home, holder, called, visibleAs, library) gives (m == home and writesLeftOut(module.tree, bytes: holder, sought: NameSought.spelled(name.clone()))) or (couldName(p, module: module, declarations: visibleAs, library: library) and writesLeftOut(module.tree, bytes: whole, sought: NameSought.spelled(called.clone())) and writesLeftOut(module.tree, bytes: whole, sought: NameSought.spelled(name.clone())))
+		calls(home, holder, conforming) gives (m == home and writesLeftOut(module.tree, bytes: holder, sought: NameSought.anyName)) or statesLeftOut(p, module: module, conforming: conforming)
+		symbols(query) gives isSearchedForSymbols(p, module: module) and writesLeftOut(module.tree, bytes: whole, sought: NameSought.holding(query.clone()))
+	end 'sought'
+end 'mayHold'
+
+// couldName is whether code of module could name one of declarations: a module of the library only where library.
+function couldName(p ast.Project, module ast.Module, declarations Nameables, library bool) returns bool
+	return (library or isOfProgram(module)) and isNameableFrom(p, declarations: declarations, from: module.id)
+end 'couldName'
+
+function statesLeftOut(p ast.Project, module ast.Module, conforming LeftOutConformances) returns bool
+	let whole = Bytes.of(0, until: module.tree.text.byteLength())
+	for conformance in conforming 'conformances'
+		if not couldName(p, module: module, declarations: [conformance.visibleAs.clone()], library: conformance.library) then continue 'conformances'
+		if not writesLeftOut(module.tree, bytes: whole, sought: NameSought.spelled(conformance.interfaceName.clone())) then continue 'conformances'
+		if writesOwner(module.tree, bytes: whole, owner: conformance.owner) then return true
+	end 'conformances'
+	return false
+end 'statesLeftOut'
+
+// writesOwner is whether left-out code writes the type that a conformance would have to, where it would have to write one.
+function writesOwner(tree ast.Tree, bytes Bytes, owner Option with String) returns bool
+	return match owner 'owner'
+		some(name) gives writesLeftOut(tree, bytes: bytes, sought: NameSought.spelled(name.clone()))
+		none gives true
+	end 'owner'
+end 'writesOwner'
+
+function isNameableFrom(p ast.Project, declarations Nameables, from diag.ModuleID) returns bool
+	for declared in declarations 'declarations'
+		if ast.isVisibleFrom(p, v: declared.level, owner: declared.module, from: from) then return true
+	end 'declarations'
+	return false
+end 'isNameableFrom'
+
+function writesLeftOut(tree ast.Tree, bytes Bytes, sought NameSought) returns bool
+	for use in tree.inactiveNames 'names'
+		let at = use.start as Count
+		if at < bytes.from or at >= bytes.until then continue 'names'
+		if sought.matches(tree.text.sliceBytes(at, endPos: use.endOffset())) then return true
+	end 'names'
+	return false
+end 'writesLeftOut'
+
+// leftOutModuleAt is the module of the asked document where the position is in code that `#if` leaves out, of which the
+// check read nothing. The snapshot keeps the names of that code and not its place, so the document is parsed again, and only
+// where its module writes such a name.
+function leftOutModuleAt(asked Asked, position TextPosition) returns Option with Count
+	var file as ModuleFile
+	match consumes moduleFileOf(asked.snapshot, path: asked.checkedPath) 'file'
+		some(found) then file = found
+		none then return Option.none
+	end 'file'
+	let p = share(asked.snapshot.project)
+	if p.moduleAt(file.module).tree.inactiveNames.isEmpty() then return Option.none
+	// A directive's own line is left out of the program and holds none of its code.
+	if isDirectiveLine(asked.document.text, line: position.line as Count) then return Option.none
+	let at = asked.document.lines().byteOf(position)
+	var unrecorded = ast.TargetReads.none()
+	let conditions = syntax.BuildConditions.make(p.targetReadBy(unrecorded), debugStream: p.debugStream, bootstrap: p.bootstrap)
+	match consumes parsedDocument(asked.document, libraryTier: asked.libraryTier, conditions: conditions) 'parsed'
+		ok(module) then return Option.some(file.module) if isWithin(module.leftOut, at: at) else Option.none
+		recovered(module, _) then return Option.some(file.module) if isWithin(module.leftOut, at: at) else Option.none
+		err then return Option.none
+	end 'parsed'
+end 'leftOutModuleAt'
+
+function isDirectiveLine(text String, line Count) returns bool
+	let lines = text.split("\n")
+	return line < lines.count() and lines.get(line).trim().startsWith("#")
+end 'isDirectiveLine'
+
+function isWithin(extents ast.Extents, at Count) returns bool
+	for extent in extents 'extents'
+		if at >= extent.begin as Count and at < extent.until as Count then return true
+	end 'extents'
+	return false
+end 'isWithin'

@@ -524,7 +524,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3941: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:2:26: 'int' implements stdlib.core.Hashable twice where the project root sees it: by an extension in the project root and by an extension in module stdlib.core, and a generic is given one conformance; remove one of them
+error E3941: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:2:11: 'int' implements stdlib.core.Hashable twice where the project root sees it: by an extension in the project root and by an extension in module stdlib.core, and a generic is given one conformance; remove one of them
 error E3942: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:10:11: 'int.hash' is ambiguous here: an extension in the project root and an extension in module stdlib.core both add 'hash' to 'int', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
 ```
 
@@ -2517,7 +2517,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/extension-over-primitive/error.an-incomplete-conformance-of-a-primitive-is-the-one-error-of-a-program-that-uses-it.maxon:6:26: Partial interface implementation: type 'int' is missing 1 method(s):
+error E3016: specs/extension-over-primitive/error.an-incomplete-conformance-of-a-primitive-is-the-one-error-of-a-program-that-uses-it.maxon:6:11: Partial interface implementation: type 'int' is missing 1 method(s):
   - weight() returns bool
 ```
 

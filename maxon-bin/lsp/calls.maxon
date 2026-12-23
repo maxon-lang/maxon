@@ -1,0 +1,1397 @@
+let MethodPrepareCallHierarchy = "textDocument/prepareCallHierarchy"
+
+let MethodIncomingCalls = "callHierarchy/incomingCalls"
+
+let MethodOutgoingCalls = "callHierarchy/outgoingCalls"
+
+let MethodImplementation = "textDocument/implementation"
+
+let ItemKey = "item"
+
+let OriginKey = "document"
+
+let DeclarationKey = "declaration"
+
+let DetailKey = "detail"
+
+let FromRangesKey = "fromRanges"
+
+// CallForm is how a caller comes to call: as it writes it, by the compiler for what it writes or declares, by the message
+// it makes to be posted, or by holding the function or calling a value that holds one.
+enum CallForm
+	written
+	interpolation
+	operator
+	iteration
+	initialization
+	overloadPolicy
+	logSink
+	serviceEnd
+	posted
+	postedAny
+	builtinStandIn
+	functionValue
+	valueCall
+
+	function words() returns Option with String
+		return match self 'form'
+			written gives Option.none
+			interpolation gives Option.some("made by the compiler for interpolation")
+			operator gives Option.some("made by the compiler for an operator")
+			iteration gives Option.some("made by the compiler for a for loop")
+			initialization gives Option.some("made by the compiler for a literal or conversion")
+			overloadPolicy gives Option.some("made by the compiler for an overload policy")
+			logSink gives Option.some("made by the compiler for a log sink")
+			serviceEnd gives Option.some("run when the service ends")
+			posted gives Option.some("run when the posted message is delivered")
+			postedAny gives Option.some("may run when the posted message is delivered")
+			builtinStandIn gives Option.some("made by the compiler in place of a built-in")
+			functionValue gives Option.some("taken as a function value")
+			valueCall gives Option.some("a call of a function value")
+		end 'form'
+	end 'words'
+end 'CallForm'
+
+// Declared is a declaration of a module: its name, spelled with the type that holds it, how far that name reaches, the
+// bytes of the name and those of the whole declaration.
+type Declared
+	var module as Count
+	var at as Count
+	var nameUntil as Count
+	var start as Count
+	var until as Count
+	var name as String
+	var kind as DeclaredKind
+	var level as ast.Visibility
+	// open is a declaration whose value's end is not known, which runs to where the next one starts.
+	var open as bool
+	// func is the function that the declaration declares, noFunc where it declares none.
+	var func as ast.FuncID
+
+	static function make(module Count, at Count, nameUntil Count, start Count, until Count, consumes name String, kind DeclaredKind, level ast.Visibility, open bool, func ast.FuncID) returns Declared
+		return Declared{module: module, at: at, nameUntil: nameUntil, start: start, until: until, name: name, kind: kind, level: level, open: open, func: func}
+	end 'make'
+end 'Declared'
+
+// CallEdge is one call, or one taking of a function as a value: the declaration that makes it, the one it names where it
+// names one, and the bytes of the caller's module that cause it, none for a call that no bytes of it cause (a service's
+// finish).
+type CallEdge
+	var caller as Count
+	var callee as Option with Count
+	var form as CallForm
+	var module as Count
+	var site as Option with Bytes
+	// via is the requirement through which the caller reaches the callee, where the walk that found the edge went through one.
+	var via as Option with Count
+	// sends is a call of a message through a handle, which only a service's method can meet.
+	var sends as bool
+	// among is the set of CallIndex.receivers whose every interface the type a call of a requirement runs on implements.
+	var among as Count
+
+	static function make(caller Count, consumes callee Option with Count, form CallForm, module Count, consumes site Option with Bytes, consumes via Option with Count, sends bool, among Count) returns CallEdge
+		return CallEdge{caller: caller, callee: callee, form: form, module: module, site: site, via: via, sends: sends, among: among}
+	end 'make'
+end 'CallEdge'
+
+typealias CallEdges = Array with CallEdge
+
+// The first of CallIndex.receivers, the empty set: every type that meets a requirement is among it.
+let AnyReceiver = 0 as Count
+
+typealias InterfaceSets = Array with project.CountList
+
+// Witness is a method that meets a requirement, and the type it meets it for.
+type Witness
+	var method as Count
+	var owner as Count
+
+	static function of(method Count, owner Count) returns Witness
+		return Witness{method: method, owner: owner}
+	end 'of'
+end 'Witness'
+
+typealias Witnesses = Array with Witness
+
+// CallIndex is the calls of one snapshot, and which methods meet which requirements. A declaration is keyed as the uses
+// are (declarationKey), and a place a list of implementations names likewise.
+type CallIndex
+	var declarations as table.IntMap with Declared
+	var edges as CallEdges
+	var byCaller as table.IntMap with table.Places
+	var byCallee as table.IntMap with table.Places
+	// meeting are the methods that meet each requirement, and met the requirements a method meets.
+	var meeting as table.IntMap with table.Places
+	var met as table.IntMap with table.Places
+	// conformers are, by interface, where a type or an extension says it implements it.
+	var conformers as table.IntMap with table.Places
+	// messages are the methods meeting a requirement that are messages of a service.
+	var messages as table.IntMap with bool
+	// witnesses are, by requirement, each method that meets it with a type it meets it for, and implemented the interfaces
+	// of each such type.
+	var witnesses as table.IntMap with Witnesses
+	var implemented as table.IntMap with project.CountList
+	// receivers are the sets of interfaces that the calls' receivers implement, each once.
+	var receivers as InterfaceSets
+	var incomplete as IncompleteModules
+
+	static function empty(consumes incomplete IncompleteModules) returns CallIndex
+		var receivers = InterfaceSets.create(0)
+		receivers.push(project.CountList.create(0))
+		return CallIndex{declarations: table.IntMap.new(), edges: CallEdges.create(0), byCaller: table.IntMap.new(), byCallee: table.IntMap.new(), meeting: table.IntMap.new(), met: table.IntMap.new(), conformers: table.IntMap.new(), messages: table.IntMap.new(), witnesses: table.IntMap.new(), implemented: table.IntMap.new(), receivers: receivers, incomplete: incomplete}
+	end 'empty'
+
+	// receiverSet is the place of the set in receivers, which holds it from now on.
+	function receiverSet(mutates self, consumes set project.CountList) returns Count
+		for at in 0 upto receivers.count() 'sets'
+			if receivers.get(at).equals(set) then return at
+		end 'sets'
+		let at = receivers.count()
+		receivers.push(set)
+		return at
+	end 'receiverSet'
+
+	// runs is whether a call of requirement on a receiver among the set may run method: a type that method meets it for
+	// implements every interface of the set, and a send runs none but a message.
+	function runs(requirement Count, method Count, among Count, sends bool) returns bool
+		if sends and not messages.has(method) then return false
+		var slot as Count
+		if not witnesses.find(requirement, slot: slot) then return false
+		for witness in witnesses.valueAt(slot) 'witnesses'
+			if witness.method == method and self.implementsAll(witness.owner, set: among) then return true
+		end 'witnesses'
+		return false
+	end 'runs'
+
+	function implementsAll(owner Count, set Count) returns bool
+		var slot as Count
+		if not implemented.find(owner, slot: slot) then panic("CallIndex: a witness of a type whose interfaces are not held")
+		for iface in try receivers.get(set) otherwise panic("CallIndex: a set past the list") 'needed'
+			if not implemented.valueAt(slot).contains(iface) then return false
+		end 'needed'
+		return true
+	end 'implementsAll'
+
+	function closeAt(mutates self, key Count, until Count)
+		var declared = declarations.expect(key, what: "a declaration of the module").clone()
+		if not declared.open then return
+		declared.until = until
+		declarations.insert(key, value: declared)
+	end 'closeAt'
+
+	function edgeAt(at Count) returns borrowed CallEdge
+		return try edges.get(at) otherwise panic("CallIndex: an edge past the list")
+	end 'edgeAt'
+
+	function add(mutates self, consumes edge CallEdge)
+		let at = edges.count()
+		table.pushPlace(byCaller, key: edge.caller, place: at)
+		match edge.callee 'callee'
+			some(callee) then table.pushPlace(byCallee, key: callee, place: at)
+			none then break 'callee'
+		end 'callee'
+		edges.push(edge)
+	end 'add'
+end 'CallIndex'
+
+function callIndexOf(snapshot Snapshot) returns CallIndex
+	let p = share(snapshot.project)
+	var index = CallIndex.empty(incompleteModules(snapshot))
+	// The finished project takes no new type, so what a lookup instantiates goes to a slot of the index's own.
+	var ms = ast.ModuleState.ofProject()
+	ms.types = ast.TypeSlot.scratch()
+	var walks = ModuleWalks.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		if p.moduleAt(m).id == diag.stdlibID then continue 'modules'
+		walks.push(ModuleCalls.of(m, holders: addDeclarations(p, module: m, index: index)))
+	end 'modules'
+	// A send through an interface handle runs the hooks of each message that meets its requirement, so the walks of the calls
+	// follow every declaration and conformance.
+	addConformances(p, ms: ms, index: index)
+	for walk in walks 'walked'
+		addModuleCalls(p, ms: ms, walk: walk, index: index)
+		addServiceEndings(p, ms: ms, module: walk.module, index: index)
+	end 'walked'
+	return index
+end 'callIndexOf'
+
+// Holders are the declarations of a module by where each starts, which finds the one that holds a byte.
+type Holders
+	var starts as project.CountList
+	var keys as project.CountList
+
+	static function of(byStart table.IntMap with Count) returns Holders
+		var starts = project.CountList.create(0)
+		var keys = project.CountList.create(0)
+		for slot in byStart.inKeyOrder() 'ordered'
+			starts.push(byStart.keyAt(slot))
+			keys.push(byStart.valueAt(slot))
+		end 'ordered'
+		return Holders{starts: starts, keys: keys}
+	end 'of'
+
+	// close ends each open declaration where the next one of the module starts, or at the end of the module's text.
+	function close(mutates index CallIndex, finish Count)
+		for at in 0 upto starts.count() 'declarations'
+			let next = table.successor(at)
+			let until = starts.get(next) if next < starts.count() else finish
+			index.closeAt(try keys.get(at) otherwise panic("Holders: a key past the list"), until: until)
+		end 'declarations'
+	end 'close'
+
+	// holding is the innermost declaration whose bytes hold the offset.
+	function holding(index CallIndex, offset Count) returns Count
+		var low = 0 as Count
+		var high = starts.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if (try starts.get(middle) otherwise panic("Holders: a start past the list")) <= offset 'before'
+				low = table.successor(middle)
+			end 'before' else 'after'
+				high = middle
+			end 'after'
+		end 'search'
+		while low > 0 'outward'
+			low = table.predecessor(low)
+			let key = try keys.get(low) otherwise panic("Holders: a key past the list")
+			var slot as Count
+			if not index.declarations.find(key, slot: slot) then panic("Holders: a declaration the index does not hold")
+			if offset < index.declarations.valueAt(slot).until then return key
+		end 'outward'
+		panic("Holders: a call outside every declaration of its module")
+	end 'holding'
+end 'Holders'
+
+function addDeclarations(p ast.Project, module Count, mutates index CallIndex) returns Holders
+	let m = p.moduleAt(module)
+	let tree = share(m.tree)
+	var byStart = table.IntMap.new() as table.IntMap with Count
+	for declared in declarationsOf(m) 'declared'
+		// Nothing calls a typealias, and a position on its name asks about what it names.
+		if declared.kind == DeclaredKind.typeAlias then continue 'declared'
+		let start = tree.startOf(declared.node) as Count
+		let (until, open) = extentOf(m, declared: declared, start: start)
+		var func = ast.noFunc
+		match consumes m.tables.nodeFunc(declared.node) 'function'
+			some(found) then func = found
+			none then break 'function'
+		end 'function'
+		let key = table.pairKey(module, value: declared.at)
+		index.declarations.insert(key, value: Declared.make(module, at: declared.at, nameUntil: declared.until, start: start, until: until, name: declared.spelled(), kind: declared.kind, level: declared.level, open: open, func: func))
+		byStart.insert(start, value: key)
+	end 'declared'
+	let holders = Holders.of(byStart)
+	holders.close(index, finish: tree.text.byteLength())
+	return holders
+end 'addDeclarations'
+
+// extentOf is where the declaration that starts at start ends, and whether that is not known: a value of an unknown end
+// leaves it open.
+function extentOf(m ast.Module, declared ModuleDeclaration, start Count) returns (Count, bool)
+	if declared.kind.isBlock() then return (spanEnd(m, start: start, closer: declared.closer, endRef: declared.endRef), false)
+	let line = ast.logicalLineEnd(m.tree, at: start)
+	if declared.value == NoNode then return (line, false)
+	match consumes ast.exprEnd(m.tree, e: declared.value) 'written'
+		some(past) then return (past if past > line else line, false)
+		none then return (line, true)
+	end 'written'
+end 'extentOf'
+
+// ModuleCalls walks what the check recorded of one module's calls into the index.
+type ModuleCalls
+	var module as Count
+	var holders as Holders
+
+	static function of(module Count, consumes holders Holders) returns ModuleCalls
+		return ModuleCalls{module: module, holders: holders}
+	end 'of'
+
+	function add(mutates index CallIndex, callee Option with Count, form CallForm, site Bytes, via Option with Count = Option.none, sends bool = false, among Count = AnyReceiver)
+		index.add(CallEdge.make(holders.holding(index, offset: site.from), callee: callee.clone(), form: form, module: module, site: Option.some(site.clone()), via: via.clone(), sends: sends, among: among))
+	end 'add'
+
+	// named adds a call of func, where the source declares it: what the compiler alone provides is no declaration. receiver
+	// is the type of the value the call is on, which a call of a requirement reads and no other.
+	function named(p ast.Project, ms ast.ModuleState, mutates index CallIndex, func ast.FuncID, form CallForm, site Bytes, receiver ast.TypeID, via Option with Count = Option.none)
+		var key = 0 as Count
+		match consumes declaredAs(p, func: func) 'declared'
+			some(found) then key = found
+			none then return
+		end 'declared'
+		var among = AnyReceiver
+		if kindAt(index, key: key) == DeclaredKind.requirement then among = self.receiversOf(p, ms: ms, index: index, receiver: receiver, site: site)
+		self.add(index, callee: Option.some(key), form: form, site: site, via: via, among: among)
+	end 'named'
+
+	// receiversOf is the set of interfaces that every type a call on a value of receiver runs on implements: the interface of
+	// an interface value or of a handle of one, or the bounds of a type parameter, a capability excepted, which a type has by
+	// its parts and no declaration states.
+	function receiversOf(p ast.Project, ms ast.ModuleState, mutates index CallIndex, receiver ast.TypeID, site Bytes) returns Count
+		var held = ast.contentType(ms.types, reads: p.types, t: receiver)
+		let handled = ast.hasTypeKind(ms.types, reads: p.types, t: held, kind: ast.TypeKind.builtinService)
+		if handled then held = ast.serviceState(ms.types, reads: p.types, t: held)
+		let kind = ast.typeKind(ms.types, reads: p.types, t: held)
+		var interfaces = ast.TypeIDList.create(0)
+		if kind == ast.TypeKind.interfaceTy 'value'
+			interfaces.push(held)
+		end 'value' else if kind == ast.TypeKind.typeParam 'bounded'
+			let boundedFn = index.declarations.expect(holders.holding(index, offset: site.from), what: "the caller of a call through a bound").func
+			interfaces = ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: held)
+		end 'bounded' else 'neither'
+			panic("ModuleCalls: a call of a requirement on a value of kind {kind.name}")
+		end 'neither'
+		var set = project.CountList.create(0)
+		for iface in interfaces 'interfaces'
+			if p.builtins.isCapability(iface) then continue 'interfaces'
+			let handle = typeHandleOf(p, t: iface)
+			if not set.contains(handle) then set.push(handle)
+		end 'interfaces'
+		set.sort()
+		return index.receiverSet(set)
+	end 'receiversOf'
+
+	// call adds what the record info of the node calls, where it runs a function of the source.
+	function call(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, node ast.NodeID, form CallForm, site Bytes)
+		if info.intrinsic == ast.Intrinsic.intrLogSinkWrite 'logSink'
+			self.logSinkWrite(p, ms: ms, index: index, info: info, site: site)
+			return
+		end 'logSink'
+		if info.intrinsic == ast.Intrinsic.intrServicePost 'post'
+			self.post(p, ms: ms, index: index, info: info, node: node, site: site)
+			return
+		end 'post'
+		match info.kind 'kind'
+			callFunction or
+			callMethod or
+			callStatic then self.named(p, ms: ms, index: index, func: info.fn, form: writtenForm(p, ms: ms, module: module, fn: info.fn, form: form, site: site), site: site, receiver: info.receiverTy)
+			callSend then self.send(p, ms: ms, index: index, info: info, form: form, site: site)
+			callBound then self.named(p, ms: ms, index: index, func: info.method, form: form, site: site, receiver: info.receiverTy)
+			callValue then self.add(index, callee: Option.none, form: CallForm.valueCall, site: site)
+			// None of these runs a function: a case is made, the value printed or copied, or the check refused the call.
+			callUnionCtor or
+			callPrint or
+			callPrintError or
+			callCopy or
+			callUnresolved then return
+		end 'kind'
+	end 'call'
+
+	// post adds the handlers that the message made by the post at node may run once it is delivered: that of the case its
+	// argument writes, or else of each message a post may name. A delivery runs no policy's admit or shed, as a send does.
+	function post(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, node ast.NodeID, site Bytes)
+		let tree = share(p.moduleAt(module).tree)
+		let typing = p.typingAt(module)
+		var message = 0 as ast.NodeID
+		match ast.firstArgument(tree, call: node) 'argument'
+			some(found) then message = found
+			none then panic("ModuleCalls: a post that names no message")
+		end 'argument'
+		let written = ast.writtenCase(typing, t: tree, e: message)
+		var handlers = ast.FuncIDList.create(0)
+		match written 'written'
+			oneCase(caseIndex) then handlers.push(ast.messageOfCase(p, ms: ms, u: ast.nodeType(typing, node: message), caseIndex: caseIndex))
+			anyCase then handlers = ast.postableMessages(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, voidTy: p.builtins.voidTy, decl: ast.typeEntry(ms.types, reads: p.types, t: ast.serviceState(ms.types, reads: p.types, t: info.receiverTy)).effectiveOrigin())
+		end 'written'
+		let form = CallForm.posted if written.isWritten() else CallForm.postedAny
+		for handler in handlers 'handlers'
+			self.named(p, ms: ms, index: index, func: handler, form: form, site: site, receiver: ast.noType)
+		end 'handlers'
+	end 'post'
+
+	// send adds the message that the send info names, and the hooks of the overload policies that it runs
+	// (ast.sendPolicyHooks): through a requirement, those of each message that meets it. A hook of two kinds, or of two
+	// messages, is one call.
+	function send(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, form CallForm, site Bytes)
+		var sent = 0 as Count
+		match consumes declaredAs(p, func: info.fn) 'declared'
+			some(key) then sent = key
+			none then return
+		end 'declared'
+		let required = kindAt(index, key: sent) == DeclaredKind.requirement
+		var among = AnyReceiver
+		if required then among = self.receiversOf(p, ms: ms, index: index, receiver: info.receiverTy, site: site)
+		self.add(index, callee: Option.some(sent), form: form, site: site, sends: true, among: among)
+		var handlers = ast.FuncIDList.create(0)
+		var via = Option.none as Option with Count
+		if required 'requirement'
+			via = Option.some(sent)
+			for method in placesUnder(index.meeting, key: sent) 'meeting'
+				if not index.runs(sent, method: method, among: among, sends: true) then continue 'meeting'
+				handlers.push(index.declarations.expect(method, what: "a message that meets a requirement").func)
+			end 'meeting'
+		end 'requirement' else 'message'
+			handlers.push(info.fn)
+		end 'message'
+		var hooked = ast.FuncIDList.create(0)
+		for handler in handlers 'handlers'
+			for hook in ast.sendPolicyHooks(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: handler) 'hooks'
+				let policy = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: hook.kind).policy
+				var method = ast.noFunc
+				match consumes ast.bodyMethod(p, ms: ms, t: policy, name: hook.name) 'found'
+					some(found) then method = found
+					// A policy that lacks a hook is refused by the check.
+					none then continue 'hooks'
+				end 'found'
+				if hooked.contains(method) then continue 'hooks'
+				hooked.push(method)
+				self.named(p, ms: ms, index: index, func: method, form: CallForm.overloadPolicy, site: site, receiver: ast.noType, via: via)
+			end 'hooks'
+		end 'handlers'
+	end 'send'
+
+	// logSinkWrite adds the write that a log sink's write calls on its writer: the writer type's own, or the requirement of the
+	// bound of a writer that is a type parameter.
+	function logSinkWrite(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, info ast.CallInfo, site Bytes)
+		let writer = info.typeArgAt(0)
+		if ast.typeKind(ms.types, reads: p.types, t: writer) == ast.TypeKind.typeParam 'parameter'
+			let boundedFn = index.declarations.expect(holders.holding(index, offset: site.from), what: "the caller of a log sink's write").func
+			for iface in ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: writer) 'bounds'
+				let named = ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: ast.logWriteMethod)
+				if named.count() == 0 then continue 'bounds'
+				self.named(p, ms: ms, index: index, func: named.get(0).sig, form: CallForm.logSink, site: site, receiver: writer)
+				return
+			end 'bounds'
+			return
+		end 'parameter'
+		match consumes ast.methodLookup(p, ms: ms, from: p.moduleAt(module).id, t: writer, name: ast.logWriteMethod) 'write'
+			found(method) then self.named(p, ms: ms, index: index, func: method, form: CallForm.logSink, site: site, receiver: writer)
+			// The check refuses a writer that has not one write.
+			absent or
+			ambiguous then return
+		end 'write'
+	end 'logSinkWrite'
+end 'ModuleCalls'
+
+typealias ModuleWalks = Array with ModuleCalls
+
+// writtenForm is how a call that records fn is reached: a built-in that the compiler runs a method of the library in place
+// of writes the built-in's name at site, not the method's.
+function writtenForm(p ast.Project, ms ast.ModuleState, module Count, fn ast.FuncID, form CallForm, site Bytes) returns CallForm
+	if form != CallForm.written or fn == ast.noFunc then return form
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name.clone()
+	if not ast.reachedThroughBuiltin(name) then return form
+	if p.moduleAt(module).tree.text.sliceBytes(site.from, endPos: site.until) == name then return form
+	return CallForm.builtinStandIn
+end 'writtenForm'
+
+// declaredAs is the key of the declaration of func, none for a function that the source does not declare.
+function declaredAs(p ast.Project, func ast.FuncID) returns Option with Count
+	return match consumes placeOf(p, referent: Referent.function(func)) 'place'
+		some(place) gives Option.some(declarationKey(place))
+		none gives Option.none
+	end 'place'
+end 'declaredAs'
+
+// serviceNameAt is where the name of the service that decl declares starts, none for a declaration of no service.
+function serviceNameAt(m ast.Module, decl ast.Decl) returns Option with Count
+	return match decl 'decl'
+		typeDecl(t) gives Option.some(nameStartOf(m.tree, id: t.id)) if t.isService and isDeclaredInSource(m.tree, decl: decl) else Option.none
+		funcDecl or
+		constDecl or
+		enumDecl or
+		unionDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl gives Option.none
+	end 'decl'
+end 'serviceNameAt'
+
+// addServiceEndings records that each service of the module whose type implements Ends calls its finish.
+function addServiceEndings(p ast.Project, mutates ms ast.ModuleState, module Count, mutates index CallIndex)
+	let m = p.moduleAt(module)
+	for (ordinal, decl) in m.decls.enumerated() 'decls'
+		var name = 0 as Count
+		match serviceNameAt(m, decl: decl) 'service'
+			some(at) then name = at
+			none then continue 'decls'
+		end 'service'
+		var state as ast.TypeID
+		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addServiceEndings: too many declarations")) 'declared'
+			some(found) then state = found
+			none then continue 'decls'
+		end 'declared'
+		var finish = ast.noFunc
+		match consumes ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: state) 'ending'
+			finished(f) then finish = f
+			// A service that implements Ends and declares no finish is refused by the check.
+			dropped or
+			lacksFinish then continue 'decls'
+		end 'ending'
+		match consumes declaredAs(p, func: finish) 'finish'
+			some(key) then index.add(CallEdge.make(table.pairKey(module, value: name), callee: Option.some(key), form: CallForm.serviceEnd, module: module, site: Option.none, via: Option.none, sends: false, among: AnyReceiver))
+			none then continue 'decls'
+		end 'finish'
+	end 'decls'
+end 'addServiceEndings'
+
+function addModuleCalls(p ast.Project, mutates ms ast.ModuleState, walk ModuleCalls, mutates index CallIndex)
+	let tree = share(p.moduleAt(walk.module).tree)
+	let typing = p.typingAt(walk.module)
+	// A for whose cursor its factory lends calls the factory by a call the check made, which walks what the for names.
+	var lent = table.IntMap.new() as table.IntMap with ast.NodeID
+	for slot in typing.iterations.inKeyOrder() 'loops'
+		let loop = ast.nodeOf(typing.iterations.keyAt(slot))
+		var source = ast.forStmtFrom(tree, id: loop)
+		if isMadeByCheck(tree, node: source) 'lent'
+			let made = source
+			source = ast.memberExprObj(tree, id: ast.callExprCallee(tree, id: made))
+			lent.insert(made as Count, value: source)
+		end 'lent'
+		for info in typing.iterations.valueAt(slot).calls() 'protocol'
+			walk.call(p, ms: ms, index: index, info: info, node: source, form: CallForm.iteration, site: Bytes.expression(tree, node: source))
+		end 'protocol'
+	end 'loops'
+	for slot in typing.calls.inKeyOrder() 'calls'
+		let key = typing.calls.keyAt(slot)
+		let node = ast.nodeOf(key)
+		var walked as Count
+		if lent.find(key, slot: walked) 'factory'
+			walk.call(p, ms: ms, index: index, info: typing.calls.valueAt(slot), node: node, form: CallForm.iteration, site: Bytes.expression(tree, node: lent.valueAt(walked)))
+			continue 'calls'
+		end 'factory'
+		let kind = tree.kindOf(node)
+		// The record of a spawn that stops its service at once: the spawn's call has its own.
+		if kind == ast.NodeKind.spawnExpr then continue 'calls'
+		if kind == ast.NodeKind.callExpr 'writtenCall'
+			let callee = ast.callExprCallee(tree, id: node)
+			let called = typing.calls.valueAt(slot).kind == ast.CallKind.callValue
+			let site = Bytes.expression(tree, node: callee) if called else Bytes.calledName(tree, callee: callee)
+			walk.call(p, ms: ms, index: index, info: typing.calls.valueAt(slot), node: node, form: CallForm.written, site: site)
+			continue 'calls'
+		end 'writtenCall'
+		walk.call(p, ms: ms, index: index, info: typing.calls.valueAt(slot), node: node, form: formOfNode(kind), site: Bytes.expression(tree, node: node))
+	end 'calls'
+	for slot in typing.hooks.inKeyOrder() 'hooks'
+		let part = ast.nodeOf(typing.hooks.keyAt(slot))
+		walk.call(p, ms: ms, index: index, info: typing.hooks.valueAt(slot), node: part, form: CallForm.interpolation, site: Bytes.expression(tree, node: part))
+	end 'hooks'
+	for slot in typing.names.inKeyOrder() 'names'
+		let info = typing.names.valueAt(slot)
+		if info.kind != ast.NameKind.nameFunc then continue 'names'
+		let node = ast.nodeOf(typing.names.keyAt(slot))
+		walk.named(p, ms: ms, index: index, func: info.func, form: CallForm.functionValue, site: Bytes.calledName(tree, callee: node), receiver: ast.noType)
+	end 'names'
+end 'addModuleCalls'
+
+// isMadeByCheck is whether the node is a call that the check wrote, which starts at no parenthesis.
+function isMadeByCheck(tree ast.Tree, node ast.NodeID) returns bool
+	return tree.kindOf(node) == ast.NodeKind.callExpr and tree.text.byteAt(tree.startOf(node) as Count) != OpenParenByte
+end 'isMadeByCheck'
+
+// formOfNode is why the compiler makes the call it records on a node that writes none. A name records one where it reads a
+// constant that the read builds again by its literal's init.
+function formOfNode(kind ast.NodeKind) returns CallForm
+	if kind == ast.NodeKind.binaryExpr then return CallForm.operator
+	if kind == ast.NodeKind.fromExpr or kind == ast.NodeKind.collectionLitExpr or kind == ast.NodeKind.rangeExpr or kind == ast.NodeKind.nameExpr then return CallForm.initialization
+	panic("formOfNode: a call recorded on a {kind.name} node")
+end 'formOfNode'
+
+// addConformances records, for each conformance that a declaration or an extension states, which method meets each
+// requirement of the interface and of those it extends, as the module that states it sees the type.
+function addConformances(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex)
+	var walk = ConformanceWalk.of(allParents(p))
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if module.id == diag.stdlibID then continue 'modules'
+		for stated in statedConformances(p, module: m) 'stated'
+			// What an interface states it extends, which its conformers reach through it.
+			if typeEntryOf(p, t: stated.owner).kind == ast.TypeKind.interfaceTy then continue 'stated'
+			var at = 0 as Count
+			if stated.declaring.isSome() 'declared'
+				// A typealias says again what its type's declaration says, and the source writes none of the compiler's.
+				let decl = module.declAt(stated.declaring.clone().unwrap())
+				if decl.kind() == ast.DeclKind.aliasDecl or not isDeclaredInSource(module.tree, decl: decl) then continue 'stated'
+				at = nameStartOf(module.tree, id: stated.site)
+			end 'declared' else 'extended'
+				at = extensionStatedAt(module, node: stated.site)
+			end 'extended'
+			walk.conformance(p, ms: ms, index: index, owner: stated.owner, iface: stated.iface, from: module.id, site: table.pairKey(m, value: at))
+		end 'stated'
+	end 'modules'
+end 'addConformances'
+
+// extensionStatedAt is where the name of the extended type starts in the extension at node.
+function extensionStatedAt(m ast.Module, node ast.NodeID) returns Count
+	for decl in m.decls 'decls'
+		if decl.nodeID() != node then continue 'decls'
+		match decl 'decl'
+			extensionDecl(x) then return extensionNameStart(m.tree, x: x)
+			funcDecl or
+			constDecl or
+			typeDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl then panic("extensionStatedAt: a conformance stated by a declaration that is no extension")
+		end 'decl'
+	end 'decls'
+	panic("extensionStatedAt: a conformance of an extension the module does not declare")
+end 'extensionStatedAt'
+
+type ConformanceWalk
+	var parents as TypeParents
+
+	static function of(consumes parents TypeParents) returns ConformanceWalk
+		return ConformanceWalk{parents: parents}
+	end 'of'
+
+	function conformance(p ast.Project, mutates ms ast.ModuleState, mutates index CallIndex, owner ast.TypeID, iface ast.TypeID, from diag.ModuleID, site Count)
+		let ownerHandle = typeHandleOf(p, t: owner)
+		var asked = ast.BoundsAsked.new()
+		if not index.implemented.has(ownerHandle) then index.implemented.insert(ownerHandle, value: parents.withAncestors(p, child: ownerHandle))
+		for reached in parents.withAncestors(p, child: typeHandleOf(p, t: iface)) 'interfaces'
+			let handle = try reached as ast.TypeID otherwise panic("ConformanceWalk: a count past the handles")
+			match consumes typePlace(p, t: handle) 'declared'
+				some(place) then pushOnce(index.conformers, key: declarationKey(place), place: site)
+				none then break 'declared'
+			end 'declared'
+			for requirement in typeEntryOf(p, t: handle).sigs 'requirements'
+				var method as ast.FuncID
+				match consumes ast.witnessingMethod(p, ms: ms, from: from, t: owner, requirement: requirement.func, asked: asked) 'witness'
+					some(found) then method = found.method
+					none then continue 'requirements'
+				end 'witness'
+				addMeeting(p, ms: ms, index: index, requirement: requirement.func, method: method, owner: ownerHandle)
+			end 'requirements'
+		end 'interfaces'
+	end 'conformance'
+end 'ConformanceWalk'
+
+// addMeeting records that method meets requirement for the type owner, where the source declares both: a method that the
+// compiler provides is no declaration.
+function addMeeting(p ast.Project, ms ast.ModuleState, mutates index CallIndex, requirement ast.FuncID, method ast.FuncID, owner Count)
+	var required = 0 as Count
+	match consumes declaredAs(p, func: requirement) 'required'
+		some(found) then required = found
+		none then return
+	end 'required'
+	var meeting = 0 as Count
+	match consumes declaredAs(p, func: method) 'meeting'
+		some(found) then meeting = found
+		none then return
+	end 'meeting'
+	pushOnce(index.meeting, key: required, place: meeting)
+	pushOnce(index.met, key: meeting, place: required)
+	addWitness(index.witnesses, requirement: required, method: meeting, owner: owner)
+	if ast.isServiceMessage(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)) then index.messages.insert(meeting, value: true)
+end 'addMeeting'
+
+function addWitness(mutates witnesses table.IntMap with Witnesses, requirement Count, method Count, owner Count)
+	var listed = match consumes witnesses.remove(requirement) 'listed'
+		some(held) gives held
+		none gives Witnesses.create(0)
+	end 'listed'
+	var known = false
+	for witness in listed 'witnesses'
+		if witness.method == method and witness.owner == owner then known = true
+	end 'witnesses'
+	if not known then listed.push(Witness.of(method, owner: owner))
+	witnesses.insert(requirement, value: listed)
+end 'addWitness'
+
+function pushOnce(mutates into table.IntMap with table.Places, key Count, place Count)
+	var slot as Count
+	if into.find(key, slot: slot) and into.valueAt(slot).contains(place) then return
+	table.pushPlace(into, key: key, place: place)
+end 'pushOnce'
+
+// placesUnder are the places listed under the key, in their order.
+function placesUnder(map table.IntMap with table.Places, key Count) returns table.Places
+	var slot as Count
+	if not map.find(key, slot: slot) then return table.Places.create(0)
+	var places = map.valueAt(slot).clone()
+	places.sort()
+	return places
+end 'placesUnder'
+
+// CallItem is a declaration, or a value that is called, as the call hierarchy names it.
+type CallItem
+	var name as String
+	// declared is none for a value that is called.
+	var declared as Option with DeclaredKind
+	var detail as Option with String
+	var uri as String
+	var range as Span
+	var selection as Span
+
+	static function make(consumes name String, consumes declared Option with DeclaredKind, consumes detail Option with String, consumes uri String, consumes range Span, consumes selection Span) returns CallItem
+		return CallItem{name: name, declared: declared, detail: detail, uri: uri, range: range, selection: selection}
+	end 'make'
+
+	function symbolKind() returns JsonInt
+		return match declared 'declared'
+			some(kind) gives kind.symbolKind()
+			none gives VariableSymbolKind
+		end 'declared'
+	end 'symbolKind'
+end 'CallItem'
+
+typealias CallItems = Array with CallItem
+
+typealias CallSites = Array with Span
+
+// CallEntry is one caller or one callee in one form, and every place of the caller that causes it.
+type CallEntry
+	var item as CallItem
+	var sites as CallSites
+
+	static function make(consumes item CallItem, consumes sites CallSites) returns CallEntry
+		return CallEntry{item: item, sites: sites}
+	end 'make'
+end 'CallEntry'
+
+typealias CallEntries = Array with CallEntry
+
+typealias Locations = Array with Located
+
+// AnswerFile is a file of the snapshot that an answer places bytes in, and the uri that names it to the document that
+// asked, where one does (Asked.uriOf).
+type AnswerFile
+	var placed as PlacedFile
+	var uri as Option with String
+
+	static function make(consumes placed PlacedFile, consumes uri Option with String) returns AnswerFile
+		return AnswerFile{placed: placed, uri: uri}
+	end 'make'
+end 'AnswerFile'
+
+// AnswerFiles are the files that one answer places bytes in, each read into its lines once.
+type AnswerFiles
+	var read as table.IntMap with AnswerFile
+
+	static function new() returns AnswerFiles
+		return AnswerFiles{read: table.IntMap.new()}
+	end 'new'
+
+	// located is the bytes of the module's text from from until until, in the document that holds them, named for the
+	// document that asked. Where no document names them, the module joins unplaced.
+	function located(mutates self, asked Asked, module Count, from Count, until Count, mutates unplaced IncompleteModules) returns Option with Located
+		let m = asked.snapshot.project.moduleAt(module)
+		let index = 0 as Count if m.files.isEmpty() else ast.findFileIndex(m.files, offset: try from as diag.U32 otherwise panic("AnswerFiles: a place past the protocol's offsets"))
+		let key = table.pairKey(module, value: index)
+		if not read.has(key) 'first'
+			match consumes PlacedFile.holding(m, at: from) 'file'
+				some(file) then read.insert(key, value: AnswerFile.make(file.clone(), uri: asked.uriOf(file.path)))
+				none then break 'file'
+			end 'file'
+		end 'first'
+		var slot as Count
+		if not read.find(key, slot: slot) or from >= read.valueAt(slot).placed.finish 'absent'
+			unplaced.add(m.display(), cause: IncompleteCause.unchecked)
+			return Option.none
+		end 'absent'
+		if not read.valueAt(slot).uri.isSome() 'unnamed'
+			unplaced.add(m.display(), cause: IncompleteCause.unchecked)
+			return Option.none
+		end 'unnamed'
+		let uri = read.valueAt(slot).uri.clone().unwrap()
+		let finish = read.valueAt(slot).placed.finish
+		return Option.some(Located.of(uri, span: read.valueAt(slot).placed.spanOf(from, until: until if until < finish else finish)))
+	end 'located'
+end 'AnswerFiles'
+
+// declarationItem is the item of the declaration at key, none where the check read its file under no uri.
+function declarationItem(asked Asked, index CallIndex, key Count, consumes detail Option with String, mutates files AnswerFiles, mutates incomplete IncompleteModules) returns Option with CallItem
+	var slot as Count
+	if not index.declarations.find(key, slot: slot) then panic("declarationItem: a callee or caller that no declaration is")
+	let declared = index.declarations.valueAt(slot).clone()
+	let selection = files.located(asked, module: declared.module, from: declared.at, until: declared.nameUntil, unplaced: incomplete)
+	let whole = files.located(asked, module: declared.module, from: declared.start, until: declared.until, unplaced: incomplete)
+	return match consumes selection 'name'
+		some(named) gives match consumes whole 'whole'
+			some(spanned) gives Option.some(CallItem.make(declared.name.clone(), declared: Option.some(declared.kind), detail: detail, uri: named.uri.clone(), range: spanned.span.clone(), selection: named.span.clone()))
+			none gives Option.none
+		end 'whole'
+		none gives Option.none
+	end 'name'
+end 'declarationItem'
+
+// declarationKeyAt is the declaration that the byte at the position starts the name of, or that the name there stands for.
+function declarationKeyAt(asked Asked, position TextPosition, index CallIndex) returns Option with Count
+	var read as ReadAt
+	match consumes readAt(asked, position: position) 'read'
+		some(found) then read = found
+		none then return Option.none
+	end 'read'
+	let written = table.pairKey(read.file.module, value: read.offset)
+	if index.declarations.has(written) then return Option.some(written)
+	var referent as Referent
+	match consumes referentAt(asked, position: position) 'referent'
+		some(found) then referent = found
+		none then return Option.none
+	end 'referent'
+	return match consumes placeOf(asked.snapshot.project, referent: referent) 'place'
+		some(place) gives keyOfDeclaration(index, place: place)
+		none gives Option.none
+	end 'place'
+end 'declarationKeyAt'
+
+function keyOfDeclaration(index CallIndex, place Place) returns Option with Count
+	if place.module == diag.stdlibID then return Option.none
+	let key = declarationKey(place)
+	if not index.declarations.has(key) then return Option.none
+	return Option.some(key)
+end 'keyOfDeclaration'
+
+function kindAt(index CallIndex, key Count) returns DeclaredKind
+	var slot as Count
+	if not index.declarations.find(key, slot: slot) then panic("kindAt: no declaration is at the key")
+	return index.declarations.valueAt(slot).kind
+end 'kindAt'
+
+function nameOfDeclaration(index CallIndex, key Count) returns String
+	var slot as Count
+	if not index.declarations.find(key, slot: slot) then panic("nameOfDeclaration: no declaration is at the key")
+	return index.declarations.valueAt(slot).name.clone()
+end 'nameOfDeclaration'
+
+// preparedAt is the function or requirement at the position, the root of a call hierarchy.
+function preparedAt(asked Asked, position TextPosition, index CallIndex, mutates incomplete IncompleteModules) returns CallItems
+	addLeftOut(asked.snapshot, sought: LeftOutSought.nothing, standing: leftOutModuleAt(asked, position: position), into: incomplete)
+	var items = CallItems.create(0)
+	var key = 0 as Count
+	match declarationKeyAt(asked, position: position, index: index) 'declared'
+		some(found) then key = found
+		none then return items
+	end 'declared'
+	if not kindAt(index, key: key).isCallable() then return items
+	var files = AnswerFiles.new()
+	match consumes declarationItem(asked, index: index, key: key, detail: Option.none, files: files, incomplete: incomplete) 'item'
+		some(item) then items.push(item)
+		none then break 'item'
+	end 'item'
+	return items
+end 'preparedAt'
+
+// Listed is one edge as an answer lists it: under the other declaration, where it names one, through the requirement it is
+// reached by, where it is not the one named.
+type Listed
+	var other as Option with Count
+	var via as Option with Count
+	var edge as Count
+
+	static function make(consumes other Option with Count, consumes via Option with Count, edge Count) returns Listed
+		return Listed{other: other, via: via, edge: edge}
+	end 'make'
+end 'Listed'
+
+typealias ListedEdges = Array with Listed
+
+// Listing gathers the edges of one answer, which it gives in the order of what causes them.
+type Listing
+	var listed as ListedEdges
+	var bySite as table.IntMap with table.Places
+
+	static function new() returns Listing
+		return Listing{listed: ListedEdges.create(0), bySite: table.IntMap.new()}
+	end 'new'
+
+	// add lists the edge under other, reached through the requirement through, or else through the edge's own.
+	function add(mutates self, index CallIndex, edge Count, other Option with Count, through Option with Count)
+		let made = index.edgeAt(edge)
+		// A call that no bytes cause is ordered by the name of its caller.
+		let at = match made.site 'site'
+			some(bytes) gives bytes.from
+			none gives index.declarations.expect(made.caller, what: "the caller of an edge").at
+		end 'site'
+		table.pushPlace(bySite, key: table.pairKey(made.module, value: at), place: listed.count())
+		let via = through.clone() if through.isSome() else made.via.clone()
+		listed.push(Listed.make(other.clone(), via: via, edge: edge))
+	end 'add'
+
+	// entries groups the listed edges, one entry for each other declaration or called value in each form.
+	function entries(asked Asked, index CallIndex, mutates incomplete IncompleteModules) returns CallEntries
+		var files = AnswerFiles.new()
+		var entries = CallEntries.create(0)
+		var groups = table.StringMap.new() as table.StringMap with Count
+		for slot in bySite.inKeyOrder() 'sites'
+			for at in bySite.valueAt(slot) 'edges'
+				let one = try listed.get(at) otherwise panic("Listing: an edge past the list")
+				let edge = index.edgeAt(one.edge)
+				var site = Option.none as Option with WrittenSite
+				match consumes siteOfEdge(asked, edge: edge, files: files, incomplete: incomplete) 'site'
+					written(found) then site = Option.some(found)
+					unwritten then break 'site'
+					unplaced then continue 'edges'
+				end 'site'
+				let via = match one.via 'via'
+					some(key) gives "{key}"
+					none gives ""
+				end 'via'
+				let group = "{edge.form.ordinal} {via} {otherKey(one.other, site: site)}"
+				var held as Count
+				if groups.find(group, slot: held) 'known'
+					pushSite(site, into: (try entries.get(groups.valueAt(held)) otherwise panic("Listing: a group past the entries")).sites)
+					continue 'edges'
+				end 'known'
+				let detail = detailOf(index, form: edge.form, via: one.via)
+				var item as CallItem
+				match consumes otherItem(asked, index: index, other: one.other, detail: detail, site: site, files: files, incomplete: incomplete) 'item'
+					some(found) then item = found
+					none then continue 'edges'
+				end 'item'
+				var sites = CallSites.create(0)
+				pushSite(site, into: sites)
+				groups.insert(group, value: entries.count())
+				entries.push(CallEntry.make(item, sites: sites))
+			end 'edges'
+		end 'sites'
+		return entries
+	end 'entries'
+end 'Listing'
+
+// WrittenSite is where the bytes that cause a call are, and what they write.
+type WrittenSite
+	var located as Located
+	var text as String
+
+	static function make(consumes located Located, consumes text String) returns WrittenSite
+		return WrittenSite{located: located, text: text}
+	end 'make'
+end 'WrittenSite'
+
+// EdgeSite is the site of an edge as an answer finds it.
+union EdgeSite
+	// unwritten is a call that no bytes cause.
+	unwritten
+	written(site WrittenSite)
+	// unplaced is one whose bytes no document holds.
+	unplaced
+end 'EdgeSite'
+
+function siteOfEdge(asked Asked, edge CallEdge, mutates files AnswerFiles, mutates incomplete IncompleteModules) returns EdgeSite
+	var bytes as Bytes
+	match edge.site 'site'
+		some(found) then bytes = found.clone()
+		none then return EdgeSite.unwritten
+	end 'site'
+	let text = asked.snapshot.project.moduleAt(edge.module).tree.text.sliceBytes(bytes.from, endPos: bytes.until)
+	return match consumes files.located(asked, module: edge.module, from: bytes.from, until: bytes.until, unplaced: incomplete) 'placed'
+		some(located) gives EdgeSite.written(WrittenSite.make(located, text: text.clone()))
+		none gives EdgeSite.unplaced
+	end 'placed'
+end 'siteOfEdge'
+
+// otherKey tells apart the other ends of edges: the declaration other, or the value that the site writes.
+function otherKey(other Option with Count, site Option with WrittenSite) returns String
+	match other 'declared'
+		some(key) then return "{key}"
+		none then break 'declared'
+	end 'declared'
+	match site 'called'
+		some(at) then return "'{at.text}"
+		none then panic("otherKey: a call of a function value that no bytes write")
+	end 'called'
+end 'otherKey'
+
+function pushSite(site Option with WrittenSite, mutates into CallSites)
+	match site 'site'
+		some(at) then into.push(at.located.span.clone())
+		none then return
+	end 'site'
+end 'pushSite'
+
+// otherItem is the item of the declaration other, and where there is none, of the value written at site that is called, which
+// names no target.
+function otherItem(asked Asked, index CallIndex, other Option with Count, consumes detail Option with String, site Option with WrittenSite, mutates files AnswerFiles, mutates incomplete IncompleteModules) returns Option with CallItem
+	match other 'declared'
+		some(key) then return declarationItem(asked, index: index, key: key, detail: detail, files: files, incomplete: incomplete)
+		none then break 'declared'
+	end 'declared'
+	match site 'called'
+		some(at) then return Option.some(CallItem.make(at.text.clone(), declared: Option.none, detail: detail, uri: at.located.uri.clone(), range: at.located.span.clone(), selection: at.located.span.clone()))
+		none then panic("otherItem: a call of a function value that no bytes write")
+	end 'called'
+end 'otherItem'
+
+// detailOf says how an entry is reached, where that is not by a call the source writes of the declaration itself.
+function detailOf(index CallIndex, form CallForm, via Option with Count) returns Option with String
+	var through as Option with String
+	through = Option.none
+	match via 'via'
+		some(key) then through = Option.some("through {nameOfDeclaration(index, key: key)}")
+		none then break 'via'
+	end 'via'
+	return match consumes form.words() 'form'
+		some(words) gives match through 'through'
+			some(by) gives Option.some("{words}, {by}")
+			none gives Option.some(words.clone())
+		end 'through'
+		none gives through
+	end 'form'
+end 'detailOf'
+
+// incomingOf are the callers of the declaration at key, those that call a requirement it meets among them.
+function incomingOf(asked Asked, key Count, index CallIndex, mutates incomplete IncompleteModules) returns CallEntries
+	var listing = Listing.new()
+	for edge in placesUnder(index.byCallee, key: key) 'calls'
+		listing.add(index, edge: edge, other: Option.some(index.edgeAt(edge).caller), through: Option.none)
+	end 'calls'
+	for requirement in placesUnder(index.met, key: key) 'requirements'
+		for edge in placesUnder(index.byCallee, key: requirement) 'through'
+			if not index.runs(requirement, method: key, among: index.edgeAt(edge).among, sends: index.edgeAt(edge).sends) then continue 'through'
+			listing.add(index, edge: edge, other: Option.some(index.edgeAt(edge).caller), through: Option.some(requirement))
+		end 'through'
+	end 'requirements'
+	return listing.entries(asked, index: index, incomplete: incomplete)
+end 'incomingOf'
+
+// outgoingOf are the calls that the declaration at key makes, and the methods that each call of a requirement may run.
+function outgoingOf(asked Asked, key Count, index CallIndex, mutates incomplete IncompleteModules) returns CallEntries
+	var listing = Listing.new()
+	for edge in placesUnder(index.byCaller, key: key) 'calls'
+		let callee = index.edgeAt(edge).callee.clone()
+		listing.add(index, edge: edge, other: callee, through: Option.none)
+		var required = 0 as Count
+		match callee 'callee'
+			some(found) then required = found
+			none then continue 'calls'
+		end 'callee'
+		for method in placesUnder(index.meeting, key: required) 'methods'
+			if not index.runs(required, method: method, among: index.edgeAt(edge).among, sends: index.edgeAt(edge).sends) then continue 'methods'
+			listing.add(index, edge: edge, other: Option.some(method), through: Option.some(required))
+		end 'methods'
+	end 'calls'
+	return listing.entries(asked, index: index, incomplete: incomplete)
+end 'outgoingOf'
+
+// implementedAt is the interface or the requirement at the position, none where what is there is neither.
+function implementedAt(asked Asked, position TextPosition, index CallIndex) returns Option with Count
+	var key = 0 as Count
+	match declarationKeyAt(asked, position: position, index: index) 'declared'
+		some(at) then key = at
+		none then return Option.none
+	end 'declared'
+	return match kindAt(index, key: key) 'kind'
+		interface or
+		requirement gives Option.some(key)
+		function or
+		method or
+		constant or
+		typeAlias or
+		field or
+		caseOfType or
+		record or
+		enumeration or
+		union or
+		extension gives Option.none
+	end 'kind'
+end 'implementedAt'
+
+// implementingAt are the declarations of the types and extensions that implement the interface at the position, or of the
+// methods that meet the requirement there.
+function implementingAt(asked Asked, position TextPosition, index CallIndex, mutates incomplete IncompleteModules) returns table.Places
+	let implemented = implementedAt(asked, position: position, index: index)
+	let sought = match implemented 'sought'
+		some(key) gives soughtOfDeclaration(asked, index: index, key: key)
+		none gives LeftOutSought.nothing
+	end 'sought'
+	addLeftOut(asked.snapshot, sought: sought, standing: leftOutModuleAt(asked, position: position), into: incomplete)
+	return match implemented 'implementing'
+		some(key) gives placesUnder(index.conformers, key: key) if kindAt(index, key: key) == DeclaredKind.interface else placesUnder(index.meeting, key: key)
+		none gives table.Places.create(0)
+	end 'implementing'
+end 'implementingAt'
+
+// soughtOfDeclaration is what left-out code could add to an answer about the declaration at key: its name, written where a
+// module could name it or a requirement that it meets, and a conformance that would join more to it.
+function soughtOfDeclaration(asked Asked, index CallIndex, key Count) returns LeftOutSought
+	let p = share(asked.snapshot.project)
+	var named = placesUnder(index.met, key: key)
+	named.push(key)
+	var visibleAs = Nameables.create(0)
+	var places = DeclarationPlaces.create(0)
+	var library = false
+	for each in named 'named'
+		let declared = index.declarations.expect(each, what: "a declaration of the index")
+		let module = p.moduleAt(declared.module)
+		visibleAs.push(Nameable.of(module.id, level: declared.level))
+		places.push(Place.of(module.id, at: declared.at))
+		if module.tier.isLibrary then library = true
+	end 'named'
+	let own = index.declarations.expect(key, what: "the declaration asked about")
+	let home = p.moduleAt(own.module)
+	let name = nameSpelledAt(home.tree, start: own.at)
+	let conforming = conformancesExtending(p, place: Place.of(home.id, at: own.at)) if own.kind == DeclaredKind.interface else conformancesJoining(p, places: places)
+	return LeftOutSought.declared(name, visibleAs: visibleAs, library: library, conforming: conforming)
+end 'soughtOfDeclaration'
+
+// implementationsAt are the names of the declarations of implementingAt, as locations.
+function implementationsAt(asked Asked, position TextPosition, index CallIndex, mutates incomplete IncompleteModules) returns Locations
+	var found = Locations.create(0)
+	var files = AnswerFiles.new()
+	for place in implementingAt(asked, position: position, index: index, incomplete: incomplete) 'places'
+		let module = table.pairFirst(place)
+		let at = try place - table.pairKey(module, value: 0) otherwise panic("implementationsAt: a name before its module")
+		match consumes files.located(asked, module: module, from: at, until: ast.nameEnd(asked.snapshot.project.moduleAt(module).tree, at: at), unplaced: incomplete) 'placed'
+			some(located) then found.push(located)
+			none then continue 'places'
+		end 'placed'
+	end 'places'
+	return found
+end 'implementationsAt'
+
+// fileAsked is asked as it would be of the file that uri names, read as the snapshot checked it at position: a call hierarchy
+// item names a file that need not be open.
+function fileAsked(asked Asked, uri String, position TextPosition) returns Option with Asked
+	if uri == asked.document.uri then return Option.some(asked.clone())
+	let named = documentPathOf(uri)
+	let p = share(asked.snapshot.project)
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		for file in module.files 'files'
+			var spelled = ""
+			match consumes asked.uriOf(file.path) 'spelled'
+				some(found) then spelled = found
+				none then continue 'files'
+			end 'spelled'
+			if not project.sameSpelling(documentPathOf(spelled), b: named) then continue 'files'
+			let text = module.tree.text.sliceBytes(file.start as Count, endPos: file.endOff as Count)
+			// Excerpts of one file share its uri, and each holds lines of its own.
+			if project.excerptedFrom(file.path).isSome() and not holdsLine(text, line: position.line as Count) then continue 'files'
+			let document = Document.opened(uri, text: text.clone(), version: 0)
+			return Option.some(Asked.of(document, held: asked.held, snapshot: share(asked.snapshot), checkedPath: file.path.clone(), spelling: asked.spelling.clone(), libraryTier: asked.libraryTier))
+		end 'files'
+	end 'modules'
+	return Option.none
+end 'fileAsked'
+
+// holdsLine is whether the zero-based line of text holds anything but blanks.
+function holdsLine(text String, line Count) returns bool
+	let lines = text.split("\n")
+	if line >= lines.count() then return false
+	return not lines.get(line).trim().isEmpty()
+end 'holdsLine'
+
+// CallDirection is which side of a call hierarchy a request expands.
+enum CallDirection
+	incoming
+	outgoing
+
+	// memberKey names the item of a call that is not the one expanded.
+	function memberKey() returns String
+		return match self 'direction'
+			incoming gives "from"
+			outgoing gives "to"
+		end 'direction'
+	end 'memberKey'
+
+	function answerNoun() returns String
+		return match self 'direction'
+			incoming gives "Incoming calls"
+			outgoing gives "Outgoing calls"
+		end 'direction'
+	end 'answerNoun'
+end 'CallDirection'
+
+// ExpandedItem is what a call hierarchy item a client sends back says of its declaration: its file, its name, its kind and
+// where its name starts.
+type ExpandedItem
+	var uri as String
+	var name as String
+	var kind as JsonInt
+	// declared is the kind of declaration that the item's data names, which parts two of one symbol kind; none where the
+	// client sends none back.
+	var declared as Option with String
+	var position as TextPosition
+
+	static function read(call jsonrpc.Call) returns ExpandedItem throws JsonAccessError
+		let item = try call.doc.getChild(call.params, key: ItemKey)
+		let uri = try call.doc.getString(item, key: UriKey)
+		let name = try call.doc.getString(item, key: NameKey)
+		let kind = try call.doc.getInt(item, key: KindKey)
+		var declared = Option.none as Option with String
+		if call.doc.hasChild(item, key: DataKey) 'data'
+			let data = try call.doc.getChild(item, key: DataKey)
+			if call.doc.hasChild(data, key: DeclarationKey) then declared = Option.some(try call.doc.getString(data, key: DeclarationKey))
+		end 'data'
+		let selection = try call.doc.getChild(item, key: SelectionRangeKey)
+		let position = try positionAt(call.doc, of: selection, key: "start")
+		return ExpandedItem{uri: uri.clone(), name: name.clone(), kind: kind, declared: declared, position: position}
+	end 'read'
+
+	// of is what a client would send back of the item.
+	static function of(item CallItem) returns ExpandedItem
+		let declared = match item.declared 'declared'
+			some(kind) gives Option.some(kind.name.clone())
+			none gives Option.none as Option with String
+		end 'declared'
+		return ExpandedItem{uri: item.uri.clone(), name: item.name.clone(), kind: item.symbolKind(), declared: declared, position: item.selection.start.clone()}
+	end 'of'
+
+	// names is whether declared is a declaration of the item's name and kind.
+	function names(found Declared) returns bool
+		if found.name != name or found.kind.symbolKind() != kind then return false
+		return match declared 'sent'
+			some(word) gives word == found.kind.name
+			none gives true
+		end 'sent'
+	end 'names'
+end 'ExpandedItem'
+
+// CallQuestion is a request that the calls of a snapshot answer.
+union CallQuestion
+	prepare(position TextPosition)
+	implementation(position TextPosition)
+	expand(item ExpandedItem, direction CallDirection)
+end 'CallQuestion'
+
+function callsAnswerOf(mutates session Session, call jsonrpc.Call, consumes question CallQuestion) returns jsonrpc.Reply
+	var asked as Asked
+	match consumes session.asked(call, reach: AnswerReach.program) 'asking'
+		ready(found) then asked = found
+		parked then return jsonrpc.Reply.deferred
+		unopened then return jsonrpc.Reply.nothing()
+	end 'asking'
+	let index = session.callsFor(asked)
+	var incomplete = index.incomplete.clone()
+	var doc = JsonDoc.create()
+	var nodes = JsonNodeIdArray.create(0)
+	match consumes question 'question'
+		prepare(position) then pushPrepared(asked, position: position, index: index, incomplete: incomplete, into: nodes, doc: doc)
+		implementation(position) then pushImplementations(asked, position: position, index: index, incomplete: incomplete, into: nodes, doc: doc)
+		expand(item, direction) then pushExpanded(asked, item: item, direction: direction, index: index, incomplete: incomplete, into: nodes, doc: doc)
+	end 'question'
+	return listReply(doc, items: nodes)
+end 'callsAnswerOf'
+
+function pushPrepared(asked Asked, position TextPosition, index CallIndex, mutates incomplete IncompleteModules, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	let items = preparedAt(asked, position: position, index: index, incomplete: incomplete)
+	warnShort("Call hierarchy", modules: incomplete)
+	for item in items 'items'
+		into.push(itemNode(item, origin: asked.document.uri, doc: doc))
+	end 'items'
+end 'pushPrepared'
+
+function pushImplementations(asked Asked, position TextPosition, index CallIndex, mutates incomplete IncompleteModules, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	let found = implementationsAt(asked, position: position, index: index, incomplete: incomplete)
+	warnShort("Implementations", modules: incomplete)
+	for located in found 'locations'
+		into.push(locationNode(located.uri, span: located.span, doc: doc))
+	end 'locations'
+end 'pushImplementations'
+
+// pushExpanded pushes the calls of the item a client sends back. The item is of the snapshot of the document its hierarchy
+// was prepared in (Session.requestedDocument), which may hold its declaration no longer.
+function pushExpanded(asked Asked, item ExpandedItem, direction CallDirection, index CallIndex, mutates incomplete IncompleteModules, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	match consumes expansionOf(asked, item: item, direction: direction, index: index, incomplete: incomplete) 'expansion'
+		calls(entries) then pushCallNodes(asked, entries: entries, direction: direction, into: into, doc: doc)
+		lost then warnReader("The declaration of {item.name} has moved or is gone. Ask for the call hierarchy again.")
+	end 'expansion'
+	warnShort(direction.answerNoun(), modules: incomplete)
+end 'pushExpanded'
+
+// pushCallNodes pushes the protocol's entry of each call of entries, which are those on the side direction.
+function pushCallNodes(asked Asked, entries CallEntries, direction CallDirection, mutates into JsonNodeIdArray, mutates doc JsonDoc)
+	for entry in entries 'entries'
+		var ranges = JsonNodeIdArray.create(0)
+		for site in entry.sites 'sites'
+			ranges.push(spanNode(site, doc: doc))
+		end 'sites'
+		var made = jsonrpc.ObjectBuilder.create()
+		made.putNode(direction.memberKey(), node: itemNode(entry.item, origin: asked.document.uri, doc: doc))
+		made.putNode(FromRangesKey, node: doc.add(JsonNode.arrayNode(ranges)))
+		into.push(made.finish(doc))
+	end 'entries'
+end 'pushCallNodes'
+
+// Expansion is what an item a client sends back expands to.
+union Expansion
+	// lost is an item that no one declaration of its file is.
+	lost
+	calls(entries CallEntries)
+end 'Expansion'
+
+function expansionOf(asked Asked, item ExpandedItem, direction CallDirection, index CallIndex, mutates incomplete IncompleteModules) returns Expansion
+	// A value that is called is no declaration, so no call is listed of it.
+	if item.kind == VariableSymbolKind then return Expansion.calls(CallEntries.create(0))
+	var file as Asked
+	match consumes fileAsked(asked, uri: item.uri, position: item.position) 'file'
+		some(found) then file = found
+		none then return Expansion.lost
+	end 'file'
+	var key = 0 as Count
+	match declarationOfItem(file, item: item, index: index) 'declared'
+		some(found) then key = found
+		none then return Expansion.lost
+	end 'declared'
+	addLeftOut(file.snapshot, sought: soughtOfExpansion(file, index: index, key: key, direction: direction), standing: Option.none, into: incomplete)
+	return Expansion.calls(incomingOf(file, key: key, index: index, incomplete: incomplete) if direction == CallDirection.incoming else outgoingOf(file, key: key, index: index, incomplete: incomplete))
+end 'expansionOf'
+
+function soughtOfExpansion(asked Asked, index CallIndex, key Count, direction CallDirection) returns LeftOutSought
+	match direction 'direction'
+		incoming then return soughtOfDeclaration(asked, index: index, key: key)
+		outgoing then return soughtOfCalls(asked, index: index, key: key)
+	end 'direction'
+end 'soughtOfExpansion'
+
+// soughtOfCalls is what left-out code could add to the calls that the declaration at key makes: what it writes itself, and
+// a conformance that would give a requirement it calls another method.
+function soughtOfCalls(asked Asked, index CallIndex, key Count) returns LeftOutSought
+	let p = share(asked.snapshot.project)
+	let conforming = conformancesJoining(p, places: requirementsCalled(p, index: index, key: key))
+	let declared = index.declarations.expect(key, what: "the declaration asked about")
+	return LeftOutSought.calls(declared.module, holder: Bytes.of(declared.start, until: declared.until), conforming: conforming)
+end 'soughtOfCalls'
+
+// requirementsCalled are the places of the requirements that a call of the declaration at key names, or runs a method
+// through.
+function requirementsCalled(p ast.Project, index CallIndex, key Count) returns DeclarationPlaces
+	var required = DeclarationPlaces.create(0)
+	for edge in placesUnder(index.byCaller, key: key) 'calls'
+		pushRequirement(p, index: index, called: index.edgeAt(edge).callee, into: required)
+		pushRequirement(p, index: index, called: index.edgeAt(edge).via, into: required)
+	end 'calls'
+	return required
+end 'requirementsCalled'
+
+function pushRequirement(p ast.Project, index CallIndex, called Option with Count, mutates into DeclarationPlaces)
+	var key = 0 as Count
+	match called 'called'
+		some(found) then key = found
+		none then return
+	end 'called'
+	let declared = index.declarations.expect(key, what: "a callee of the index")
+	if declared.kind == DeclaredKind.requirement then into.push(Place.of(p.moduleAt(declared.module).id, at: declared.at))
+end 'pushRequirement'
+
+// declarationOfItem is the declaration that the item is in its file: the one of its name and kind at its place, or else the
+// only one of the file, to which the text may have moved it. Two are no guess.
+function declarationOfItem(file Asked, item ExpandedItem, index CallIndex) returns Option with Count
+	var held as ModuleFile
+	match consumes moduleFileOf(file.snapshot, path: file.checkedPath) 'file'
+		some(found) then held = found
+		none then return Option.none
+	end 'file'
+	var slot as Count
+	let written = table.pairKey(held.module, value: held.offsetOf(file.document.lines().byteOf(item.position)))
+	if index.declarations.find(written, slot: slot) and item.names(index.declarations.valueAt(slot)) then return Option.some(written)
+	var only = Option.none as Option with Count
+	for each in index.declarations.inKeyOrder() 'declarations'
+		if index.declarations.valueAt(each).module != held.module or not held.holds(index.declarations.valueAt(each).at) then continue 'declarations'
+		if not item.names(index.declarations.valueAt(each)) then continue 'declarations'
+		if only.isSome() then return Option.none
+		only = Option.some(index.declarations.keyAt(each))
+	end 'declarations'
+	return only
+end 'declarationOfItem'
+
+// itemNode is the protocol's item, which carries the uri of the document the hierarchy was prepared in.
+function itemNode(item CallItem, origin String, mutates doc JsonDoc) returns JsonNodeId
+	var node = jsonrpc.ObjectBuilder.create()
+	node.putText(doc, key: NameKey, text: item.name)
+	node.putNumber(doc, key: KindKey, number: item.symbolKind())
+	node.putOptionalText(doc, key: DetailKey, text: item.detail)
+	node.putText(doc, key: UriKey, text: item.uri)
+	node.putNode(RangeKey, node: spanNode(item.range, doc: doc))
+	node.putNode(SelectionRangeKey, node: spanNode(item.selection, doc: doc))
+	var data = jsonrpc.ObjectBuilder.create()
+	data.putText(doc, key: OriginKey, text: origin)
+	match item.declared 'declared'
+		some(kind) then data.putText(doc, key: DeclarationKey, text: kind.name)
+		none then break 'declared'
+	end 'declared'
+	node.putNode(DataKey, node: data.finish(doc))
+	return node.finish(doc)
+end 'itemNode'

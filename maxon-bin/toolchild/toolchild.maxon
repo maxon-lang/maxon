@@ -9,6 +9,20 @@ let exitAllowanceMs = 1000
 // shortestWaitMs is the wait of a deadline that has passed: it ends the tree of a child that has not exited at once.
 let shortestWaitMs = 1 as WaitDeadlineMs
 
+// mostCommandLineBytes is the most a child's command line holds: Windows takes 32767 characters with the NUL that ends them,
+// the least of the hosts', so one bound holds a parent on every host to what every host runs.
+export let mostCommandLineBytes = 32766 as CommandLineBytes
+
+// CommandLineBytes counts the bytes of a command line.
+export typealias CommandLineBytes = int(0 to u64.max)
+
+// wordQuotingBytes are the two quotes around a word and the space after it.
+let wordQuotingBytes = 3 as CommandLineBytes
+
+let quoteByte = 34 as Byte
+
+let backslashByte = 92 as Byte
+
 // orderReadBytes is the most of standard input that the watch of the order reads at once: the input carries nothing but its end.
 let orderReadBytes = 4096 as BytePos
 
@@ -105,6 +119,23 @@ function orderedWords(arguments StringArray) returns StringArray
 	words.append(arguments.clone())
 	return words
 end 'orderedWords'
+
+// commandLineBytes is the most bytes the command line of a child spawned at executable on arguments takes, quoted as Windows
+// quotes it, where each quote and each backslash of a word may take a backslash more.
+export function commandLineBytes(executable FilePath, arguments StringArray) returns CommandLineBytes
+	var words = orderedWords(arguments)
+	words.push(executable.path.clone())
+	var bytes = 0 as CommandLineBytes
+	for word in words 'words'
+		var added = wordQuotingBytes
+		for at in 0 upto word.byteLength() 'bytes'
+			let byte = word.byteAt(at)
+			if byte == quoteByte or byte == backslashByte then added = try added + 1 otherwise panic("toolchild.commandLineBytes: a word longer than memory holds")
+		end 'bytes'
+		bytes = try bytes + (word.byteLength() as CommandLineBytes) + added otherwise panic("toolchild.commandLineBytes: words longer than memory holds")
+	end 'words'
+	return bytes
+end 'commandLineBytes'
 
 // ToolChild is a running `maxon <command>` whose standard input its parent holds. Its process's output and input are the
 // parent's to use; its end is end, or closeInput and settle for several children ended against one shared deadline.

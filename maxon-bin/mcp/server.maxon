@@ -504,6 +504,12 @@ type Session
 	// spawnChild runs a call's child and reads its output beside the session, or is why it did not start, once the call's
 	// scratch directory is removed.
 	function spawnChild(mutates self, consumes request CallRequest, consumes role CallRole, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
+		let lineBytes = toolchild.commandLineBytes(compiler, arguments: arguments)
+		if lineBytes > toolchild.mostCommandLineBytes 'tooLong'
+			discardCallDir(callDir)
+			let problem = "the arguments are too long: the compiler this call runs would be started on a command line of {lineBytes} bytes, and a command line holds at most {toolchild.mostCommandLineBytes} bytes, counted as Windows quotes it, on every host"
+			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler.path}")))
+		end 'tooLong'
 		var child = try toolchild.ToolChild.spawn(compiler, arguments: arguments) otherwise (failure) 'unspawned'
 			discardCallDir(callDir)
 			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler.path} did not start: {failure.displayReason()}"
@@ -1167,6 +1173,7 @@ function refusalOf(session Session, kind ToolKind, name String, problem String) 
 	return match kind 'kind'
 		debug gives session.refuseDebug(name, problem: problem)
 		child or
+		question or
 		lookupErrorCode gives toolFailure(name, problem: problem)
 	end 'kind'
 end 'refusalOf'
@@ -1212,12 +1219,16 @@ function answerText(call RunningCall, request CallRequest, command ChildCommand,
 		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)
 		none then break
 	end 'exit'
-	structured.putText(doc, key: StdoutKey, text: call.stdout)
+	let clean = exitCode.holds(0)
+	// A question's child prints nothing but its answer, whose members the answer takes as its own: repeating them as text
+	// would double what the client reads.
+	let asksQuestion = command == ChildCommand.question and clean and not timedOut
+	let answered = asksQuestion and putQuestionAnswer(structured, doc: doc, stdout: call.stdout)
+	if not answered then structured.putText(doc, key: StdoutKey, text: call.stdout)
 	structured.putText(doc, key: StderrKey, text: call.stderr)
 	if printsReport(command) and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
-	let clean = exitCode.holds(0)
-	let badReferences = command == ChildCommand.references and clean and not timedOut and not putReferences(structured, doc: doc, stdout: call.stdout)
-	if badReferences then structured.putText(doc, key: ErrorKey, text: "The compiler did not return a references report.")
+	let badAnswer = asksQuestion and not answered
+	if badAnswer then structured.putText(doc, key: ErrorKey, text: "The compiler did not return a {request.tool} report.")
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
 	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
 	match read 'product'
@@ -1227,7 +1238,7 @@ function answerText(call RunningCall, request CallRequest, command ChildCommand,
 		missing(problem) then structured.putText(doc, key: ErrorKey, text: problem)
 	end 'product'
 	let node = structured.finish(doc)
-	let root = toolResult(doc, structured: node, isError: timedOut or not clean or read.isMissing() or badReferences)
+	let root = toolResult(doc, structured: node, isError: timedOut or not clean or read.isMissing() or badAnswer)
 	return jsonrpc.resultResponseText(request.owner.id, doc: doc, result: root)
 end 'answerText'
 
@@ -1343,9 +1354,9 @@ function subjectPathOf(subject Subject, callDir Option with FilePath) returns Op
 	end 'subject'
 end 'subjectPathOf'
 
-// A version request uses the path only to choose the compiler. A references request carries it in the query.
+// A version request uses the path only to choose the compiler. A question carries its path itself.
 function subjectWordOf(command ChildCommand, subject Option with FilePath) returns Option with String
-	if command == ChildCommand.version or command == ChildCommand.references then return Option.none
+	if command == ChildCommand.version or command == ChildCommand.question then return Option.none
 	return match subject 'subject'
 		some(at) gives Option.some("{at.path}")
 		none gives Option.none
@@ -1488,15 +1499,19 @@ function putReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc
 	structured.putNode("report", node: jsonrpc.copyNode(report, node: report.root, into: doc))
 end 'putReport'
 
-function putReferences(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, stdout String) returns bool
+// putQuestionAnswer copies the members of the object a question's child printed into the answer. Every one of them lists the
+// modules that may hide more, so an object without that list is no answer.
+function putQuestionAnswer(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, stdout String) returns bool
 	let report = try Json.parse(stdout) otherwise return false
-	for key in ["locations", "incompleteModules"] 'fields'
-		let node = try report.getChild(report.root, key: key) otherwise return false
-		if report.get(node).kind != JsonKind.jsonArray then return false
+	if report.get(report.root).kind != JsonKind.jsonObject then return false
+	let incomplete = try report.getChild(report.root, key: "incompleteModules") otherwise return false
+	if report.get(incomplete).kind != JsonKind.jsonArray then return false
+	for key in report.get(report.root).keys 'members'
+		let node = try report.getChild(report.root, key: key) otherwise panic("putQuestionAnswer: a key of the object names no member")
 		structured.putNode(key, node: jsonrpc.copyNode(report, node: node, into: doc))
-	end 'fields'
+	end 'members'
 	return true
-end 'putReferences'
+end 'putQuestionAnswer'
 
 // toolResult carries structured both as `structuredContent` and as the text of its one content block.
 function toolResult(mutates doc JsonDoc, structured JsonNodeId, isError bool) returns JsonNodeId

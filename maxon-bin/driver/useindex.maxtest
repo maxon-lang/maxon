@@ -1,0 +1,53 @@
+// fewestParts is how many parts of each kind the smallest of three projects holds, each twice the one before.
+let fewestParts = 64 as Count
+
+// useIndexGrowthBound is the most g = (f(4n) - f(2n)) / (f(2n) - f(n)) of the allocations f of the index that passes
+// (growthRatio). What every size pays alike, the library's names, cancels, so an index linear in the program gives 2, and one
+// whose work for a name walks the functions or the declarations of a module gives 4 for that work.
+let useIndexGrowthBound = 2.2 as FullRangeFloat
+
+test 'the index of uses allocates linearly in the size of the program'
+	var work = TestDirectory.make("maxon-useindex", of: "ladder")
+	let fewest = useIndexAllocations(work, parts: fewestParts)
+	let twice = useIndexAllocations(work, parts: 2 * fewestParts)
+	let most = useIndexAllocations(work, parts: 4 * fewestParts)
+	work.ended()
+	let g = growthRatio(fewest, second: twice, third: most, figure: "allocations of the index of uses")
+	if g > useIndexGrowthBound then panic("the allocations of the index of uses grow {g:.3} times as fast from {2 * fewestParts} to {4 * fewestParts} parts as from {fewestParts} to {2 * fewestParts}, past {useIndexGrowthBound}: a name costs a walk of a module ({fewest}, {twice}, {most})")
+end 'the index of uses allocates linearly in the size of the program'
+
+// useIndexAllocations is how many allocations the index of the project of parts made, written in work and checked as a
+// language server checks it.
+function useIndexAllocations(work TestDirectory, parts Count) returns FullRangeFloat
+	let dir = FilePath.joinedSpelling(work.path, name: "parts{parts}")
+	writeNamingProject(dir, parts: parts)
+	var store = directoryStore(dir, process: work.process, home: checkoutHome())
+	let snapshot = checkedBy(store, files: project.SourceFiles.disk(), version: 1)
+	if snapshot.errors.count() > 0 then panic("the project in {dir} does not check: {formattedErrors(snapshot.errors)}")
+	let before = HeapStats.allocationsMade()
+	_ = lsp.useIndexOf(snapshot)
+	return allocationsSince(before) as FullRangeFloat
+end 'useIndexAllocations'
+
+// writeNamingProject writes a project whose names ask what a module declares: parts modules that each label an argument of a
+// function of one module of parts functions, and in the root parts factories that each give a field.
+function writeNamingProject(dir String, parts Count)
+	var shelf = "public typealias Stock = int(0 to 1000000)\n"
+	var main = "typealias Tally = int(0 to 1000000)\n\n"
+	for i in 0 upto parts 'parts'
+		shelf = "{shelf}\npublic function s{i}(count Stock, more Stock) returns Stock\n\treturn count\nend 's{i}'\n"
+		let asking = FilePath.joinedSpelling(dir, name: "m{i}")
+		makeTestDirectory(asking)
+		writeSource(FilePath.joinedSpelling(asking, name: "mod.maxon"), text: "public function g{i}() returns shelf.Stock\n\treturn shelf.s{i}({i}, more: 1)\nend 'g{i}'\n")
+		main = "{main}type T{i}\n\tvar held as Tally\n\n\tstatic function make() returns Self\n\t\tself.held = {i}\n\t\treturn Self\{\}\n\tend 'make'\n\n\tfunction total() returns Tally\n\t\treturn held\n\tend 'total'\nend 'T{i}'\n\n"
+		main = "{main}function u{i}()\n\tlet t = T{i}.make()\n\tprint(\"\{t.total()\} \{m{i}.g{i}()\}\\n\")\nend 'u{i}'\n\n"
+	end 'parts'
+	let shelfDir = FilePath.joinedSpelling(dir, name: "shelf")
+	makeTestDirectory(shelfDir)
+	writeSource(FilePath.joinedSpelling(shelfDir, name: "mod.maxon"), text: shelf)
+	var calls = ""
+	for i in 0 upto parts 'calls'
+		calls = "{calls}\tu{i}()\n"
+	end 'calls'
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: "{main}function main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n")
+end 'writeNamingProject'

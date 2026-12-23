@@ -1,0 +1,40 @@
+// A tool of the checked program names each module with why it may hide an entry: `unchecked`, or `leftOut` where code that
+// `#if` leaves out may hold one, and a module with both causes once for each. `os(wasi)` holds on no host that runs these
+// tests.
+
+let LeftOutToolProgram = "export typealias Mark = int(0 to 100)\n\nexport interface Sized\n\tfunction size() returns Mark\nend 'Sized'\n\nexport function helper() returns Mark\n\treturn 1\nend 'helper'\n\nfunction main() returns ExitCode\n\treturn 0 if helper() == 1 else 1\nend 'main'\n"
+
+// A function that does not check beside code left out that calls `helper` and meets `Sized`.
+let LeftOutToolBroken = "function broken(item Missing)\nend 'broken'\n\n#if os(wasi)\n\tfunction wasiBroken() returns Mark\n\t\treturn helper()\n\tend 'wasiBroken'\n\n\ttype Barrel implements Sized\n\t\tstatic function make() returns Self\n\t\t\treturn Self\{\}\n\t\tend 'make'\n\n\t\tfunction size() returns Mark\n\t\t\treturn 4\n\t\tend 'size'\n\tend 'Barrel'\n#endif\n"
+
+function leftOutToolAnswers(root FilePath) returns McpResponses
+	let file = root.join(harness.FirstSiblingFileName)
+	let helper = argumentsOf([pathMember(file), "\"line\":6", "\"character\":16"])
+	var mcp = McpSession.start()
+	mcp.handshake()
+	var answers = McpResponses.create(0)
+	answers.push(mcp.call(2, tool: ReferencesTool, argumentsJson: helper))
+	answers.push(mcp.call(3, tool: IncomingCallsTool, argumentsJson: helper))
+	answers.push(mcp.call(4, tool: OutgoingCallsTool, argumentsJson: helper))
+	answers.push(mcp.call(5, tool: ImplementationsTool, argumentsJson: argumentsOf([pathMember(file), "\"line\":3", "\"character\":10"])))
+	answers.push(mcp.call(6, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":\"helper\""])))
+	_ = mcp.close()
+	return answers
+end 'leftOutToolAnswers'
+
+test 'the tools of the checked program give each incomplete module with its cause'
+	let root = harness.freshOutsideCheckoutDir("mcp-left-out")
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: "")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: LeftOutToolProgram)
+	harness.writeCorpusFile(root, fileName: "broken/x.maxon", content: LeftOutToolBroken)
+	let answers = leftOutToolAnswers(root)
+	harness.discardStagedDir(root)
+	let both = "broken: unchecked, broken: leftOut"
+	// `helper` calls nothing, and no left-out code is inside it.
+	let wanted = [both.clone(), both.clone(), "broken: unchecked", both.clone(), both]
+	for (at, answer) in answers.enumerated() 'answers'
+		try Expect.isFalse(toolCallIsError(answer), message: toolCallText(answer))
+		try expectTextCopyMatchesStructured(answer)
+		try Expect.equal(incompleteModulesOf(answer), expected: try wanted.get(at) otherwise panic("an answer for each question"), message: toolCallText(answer))
+	end 'answers'
+end 'the tools of the checked program give each incomplete module with its cause'

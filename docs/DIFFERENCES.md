@@ -2135,7 +2135,7 @@
   (loopback Streamable HTTP on `127.0.0.1` at `/mcp`), calls across all sessions run concurrently rather than one at a time, a
   missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
   `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
-  `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `lookup_error_code` and
+  `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code` and
   `version` (maxon's `info`), `breaking_changes`, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is

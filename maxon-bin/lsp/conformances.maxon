@@ -1,0 +1,145 @@
+// The conformances that code which `#if` leaves out could state. One joins a method to a requirement, and so adds to an answer
+// about either, while it writes the interface, or one that extends it, and no requirement's name.
+
+// LeftOutConformance is one such: the interface it would write, how far that interface's name reaches and whether it is the
+// library's, and the type it would write too, none where a conformance of any type adds to the answer.
+type LeftOutConformance
+	var interfaceName as String
+	var visibleAs as Nameable
+	var library as bool
+	var owner as Option with String
+
+	static function of(consumes interfaceName String, consumes visibleAs Nameable, library bool, consumes owner Option with String) returns LeftOutConformance
+		return LeftOutConformance{interfaceName: interfaceName, visibleAs: visibleAs, library: library, owner: owner}
+	end 'of'
+end 'LeftOutConformance'
+
+typealias LeftOutConformances = Array with LeftOutConformance
+
+// ListedInterface is an interface of the project: its handle, where it is declared, and the name of each function it
+// requires with where the interface's module declares it.
+type ListedInterface
+	var handle as Count
+	var name as String
+	var place as Place
+	var level as ast.Visibility
+	var library as bool
+	var requiredNames as StringArray
+	var requiredAt as project.CountList
+
+	static function of(handle Count, consumes name String, consumes place Place, level ast.Visibility, library bool, consumes requiredNames StringArray, consumes requiredAt project.CountList) returns ListedInterface
+		return ListedInterface{handle: handle, name: name, place: place, level: level, library: library, requiredNames: requiredNames, requiredAt: requiredAt}
+	end 'of'
+end 'ListedInterface'
+
+typealias ListedInterfaces = Array with ListedInterface
+
+// Interfaces are the interfaces of a project, and which extends which.
+type Interfaces
+	var listed as ListedInterfaces
+	var parents as TypeParents
+
+	static function of(p ast.Project) returns Interfaces
+		var listed = ListedInterfaces.create(0)
+		for m in 0 upto p.moduleCount() 'modules'
+			let module = p.moduleAt(m)
+			for (ordinal, decl) in module.decls.enumerated() 'decls'
+				match decl 'decl'
+					interfaceDecl(i) then addInterface(p, module: module, ordinal: ordinal as Count, i: i, into: listed)
+					funcDecl or
+					constDecl or
+					typeDecl or
+					enumDecl or
+					unionDecl or
+					extensionDecl or
+					aliasDecl then continue 'decls'
+				end 'decl'
+			end 'decls'
+		end 'modules'
+		return Interfaces{listed: listed, parents: allParents(p)}
+	end 'of'
+
+	// addExtending adds a conformance of owner to each interface that is the one of handle or extends it.
+	function addExtending(p ast.Project, handle Count, owner Option with String, mutates into LeftOutConformances)
+		for each in listed 'interfaces'
+			if parents.withAncestors(p, child: each.handle).contains(handle) 'extends'
+				into.push(LeftOutConformance.of(each.name.clone(), visibleAs: Nameable.of(each.place.module, level: each.level), library: each.library, owner: owner.clone()))
+			end 'extends'
+		end 'interfaces'
+	end 'addExtending'
+
+	// addJoining adds the conformances that could join what declared, of module, to a requirement: those to the interface
+	// that requires it, of any type, and for a method those of its type to each interface that requires its name.
+	function addJoining(p ast.Project, module diag.ModuleID, declared ModuleDeclaration, mutates into LeftOutConformances)
+		match declared.kind 'kind'
+			requirement then self.addDeclaring(p, module: module, at: declared.at, into: into)
+			method then self.addRequiring(p, name: declared.name, owner: declared.owner, into: into)
+			function or
+			constant or
+			typeAlias or
+			field or
+			caseOfType or
+			record or
+			enumeration or
+			union or
+			interface or
+			extension then return
+		end 'kind'
+	end 'addJoining'
+
+	function addDeclaring(p ast.Project, module diag.ModuleID, at Count, mutates into LeftOutConformances)
+		for each in listed 'interfaces'
+			if each.place.module == module and each.requiredAt.contains(at) then self.addExtending(p, handle: each.handle, owner: Option.none, into: into)
+		end 'interfaces'
+	end 'addDeclaring'
+
+	function addRequiring(p ast.Project, name String, owner Option with String, mutates into LeftOutConformances)
+		for each in listed 'interfaces'
+			if each.requiredNames.contains(name) then self.addExtending(p, handle: each.handle, owner: owner.clone(), into: into)
+		end 'interfaces'
+	end 'addRequiring'
+end 'Interfaces'
+
+// addInterface lists the interface that the declaration at ordinal of module writes, where the check made its type.
+function addInterface(p ast.Project, module ast.Module, ordinal Count, i ast.InterfaceDecl, mutates into ListedInterfaces)
+	var handle = 0 as Count
+	match module.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("Interfaces: too many declarations")) 'handled'
+		some(t) then handle = typeHandleOf(p, t: t)
+		none then return
+	end 'handled'
+	var requiredNames = StringArray.create(0)
+	var requiredAt = project.CountList.create(0)
+	for sig in i.methods 'sigs'
+		requiredNames.push(sig.name.clone())
+		requiredAt.push(nameStartOf(module.tree, id: sig.id))
+	end 'sigs'
+	let place = Place.of(module.id, at: nameStartOf(module.tree, id: i.id))
+	into.push(ListedInterface.of(handle, name: i.name.clone(), place: place, level: module.declAt(ordinal).level(), library: module.tier.isLibrary, requiredNames: requiredNames, requiredAt: requiredAt))
+end 'addInterface'
+
+typealias DeclarationPlaces = Array with Place
+
+// conformancesJoining are the conformances that could add to an answer about the methods and requirements at places.
+function conformancesJoining(p ast.Project, places DeclarationPlaces) returns LeftOutConformances
+	var into = LeftOutConformances.create(0)
+	if places.isEmpty() then return into
+	let interfaces = Interfaces.of(p)
+	for place in places 'places'
+		match consumes declaredAt(moduleOf(p, id: place.module), at: place.at) 'declared'
+			some(declared) then interfaces.addJoining(p, module: place.module, declared: declared, into: into)
+			none then continue 'places'
+		end 'declared'
+	end 'places'
+	return into
+end 'conformancesJoining'
+
+// conformancesExtending are the conformances that would make a type implement the interface declared at place: to it, or to
+// one that extends it.
+function conformancesExtending(p ast.Project, place Place) returns LeftOutConformances
+	var into = LeftOutConformances.create(0)
+	let interfaces = Interfaces.of(p)
+	for each in interfaces.listed 'interfaces'
+		if each.place.sameAs(place) then interfaces.addExtending(p, handle: each.handle, owner: Option.none, into: into)
+	end 'interfaces'
+	return into
+end 'conformancesExtending'

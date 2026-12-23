@@ -523,7 +523,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	// A worker says nothing that its run has said.
 	if commandline.warnsOfUnmadeCache(command) and not options.worker.isSome() then warnOfUnmadeCache()
 	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
-	if readsInputAsData(command) then toolchild.exitOnOrder(options.scratches, endedCode: dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
+	if readsInputAsData(command, rest: rest) then toolchild.exitOnOrder(options.scratches, endedCode: dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
 	let watch = toolchild.watchOrder(options.scratches)
 	let code = dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
 	scratch.finished(options.scratches)
@@ -616,11 +616,20 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	panic("driver: the command {command} has no dispatch")
 end 'dispatch'
 
-// readsInputAsData is whether a command reads its standard input as its own data, so that with the order's flag the end of that
-// input is its own end, after which it exits by the order (toolchild.exitOnOrder) with its usual code; every other command's
-// input carries the order alone, which a watch reads (toolchild.watchOrder).
-function readsInputAsData(command String) returns bool
-	return command == commandline.debugCommandName or command == commandline.lspCommandName or command == commandline.mcpCommandName or command == commandline.dapCommandName
+// readsInputAsData is whether the command line rest, the command and its words, reads standard input as its own data, so that
+// with the order's flag the end of that input is its own end, after which it exits by the order (toolchild.exitOnOrder) with its
+// usual code; every other command line's input carries the order alone, which a watch reads (toolchild.watchOrder). It is
+// decided by the words as well as the command: a command that serves sessions also has forms that read nothing, and one that
+// were taken for a session would never see its parent's order.
+function readsInputAsData(command String, rest StringArray) returns bool
+	if command == commandline.lspCommandName then return not questionAsked(rest).isSome()
+	if command != commandline.debugCommandName then return command == commandline.mcpCommandName or command == commandline.dapCommandName
+	match debugFormOf(rest) 'form'
+		batch or
+		conversation then return true
+		completion or
+		sidecar then return false
+	end 'form'
 end 'readsInputAsData'
 
 // MalformedValue is a flag of the command line whose value is malformed, with what to write instead.

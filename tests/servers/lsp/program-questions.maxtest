@@ -1,0 +1,203 @@
+// A question of the whole program, asked from a source file, is answered with the program's tests, whether or not a file of tests
+// is open, and what is published stays what a check of the source files finds.
+
+let UnsavedCall = "\nfunction unsaved() returns ExitCode\n\treturn helper()\nend 'unsaved'\n"
+
+// UnsavedCallLine is the line of the call in TestedTests with UnsavedCall after it.
+let UnsavedCallLine = 21
+
+let UnparsedTests = "function unparsed()\n\tlet = helper()\nend 'unparsed'\n"
+
+let RefusedTests = "function refused() returns ExitCode\n\treturn missing()\nend 'refused'\n"
+
+// wholeProgramAnswers are the answers to one question of each kind, asked from the source files alone, and the warnings.
+function wholeProgramAnswers(mutates client LspClient, program TestedProgram) returns StringArray throws LspClientError
+	var answers = StringArray.create(0)
+	answers.push(try program.helperReferences(client))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: program.main, content: TestedMain, line: TestedMainCallLine, word: HelperName)))
+	let sizeOf = try preparedItem(client, uri: program.sizes, content: TestedSizes, line: TestedSizeOfLine, word: "sizeOf")
+	answers.push(entryTexts(try client.outgoingCalls(sizeOf.item)))
+	answers.push(try implementationsOn(client, uri: program.sizes, content: TestedSizes, line: TestedSizedLine, word: "Sized"))
+	answers.push(try implementationsOn(client, uri: program.sizes, content: TestedSizes, line: TestedRequirementLine, word: "size"))
+	answers.push((try client.workspaceSymbols("fromTests")).joined(separator: " "))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'wholeProgramAnswers'
+
+function wantedAnswers(program TestedProgram) returns StringArray
+	let mainCall = "main|12||{program.main}:{spanOn(TestedMain, line: 0, word: "main")} @ {spanOn(TestedMain, line: TestedMainCallLine, word: HelperName)}"
+	let testCall = "fromTests|12||{program.tests}:{spanOn(TestedTests, line: TestedFromTestsLine, word: "fromTests")} @ {spanOn(TestedTests, line: TestedTestCallLine, word: HelperName)}"
+	let site = spanOn(TestedSizes, line: TestedSizeOfLine + 1, word: "size")
+	let required = "Sized.size|6||{program.sizes}:{spanOn(TestedSizes, line: TestedRequirementLine, word: "size")} @ {site}"
+	let fakeSize = "{program.tests}:{spanOn(TestedTests, line: TestedFakeSizeLine, word: "size")}"
+	let through = "Fake.size|6|through Sized.size|{fakeSize} @ {site}"
+	let fake = "{program.tests}:{spanOn(TestedTests, line: TestedFakeLine, word: "Fake")}"
+	let found = "fromTests 12 {program.tests}:{spanOn(TestedTests, line: TestedFromTestsLine, word: "fromTests")}"
+	return [program.helperUses(), "{mainCall}\n{testCall}", "{required}\n{through}", fake, fakeSize, found, ""]
+end 'wantedAnswers'
+
+function answersFromSources(mutates client LspClient, program TestedProgram) returns (StringArray, StringArray, StringArray) throws LspClientError
+	try program.open(client)
+	try client.openDocument(program.sizes, content: TestedSizes)
+	let closed = try wholeProgramAnswers(client, program: program)
+	try client.openDocument(program.tests, content: TestedTests)
+	let open = try wholeProgramAnswers(client, program: program)
+	try client.changeDocument(program.tests, content: "{TestedTests}{UnsavedCall}", version: BrokenEditVersion)
+	return (closed, open, [try program.helperReferences(client), (try client.takeWarnings()).joined(separator: " ")])
+end 'answersFromSources'
+
+test 'questions of a program asked from a source file are answered with its tests, closed, open and edited'
+	let program = TestedProgram.staged("program-questions")
+	var client = LspClient.start()
+	let (closed, open, edited) = try answersFromSources(client, program: program) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "asking about a program from its source files")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(program.root)
+	let wanted = wantedAnswers(program).joined(separator: "\n")
+	try Expect.equal(closed.joined(separator: "\n"), expected: wanted, message: "references, incoming and outgoing calls, implementations of an interface and of a requirement, symbols and warnings, with no file of tests open")
+	try Expect.equal(open.joined(separator: "\n"), expected: wanted, message: "the same with the file of tests open")
+	let unsaved = "{program.helperUses()} {program.tests}:{spanOn("{TestedTests}{UnsavedCall}", line: UnsavedCallLine, word: HelperName)}"
+	try Expect.equal(edited.joined(separator: "\n"), expected: "{unsaved}\n", message: "references with an unsaved call in the file of tests")
+end 'questions of a program asked from a source file are answered with its tests, closed, open and edited'
+
+function renamedFromMain(mutates client LspClient, program TestedProgram, edited StringArray) returns StringArray throws LspClientError
+	try program.open(client)
+	var answers = StringArray.create(0)
+	for uri in edited 'files'
+		let renamed = try client.rename(program.main, line: TestedMainCallLine, character: columnOn(TestedMain, line: TestedMainCallLine, word: HelperName), newName: "aided", edited: uri)
+		answers.push("refused" if renamed.wasNull else try appliedEdits(textOfUri(program, uri: uri), edits: renamed.edits))
+	end 'files'
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'renamedFromMain'
+
+function textOfUri(program TestedProgram, uri String) returns String
+	if uri == program.main then return TestedMain
+	if uri == program.sizes then return TestedSizes
+	if uri == program.tests then return TestedTests
+	panic("textOfUri: the program has no file {uri}")
+end 'textOfUri'
+
+test 'a rename from a source file edits the closed file of tests, and the program still checks with its tests'
+	let program = TestedProgram.staged("program-rename")
+	var client = LspClient.start()
+	let files = [program.main.clone(), program.sizes.clone(), program.tests.clone()]
+	let texts = try renamedFromMain(client, program: program, edited: files) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "renaming across a program and its tests")
+		return
+	end 'failed'
+	client.release()
+	for (at, name) in [harness.StagedProgramFileName, TestedSizesFileName, TestedTestsFileName].enumerated() 'files'
+		harness.writeCorpusFile(program.root, fileName: name, content: try texts.get(at) otherwise panic("a file was not renamed"))
+	end 'files'
+	let checked = harness.spawnCompiler([harness.CheckCommandName, "--tests", "{program.root.path}"], staged: program.root)
+	harness.discardStagedDir(program.root)
+	try Expect.equal(texts.joined(separator: "\n"), expected: [TestedMain.replace(HelperName, with: "aided"), TestedSizes.replace(HelperName, with: "aided"), TestedTests.replace(HelperName, with: "aided"), ""].joined(separator: "\n"), message: "each file of the program after the rename, and the warnings")
+	try Expect.equal("{checked.status} {checked.stdout}{checked.stderr}", expected: "{TerminationStatus.exited(0)} ", message: "`maxon check --tests` of the renamed program")
+end 'a rename from a source file edits the closed file of tests, and the program still checks with its tests'
+
+test 'a file of tests that does not parse leaves the answer short of its module, and a rename refused'
+	let program = TestedProgram.untested("program-unparsed-tests")
+	harness.writeCorpusFile(program.root, fileName: "parts/part.maxon", content: "export function part() returns ExitCode\n\treturn 0\nend 'part'\n")
+	harness.writeCorpusFile(program.root, fileName: "parts/part.maxtest", content: UnparsedTests)
+	var client = LspClient.start()
+	let answers = try shortAnswers(client, program: program) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "asking about a program whose tests do not parse")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(program.root)
+	let known = "{program.main}:{spanOn(TestedMain, line: TestedMainCallLine, word: HelperName)} {program.sizes}:{spanOn(TestedSizes, line: TestedHelperLine, word: HelperName)}"
+	let wanted = [known, "refused", "References may be incomplete in parts. Cannot rename because references may be incomplete in parts."]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "references, a rename and the warnings")
+end 'a file of tests that does not parse leaves the answer short of its module, and a rename refused'
+
+function shortAnswers(mutates client LspClient, program TestedProgram) returns StringArray throws LspClientError
+	try program.open(client)
+	var answers = StringArray.create(0)
+	answers.push(try program.helperReferences(client))
+	let renamed = try client.rename(program.main, line: TestedMainCallLine, character: columnOn(TestedMain, line: TestedMainCallLine, word: HelperName), newName: "aided", edited: program.main)
+	answers.push("refused" if renamed.wasNull else "edited")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'shortAnswers'
+
+// publishedOf is what the publishes kept of uri's file say, oldest first, each in brackets.
+function publishedOf(mutates client LspClient, uri String) returns String throws LspClientError
+	var shown = ""
+	while true 'publishes'
+		match try client.takeStashedPublish(uri) 'publish'
+			found(published) then shown = "{shown}[{projectDiagnosticCodesAndLines(published.items)}]"
+			none then return shown
+		end 'publish'
+	end 'publishes'
+end 'publishedOf'
+
+// publishesAroundAQuestion are the publishes of the file of tests and of the source file with unused declarations: before a
+// question, after it and an edit, after the file of tests is opened, and after it is closed.
+function publishesAroundAQuestion(mutates client LspClient, program TestedProgram) returns StringArray throws LspClientError
+	try program.open(client)
+	var seen = StringArray.create(0)
+	seen.push(try publishedOf(client, uri: program.sizes))
+	_ = try program.helperReferences(client)
+	try client.changeDocument(program.main, content: "{TestedMain}\n", version: BrokenEditVersion)
+	_ = try client.awaitSettledProjectCheckSet(program.main)
+	_ = try program.helperReferences(client)
+	_ = try client.listProjects()
+	seen.push(try publishedOf(client, uri: program.tests))
+	seen.push(try publishedOf(client, uri: program.sizes))
+	try client.openDocument(program.tests, content: RefusedTests)
+	_ = try client.awaitSettledProjectCheckSet(program.tests)
+	try client.discardPublishes(program.sizes)
+	try client.changeDocument(program.tests, content: "{RefusedTests}{RefusedTests.replace("refused", with: "again")}", version: BrokenEditVersion)
+	seen.push(projectDiagnosticCodesAndLines((try client.awaitSettledProjectCheckSet(program.tests)).items))
+	try client.closeDocument(program.tests)
+	_ = try program.helperReferences(client)
+	seen.push(try publishedOf(client, uri: program.tests))
+	return seen
+end 'publishesAroundAQuestion'
+
+test 'a question publishes nothing on a closed file of tests, and closing one that was open clears it'
+	let program = TestedProgram.staged("program-question-publishes", tests: RefusedTests)
+	var client = LspClient.start()
+	let seen = try publishesAroundAQuestion(client, program: program) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "reading the publishes around a question")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(program.root)
+	let unused = "[E3219@0 E3219@8 E3219@12]"
+	let wanted = [unused.clone(), "", unused, "E3004@1 E3004@4", "[]"]
+	try Expect.equal(seen.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "the source file's findings, the closed file's none, the source file's again after an edit, the open file's, and the cleared publish")
+end 'a question publishes nothing on a closed file of tests, and closing one that was open clears it'
+
+// unusedAsTheTestsCloseAndOpen is what is last published on the closed source file while the file of tests is open, and once it is
+// closed again.
+function unusedAsTheTestsCloseAndOpen(mutates client LspClient, program TestedProgram) returns StringArray throws LspClientError
+	try program.open(client)
+	_ = try program.helperReferences(client)
+	try client.discardPublishes(program.sizes)
+	try client.openDocument(program.tests, content: TestedTests)
+	_ = try client.awaitSettledProjectCheckSet(program.tests)
+	_ = try client.listProjects()
+	var seen = StringArray.create(0)
+	seen.push(try publishedOf(client, uri: program.sizes))
+	try client.closeDocument(program.tests)
+	_ = try program.helperReferences(client)
+	seen.push(try publishedOf(client, uri: program.sizes))
+	return seen
+end 'unusedAsTheTestsCloseAndOpen'
+
+test 'a source file shows what its own check finds once no file of tests is open'
+	let program = TestedProgram.staged("program-question-unused")
+	var client = LspClient.start()
+	let seen = try unusedAsTheTestsCloseAndOpen(client, program: program) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "reading the publishes on a source file as a file of tests opens and closes")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(program.root)
+	try Expect.equal(seen.joined(separator: "\n"), expected: "[E3219@12]\n[E3219@0 E3219@8 E3219@12]", message: "with the tests open, what the tests use is used; once they are closed, the source files' own check is shown again")
+end 'a source file shows what its own check finds once no file of tests is open'

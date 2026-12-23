@@ -1,0 +1,47 @@
+function implementationsOn(mutates client LspClient, uri String, content String, line Count, word String) returns String throws LspClientError
+	let at = try line as LspCoordinate otherwise panic("implementationsOn: a line past the protocol's")
+	return try client.implementations(uri, line: at, character: columnOn(content, line: line, word: word))
+end 'implementationsOn'
+
+function implementationProbes(mutates client LspClient, root FilePath, a String, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	var answers = StringArray.create(0)
+	answers.push(try implementationsOn(client, uri: b, content: CallUses, line: 13, word: "Sized"))
+	answers.push(try implementationsOn(client, uri: b, content: CallUses, line: 14, word: "size"))
+	answers.push(try implementationsOn(client, uri: b, content: CallUses, line: 62, word: "Labeled"))
+	answers.push(try implementationsOn(client, uri: b, content: CallUses, line: 63, word: "label"))
+	answers.push(try implementationsOn(client, uri: b, content: CallUses, line: 10, word: "size"))
+	try client.openDocument(a, content: CallDeclarations)
+	answers.push(try implementationsOn(client, uri: a, content: CallDeclarations, line: 2, word: "Sized"))
+	answers.push(try implementationsOn(client, uri: a, content: CallDeclarations, line: 3, word: "size"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{CallUses}{CallUnparsed}", version: BrokenEditVersion)
+	answers.push(try implementationsOn(client, uri: a, content: CallDeclarations, line: 3, word: "size"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{CallUses}{CallUnchecked}", version: FixedEditVersion)
+	answers.push(try implementationsOn(client, uri: a, content: CallDeclarations, line: 3, word: "size"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'implementationProbes'
+
+test 'implementation lists the types of an interface and the methods of a requirement that conformance says, and no other'
+	let root = stagedCallProject("implementation")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try implementationProbes(client, root: root, a: a, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading implementations across two files")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let crate = "{a}:{spanOn(CallDeclarations, line: 6, word: "Crate")}"
+	let size = "{a}:{spanOn(CallDeclarations, line: 13, word: "size")}"
+	// A conformance that an extension states is found at the extension, and one with a condition as any other.
+	let labeled = "{a}:{spanOn(CallDeclarations, line: 106, word: "Plain")} {a}:{spanOn(CallDeclarations, line: 112, word: "Fancy")} {a}:{spanOn(CallDeclarations, line: 130, word: "Wrap")}"
+	// The default, the own method and the conditional extension's: not Unrelated.label, which no conformance names.
+	let labels = "{a}:{spanOn(CallDeclarations, line: 101, word: "label")} {a}:{spanOn(CallDeclarations, line: 117, word: "label")} {a}:{spanOn(CallDeclarations, line: 131, word: "label")}"
+	let warned = "Implementations may be incomplete in root module."
+	let wanted = [crate.clone(), size.clone(), labeled, labels, "", crate, size.clone(), "", size.clone(), warned.clone(), size, warned]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "implementations of an interface and of a requirement")
+end 'implementation lists the types of an interface and the methods of a requirement that conformance says, and no other'

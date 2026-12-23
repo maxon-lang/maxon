@@ -1,0 +1,77 @@
+// A call through an interface value or a bound may run the methods of the types that implement the interface of the
+// receiver, and every interface that bounds it: never those of a type that implements only an interface it extends.
+
+let ReceiverProgram = "typealias Mark = int(0 to 1000)\n\ninterface A\n\tfunction go() returns Mark\nend 'A'\n\ninterface B extends A\n\tfunction more() returns Mark\nend 'B'\n\ninterface Named\n\tfunction tag() returns Mark\nend 'Named'\n\nextension B\n\tfunction twice() returns Mark\n\t\treturn go()\n\tend 'twice'\nend 'B'\n\ntype Wide implements B, Named\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction go() returns Mark\n\t\treturn 1\n\tend 'go'\n\n\tfunction more() returns Mark\n\t\treturn 2\n\tend 'more'\n\n\tfunction tag() returns Mark\n\t\treturn 3\n\tend 'tag'\nend 'Wide'\n\ntype Derived implements B\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction go() returns Mark\n\t\treturn 4\n\tend 'go'\n\n\tfunction more() returns Mark\n\t\treturn 5\n\tend 'more'\nend 'Derived'\n\ntype Base implements A\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction go() returns Mark\n\t\treturn 6\n\tend 'go'\nend 'Base'\n\ntype Tagged implements A, Named\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction go() returns Mark\n\t\treturn 7\n\tend 'go'\n\n\tfunction tag() returns Mark\n\t\treturn 8\n\tend 'tag'\nend 'Tagged'\n\ntype Bag uses T\n\texport var held as T\n\n\tstatic function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Bag'\n\nextension Bag implements A where T implements B\n\tfunction go() returns Mark\n\t\treturn 9\n\tend 'go'\nend 'Bag'\n\ntypealias WideBag = Bag with Wide\n\ntype Ranked implements Comparable, Stringable, Named\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction compare(other Self) returns Ordering\n\t\treturn Ordering.equalTo\n\tend 'compare'\n\n\tfunction toString() returns String\n\t\treturn \"ranked\"\n\tend 'toString'\n\n\tfunction tag() returns Mark\n\t\treturn 10\n\tend 'tag'\nend 'Ranked'\n\ntype Loose implements Comparable, Stringable\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction compare(other Self) returns Ordering\n\t\treturn Ordering.lessThan\n\tend 'compare'\n\n\tfunction toString() returns String\n\t\treturn \"loose\"\n\tend 'toString'\nend 'Loose'\n\nfunction viaValue(b B) returns Mark\n\treturn b.go()\nend 'viaValue'\n\nfunction viaBound(x T) uses T returns Mark where T implements B\n\treturn x.go()\nend 'viaBound'\n\nfunction viaBoth(x T) uses T returns Mark where T implements A, T implements Named\n\treturn x.go()\nend 'viaBoth'\n\nfunction viaBase(a A) returns Mark\n\treturn a.go()\nend 'viaBase'\n\nfunction viaCopy(x T) uses T returns Mark where T implements Named, T implements Copyable\n\treturn x.tag()\nend 'viaCopy'\n\nfunction describe(x T, other T) uses T returns String where T implements Comparable, T implements Stringable, T implements Named\n\tlet lower = x < other\n\treturn \"\{x\} \{lower\}\"\nend 'describe'\n\nfunction main() returns ExitCode\n\tlet wide = Wide.create()\n\tlet bag = WideBag.of(Wide.create())\n\tprint(\"\{viaValue(wide)\}\{viaBound(Derived.create())\}\{viaBoth(Tagged.create())\}\{viaBase(Base.create())\}\{wide.twice()\}\\n\")\n\tprint(\"\{viaBase(bag)\}\{viaCopy(Ranked.create())\}\{describe(Ranked.create(), other: Ranked.create())\}\\n\")\n\tprint(\"\{Loose.create()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let HandleProgram = "typealias Mark = int(0 to 1000)\n\ninterface Sink\n\tfunction push(mutates self, n Mark)\nend 'Sink'\n\ninterface Counted extends Sink\n\tfunction count(mutates self, n Mark)\nend 'Counted'\n\nservice Big implements Counted\n\tvar total as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function push(mutates self, n Mark)\n\t\tself.total = n\n\tend 'push'\n\n\texport function count(mutates self, n Mark)\n\t\tself.total = n\n\tend 'count'\nend 'Big'\n\nservice Small implements Sink\n\tvar total as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\t@policy Turnaway\n\texport function push(mutates self, n Mark)\n\t\tself.total = n\n\tend 'push'\nend 'Small'\n\ntype Turnaway implements SheddingPolicy with Small.Message\n\tstatic function admit(arrival Arrival, message Small.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Small.Message)\n\tend 'shed'\nend 'Turnaway'\n\nfunction shout(big Counted.handle)\n\ttry big.push(1) otherwise ignore\nend 'shout'\n\nfunction quiet(sink Sink.handle)\n\ttry sink.push(2) otherwise ignore\nend 'quiet'\n\nfunction main() returns ExitCode\n\tlet big = spawn Big.create()\n\tshout(big.handle)\n\tquiet(big.handle)\n\tbig.handle.shutdown()\n\tbig.wait()\n\tlet small = spawn Small.create()\n\tquiet(small.handle)\n\tsmall.handle.shutdown()\n\tsmall.wait()\n\treturn 0\nend 'main'\n"
+
+// reached is each entry's name and detail, a line each.
+function reached(entries HierarchyEntries) returns String
+	var texts = StringArray.create(0)
+	for entry in entries 'entries'
+		texts.push("{entry.name} {entry.detail}".trim().clone())
+	end 'entries'
+	return texts.joined(separator: ", ")
+end 'reached'
+
+function receiverProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: ReceiverProgram)
+	var answers = StringArray.create(0)
+	answers.push("viaValue -> {reached(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 124, word: "viaValue"))}")
+	answers.push("viaBound -> {reached(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 128, word: "viaBound"))}")
+	answers.push("viaBoth -> {reached(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 132, word: "viaBoth"))}")
+	answers.push("viaBase -> {reached(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 136, word: "viaBase"))}")
+	answers.push("twice -> {reached(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 15, word: "twice"))}")
+	answers.push("viaCopy -> {reached(entriesIn(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 140, word: "viaCopy"), a: a, b: a))}")
+	answers.push("describe -> {reached(entriesIn(try outgoingCallsOn(client, uri: a, content: ReceiverProgram, line: 144, word: "describe"), a: a, b: a))}")
+	answers.push("Base.go <- {reached(try incomingCallsOn(client, uri: a, content: ReceiverProgram, line: 57, word: "go"))}")
+	answers.push("Tagged.go <- {reached(try incomingCallsOn(client, uri: a, content: ReceiverProgram, line: 67, word: "go"))}")
+	answers.push("Derived.go <- {reached(try incomingCallsOn(client, uri: a, content: ReceiverProgram, line: 43, word: "go"))}")
+	answers.push("Bag.go <- {reached(try incomingCallsOn(client, uri: a, content: ReceiverProgram, line: 85, word: "go"))}")
+	answers.push("Loose.compare <- {reached(try incomingCallsOn(client, uri: a, content: ReceiverProgram, line: 115, word: "compare"))}")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'receiverProbes'
+
+test 'a call through an interface runs only the methods of types that implement the interface of its receiver'
+	let root = stagedProjectDiagnosticsRoot("receiver-calls")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: ReceiverProgram)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try receiverProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading calls through interfaces")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let derived = "A.go, Wide.go through A.go, Derived.go through A.go"
+	let wanted = ["viaValue -> {derived}", "viaBound -> {derived}", "viaBoth -> A.go, Wide.go through A.go, Tagged.go through A.go", "viaBase -> A.go, Wide.go through A.go, Derived.go through A.go, Base.go through A.go, Tagged.go through A.go, Bag.go through A.go", "twice -> {derived}", "viaCopy -> Named.tag, Wide.tag through Named.tag, Tagged.tag through Named.tag, Ranked.tag through Named.tag", "describe -> Ranked.compare made by the compiler for an operator, through Comparable.compare, Ranked.toString made by the compiler for interpolation, through Stringable.toString", "Base.go <- viaBase through A.go", "Tagged.go <- viaBoth through A.go, viaBase through A.go", "Derived.go <- B.twice through A.go, viaValue through A.go, viaBound through A.go, viaBase through A.go", "Bag.go <- viaBase through A.go", "Loose.compare <- ", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "the methods of a call through a value, a bound, two bounds and a default's own receiver, seen from both ends")
+end 'a call through an interface runs only the methods of types that implement the interface of its receiver'
+
+function handleProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: HandleProgram)
+	var answers = StringArray.create(0)
+	answers.push("shout -> {reached(try outgoingCallsOn(client, uri: a, content: HandleProgram, line: 48, word: "shout"))}")
+	answers.push("quiet -> {reached(try outgoingCallsOn(client, uri: a, content: HandleProgram, line: 52, word: "quiet"))}")
+	answers.push("Small.push <- {reached(try incomingCallsOn(client, uri: a, content: HandleProgram, line: 34, word: "push"))}")
+	answers.push("admit <- {reached(try incomingCallsOn(client, uri: a, content: HandleProgram, line: 40, word: "admit"))}")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'handleProbes'
+
+test 'a send through an interface handle reaches the services of that interface alone, and runs their policies alone'
+	let root = stagedProjectDiagnosticsRoot("receiver-sends")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: HandleProgram)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try handleProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading sends through interface handles")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let policy = "made by the compiler for an overload policy, through Sink.push"
+	let wanted = ["shout -> Sink.push, Big.push through Sink.push", "quiet -> Sink.push, Big.push through Sink.push, Small.push through Sink.push, Turnaway.admit {policy}, Turnaway.shed {policy}", "Small.push <- quiet through Sink.push", "admit <- quiet {policy}", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "the messages and hooks of a send through a handle of an interface that extends another, and of one through the other's")
+end 'a send through an interface handle reaches the services of that interface alone, and runs their policies alone'

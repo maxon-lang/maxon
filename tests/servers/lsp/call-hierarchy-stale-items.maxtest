@@ -1,0 +1,100 @@
+// An item of a call hierarchy that a client sends back after the text changed: it is the declaration at its place, or else
+// the one declaration of its name and kind in its file, and where neither is there the answer says so.
+
+let StaleProgram = "typealias Mark = int(0 to 1000)\n\ninterface Titled\n\tfunction title() returns Mark\nend 'Titled'\n\nextension Titled\n\tfunction title() returns Mark\n\t\treturn low()\n\tend 'title'\nend 'Titled'\n\nfunction low() returns Mark\n\treturn deep()\nend 'low'\n\nfunction deep() returns Mark\n\treturn 0\nend 'deep'\n\nfunction main() returns ExitCode\n\tlet pick = deep\n\tprint(\"\{pick()\}\{low()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let FarProgram = "function far() returns ExitCode\n\treturn 0\nend 'far'\n"
+
+let NearProgram = "function main() returns ExitCode\n\treturn far()\nend 'main'\n"
+
+// A comment line above every declaration, and as many as part the requirement from the default that has its name, which
+// then stands where the requirement moves to.
+let LineAbove = "// above\n"
+
+let LinesToTheDefault = "// above\n// above\n// above\n// above\n"
+
+let RenamedDeep = "deeper"
+
+// A second declaration of one name, which the check refuses and keeps.
+let DeepAgain = "\nfunction deep() returns Mark\n\treturn 1\nend 'deep'\n"
+
+// calledAs is what expanding the item answers on the side asked for, and the warnings before the answer.
+function expandedWithWarnings(mutates client LspClient, item HierarchyEntry, incoming bool) returns String throws LspClientError
+	var entries = try client.incomingCalls(item.item) if incoming else try client.outgoingCalls(item.item)
+	let warnings = try client.takeWarnings()
+	return "{entryTexts(entries)}\n! {warnings.joined(separator: " ")}"
+end 'expandedWithWarnings'
+
+function staleProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: StaleProgram)
+	var answers = StringArray.create(0)
+	let deep = try preparedItem(client, uri: a, content: StaleProgram, line: 16, word: "deep")
+	let title = try preparedItem(client, uri: a, content: StaleProgram, line: 7, word: "title")
+	let made = try outgoingCallsOn(client, uri: a, content: StaleProgram, line: 20, word: "main")
+	let pick = expanded(made, name: "pick")
+	_ = try client.takeWarnings()
+	answers.push(try expandedWithWarnings(client, item: pick, incoming: false))
+	try client.changeDocument(a, content: "{LineAbove}{StaleProgram}", version: 2 as DocumentVersion)
+	answers.push(try expandedWithWarnings(client, item: deep, incoming: true))
+	try client.changeDocument(a, content: "{LinesToTheDefault}{StaleProgram}", version: 3 as DocumentVersion)
+	answers.push(try expandedWithWarnings(client, item: title, incoming: false))
+	try client.changeDocument(a, content: StaleProgram.replace("deep", with: RenamedDeep), version: 4 as DocumentVersion)
+	answers.push(try expandedWithWarnings(client, item: deep, incoming: true))
+	try client.changeDocument(a, content: "{LineAbove}{StaleProgram}{DeepAgain}", version: 5 as DocumentVersion)
+	answers.push(try expandedWithWarnings(client, item: deep, incoming: true))
+	try client.changeDocument(a, content: StaleProgram, version: 6 as DocumentVersion)
+	answers.push(try expandedWithWarnings(client, item: deep, incoming: true))
+	return answers
+end 'staleProbes'
+
+// callersOfDeep are the callers of deep in the program content of the file uri names.
+function callersOfDeep(uri String, content String, lowLine Count, lowCall Count, mainLine Count, mainTake Count) returns String
+	let low = "low|12||{uri}:{spanOn(content, line: lowLine, word: "low")} @ {spanOn(content, line: lowCall, word: "deep")}"
+	let taken = "main|12|taken as a function value|{uri}:{spanOn(content, line: mainLine, word: "main")} @ {spanOn(content, line: mainTake, word: "deep")}"
+	return "{low}\n{taken}\n! "
+end 'callersOfDeep'
+
+test 'an item whose declaration moved is found by its name, and one whose declaration is gone says so'
+	let root = stagedProjectDiagnosticsRoot("stale-call-items")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: StaleProgram)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try staleProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "expanding items of a changed text")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let below = "{LineAbove}{StaleProgram}"
+	let shifted = "{LinesToTheDefault}{StaleProgram}"
+	let lowOfDefault = "low|12||{a}:{spanOn(shifted, line: 16, word: "low")} @ {spanOn(shifted, line: 12, word: "low")}\n! "
+	let gone = "\n! The declaration of deep has moved or is gone. Ask for the call hierarchy again."
+	let ambiguous = "{gone} Incoming calls may be incomplete in root module."
+	let wanted = ["\n! ", callersOfDeep(a, content: below, lowLine: 13, lowCall: 14, mainLine: 21, mainTake: 22), lowOfDefault, gone.clone(), ambiguous, callersOfDeep(a, content: StaleProgram, lowLine: 12, lowCall: 13, mainLine: 20, mainTake: 21)]
+	try Expect.equal(answers.joined(separator: "\n--\n"), expected: wanted.joined(separator: "\n--\n"), message: "a called value, a moved declaration, one that moved onto another of its name, a renamed one, a doubled one and a restored one")
+end 'an item whose declaration moved is found by its name, and one whose declaration is gone says so'
+
+function deletedFileProbes(mutates client LspClient, root FilePath, a String, b String) returns String throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: NearProgram)
+	let far = try preparedItem(client, uri: a, content: NearProgram, line: 1, word: "far")
+	_ = try client.takeWarnings()
+	harness.removeFile(root.join(harness.SecondSiblingFileName))
+	try client.notifyWatchedFileChanged(b, change: WatchedFileChange.deleted)
+	return try expandedWithWarnings(client, item: far, incoming: true)
+end 'deletedFileProbes'
+
+test 'an item of a file that is gone says that its declaration is'
+	let root = stagedProjectDiagnosticsRoot("deleted-call-item")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: NearProgram)
+	harness.writeCorpusFile(root, fileName: harness.SecondSiblingFileName, content: FarProgram)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answer = try deletedFileProbes(client, root: root, a: a, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "expanding an item of a deleted file")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(answer, expected: "\n! The declaration of far has moved or is gone. Ask for the call hierarchy again. Incoming calls may be incomplete in root module.", message: "the declaration went with its file")
+end 'an item of a file that is gone says that its declaration is'

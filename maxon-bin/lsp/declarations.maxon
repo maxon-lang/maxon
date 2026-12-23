@@ -1,0 +1,289 @@
+// The declarations of a module and their members, as the call hierarchy and the symbol search name them.
+
+// DeclaredKind is what a declaration or a member of one declares.
+enum DeclaredKind
+	function
+	method
+	requirement
+	constant
+	typeAlias
+	field
+	caseOfType
+	record
+	enumeration
+	union
+	interface
+	extension
+
+	function symbolKind() returns JsonInt
+		return match self 'kind'
+			function gives FunctionSymbolKind
+			method or
+			requirement gives MethodSymbolKind
+			constant gives ConstantSymbolKind
+			typeAlias gives ClassSymbolKind
+			field gives FieldSymbolKind
+			caseOfType gives EnumMemberSymbolKind
+			record gives StructSymbolKind
+			enumeration or
+			union gives EnumSymbolKind
+			interface gives InterfaceSymbolKind
+			extension gives NamespaceSymbolKind
+		end 'kind'
+	end 'symbolKind'
+
+	function isCallable() returns bool
+		return match self 'kind'
+			function or
+			method or
+			requirement gives true
+			constant or
+			typeAlias or
+			field or
+			caseOfType or
+			record or
+			enumeration or
+			union or
+			interface or
+			extension gives false
+		end 'kind'
+	end 'isCallable'
+
+	// isBlock is whether `end` closes a declaration of the kind: any other is a logical line, with the value it writes.
+	function isBlock() returns bool
+		return match self 'kind'
+			function or
+			method or
+			record or
+			enumeration or
+			union or
+			interface or
+			extension gives true
+			requirement or
+			constant or
+			typeAlias or
+			field or
+			caseOfType gives false
+		end 'kind'
+	end 'isBlock'
+end 'DeclaredKind'
+
+// ModuleDeclaration is one declaration or member: its name, the type that holds a member, how far its name reaches, and the
+// bytes of the module's text that its name takes.
+type ModuleDeclaration
+	var name as String
+	var owner as Option with String
+	var kind as DeclaredKind
+	var level as ast.Visibility
+	var node as ast.NodeID
+	var at as Count
+	var until as Count
+	// closer and endRef close a block, and value is what a constant is given; each NoNode where there is none.
+	var closer as ast.NodeID
+	var endRef as ast.NodeID
+	var value as ast.NodeID
+
+	static function make(consumes name String, consumes owner Option with String, kind DeclaredKind, level ast.Visibility, node ast.NodeID, at Count, until Count, closer ast.NodeID = NoNode, endRef ast.NodeID = NoNode, value ast.NodeID = NoNode) returns ModuleDeclaration
+		return ModuleDeclaration{name: name, owner: owner, kind: kind, level: level, node: node, at: at, until: until, closer: closer, endRef: endRef, value: value}
+	end 'make'
+
+	// spelled is the name with the type that holds the declaration, where one does.
+	function spelled() returns String
+		return match owner 'holder'
+			some(holder) gives "{holder}.{name}"
+			none gives name.clone()
+		end 'holder'
+	end 'spelled'
+end 'ModuleDeclaration'
+
+typealias ModuleDeclarations = Array with ModuleDeclaration
+
+// declaredAt is the declaration or member whose name starts at the byte at, none where no such name starts there.
+function declaredAt(module ast.Module, at Count) returns Option with ModuleDeclaration
+	for declared in declarationsOf(module) 'declared'
+		if declared.at == at then return Option.some(declared.clone())
+	end 'declared'
+	return Option.none
+end 'declaredAt'
+
+// DeclaredParameters are the parameters of a function or a requirement, or the payloads of a union's case, and the node
+// that declares them.
+type DeclaredParameters
+	var node as ast.NodeID
+	var params as ast.ParamList
+
+	static function of(node ast.NodeID, consumes params ast.ParamList) returns DeclaredParameters
+		return DeclaredParameters{node: node, params: params}
+	end 'of'
+end 'DeclaredParameters'
+
+typealias ParameterLists = Array with DeclaredParameters
+
+// parameterListsOf are the lists of parameters that the module's source writes.
+function parameterListsOf(module ast.Module) returns ParameterLists
+	var lists = ParameterLists.create(0)
+	for decl in module.decls 'decls'
+		if not isDeclaredInSource(module.tree, decl: decl) then continue 'decls'
+		match decl 'decl'
+			funcDecl(f) then lists.push(DeclaredParameters.of(f.id, params: f.params.clone()))
+			typeDecl(t) then addMethodLists(t.methods, into: lists)
+			enumDecl(e) then addMethodLists(e.methods, into: lists)
+			unionDecl(u) then addUnionLists(u, into: lists)
+			extensionDecl(x) then addMethodLists(x.methods, into: lists)
+			interfaceDecl(i) then addSignatureLists(i.methods, into: lists)
+			constDecl or
+			aliasDecl then continue 'decls'
+		end 'decl'
+	end 'decls'
+	return lists
+end 'parameterListsOf'
+
+function addMethodLists(methods ast.FuncDeclList, mutates into ParameterLists)
+	for f in methods 'methods'
+		into.push(DeclaredParameters.of(f.id, params: f.params.clone()))
+	end 'methods'
+end 'addMethodLists'
+
+function addUnionLists(u ast.UnionDecl, mutates into ParameterLists)
+	addMethodLists(u.methods, into: into)
+	for c in u.cases 'cases'
+		into.push(DeclaredParameters.of(c.id, params: c.fields.clone()))
+	end 'cases'
+end 'addUnionLists'
+
+function addSignatureLists(sigs ast.FuncSigList, mutates into ParameterLists)
+	for sig in sigs 'sigs'
+		into.push(DeclaredParameters.of(sig.id, params: sig.params.clone()))
+	end 'sigs'
+end 'addSignatureLists'
+
+// declaredWithParameterAt is the function, requirement or case that declares the parameter or payload whose name starts at
+// the byte at, which a call of it writes as a label; none where no parameter's name starts there.
+function declaredWithParameterAt(module ast.Module, at Count) returns Option with ModuleDeclaration
+	for list in parameterListsOf(module) 'lists'
+		for param in list.params 'parameters'
+			if nameStartOf(module.tree, id: param.id) != at then continue 'parameters'
+			for declared in declarationsOf(module) 'declared'
+				if declared.node == list.node then return Option.some(declared.clone())
+			end 'declared'
+			panic("declaredWithParameterAt: a parameter of no declaration of its module")
+		end 'parameters'
+	end 'lists'
+	return Option.none
+end 'declaredWithParameterAt'
+
+// declarationsOf are the module's declarations and their members, each once. A name with a dot is one the parser files
+// beside the declaration that writes it: a member, which that declaration lists, or a union that the compiler makes.
+function declarationsOf(module ast.Module) returns ModuleDeclarations
+	var into = ModuleDeclarations.create(0)
+	for decl in module.decls 'decls'
+		if not isDeclaredInSource(module.tree, decl: decl) then continue 'decls'
+		if decl.testName().isEmpty() and decl.name().contains(".") then continue 'decls'
+		addDeclaration(module.tree, decl: decl, into: into)
+	end 'decls'
+	return into
+end 'declarationsOf'
+
+// isDeclaredInSource is whether the source writes the declaration: one the compiler makes (a service's message union, the enum of a
+// union's cases) stands at the node of another.
+function isDeclaredInSource(tree ast.Tree, decl ast.Decl) returns bool
+	let written = match decl 'decl'
+		funcDecl(_) gives ast.NodeKind.funcDecl
+		constDecl(_) gives ast.NodeKind.constDecl
+		typeDecl(_) gives ast.NodeKind.typeDecl
+		enumDecl(_) gives ast.NodeKind.enumDecl
+		unionDecl(_) gives ast.NodeKind.unionDecl
+		aliasDecl(_) gives ast.NodeKind.aliasDecl
+		interfaceDecl(_) gives ast.NodeKind.interfaceDecl
+		extensionDecl(_) gives ast.NodeKind.extensionDecl
+	end 'decl'
+	return tree.kindOf(decl.nodeID()) == written
+end 'isDeclaredInSource'
+
+function addDeclaration(tree ast.Tree, decl ast.Decl, mutates into ModuleDeclarations)
+	match decl 'decl'
+		funcDecl(f) then into.push(functionDeclaration(tree, f: f, kind: DeclaredKind.function, owner: Option.none))
+		constDecl(c) then into.push(lineDeclaration(tree, id: c.id, name: c.name, kind: DeclaredKind.constant, level: decl.level(), owner: Option.none, value: c.value))
+		aliasDecl(a) then into.push(lineDeclaration(tree, id: a.id, name: a.name, kind: DeclaredKind.typeAlias, level: decl.level(), owner: Option.none))
+		typeDecl(t) then addHolder(tree, decl: decl, name: t.name, at: nameStartOf(tree, id: t.id), kind: DeclaredKind.record, closer: t.closer, endRef: t.endRef, into: into)
+		enumDecl(e) then addHolder(tree, decl: decl, name: e.name, at: nameStartOf(tree, id: e.id), kind: DeclaredKind.enumeration, closer: e.closer, endRef: e.endRef, into: into)
+		unionDecl(u) then addHolder(tree, decl: decl, name: u.name, at: nameStartOf(tree, id: u.id), kind: DeclaredKind.union, closer: u.closer, endRef: u.endRef, into: into)
+		interfaceDecl(i) then addHolder(tree, decl: decl, name: i.name, at: nameStartOf(tree, id: i.id), kind: DeclaredKind.interface, closer: i.closer, endRef: i.endRef, into: into)
+		// An extension is named by the type it extends, which holds its members.
+		extensionDecl(x) then addHolder(tree, decl: decl, name: ast.extendedTypeName(tree, xd: x), at: extensionNameStart(tree, x: x), kind: DeclaredKind.extension, closer: x.closer, endRef: x.endRef, into: into)
+	end 'decl'
+end 'addDeclaration'
+
+// addHolder adds a declaration that has members, and each of them.
+function addHolder(tree ast.Tree, decl ast.Decl, name String, at Count, kind DeclaredKind, closer ast.NodeID, endRef ast.NodeID, mutates into ModuleDeclarations)
+	into.push(ModuleDeclaration.make(name.clone(), owner: Option.none, kind: kind, level: decl.level(), node: decl.nodeID(), at: at, until: ast.nameEnd(tree, at: at), closer: closer, endRef: endRef))
+	for method in methodsOf(decl) 'methods'
+		into.push(functionDeclaration(tree, f: method, kind: DeclaredKind.method, owner: Option.some(name.clone())))
+	end 'methods'
+	for sig in requirementsOf(decl) 'requirements'
+		addLine(tree, holder: name, id: sig.id, name: sig.name, kind: DeclaredKind.requirement, level: decl.level(), into: into)
+	end 'requirements'
+	for member in decl.staticLets() 'statics'
+		addLine(tree, holder: name, id: member.id, name: member.name, kind: DeclaredKind.constant, level: ast.visibilityOf(member.visibility), into: into, value: member.value)
+	end 'statics'
+	for alias in memberAliasesOf(decl) 'aliases'
+		addLine(tree, holder: name, id: alias.id, name: alias.name, kind: DeclaredKind.typeAlias, level: ast.visibilityOf(alias.visibility), into: into)
+	end 'aliases'
+	match decl 'values'
+		typeDecl(t) then addFields(tree, owner: name, fields: t.fields, into: into)
+		enumDecl(e) then addEnumCases(tree, owner: name, cases: e.cases, level: decl.level(), into: into)
+		unionDecl(u) then addUnionCases(tree, owner: name, cases: u.cases, level: decl.level(), into: into)
+		interfaceDecl or
+		extensionDecl then break 'values'
+		funcDecl or
+		constDecl or
+		aliasDecl then panic("addHolder: a declaration with no members")
+	end 'values'
+end 'addHolder'
+
+// memberAliasesOf are the typealiases that a declaration's body declares, none for one that has no such body.
+function memberAliasesOf(decl ast.Decl) returns ast.AliasDeclList
+	return match decl 'decl'
+		typeDecl(t) gives t.aliases.clone()
+		interfaceDecl(i) gives i.aliases.clone()
+		extensionDecl(x) gives x.aliases.clone()
+		enumDecl or
+		unionDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl gives ast.AliasDeclList.create(0)
+	end 'decl'
+end 'memberAliasesOf'
+
+function addFields(tree ast.Tree, owner String, fields ast.FieldDeclList, mutates into ModuleDeclarations)
+	for f in fields 'fields'
+		addLine(tree, holder: owner, id: f.id, name: f.name, kind: DeclaredKind.field, level: ast.visibilityOf(f.visibility), into: into)
+	end 'fields'
+end 'addFields'
+
+function addEnumCases(tree ast.Tree, owner String, cases ast.EnumCaseDeclList, level ast.Visibility, mutates into ModuleDeclarations)
+	for c in cases 'cases'
+		addLine(tree, holder: owner, id: c.id, name: c.name, kind: DeclaredKind.caseOfType, level: level, into: into)
+	end 'cases'
+end 'addEnumCases'
+
+function addUnionCases(tree ast.Tree, owner String, cases ast.UnionCaseDeclList, level ast.Visibility, mutates into ModuleDeclarations)
+	for c in cases 'cases'
+		addLine(tree, holder: owner, id: c.id, name: c.name, kind: DeclaredKind.caseOfType, level: level, into: into)
+	end 'cases'
+end 'addUnionCases'
+
+// addLine adds a member that a logical line declares, under the type that holds it.
+function addLine(tree ast.Tree, holder String, id ast.NodeID, name String, kind DeclaredKind, level ast.Visibility, mutates into ModuleDeclarations, value ast.NodeID = NoNode)
+	into.push(lineDeclaration(tree, id: id, name: name, kind: kind, level: level, owner: Option.some(holder.clone()), value: value))
+end 'addLine'
+
+function lineDeclaration(tree ast.Tree, id ast.NodeID, name String, kind DeclaredKind, level ast.Visibility, consumes owner Option with String, value ast.NodeID = NoNode) returns ModuleDeclaration
+	let at = nameStartOf(tree, id: id)
+	return ModuleDeclaration.make(name.clone(), owner: owner, kind: kind, level: level, node: id, at: at, until: ast.nameEnd(tree, at: at), value: value)
+end 'lineDeclaration'
+
+function functionDeclaration(tree ast.Tree, f ast.FuncDecl, kind DeclaredKind, consumes owner Option with String) returns ModuleDeclaration
+	let (name, at) = listedNameOf(tree, f: f)
+	return ModuleDeclaration.make(name.clone(), owner: owner, kind: kind, level: ast.visibilityOf(f.visibility), node: f.id, at: at, until: endOfName(at, name: name), closer: f.closer, endRef: f.endRef)
+end 'functionDeclaration'

@@ -1,0 +1,146 @@
+// incomingCallsOn are the calls of what word names on the line of content, in the file uri names.
+function incomingCallsOn(mutates client LspClient, uri String, content String, line Count, word String) returns HierarchyEntries throws LspClientError
+	let item = try preparedItem(client, uri: uri, content: content, line: line, word: word)
+	return try client.incomingCalls(item.item)
+end 'incomingCallsOn'
+
+function incomingProbes(mutates client LspClient, root FilePath, a String, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	var answers = StringArray.create(0)
+	let painted = try incomingCallsOn(client, uri: b, content: CallUses, line: 6, word: "paint")
+	answers.push(entryTexts(painted))
+	answers.push(entryTexts(try client.incomingCalls(expanded(painted, name: "Crate.weight").item)))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: b, content: CallUses, line: 9, word: "method")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: b, content: CallUses, line: 67, word: "create")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: b, content: CallUses, line: 22, word: "tally")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: b, content: CallUses, line: 10, word: "size")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: b, content: CallUses, line: 18, word: "size")))
+	let shown = try client.preparedCalls(b, line: 43, character: columnOn(CallUses, line: 43, word: "Name"))
+	answers.push(entryTexts(shown))
+	(try client.openDocument(a, content: CallDeclarations))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 41, word: "toString")))
+	answers.push(entryTexts(entriesIn(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 45, word: "equals"), a: a, b: b)))
+	answers.push(entryTexts(entriesIn(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 49, word: "compare"), a: a, b: b)))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 74, word: "current")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 78, word: "advance")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 62, word: "init")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 91, word: "close")))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'incomingProbes'
+
+test 'incoming calls list the written calls, the calls through a requirement and the calls the compiler makes'
+	let root = stagedCallProject("incoming-calls")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try incomingProbes(client, root: root, a: a, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading incoming calls across two files")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let weight = "Crate.weight|8||{a}:{spanOn(CallDeclarations, line: 7, word: "weight")} @ {spanOn(CallDeclarations, line: 7, word: "paint")}"
+	let direct = "direct|12||{b}:{spanOn(CallUses, line: 5, word: "direct")} @ {spanOn(CallUses, line: 6, word: "paint")}"
+	let taken = "chosen|12|taken as a function value|{b}:{spanOn(CallUses, line: 57, word: "chosen")} @ {spanOn(CallUses, line: 58, word: "paint")}"
+	let method = "method|12||{b}:{spanOn(CallUses, line: 9, word: "method")} @ {spanOn(CallUses, line: 10, word: "size")}"
+	let main = "main|12||{b}:{spanOn(CallUses, line: 66, word: "main")}"
+	let methodCalled = "{main} @ {spanOn(CallUses, line: 69, word: "method")}"
+	let created = "{main} @ {spanOn(CallUses, line: 67, word: "create")}"
+	let boxedSizes = "{spanOn(CallUses, line: 14, word: "size")} 14:28-14:32"
+	let boxed = "boxed|12|through Sized.size|{b}:{spanOn(CallUses, line: 13, word: "boxed")} @ {boxedSizes}"
+	let bounded = "bounded|12|through Sized.size|{b}:{spanOn(CallUses, line: 17, word: "bounded")} @ {spanOn(CallUses, line: 18, word: "size")}"
+	let requiredByBoxed = "boxed|12||{b}:{spanOn(CallUses, line: 13, word: "boxed")} @ {boxedSizes}"
+	let requiredByBounded = "bounded|12||{b}:{spanOn(CallUses, line: 17, word: "bounded")} @ {spanOn(CallUses, line: 18, word: "size")}"
+	let generic = "generic|12||{b}:{spanOn(CallUses, line: 21, word: "generic")} @ {spanOn(CallUses, line: 22, word: "tally")}"
+	let spoken = "spoken|12|made by the compiler for interpolation|{b}:{spanOn(CallUses, line: 25, word: "spoken")} @ {spanOn(CallUses, line: 26, word: "card")}"
+	let equal = "same|12|made by the compiler for an operator|{b}:{spanOn(CallUses, line: 29, word: "same")} @ {spanOn(CallUses, line: 30, word: "one == other")}"
+	let less = "same|12|made by the compiler for an operator|{b}:{spanOn(CallUses, line: 29, word: "same")} @ {spanOn(CallUses, line: 30, word: "one < other")}"
+	let walked = "walked|12|made by the compiler for a for loop|{b}:{spanOn(CallUses, line: 33, word: "walked")} @ {spanOn(CallUses, line: 36, word: "down")}"
+	let seeded = "Seeded|14|made by the compiler for a literal or conversion|{b}:{spanOn(CallUses, line: 3, word: "Seeded")} @ {spanOn(CallUses, line: 3, word: "Name from \"seed\"")}"
+	let named = "named|12|made by the compiler for a literal or conversion|{b}:{spanOn(CallUses, line: 42, word: "named")} @ {spanOn(CallUses, line: 43, word: "Name from \"joe\"")}"
+	let dropped = "dropped|12||{b}:{spanOn(CallUses, line: 52, word: "dropped")} @ {spanOn(CallUses, line: 54, word: "close")}"
+	let wanted = ["{weight}\n{direct}\n{taken}", "", "{methodCalled}", "{created}", "{generic}", "{method}\n{boxed}\n{bounded}", "{requiredByBoxed}\n{requiredByBounded}", "", "{spoken}", "{equal}", "{less}", "{walked}", "{walked}", "{seeded}\n{named}", "{dropped}", ""]
+	try Expect.equal(answers.joined(separator: "\n--\n"), expected: wanted.joined(separator: "\n--\n"), message: "incoming calls of a function, a method, a requirement, a generic instance's method and each method the compiler calls")
+end 'incoming calls list the written calls, the calls through a requirement and the calls the compiler makes'
+
+// hashCallers are the calls of the program type's hash, which only the library's Map makes, through Hashable.
+function hashCallers(mutates client LspClient, root FilePath, a String) returns HierarchyEntries throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: CallDeclarations)
+	return try incomingCallsOn(client, uri: a, content: CallDeclarations, line: 54, word: "hash")
+end 'hashCallers'
+
+test 'incoming calls of a hash list the library functions that call it through Hashable'
+	let root = stagedCallProject("incoming-calls-hash")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let callers = try hashCallers(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading the callers of a hash")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.contains(entryTexts(callers), needle: "Map.hashOf|6|through Hashable.hash|", message: "the library's Map hashes its keys")
+	for caller in callers 'callers'
+		try Expect.contains(caller.text(), needle: "|through Hashable.hash|", message: "no program code calls this hash by name")
+	end 'callers'
+end 'incoming calls of a hash list the library functions that call it through Hashable'
+
+// Two maps with keys of two types, of which only `Card` is the program's.
+let TwoKeyTypes = "typealias Mark = int(0 to 1000)\ntypealias Scores = Map with (Card, Mark)\ntypealias Ages = Map with (String, Mark)\n\ntype Card implements Hashable, Equatable\n\texport var rank as Mark\n\n\tstatic function create(rank Mark) returns Self\n\t\treturn Self\{rank: rank\}\n\tend 'create'\n\n\tfunction equals(other Self) returns bool\n\t\treturn self.rank == other.rank\n\tend 'equals'\n\n\tfunction hash() returns HashValue\n\t\treturn self.rank as HashValue\n\tend 'hash'\nend 'Card'\n\nfunction ranked()\n\tvar scores = Scores.create()\n\ttry scores.insert(Card.create(1), value: 1) otherwise panic(\"insert\")\nend 'ranked'\n\nfunction aged()\n\tvar ages = Ages.create()\n\ttry ages.insert(\"ann\", value: 30) otherwise panic(\"insert\")\nend 'aged'\n\nfunction main() returns ExitCode\n\tranked()\n\taged()\n\treturn 0\nend 'main'\n"
+
+function insertProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: TwoKeyTypes)
+	var answers = StringArray.create(0)
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: TwoKeyTypes, line: 15, word: "hash")))
+	let inserted = try incomingCallsOn(client, uri: a, content: TwoKeyTypes, line: 22, word: "insert")
+	answers.push(entryTexts(entriesIn(inserted, a: a, b: a)))
+	return answers
+end 'insertProbes'
+
+test 'incoming calls of a library function list its callers for every key type'
+	let root = stagedProjectDiagnosticsRoot("incoming-calls-every-key")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: TwoKeyTypes)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try insertProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading the callers of a map's insert")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let hashed = try answers.get(0) otherwise panic("insertProbes: no first answer")
+	try Expect.contains(hashed, needle: "Map.hashOf|6|through Hashable.hash|", message: "the hash of a key type is called by the library's Map")
+	let ranked = "ranked|12||{a}:{spanOn(TwoKeyTypes, line: 20, word: "ranked")} @ {spanOn(TwoKeyTypes, line: 22, word: "insert")}"
+	let aged = "aged|12||{a}:{spanOn(TwoKeyTypes, line: 25, word: "aged")} @ {spanOn(TwoKeyTypes, line: 27, word: "insert")}"
+	try Expect.equal(try answers.get(1) otherwise panic("insertProbes: no second answer"), expected: "{ranked}\n{aged}", message: "a map keyed by another type calls the same insert, and so reaches the same hash call")
+end 'incoming calls of a library function list its callers for every key type'
+
+function incompleteIncoming(mutates client LspClient, root FilePath, a String, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	var answers = StringArray.create(0)
+	let painted = try preparedItem(client, uri: b, content: CallUses, line: 6, word: "paint")
+	_ = try client.takeWarnings()
+	try client.changeDocument(b, content: "{CallUses}{CallUnparsed}", version: BrokenEditVersion)
+	answers.push("{(try client.incomingCalls(painted.item)).count()}")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{CallUses}{CallUnchecked}", version: FixedEditVersion)
+	answers.push("{(try client.incomingCalls(painted.item)).count()}")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'incompleteIncoming'
+
+test 'incoming calls name a module that does not parse and one that does not check'
+	let root = stagedCallProject("incoming-calls-incomplete")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try incompleteIncoming(client, root: root, a: a, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading incoming calls of a broken program")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let warned = "Incoming calls may be incomplete in root module."
+	try Expect.equal(answers.joined(separator: "\n"), expected: ["3", warned.clone(), "3", warned].joined(separator: "\n"), message: "the calls the check read, and the module that may hide more")
+end 'incoming calls name a module that does not parse and one that does not check'

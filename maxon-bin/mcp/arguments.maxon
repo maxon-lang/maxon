@@ -71,6 +71,7 @@ end 'argumentsProblem'
 function callPlanOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns CallPlan
 	return match tool.kind 'kind'
 		child(command) gives planOf(tool, command: command, doc: doc, arguments: arguments)
+		question(asked) gives questionPlanOf(asked, doc: doc, arguments: arguments)
 		lookupErrorCode gives CallPlan.lookup(textOf(doc, given: arguments, name: CodeArgument))
 		debug(which) gives debugPlanOf(which, doc: doc, given: arguments)
 	end 'kind'
@@ -88,24 +89,45 @@ function planOf(tool Tool, command ChildCommand, doc JsonDoc, arguments JsonNode
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
 	let output = outputOf(command, subject: subject, namesOutput: doc.hasChild(arguments, key: OutputArgument))
 	let product = productOf(command, subject: subject, doc: doc, given: arguments)
-	let options = referenceOptions(doc, given: arguments) if command == ChildCommand.references else optionsOf(doc, given: arguments)
-	return CallPlan.child(ChildPlan.make(command, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), output: output, product: product, options: options, programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
+	return CallPlan.child(ChildPlan.make(command, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), output: output, product: product, options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
 end 'planOf'
 
-// The child receives only the query. The parent selects the compiler by the same path and owns the deadline.
-function referenceOptions(doc JsonDoc, given JsonNodeId) returns StringArray
-	var query = JsonDoc.create()
+// questionPlanOf is how a call that asks the language server a question runs. The child receives the question alone; the
+// parent selects the compiler by the same path and owns the deadline.
+function questionPlanOf(asked commandline.LspQuestion, doc JsonDoc, arguments JsonNodeId) returns CallPlan
+	let path = try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused("'{PathArgument}' is not a path")
+	let options = [commandline.relayedFlag, "{commandline.questionFlag}{questionText(asked, doc: doc, given: arguments)}"]
+	return CallPlan.child(ChildPlan.make(ChildCommand.question, subject: Subject.path(path), deadlineMs: deadlineOf(doc, given: arguments), output: BuildOutput.chosen, product: Product.nothing, options: options, programArguments: StringArray.create(0)))
+end 'questionPlanOf'
+
+function questionText(asked commandline.LspQuestion, doc JsonDoc, given JsonNodeId) returns String
+	var question = JsonDoc.create()
 	var fields = jsonrpc.ObjectBuilder.create()
-	fields.putText(query, key: PathArgument, text: project.absolutePath(textOf(doc, given: given, name: PathArgument)))
+	fields.putText(question, key: commandline.questionKey, text: asked.name)
+	fields.putText(question, key: PathArgument, text: project.absolutePath(textOf(doc, given: given, name: PathArgument)))
+	match asked 'asked'
+		references then putUsesQuestion(fields, question: question, doc: doc, given: given)
+		incomingCalls or
+		outgoingCalls or
+		implementations then putPosition(fields, question: question, doc: doc, given: given)
+		workspaceSymbols then fields.putText(question, key: QueryArgument, text: textOf(doc, given: given, name: QueryArgument))
+	end 'asked'
+	let root = fields.finish(question)
+	question.root = root
+	return Json.stringify(question)
+end 'questionText'
+
+function putUsesQuestion(mutates fields jsonrpc.ObjectBuilder, mutates question JsonDoc, doc JsonDoc, given JsonNodeId)
+	putPosition(fields, question: question, doc: doc, given: given)
+	fields.putBool(question, key: IncludeDeclarationArgument, flag: flagOf(doc, given: given, name: IncludeDeclarationArgument))
+end 'putUsesQuestion'
+
+function putPosition(mutates fields jsonrpc.ObjectBuilder, mutates question JsonDoc, doc JsonDoc, given JsonNodeId)
 	for name in [LineArgument, CharacterArgument] 'position'
-		let value = try doc.getInt(given, key: name) otherwise panic("referenceOptions: '{name}' was checked to be a coordinate")
-		fields.putNumber(query, key: name, number: value)
+		let value = try doc.getInt(given, key: name) otherwise panic("putPosition: '{name}' was checked to be a coordinate")
+		fields.putNumber(question, key: name, number: value)
 	end 'position'
-	fields.putBool(query, key: IncludeDeclarationArgument, flag: flagOf(doc, given: given, name: IncludeDeclarationArgument))
-	let root = fields.finish(query)
-	query.root = root
-	return [commandline.relayedFlag, "{commandline.referencesFlag}{Json.stringify(query)}"]
-end 'referenceOptions'
+end 'putPosition'
 
 // outputOf is where a build's output goes: in the call's scratch for `dump_ir`, and for a build of a staged source that names
 // no output.
@@ -126,7 +148,7 @@ function needsSubject(command ChildCommand) returns bool
 		check or
 		dumpIr or
 		version or
-		references or
+		question or
 		breakingChanges gives false
 	end 'command'
 end 'needsSubject'
@@ -143,7 +165,7 @@ function printsReport(command ChildCommand) returns bool
 		fmt or
 		check or
 		dumpIr or
-		references or
+		question or
 		version gives false
 	end 'command'
 end 'printsReport'
@@ -169,6 +191,7 @@ function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns 
 		coordinate gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 0) and doc.get(value).numberValue <= LastCoordinate as JsonFloat
 		environment gives kind == JsonKind.jsonObject and isTextObject(doc, object: value)
 		workerCount gives kind == JsonKind.jsonNumber and isWorkerCount(doc.get(value).numberValue)
+		symbolQuery gives kind == JsonKind.jsonString and not doc.get(value).stringValue.isEmpty()
 	end 'kind'
 	if fits and argument.kind == ArgumentKind.environment then return environmentProblem(argument, doc: doc, object: value)
 	if fits then return Option.none
@@ -197,6 +220,7 @@ function kindPhrase(kind ArgumentKind) returns String
 		coordinate gives "a whole number from 0 to {LastCoordinate}"
 		environment gives "an object whose values are text"
 		workerCount gives "a whole number of processors, {debugger.fewestWorkers}-{debugger.mostWorkers}"
+		symbolQuery gives "text to search for: give a part of the name to find, since an empty one matches every declaration"
 	end 'kind'
 end 'kindPhrase'
 
@@ -347,6 +371,6 @@ function commandOf(command ChildCommand) returns String
 		check gives commandline.checkCommandName
 		version gives commandline.versionCommandName
 		breakingChanges gives commandline.breakingChangesCommandName
-		references gives commandline.lspCommandName
+		question gives commandline.lspCommandName
 	end 'command'
 end 'commandOf'

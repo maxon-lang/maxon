@@ -893,10 +893,15 @@ end 'sectionFiles'
 function sectionFilesIn(root String, sections SourceSections) returns project.SourceFileList
 	var files = project.SourceFileList.create(0)
 	for i in 0 upto sections.count() 'files'
-		files.push(project.SourceFile.make(FilePath.joinedSpelling(root, name: FilePath.fromSlash(sections.get(i).name)), text: "{sections.get(i).text}\n"))
+		files.push(project.SourceFile.make(sectionPath(root, section: sections.get(i)), text: "{sections.get(i).text}\n"))
 	end 'files'
 	return files
 end 'sectionFilesIn'
+
+// sectionPath is the path of a section's file in the directory root.
+function sectionPath(root String, section SourceSection) returns String
+	return FilePath.joinedSpelling(root, name: FilePath.fromSlash(section.name))
+end 'sectionPath'
 
 // projectRoot is the directory that the files of a multi-file test are in, which is no directory of the system.
 let projectRoot = "<project>"
@@ -1790,14 +1795,15 @@ function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memor
 			ordinal = table.successor(ordinal)
 			let module = stagedModule(test)
 			if module == "" or not holdsLibraryModule(p, path: module) or not test.hasSource or skipReasonFor(test, text: text, target: target, honours: gateHonours).isSome() or fenceText(test, text: text, base: compilerErrorFence, target: target).isSome() then continue 'tests'
-			let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
-			let sections = splitSections(source)
-			let root = "{specPath}{stagedCaseSeparator}{test.name}"
+			let sections = splitSections(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish))
+			let root = project.excerptPath(specPath, name: test.name)
 			var caseFiles = project.SourceFileList.create(0)
 			if sections.count() == 0 'single'
-				caseFiles.push(project.SourceFile.make(root.clone(), text: fragmentText(test, source: source)))
-			end 'single' else 'sections'
-				caseFiles = sectionFilesIn(root, sections: sections)
+				caseFiles.push(project.SourceFile.make(root.clone(), text: project.excerptText(text, from: test.sourceStart, until: test.sourceFinish)))
+			end 'single'
+			for section in sections 'sections'
+				let from = offsetBy(test.sourceStart, by: section.start)
+				caseFiles.push(project.SourceFile.make(sectionPath(root, section: section), text: project.excerptText(text, from: from, until: offsetBy(from, by: section.text.byteLength()))))
 			end 'sections'
 			var paths = ast.StringList.create(0)
 			for file in caseFiles 'paths'
@@ -1868,10 +1874,7 @@ function holdsLibraryModule(p ast.Project, path String) returns bool
 	return false
 end 'holdsLibraryModule'
 
-// stagedCaseSeparator joins a spec file's path and a case's name into the path of the case's source as the library's lint reads
-// it (loadStagedCases), and stagedCaseModule starts the name of the module it is.
-let stagedCaseSeparator = ": "
-
+// stagedCaseModule starts the name of the module that a case's source is as the library's lint reads it (loadStagedCases).
 let stagedCaseModule = "specCase"
 
 // stagedProgramModule starts the name of the module that a test of the library is as the library's lint reads it

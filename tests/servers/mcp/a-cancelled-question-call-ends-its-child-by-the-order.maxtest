@@ -1,0 +1,68 @@
+// A question's child is ended by the close of its input while it works, as every child is. It is held where the case can
+// see it: the run of the project file, which the check of the question waits for.
+
+let QuestionCaseDirName = "mcp-a-cancelled-question"
+
+let QuestionCallId = 2
+
+let QuestionPingId = 3
+
+let QuestionUnendedMarker = "the process tree of a references call could not be ended"
+
+// HeldProjectLifeMs is far past every bound of the case, so only the end of its tree stops the project file's run.
+let HeldProjectLifeMs = 600000
+
+type QuestionCancel
+	var answer as JsonDoc
+	var identity as ProcessIdentity
+	var ended as bool
+	var code as ExitInt
+	var errors as String
+
+	static function make(consumes answer JsonDoc, identity ProcessIdentity, ended bool, code ExitInt, consumes errors String) returns QuestionCancel
+		return Self{answer: answer, identity: identity.clone(), ended: ended, code: code, errors: errors}
+	end 'make'
+end 'QuestionCancel'
+
+// heldProjectSource is a project file whose run tells its identity at port and then sleeps.
+function heldProjectSource(port NetworkPort) returns String
+	var statements = harness.OwnIdentityStatements.clone()
+	statements.push(identityToldStatement("\"{port}\""))
+	statements.push("sleep({HeldProjectLifeMs})")
+	statements.push("Build.build(\".\")")
+	statements.push("return 0")
+	return "export {harness.functionSource("app", statements: statements)}\n\n{harness.cameToSource()}"
+end 'heldProjectSource'
+
+function cancelledQuestion(mutates session McpSession, root FilePath, mutates meeting harness.Rendezvous) returns QuestionCancel throws McpClientError
+	try session.tryHandshake()
+	let file = root.join(harness.StagedProgramFileName)
+	try session.trySend(toolCallRequest(QuestionCallId, tool: ReferencesTool, argumentsJson: argumentsOf([pathMember(file), "\"line\":0", "\"character\":9"])))
+	let identity = try tryToldIdentity(meeting)
+	try session.trySend(cancelledNotification(QuestionCallId))
+	try session.trySend(methodRequest(QuestionPingId, method: PingMethod))
+	let answer = try session.tryResponse()
+	let ended = treeEnded(identity)
+	let code = try session.managed.closeAndWait()
+	let errors = harness.serverErrors(session.managed.process)
+	return QuestionCancel.make(answer, identity: identity, ended: ended, code: code, errors: errors)
+end 'cancelledQuestion'
+
+test 'a cancelled question call ends its child and the project file it runs by the order'
+	let root = harness.freshOutsideCheckoutDir(QuestionCaseDirName)
+	var meeting = harness.Rendezvous.open()
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: heldProjectSource(meeting.port()))
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	var session = McpSession.start()
+	let outcome = try cancelledQuestion(session, root: root, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: "cancelled question test failed: {e.message()}", cleanupDirs: [root])
+	end 'failed'
+	meeting.close()
+	session.managed.finish(not outcome.ended or outcome.code != 0)
+	harness.discardStagedDir(root)
+	try Expect.equal(responseId(outcome.answer), expected: QuestionPingId, message: "the first answer after the cancel must be the ping's: a cancelled call is not answered")
+	try Expect.isTrue(outcome.ended, message: "the run of the project file {outcome.identity} that the cancelled question waited for is still alive")
+	try Expect.isFalse(outcome.errors.contains(QuestionUnendedMarker), message: "the child did not end at the close of its input: {outcome.errors}")
+	try Expect.equal(outcome.code, expected: 0, message: EndOfInputExitMessage)
+end 'a cancelled question call ends its child and the project file it runs by the order'

@@ -1,10 +1,10 @@
 // Both ends of a use are a module and a byte in the same snapshot. A name ends where ast.nameEnd says, as in sitesOf,
 // so the index keeps just the start. A declaration is implicit even if a check found no use of it.
-type UseIndex
+export type UseIndex
 	var byDeclaration as table.IntMap with table.Places
-	var incomplete as StringArray
+	var incomplete as IncompleteModules
 
-	static function make(consumes byDeclaration table.IntMap with table.Places, consumes incomplete StringArray) returns UseIndex
+	static function make(consumes byDeclaration table.IntMap with table.Places, consumes incomplete IncompleteModules) returns UseIndex
 		return UseIndex{byDeclaration: byDeclaration, incomplete: incomplete}
 	end 'make'
 end 'UseIndex'
@@ -13,14 +13,15 @@ function declarationKey(place Place) returns Count
 	return table.pairKey(moduleIndex(place.module), value: place.at)
 end 'declarationKey'
 
-function useIndexOf(snapshot Snapshot) returns UseIndex
+export function useIndexOf(snapshot Snapshot) returns UseIndex
 	let p = share(snapshot.project)
 	var byDeclaration = table.IntMap.new() as table.IntMap with table.Places
+	var others = ProjectReading.new()
 	for m in 0 upto p.moduleCount() 'modules'
 		let module = p.moduleAt(m)
 		if module.id == diag.stdlibID then continue 'modules'
 		let whole = ModuleFile.of(m, start: 0, finish: module.tree.text.byteLength())
-		for site in sitesOf(p, module: m, file: whole) 'sites'
+		for site in sitesOf(p, module: m, file: whole, others: others) 'sites'
 			var place as Place
 			match consumes placeOf(p, referent: site.referent) 'declared'
 				some(found) then place = found
@@ -52,17 +53,21 @@ type UseAnswer
 	var sites as UseSites
 	var name as String
 	var library as bool
+	// conversionInit is whether the name is one that `Type from value` calls (isConversionInit).
+	var conversionInit as bool
+	// sought is what code that `#if` leaves out could add to the sites.
+	var sought as LeftOutSought
 
 	static function empty() returns UseAnswer
-		return UseAnswer{sites: UseSites.create(0), name: "", library: false}
+		return UseAnswer{sites: UseSites.create(0), name: "", library: false, conversionInit: false, sought: LeftOutSought.nothing}
 	end 'empty'
 
-	static function ordered(p ast.Project, selected SelectedUses, consumes name String, library bool) returns UseAnswer
+	static function ordered(p ast.Project, selected SelectedUses, consumes name String, library bool, conversionInit bool, consumes sought LeftOutSought) returns UseAnswer
 		var sites = UseSites.create(0)
 		for slot in selected.inKeyOrder() 'slots'
 			sites.push(UseSite.atKey(p, key: selected.keyAt(slot)))
 		end 'slots'
-		return UseAnswer{sites: sites, name: name, library: library}
+		return UseAnswer{sites: sites, name: name, library: library, conversionInit: conversionInit, sought: sought}
 	end 'ordered'
 end 'UseAnswer'
 
@@ -104,5 +109,51 @@ function usesAt(asked Asked, position TextPosition, index UseIndex, includeDecla
 		if member.place.sameAs(target) then continue 'members'
 		selectUses(index, place: member.place, includeDeclaration: includeDeclaration, selected: selected)
 	end 'members'
-	return UseAnswer.ordered(p, selected: selected, name: name, library: library or connected)
+	let sought = soughtOfUses(p, target: target, members: members, name: name, library: library or connected)
+	let conversionInit = isConversionInit(p, target: target, name: name, members: members)
+	return UseAnswer.ordered(p, selected: selected, name: name, library: library or connected, conversionInit: conversionInit, sought: sought)
 end 'usesAt'
+
+// isConversionInit is whether target is the `init` of a type that says it is written from a literal: `Type from value` calls
+// it by its name, which no requirement states and no index holds.
+function isConversionInit(p ast.Project, target Place, name String, members FamilyMembers) returns bool
+	if name != check.LanguageMember.literalInit.written() then return false
+	let parents = allParents(p)
+	for member in members 'members'
+		if not member.place.sameAs(target) then continue 'members'
+		for above in parents.withAncestors(p, child: member.owner) 'above'
+			let handle = try above as ast.TypeID otherwise panic("isConversionInit: a count past the handles")
+			let written = typeEntryOf(p, t: handle).name.clone()
+			if written == check.stringLiteralInterface or written == check.arrayLiteralInterface then return true
+		end 'above'
+	end 'members'
+	return false
+end 'isConversionInit'
+
+// soughtOfUses is what left-out code could add to the uses of target. A declaration is named wherever a module could name it
+// or one of its family; a local or a parameter within what holds it, and a parameter as a call's label too.
+function soughtOfUses(p ast.Project, target Place, members FamilyMembers, name String, library bool) returns LeftOutSought
+	let module = moduleOf(p, id: target.module)
+	match consumes declaredAt(module, at: target.at) 'declared'
+		some(declared) then return soughtOfFamily(p, target: target, level: declared.level, members: members, name: name, library: library)
+		none then break
+	end 'declared'
+	let home = moduleIndex(target.module)
+	let holder = bytesHolding(module, at: target.at)
+	return match consumes declaredWithParameterAt(module, at: target.at) 'labelled'
+		some(taking) gives LeftOutSought.parameter(name.clone(), module: home, holder: holder, called: taking.name.clone(), visibleAs: [Nameable.of(target.module, level: taking.level)], library: library)
+		none gives LeftOutSought.local(name.clone(), module: home, holder: holder)
+	end 'labelled'
+end 'soughtOfUses'
+
+function soughtOfFamily(p ast.Project, target Place, level ast.Visibility, members FamilyMembers, name String, library bool) returns LeftOutSought
+	var visibleAs = Nameables.create(0)
+	visibleAs.push(Nameable.of(target.module, level: level))
+	var places = DeclarationPlaces.create(0)
+	places.push(target.clone())
+	for member in members 'members'
+		visibleAs.push(Nameable.of(member.place.module, level: member.level))
+		places.push(member.place.clone())
+	end 'members'
+	return LeftOutSought.declared(name.clone(), visibleAs: visibleAs, library: library, conforming: conformancesJoining(p, places: places))
+end 'soughtOfFamily'

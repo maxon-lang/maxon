@@ -1,0 +1,214 @@
+let MethodWorkspaceSymbol = "workspace/symbol"
+
+let QueryKey = "query"
+
+let LocationKey = "location"
+
+let ContainerNameKey = "containerName"
+
+// SymbolRank is how well a name answers a query, best first.
+enum SymbolRank
+	exact
+	prefix
+	inside
+end 'SymbolRank'
+
+// FoundSymbol is a declared name that answers a query, with the path of the file that declares it, as the check read it, and
+// its range there.
+type FoundSymbol
+	var declared as ModuleDeclaration
+	var lowered as String
+	var rank as SymbolRank
+	var path as String
+	var span as Span
+
+	static function make(consumes declared ModuleDeclaration, consumes lowered String, rank SymbolRank, consumes path String, consumes span Span) returns FoundSymbol
+		return FoundSymbol{declared: declared, lowered: lowered, rank: rank, path: path, span: span}
+	end 'make'
+end 'FoundSymbol'
+
+typealias FoundSymbols = Array with FoundSymbol
+
+// SymbolFile is a file that names are placed in, and the identity of its place, which every spelling of its path has.
+type SymbolFile
+	var placed as PlacedFile
+	var identity as String
+
+	static function make(consumes placed PlacedFile, consumes identity String) returns SymbolFile
+		return SymbolFile{placed: placed, identity: identity}
+	end 'make'
+end 'SymbolFile'
+
+typealias SymbolFiles = Array with Option with SymbolFile
+
+// SymbolSearch gathers, from checked snapshots, the declarations and members whose names hold a query, whatever its case, and
+// the modules that may hide some. A name that several snapshots declare at one place is found once.
+type SymbolSearch
+	var query as String
+	var listed as table.StringMap with bool
+	var found as FoundSymbols
+	var incomplete as IncompleteModules
+
+	static function of(query String) returns SymbolSearch
+		return SymbolSearch{query: query.toLower(), listed: table.StringMap.new() as table.StringMap with bool, found: FoundSymbols.create(0), incomplete: IncompleteModules.none()}
+	end 'of'
+
+	// read searches the modules of the layer of the snapshot's root: the program's, and not the library that it reaches.
+	function read(mutates self, snapshot Snapshot, mutates places project.Places)
+		incomplete.addAll(incompleteModules(snapshot))
+		addLeftOut(snapshot, sought: LeftOutSought.symbols(query.clone()), standing: Option.none, into: incomplete)
+		if not snapshot.loaded() then return
+		let p = share(snapshot.project)
+		for m in 0 upto p.moduleCount() 'modules'
+			let module = p.moduleAt(m)
+			if isSearchedForSymbols(p, module: module) then self.readModule(module, places: places)
+		end 'modules'
+	end 'read'
+
+	function readModule(mutates self, module ast.Module, mutates places project.Places)
+		var files = SymbolFiles.create(0)
+		for _ in 0 upto module.files.count() 'files'
+			files.push(Option.none)
+		end 'files'
+		for declared in declarationsOf(module) 'names'
+			let lowered = declared.name.toLower()
+			var rank = SymbolRank.inside
+			match consumes rankOf(lowered, query: query) 'rank'
+				some(held) then rank = held
+				none then continue 'names'
+			end 'rank'
+			let at = try declared.at as diag.U32 otherwise panic("SymbolSearch: a name past the protocol's offsets")
+			let index = 0 as Count if module.files.isEmpty() else ast.findFileIndex(module.files, offset: at)
+			if index >= files.count() 'unplaced'
+				incomplete.add(module.display(), cause: IncompleteCause.unchecked)
+				continue 'names'
+			end 'unplaced'
+			if not files.get(index).isSome() 'unread'
+				let placed = match consumes PlacedFile.holding(module, at: declared.at) 'file'
+					some(held) gives held
+					none panic("SymbolSearch: the module's file of the name was just found")
+				end 'file'
+				let identity = places.identityOf(project.absolutePath(placed.path))
+				files.set(index, value: Option.some(SymbolFile.make(placed, identity: identity)))
+			end 'unread'
+			match files.get(index) 'holding'
+				some(file) then self.list(declared, lowered: lowered, rank: rank, file: file)
+				none panic("SymbolSearch: the file was just placed")
+			end 'holding'
+		end 'names'
+	end 'readModule'
+
+	function list(mutates self, declared ModuleDeclaration, lowered String, rank SymbolRank, file SymbolFile)
+		let key = "{file.placed.byteOf(declared.at)}:{declared.name}:{file.identity}"
+		if listed.has(key) then return
+		listed.insert(key, value: true)
+		found.push(FoundSymbol.make(declared.clone(), lowered: lowered.clone(), rank: rank, path: file.placed.path.clone(), span: file.placed.spanOf(declared.at, until: declared.until)))
+	end 'list'
+
+	// ordered are the symbols found: the exact names, then those that begin with the query, then the rest, each by name and then
+	// by place.
+	function ordered() returns FoundSymbols
+		var symbols = found.clone()
+		symbols.sortBy(function(a FoundSymbol, b FoundSymbol) gives symbolOrder(a, b: b))
+		return symbols
+	end 'ordered'
+end 'SymbolSearch'
+
+// isSearchedForSymbols is whether module is of the layer of the project's root, which a symbol search reads.
+function isSearchedForSymbols(p ast.Project, module ast.Module) returns bool
+	return module.tier.layer() == p.moduleAt(ast.modIndex(p.rootModule)).tier.layer()
+end 'isSearchedForSymbols'
+
+function rankOf(lowered String, query String) returns Option with SymbolRank
+	if lowered == query then return Option.some(SymbolRank.exact)
+	if lowered.startsWith(query) then return Option.some(SymbolRank.prefix)
+	if lowered.contains(query) then return Option.some(SymbolRank.inside)
+	return Option.none
+end 'rankOf'
+
+function symbolOrder(a FoundSymbol, b FoundSymbol) returns Ordering
+	if a.rank != b.rank then return table.countOrder(a.rank.ordinal as Count, b: b.rank.ordinal as Count)
+	if a.lowered != b.lowered then return a.lowered.compare(b.lowered)
+	if a.declared.name != b.declared.name then return a.declared.name.compare(b.declared.name)
+	if a.path != b.path then return a.path.compare(b.path)
+	let byLine = table.countOrder(a.span.start.line as Count, b: b.span.start.line as Count)
+	return table.countOrderAfter(byLine, a: a.span.start.character as Count, b: b.span.start.character as Count)
+end 'symbolOrder'
+
+// workspaceSymbolsAnswerOf answers from every project the session holds, once each is settled.
+function workspaceSymbolsAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
+	let query = try call.doc.getString(call.params, key: QueryKey)
+	session.prompted(RunPrompt.request)
+	if not session.programsReady(call) then return jsonrpc.Reply.deferred
+	let search = searchedFor(session, query: query)
+	session.warnSymbols(search.incomplete)
+	let symbols = search.ordered()
+	var doc = JsonDoc.create()
+	let items = symbolNodes(session, symbols: symbols, most: symbols.count(), doc: doc)
+	return listReply(doc, items: items)
+end 'workspaceSymbolsAnswerOf'
+
+// searchedFor is what the query finds in every program the session holds, once each is settled (Session.programsSettled).
+function searchedFor(mutates session Session, query String) returns SymbolSearch
+	var search = SymbolSearch.of(query)
+	for root in session.questionRoots() 'programs'
+		let held = session.projectAtRoot(root)
+		search.read(session.settledSnapshotAt(held), places: session.places)
+	end 'programs'
+	return search
+end 'searchedFor'
+
+// symbolNodes are the protocol's entries of the first of symbols, at most `most` of them.
+function symbolNodes(mutates session Session, symbols FoundSymbols, most Count, mutates doc JsonDoc) returns JsonNodeIdArray
+	var items = JsonNodeIdArray.create(0)
+	var uris = table.StringMap.new() as table.StringMap with String
+	for symbol in symbols 'symbols'
+		if items.count() >= most then break 'symbols'
+		var uri = ""
+		var slot as Count
+		if uris.find(symbol.path, slot: slot) 'named'
+			uri = uris.valueAt(slot).clone()
+		end 'named' else 'unnamed'
+			uri = session.uriOfChecked(symbol.path)
+			uris.insert(symbol.path.clone(), value: uri.clone())
+		end 'unnamed'
+		items.push(symbolInformation(symbol, uri: uri, doc: doc))
+	end 'symbols'
+	return items
+end 'symbolNodes'
+
+function symbolInformation(symbol FoundSymbol, uri String, mutates doc JsonDoc) returns JsonNodeId
+	var item = jsonrpc.ObjectBuilder.create()
+	item.putText(doc, key: NameKey, text: symbol.declared.name)
+	item.putNumber(doc, key: KindKey, number: symbol.declared.kind.symbolKind())
+	item.putNode(LocationKey, node: locationNode(uri, span: symbol.span, doc: doc))
+	item.putOptionalText(doc, key: ContainerNameKey, text: symbol.declared.owner)
+	return item.finish(doc)
+end 'symbolInformation'
+
+extension Session
+	// warnSymbols tells the reader which modules may hide more symbols. An editor searches at every key, so a warning equal to
+	// the last is not shown again until a search has another or none.
+	function warnSymbols(mutates self, incomplete IncompleteModules)
+		if incomplete.isEmpty() 'whole'
+			symbolWarning = Option.none
+			return
+		end 'whole'
+		let warning = mayBeIncomplete("Symbols", incomplete: incomplete)
+		let repeated = match symbolWarning 'shown'
+			some(shown) gives shown == warning
+			none gives false
+		end 'shown'
+		if repeated then return
+		warnReader(warning)
+		symbolWarning = Option.some(warning.clone())
+	end 'warnSymbols'
+
+	// uriOfChecked is the uri of the file at path, as a check read it: that of the open document of its place, where one is.
+	function uriOfChecked(mutates self, path String) returns String
+		for document in documents 'documents'
+			if places.samePlace(document.path, b: path) then return document.uri.clone()
+		end 'documents'
+		return uriOfPath(path)
+	end 'uriOfChecked'
+end 'Session'

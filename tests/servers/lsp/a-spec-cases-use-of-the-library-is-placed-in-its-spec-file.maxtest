@@ -1,0 +1,120 @@
+// A lint of the standard library reads the spec cases staged in its modules, so their uses of it are answered among its
+// own. Each is a place in the spec file the case is written in, at the case's lines and columns.
+
+let SpecCaseDirName = "lsp-spec-case-places"
+
+let ProbeSource = "public typealias Figure = int(0 to 10)\n\npublic function stagedProbe() returns Figure\n\treturn 1\nend 'stagedProbe'\n"
+
+let RenamedProbeSource = "public typealias Figure = int(0 to 10)\n\npublic function renamedProbe() returns Figure\n\treturn 1\nend 'renamedProbe'\n"
+
+// The spec file holds two cases of the same module: the second is two files, so that a place is found in a block of its own
+// and in a section of one.
+let ProbeSpec = "---\nfeature: probe\nstatus: stable\nkeywords: [probe]\ncategory: diagnostics\n---\n\n# Probe\n\n## Tests\n\n<!-- test: probe.first -->\n<!-- tier: stdlib/core -->\n```maxon\nfunction main() returns ExitCode\n\treturn stagedProbe() as ExitCode\nend 'main'\n```\n```exitcode\n1\n```\n\nProse between the cases.\n\n<!-- test: probe.second -->\n<!-- tier: stdlib/core -->\n```maxon\n// --- file: helper.maxon\nfunction helped() returns Figure\n\treturn stagedProbe()\nend 'helped'\n\n// --- file: main.maxon\nfunction main() returns ExitCode\n\treturn helped() as ExitCode\nend 'main'\n```\n```exitcode\n1\n```\n"
+
+let FirstCallLine = 15 as Count
+
+let HelperLine = 28 as Count
+
+let SecondCallLine = 29 as Count
+
+let HelperCallLine = 34 as Count
+
+let ProbeDeclarationLine = 2 as Count
+
+let ProbeWord = "stagedProbe"
+
+let UndefinedCallCode = "E3004"
+
+// SpecPublishBoundMs bounds the wait for a publish on the spec file, which a failing case alone runs out.
+let SpecPublishBoundMs = 5000 as DurationMs
+
+// stagedCheckout is a checkout whose library is the two modules every module reads and a function of its own, with one spec
+// file, and whose slot holds the tested compiler.
+function stagedSpecCheckout() returns FilePath
+	let checkout = harness.stagedCheckoutIn(harness.freshOutsideCheckoutDir(SpecCaseDirName))
+	let repository = harness.checkoutRoot()
+	copyTree(harness.stdlibTierIn(repository).join("core"), to: harness.stdlibTierIn(checkout).join("core"))
+	copyTree(harness.stdlibTierIn(repository).join("_helpers"), to: harness.stdlibTierIn(checkout).join("_helpers"))
+	copyTree(harness.runtimeTierIn(repository), to: harness.runtimeTierIn(checkout))
+	harness.writeCorpusFile(harness.stdlibTierIn(checkout), fileName: "core/StagedProbe.maxon", content: ProbeSource)
+	harness.writeCorpusFile(checkout, fileName: "specs/probe.md", content: ProbeSpec)
+	return checkout
+end 'stagedSpecCheckout'
+
+function copyTree(from FilePath, to FilePath)
+	for file in harness.filesUnder(from) 'files'
+		let spelled = "{file.path}"
+		let relative = try spelled.cutPrefix("{from.path}") otherwise panic("copyTree: {file.path} is not below {from.path}")
+		let target = try FilePath.from("{to.path}{relative}") otherwise panic("copyTree: {relative} names no path")
+		harness.writeCorpusFile(try target.parent() otherwise panic("copyTree: {target.path} has no directory"), fileName: target.filename(), content: harness.fileText(file))
+	end 'files'
+end 'copyTree'
+
+function placeIn(uri String, line Count, word String) returns String
+	return "{uri}:{spanOn(ProbeSpec, line: line, word: word)}"
+end 'placeIn'
+
+type SpecPlaces
+	var references as String
+	var callers as String
+	var fromSection as String
+	var declared as String
+	var published as String
+
+	static function make(consumes references String, consumes callers String, consumes fromSection String, consumes declared String, consumes published String) returns Self
+		return Self{references: references, callers: callers, fromSection: fromSection, declared: declared, published: published}
+	end 'make'
+end 'SpecPlaces'
+
+function callTo(consumes entries HierarchyEntries, name String) returns HierarchyEntry
+	return expanded(entries, name: name)
+end 'callTo'
+
+function askedOfProbe(mutates client LspClient, checkout FilePath, spec String) returns SpecPlaces throws LspClientError
+	let library = harness.stdlibTierIn(checkout)
+	let probe = fileUriOf(library.join("core").join("StagedProbe.maxon"))
+	try client.openedAtRoot(library, uri: probe, content: ProbeSource)
+	_ = try client.awaitProjectCheckPublish(probe)
+	let at = columnOn(ProbeSource, line: ProbeDeclarationLine, word: ProbeWord)
+	let references = try client.references(probe, line: ProbeDeclarationLine as LspCoordinate, character: at)
+	let prepared = try client.preparedCalls(probe, line: ProbeDeclarationLine as LspCoordinate, character: at)
+	let callers = try client.incomingCalls((try prepared.get(0) otherwise panic("nothing was prepared at {ProbeWord}")).item)
+	// The caller in the second case's section is expanded in its turn, from the item that names it in the spec file.
+	let fromSection = try client.outgoingCalls(callTo(callers.clone(), name: "helped").item)
+	let calling = try client.incomingCalls(callTo(callers.clone(), name: "helped").item)
+	try client.changeDocument(probe, content: RenamedProbeSource, version: BrokenEditVersion)
+	let diagnostics = match try client.awaitPublishWhere(spec, wanted: function(candidate) gives candidate.items.count() > 0, within: SpecPublishBoundMs) 'publish'
+		found(published) gives published.items.clone()
+		none gives PublishedDiagnosticArray.create(0)
+	end 'publish'
+	var lines = StringArray.create(0)
+	for item in diagnostics 'items'
+		lines.push("{item.code.describe()}@{item.range.startLine}:{item.range.startCharacter}")
+	end 'items'
+	return SpecPlaces.make(references, callers: entryTexts(callers), fromSection: entryTexts(fromSection), declared: entryTexts(calling), published: lines.joined(separator: " "))
+end 'askedOfProbe'
+
+test 'a use of the library in a spec case is a place in the spec file, at the lines of the case'
+	let checkout = stagedSpecCheckout()
+	let caseDir = try checkout.parent() otherwise panic("a staged checkout sits in a directory")
+	let slot = harness.installTestedCompiler(checkout)
+	let spec = fileUriOf(checkout.join("specs").join("probe.md"))
+	var client = LspClient.start(binary: slot)
+	let answers = try askedOfProbe(client, checkout: checkout, spec: spec) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: "asking about a use in a spec case")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(caseDir)
+	let first = placeIn(spec, line: FirstCallLine, word: ProbeWord)
+	let second = placeIn(spec, line: SecondCallLine, word: ProbeWord)
+	try Expect.equal(answers.references, expected: "{first} {second}", message: "references")
+	let main = "main|12||{placeIn(spec, line: 14, word: "main")} @ {spanOn(ProbeSpec, line: FirstCallLine, word: ProbeWord)}"
+	let helped = "helped|12||{placeIn(spec, line: HelperLine, word: "helped")} @ {spanOn(ProbeSpec, line: SecondCallLine, word: ProbeWord)}"
+	try Expect.equal(answers.callers, expected: "{main}\n{helped}", message: "incoming calls")
+	try Expect.contains(answers.fromSection, needle: "stagedProbe|12||", message: "outgoing calls of an item in the spec file")
+	try Expect.contains(answers.declared, needle: "main|12||{placeIn(spec, line: 33, word: "main")} @ {spanOn(ProbeSpec, line: HelperCallLine, word: "helped")}", message: "incoming calls of an item in the spec file")
+	let firstAt = "{UndefinedCallCode}@{FirstCallLine}:{columnOn(ProbeSpec, line: FirstCallLine, word: ProbeWord)}"
+	let secondAt = "{UndefinedCallCode}@{SecondCallLine}:{columnOn(ProbeSpec, line: SecondCallLine, word: ProbeWord)}"
+	try Expect.equal(answers.published, expected: "{firstAt} {secondAt}", message: "the diagnostics of both cases are published together on the spec file")
+end 'a use of the library in a spec case is a place in the spec file, at the lines of the case'

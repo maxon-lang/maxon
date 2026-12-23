@@ -1,0 +1,70 @@
+// The text of a call's arguments reaches the compiler it runs on a command line, which holds only so much. One bound holds it
+// on every host, for every argument alike, and the refusal names it.
+
+let CommandLineCaseDirName = "mcp-arguments-past-the-command-line"
+
+// MostCommandLineBytes is toolchild.mostCommandLineBytes, and WithinTheLine an argument that leaves it room for the words
+// around it.
+let MostCommandLineBytes = 32766
+
+let WithinTheLine = 30000
+
+let PastTheLine = 200000
+
+// QuotesPastTheLine are quotes that would fit the line unquoted: quoting them takes it past.
+let QuotesPastTheLine = 12000
+
+function repeated(text String, times Count) returns String
+	var pieces = StringArray.create(0)
+	for _ in 0 upto (try times + 1 otherwise panic("repeated: out of range")) 'pieces'
+		pieces.push("")
+	end 'pieces'
+	return pieces.joined(separator: text)
+end 'repeated'
+
+function queryMember(query String) returns String
+	return "\"query\":{Json.quote(query)}"
+end 'queryMember'
+
+function expectTooLong(answer JsonDoc, what String) throws TestFailure
+	try Expect.isTrue(toolCallIsError(answer), message: "{what}: {toolCallText(answer)}")
+	try Expect.contains(toolRefusal(answer), needle: "at most {MostCommandLineBytes} bytes", message: "{what}: {toolCallText(answer)}")
+	try Expect.isFalse(structuredHas(answer, key: ExitCodeKey), message: "{what} ran a child: {toolCallText(answer)}")
+end 'expectTooLong'
+
+test 'arguments that no command line holds are refused naming the bound, and ones within it reach the compiler'
+	let root = harness.freshOutsideCheckoutDir(CommandLineCaseDirName)
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: "")
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	let file = root.join(harness.StagedProgramFileName)
+	let long = repeated("x", times: PastTheLine)
+	var mcp = McpSession.start()
+	mcp.handshake()
+	let within = mcp.call(2, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), queryMember(repeated("x", times: WithinTheLine))]))
+	let query = mcp.call(3, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), queryMember(long)]))
+	let quotes = mcp.call(4, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), queryMember(repeated("\"", times: QuotesPastTheLine))]))
+	let path = mcp.call(5, tool: CheckTool, argumentsJson: argumentsOf(["\"path\":{Json.quote(long)}"]))
+	let program = mcp.call(6, tool: ExecuteTool, argumentsJson: argumentsOf([pathMember(file), "\"arguments\":[{Json.quote(long)}]"]))
+	let many = mcp.call(7, tool: ExecuteTool, argumentsJson: argumentsOf([pathMember(file), "\"arguments\":[{repeated("\"\",", times: WithinTheLine)}\"\"]"]))
+	_ = mcp.close()
+	harness.discardStagedDir(root)
+	try Expect.isFalse(toolCallIsError(within), message: toolCallText(within))
+	try expectTooLong(query, what: "a long query")
+	try expectTooLong(quotes, what: "a query of quotes")
+	try expectTooLong(path, what: "a long path")
+	try expectTooLong(program, what: "a long argument of the program")
+	try expectTooLong(many, what: "many empty arguments of the program")
+end 'arguments that no command line holds are refused naming the bound, and ones within it reach the compiler'
+
+test 'the schema of an argument that may not be empty says so'
+	let listed = listTools()
+	let properties = toolProperties(listed, toolName: WorkspaceSymbolsTool)
+	for name in ["path", "query"] 'arguments'
+		let schema = try listed.getChild(properties, key: name) otherwise panic("`{WorkspaceSymbolsTool}` lists no `{name}`")
+		let least = try listed.getInt(schema, key: "minLength") otherwise 0
+		try Expect.equal(least, expected: 1, message: "`{name}`: {Json.stringify(listed)}")
+	end 'arguments'
+	let query = try listed.getChild(properties, key: "query") otherwise panic("`{WorkspaceSymbolsTool}` lists no `query`")
+	let description = try listed.getString(query, key: "description") otherwise panic("`query` has no description")
+	try Expect.contains(description, needle: "not be empty", message: description)
+end 'the schema of an argument that may not be empty says so'

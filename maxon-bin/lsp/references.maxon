@@ -4,6 +4,8 @@ let MethodShowMessage = "window/showMessage"
 
 let WarningKind = 2 as JsonInt
 
+let IncludeDeclarationKey = "includeDeclaration"
+
 // The protocol's answer is a list of locations. A separate warning tells the reader where the list may be short.
 function warnReader(message String)
 	var doc = JsonDoc.create()
@@ -11,26 +13,32 @@ function warnReader(message String)
 	writeContentLengthFrame(jsonrpc.notificationText(MethodShowMessage, doc: doc, params: params))
 end 'warnReader'
 
+// warnShort tells the reader, before an answer, which modules may hide more of what it lists.
+function warnShort(what String, modules IncompleteModules)
+	if not modules.isEmpty() then warnReader(mayBeIncomplete(what, incomplete: modules))
+end 'warnShort'
+
 function referencesAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let context = try call.doc.getChild(call.params, key: "context")
-	let include = try call.doc.getBool(context, key: "includeDeclaration")
+	let include = try call.doc.getBool(context, key: IncludeDeclarationKey)
 	let position = try positionOf(call)
 	var asked as Asked
-	match consumes session.asked(call) 'asking'
+	match consumes session.asked(call, reach: AnswerReach.program) 'asking'
 		ready(found) then asked = found
 		parked then return jsonrpc.Reply.deferred
 		unopened then return jsonrpc.Reply.nothing()
 	end 'asking'
 	var doc = JsonDoc.create()
 	let (locations, incomplete) = referenceNodes(session, asked: asked, position: position, includeDeclaration: include, doc: doc)
-	if not incomplete.isEmpty() then warnReader("References may be incomplete in {incomplete.joined(separator: ", ")}.")
+	warnShort("References", modules: incomplete)
 	return listReply(doc, items: locations)
 end 'referencesAnswerOf'
 
-function referenceNodes(mutates session Session, asked Asked, position TextPosition, includeDeclaration bool, mutates doc JsonDoc) returns (JsonNodeIdArray, StringArray)
+function referenceNodes(mutates session Session, asked Asked, position TextPosition, includeDeclaration bool, mutates doc JsonDoc) returns (JsonNodeIdArray, IncompleteModules)
 	let index = session.indexFor(asked)
 	var incomplete = index.incomplete.clone()
 	let answer = usesAt(asked, position: position, index: index, includeDeclaration: includeDeclaration)
+	addLeftOut(asked.snapshot, sought: answer.sought, standing: leftOutModuleAt(asked, position: position), into: incomplete)
 	let files = placedUses(asked, answer: answer, renaming: false, incomplete: incomplete)
 	var locations = JsonNodeIdArray.create(0)
 	for file in files 'files'
@@ -42,23 +50,22 @@ function referenceNodes(mutates session Session, asked Asked, position TextPosit
 end 'referenceNodes'
 
 // The sites are in module and byte order. Place a file's spans with one line index, even when a name occurs many times.
-function placedUses(asked Asked, answer UseAnswer, renaming bool, mutates incomplete StringArray) returns RenamedFiles
+function placedUses(asked Asked, answer UseAnswer, renaming bool, mutates incomplete IncompleteModules) returns RenamedFiles
 	var files = RenamedFiles.create(0)
 	var next = 0 as Count
 	while next < answer.sites.count() 'files'
 		let first = answer.sites.get(next)
 		let module = asked.snapshot.project.moduleAt(first.module)
-		let at = 0 as Count if module.files.isEmpty() else ast.findFileIndex(module.files, offset: try first.at as diag.U32 otherwise panic("placedUses: a name past the module"))
-		if at >= module.files.count() or first.at >= module.files.get(at).endOff as Count 'absent'
-			if not incomplete.contains(module.display()) then incomplete.push(module.display())
+		let held = PlacedFile.holding(module, at: first.at)
+		if not held.isSome() 'absent'
+			incomplete.add(module.display(), cause: IncompleteCause.unchecked)
 			next = table.successor(next)
 			continue 'files'
 		end 'absent'
-		let file = module.files.get(at)
-		let range = ModuleFile.of(first.module, start: file.start as Count, finish: file.endOff as Count)
-		let lines = LineIndex.of(module.tree.text.sliceBytes(range.start, endPos: range.finish))
+		let file = held.unwrap()
+		let range = ModuleFile.of(first.module, start: file.start, finish: file.finish)
 		let uri = asked.uriOf(file.path)
-		if not uri.isSome() and not incomplete.contains(module.display()) then incomplete.push(module.display())
+		if not uri.isSome() then incomplete.add(module.display(), cause: IncompleteCause.unchecked)
 		var written = SelectedUses.new()
 		var spans = Renamed.create(0)
 		while next < answer.sites.count() 'names'
@@ -70,11 +77,11 @@ function placedUses(asked Asked, answer UseAnswer, renaming bool, mutates incomp
 			if renaming and nameSpelledAt(module.tree, start: site.at) != answer.name then continue 'names'
 			let start = range.byteOf(site.at)
 			if renaming then written.insert(start, value: true)
-			let span = lines.spanOf(start, until: range.byteOf(site.until))
+			let span = file.spanOf(site.at, until: site.until)
 			spans.push(RenamedSpan.of(span, kept: keptAfterName(module.tree, site: site) if renaming else ""))
 		end 'names'
 		if spans.isEmpty() then continue 'files'
-		if renaming then addClosers(module, range: range, lines: lines, written: written, into: spans)
+		if renaming then addClosers(module, range: range, lines: file.lines, written: written, into: spans)
 		files.push(RenamedFile.of(uri.unwrap(), spans: spans))
 	end 'files'
 	return files

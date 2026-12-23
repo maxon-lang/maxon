@@ -1,0 +1,35 @@
+// A method, a field, a case and a parameter may be named by a word the language reserves, and a parameter's name may follow
+// `lazy`: each is declared at its name, never at what stands before or after it.
+let ReservedWordNames = "typealias Mark = int(0 to 9)\n\ntype Bounds\n\texport var from as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{from: 1\}\n\tend 'create'\n\n\tfunction end() returns Mark\n\t\treturn self.from\n\tend 'end'\nend 'Bounds'\n\nenum Edge\n\tstart\n\tend\nend 'Edge'\n\nfunction pick(lazy first Mark, to Mark) returns Mark\n\tif to > 1 then return first\n\treturn to\nend 'pick'\n\nfunction sized(lazy Array with Mark) returns Count\n\treturn lazy.count()\nend 'sized'\n\nfunction main() returns ExitCode\n\tlet span = Bounds.create()\n\tlet last = span.end()\n\tlet edge = Edge.end\n\tprint(\"\{last\} \{edge.name\} \{pick(2, to: last)\} \{sized([last])\}\")\n\treturn 0\nend 'main'\n"
+
+function definitionText(found DefinitionResult) returns String
+	if not found.isPresent then return "null"
+	return "{found.uri}:{found.range.startLine}:{found.range.startCharacter}-{found.range.endLine}:{found.range.endCharacter}"
+end 'definitionText'
+
+function reservedNameDefinitions(mutates client LspClient, root FilePath, uri String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: uri, content: ReservedWordNames)
+	var answers = StringArray.create(0)
+	answers.push(definitionText(try client.definition(uri, line: 30, character: columnOn(ReservedWordNames, line: 30, word: "end"))))
+	answers.push(definitionText(try client.definition(uri, line: 10, character: columnOn(ReservedWordNames, line: 10, word: "from"))))
+	answers.push(definitionText(try client.definition(uri, line: 31, character: columnOn(ReservedWordNames, line: 31, word: "end"))))
+	answers.push(definitionText(try client.definition(uri, line: 20, character: columnOn(ReservedWordNames, line: 20, word: "to"))))
+	answers.push(definitionText(try client.definition(uri, line: 20, character: columnOn(ReservedWordNames, line: 20, word: "first"))))
+	answers.push(definitionText(try client.definition(uri, line: 25, character: columnOn(ReservedWordNames, line: 25, word: "lazy"))))
+	return answers
+end 'reservedNameDefinitions'
+
+test 'go to definition of a name that is a word of the language, or that follows lazy, lands on the name'
+	let root = stagedProjectDiagnosticsRoot("reserved-names")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: ReservedWordNames)
+	let uri = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try reservedNameDefinitions(client, root: root, uri: uri) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "going to the declarations of reserved names")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let wanted = ["{uri}:{spanOn(ReservedWordNames, line: 9, word: "end")}", "{uri}:{spanOn(ReservedWordNames, line: 3, word: "from")}", "{uri}:{spanOn(ReservedWordNames, line: 16, word: "end")}", "{uri}:{spanOn(ReservedWordNames, line: 19, word: "to")}", "{uri}:{spanOn(ReservedWordNames, line: 19, word: "first")}", "{uri}:{spanOn(ReservedWordNames, line: 24, word: "lazy")}"]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "a method, a field, a case, a parameter, a lazy parameter and a parameter named lazy")
+end 'go to definition of a name that is a word of the language, or that follows lazy, lands on the name'

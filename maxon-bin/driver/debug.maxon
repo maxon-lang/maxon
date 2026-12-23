@@ -34,11 +34,12 @@ let stopHoldSignal = "signal"
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
 // the same without --batch and --commands, whose commands are read from standard input.
 function debugCommand(args StringArray, ordered bool, scratches scratch.Registry.handle) returns ExitCode
-	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true, ordered: ordered, scratches: scratches)
-	if args.count() >= 2 and hasPrefix(args.get(1), prefix: commandline.completePrefix) then return completeLine(args)
-	if args.count() >= 2 and args.get(1) != commandline.symbolizeFlag and args.get(1) != commandline.dumpInfoFlag 'conversation'
-		return debugSession(args, from: 1, batch: false, ordered: ordered, scratches: scratches)
-	end 'conversation'
+	match debugFormOf(args) 'form'
+		batch then return debugSession(args, from: 2, batch: true, ordered: ordered, scratches: scratches)
+		completion then return completeLine(args)
+		conversation then return debugSession(args, from: 1, batch: false, ordered: ordered, scratches: scratches)
+		sidecar then break
+	end 'form'
 	if args.count() < 3 'usage'
 		printError(commandline.usageBlock(commandline.debugCommandName))
 		return commandline.refusedExitCodeOf(commandline.debugCommandName)
@@ -49,6 +50,25 @@ function debugCommand(args StringArray, ordered bool, scratches scratch.Registry
 		refused(reason) gives refuseDebug(spelled, reason: reason)
 	end 'loaded'
 end 'debugCommand'
+
+// DebugForm is what the words of a `debug` command line ask for: a session of one of two kinds, the completions of a partial
+// line, or what a sidecar holds.
+enum DebugForm
+	batch
+	conversation
+	completion
+	sidecar
+end 'DebugForm'
+
+// debugFormOf is the form of args, the command and its words.
+function debugFormOf(args StringArray) returns DebugForm
+	if args.count() < 2 then return DebugForm.sidecar
+	let first = args.get(1)
+	if first == commandline.batchFlag then return DebugForm.batch
+	if hasPrefix(first, prefix: commandline.completePrefix) then return DebugForm.completion
+	if first == commandline.symbolizeFlag or first == commandline.dumpInfoFlag then return DebugForm.sidecar
+	return DebugForm.conversation
+end 'debugFormOf'
 
 // completeLine prints the completions of the partial command line of `--complete=` for the executable, one to a line, from
 // its sidecar alone, as --dump-info reads it: no session is started, so every host answers.

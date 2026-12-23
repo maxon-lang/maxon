@@ -16,14 +16,26 @@ let RangesKey = "ranges"
 
 let PositionKey = "position"
 
-// The protocol's SymbolKind numbers for the declarations an outline names.
+// The protocol's SymbolKind numbers for the declarations that an outline and a symbol search name.
 let NamespaceSymbolKind = 3 as JsonInt
+
+let ClassSymbolKind = 5 as JsonInt
+
+let MethodSymbolKind = 6 as JsonInt
+
+let FieldSymbolKind = 8 as JsonInt
 
 let EnumSymbolKind = 10 as JsonInt
 
 let InterfaceSymbolKind = 11 as JsonInt
 
 let FunctionSymbolKind = 12 as JsonInt
+
+let VariableSymbolKind = 13 as JsonInt
+
+let ConstantSymbolKind = 14 as JsonInt
+
+let EnumMemberSymbolKind = 22 as JsonInt
 
 let StructSymbolKind = 23 as JsonInt
 
@@ -37,9 +49,14 @@ function addLanguageMethods(mutates methods SessionMethods)
 	methods.add(flaggedRequest(MethodReferences, provider: "referencesProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.references)))
 	methods.add(flaggedRequest(MethodHover, provider: "hoverProvider", handler: answerHover))
 	methods.add(flaggedRequest(MethodRename, provider: "renameProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.rename)))
+	methods.add(flaggedRequest(MethodImplementation, provider: "implementationProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.implementation)))
+	methods.add(flaggedRequest(MethodPrepareCallHierarchy, provider: "callHierarchyProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.prepareCalls)))
+	methods.request(MethodIncomingCalls, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.incomingCalls))
+	methods.request(MethodOutgoingCalls, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.outgoingCalls))
 	methods.add(SessionMethod.request(MethodCodeAction, capability: jsonrpc.Capability.options(CodeActionProviderKey, json: CodeActionCapability), handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.codeAction)))
 	methods.add(SessionMethod.request(MethodSemanticTokens, capability: jsonrpc.Capability.options(SemanticTokensProviderKey, json: semanticTokensCapability()), handler: answerSemanticTokens))
 	methods.add(SessionMethod.request(MethodCompletion, capability: jsonrpc.Capability.options(CompletionProviderKey, json: CompletionCapability), handler: answerCompletion))
+	methods.add(flaggedRequest(MethodWorkspaceSymbol, provider: "workspaceSymbolProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.workspaceSymbols)))
 end 'addLanguageMethods'
 
 typealias SessionRequestHandler = function(mutates Session, jsonrpc.Call) returns jsonrpc.Reply
@@ -49,12 +66,17 @@ function flaggedRequest(method String, provider String, consumes handler Session
 	return SessionMethod.request(method.clone(), capability: jsonrpc.Capability.flag(provider.clone()), handler: handler)
 end 'flaggedRequest'
 
-// ReadRequest is a request whose answer reads params beyond the document it names.
+// ReadRequest is a request whose answer reads params beyond a document that it names, if it names one.
 enum ReadRequest
 	codeAction
 	references
 	rename
 	generateIr
+	workspaceSymbols
+	implementation
+	prepareCalls
+	incomingCalls
+	outgoingCalls
 end 'ReadRequest'
 
 // answerReading answers a request that reads params, or refuses the call whose params it cannot read.
@@ -68,6 +90,11 @@ function readAnswerOf(mutates session Session, call jsonrpc.Call, request ReadRe
 		references then return try referencesAnswerOf(session, call: call)
 		rename then return try renameAnswerOf(session, call: call)
 		generateIr then return try generatedIrOf(session, call: call)
+		workspaceSymbols then return try workspaceSymbolsAnswerOf(session, call: call)
+		implementation then return callsAnswerOf(session, call: call, question: CallQuestion.implementation(try positionOf(call)))
+		prepareCalls then return callsAnswerOf(session, call: call, question: CallQuestion.prepare(try positionOf(call)))
+		incomingCalls then return callsAnswerOf(session, call: call, question: CallQuestion.expand(try ExpandedItem.read(call), direction: CallDirection.incoming))
+		outgoingCalls then return callsAnswerOf(session, call: call, question: CallQuestion.expand(try ExpandedItem.read(call), direction: CallDirection.outgoing))
 	end 'request'
 end 'readAnswerOf'
 
@@ -89,11 +116,11 @@ type Asked
 		return blocksOf(document, libraryTier: libraryTier)
 	end 'blocks'
 
-	// uriOf is the uri that names the file at path, spelled as the check read it, to the document that asked: its own uri for
-	// its own file, and the file under the asker's spelling of the project's root otherwise.
+	// uriOf is the uri that names the file holding the source at path, spelled as the check read it, to the document that
+	// asked: its own uri for its own source, and the file under the asker's spelling of the project's root otherwise.
 	function uriOf(path String) returns Option with String
 		if project.sameSpelling(path, b: checkedPath) then return Option.some(document.uri.clone())
-		let spelled = try FilePath.from(spelling.spelled(path)) otherwise return Option.none
+		let spelled = try FilePath.from(spelling.spelled(project.holdingFile(path))) otherwise return Option.none
 		return Option.some(fileUriOf(spelled))
 	end 'uriOf'
 end 'Asked'
@@ -107,14 +134,14 @@ union Asking
 end 'Asking'
 
 extension Session
-	// asked is the open document the request names, checked as it stands, where its project is settled.
-	function asked(mutates self, call jsonrpc.Call) returns Asking
+	// asked is the open document the request names, checked as it stands, where the project of the answer's reach is settled.
+	function asked(mutates self, call jsonrpc.Call, reach AnswerReach = AnswerReach.document) returns Asking
 		var at = 0 as Count
 		match requestedDocument(call) 'open'
 			some(found) then at = found
 			none then return Asking.unopened
 		end 'open'
-		return match self.readinessAt(call, at: at) 'readiness'
+		return match self.readinessAt(call, at: at, reach: reach) 'readiness'
 			settled(held) gives Asking.ready(self.askedAt(at, held: held))
 			parked gives Asking.parked
 		end 'readiness'
@@ -122,11 +149,8 @@ extension Session
 
 	// askedAt is the document at `at` as the snapshot of its settled project at held checked it.
 	function askedAt(mutates self, at Count, held Count) returns Asked
+		let snapshot = self.settledSnapshotAt(held)
 		if held >= projects.count() then panic("Session.askedAt: the project was just settled")
-		let snapshot = match projects.get(held).snapshot 'snapshot'
-			some(found) gives share(found)
-			none panic("Session.askedAt: a settled project has a snapshot")
-		end 'snapshot'
 		let root = projects.get(held).root.clone()
 		let document = openedAt(at)
 		let checked = spelledUnder(document.path, root: root, places: places)
@@ -134,6 +158,14 @@ extension Session
 		let libraryTier = self.libraryTierAt(at)
 		return Asked.of(document, held: held, snapshot: snapshot, checkedPath: checked, spelling: spelling, libraryTier: libraryTier)
 	end 'askedAt'
+
+	function settledSnapshotAt(held Count) returns frozen with Snapshot
+		if held >= projects.count() then panic("Session.settledSnapshotAt: no project is at the place")
+		return match projects.get(held).snapshot 'snapshot'
+			some(found) gives share(found)
+			none panic("Session.settledSnapshotAt: a settled project has a snapshot")
+		end 'snapshot'
+	end 'settledSnapshotAt'
 
 	// The request is answered on the session's strand before another check can replace its snapshot.
 	function indexFor(mutates self, asked Asked) returns frozen with UseIndex
@@ -147,6 +179,19 @@ extension Session
 		projects.get(held).useIndex = Option.some(share(index))
 		return index
 	end 'indexFor'
+
+	// callsFor is indexFor's twin for the calls, built apart so that a request for the uses walks none.
+	function callsFor(mutates self, asked Asked) returns frozen with CallIndex
+		let held = asked.held
+		if held >= projects.count() then panic("Session.callsFor: the settled project is absent")
+		match projects.get(held).callIndex 'calls'
+			some(index) then return share(index)
+			none then break
+		end 'calls'
+		let index = freeze(callIndexOf(asked.snapshot))
+		projects.get(held).callIndex = Option.some(share(index))
+		return index
+	end 'callsFor'
 
 	// opened is the open document the request names, as it stands, for a request its text answers without a check.
 	function opened(call jsonrpc.Call) returns Option with Document
@@ -265,23 +310,20 @@ function linkedRangesAt(document Document, blocks Blocks, position TextPosition)
 	let lines = document.lines()
 	let at = lines.byteOf(position)
 	for block in blocks 'blocks'
-		if block.isNamedAt(at) then return linkedPair(block, lines: lines)
+		if block.isNamedAt(at) then return linkedNames(block, lines: lines)
 	end 'blocks'
 	return jsonrpc.Reply.nothing()
 end 'linkedRangesAt'
 
-function linkedPair(block Block, lines LineIndex) returns jsonrpc.Reply
+function linkedNames(block Block, lines LineIndex) returns jsonrpc.Reply
 	var doc = JsonDoc.create()
 	var ranges = JsonNodeIdArray.create(0)
-	ranges.push(spanNode(lines.spanOf(block.nameAt, until: block.nameEnd()), doc: doc))
-	let closer = match block.closer 'closer'
-		some(at) gives at
-		none panic("linkedPair: only a block its end label closes is named twice")
-	end 'closer'
-	ranges.push(spanNode(lines.spanOf(closer, until: endOfName(closer, name: block.name)), doc: doc))
+	for start in block.namesAt() 'names'
+		ranges.push(spanNode(lines.spanOf(start, until: endOfName(start, name: block.name)), doc: doc))
+	end 'names'
 	let node = doc.add(JsonNode.arrayNode(ranges))
 	return keyedReply(doc, key: RangesKey, node: node)
-end 'linkedPair'
+end 'linkedNames'
 
 // positionOf is the position a request about a place in a document names.
 function positionOf(call jsonrpc.Call) returns TextPosition throws JsonAccessError

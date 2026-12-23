@@ -1,0 +1,167 @@
+// QuestionAnswer is the answer to a child's question, as one JSON text, or why there is none.
+export union QuestionAnswer
+	answered(text String)
+	refused(problem String)
+end 'QuestionAnswer'
+
+// questionChild runs a session of one question for the MCP server. The parent reads one JSON value, so no editor notifications may
+// share stdout.
+export function questionChild(consumes compiler Compiler, request String) returns ExitCode
+	match consumes questionAnswer(compiler, request: request) 'answer'
+		answered(text) then print("{text}\n")
+		refused(problem) then return questionFailure(problem)
+	end 'answer'
+	return CleanExitCode
+end 'questionChild'
+
+export function questionAnswer(consumes compiler Compiler, request String) returns QuestionAnswer
+	let params = try Json.parse(request) otherwise return QuestionAnswer.refused("the question is not JSON")
+	var question as ChildQuestion
+	match consumes ChildQuestion.read(params) 'read'
+		some(found) then question = found
+		none then return QuestionAnswer.refused("the question is not one this compiler answers")
+	end 'read'
+	let path = try params.getString(params.root, key: CompilerPathKey) otherwise return QuestionAnswer.refused("missing file path")
+	let file = try FilePath.from(path) otherwise return QuestionAnswer.refused("invalid file path {path}")
+	if Directory.exists(file) then return QuestionAnswer.refused("{path} is a directory: give a source file of the project")
+	let text = try File.readText(file) otherwise return QuestionAnswer.refused("cannot read {path}")
+	let gates = project.WorkGates.ofEnvironment()
+	let records = spawn DiskRecords.create(gates.clone(), home: compiler.home())
+	var session = Session.make(compiler, capabilities: capabilitiesText(sessionMethods()), records: records.handle, gates: gates)
+	session.editor = false
+	session.documents.push(Document.opened(fileUriOf(file), text: text, version: 0))
+	session.prompted(RunPrompt.text)
+	session.arrived(0)
+	let answer = childAnswer(session, question: question)
+	session.stopWork()
+	session.sources.dropEmpty()
+	records.handle.shutdown()
+	records.wait()
+	return QuestionAnswer.answered(answer)
+end 'questionAnswer'
+
+function questionFailure(problem String) returns ExitCode
+	printError("{commandLead()}: {problem}\n")
+	return AbnormalExitCode
+end 'questionFailure'
+
+// ChildQuestion is a commandline.LspQuestion with what it asks about.
+union ChildQuestion
+	references(position TextPosition, includeDeclaration bool)
+	calls(position TextPosition, direction CallDirection)
+	implementations(position TextPosition)
+	workspaceSymbols(query String)
+
+	static function read(params JsonDoc) returns Option with ChildQuestion
+		let name = try params.getString(params.root, key: commandline.questionKey) otherwise return Option.none
+		let asked = try commandline.LspQuestion.fromName(name) otherwise return Option.none
+		if asked == commandline.LspQuestion.workspaceSymbols 'symbols'
+			let query = try params.getString(params.root, key: QueryKey) otherwise return Option.none
+			return Option.some(ChildQuestion.workspaceSymbols(query.clone()))
+		end 'symbols'
+		let position = try positionIn(params, node: params.root) otherwise return Option.none
+		match asked 'asked'
+			references then return referencesQuestion(params, position: position)
+			incomingCalls then return Option.some(ChildQuestion.calls(position, direction: CallDirection.incoming))
+			outgoingCalls then return Option.some(ChildQuestion.calls(position, direction: CallDirection.outgoing))
+			implementations then return Option.some(ChildQuestion.implementations(position))
+			workspaceSymbols then panic("ChildQuestion.read: a symbol search names no position")
+		end 'asked'
+	end 'read'
+end 'ChildQuestion'
+
+function referencesQuestion(params JsonDoc, consumes position TextPosition) returns Option with ChildQuestion
+	let include = try params.getBool(params.root, key: IncludeDeclarationKey) otherwise return Option.none
+	return Option.some(ChildQuestion.references(position, includeDeclaration: include))
+end 'referencesQuestion'
+
+// childAnswer waits for every program the session holds, which a symbol search reads, and answers. The session holds each with its
+// tests from the start (Session.placementAt).
+function childAnswer(mutates session Session, consumes question ChildQuestion) returns String
+	while true 'events'
+		session.advanceWork()
+		session.dropUnheldProjects()
+		let ready = session.readyProject(0)
+		if ready.isSome() and session.programsSettled() then return answerJson(session, held: ready.unwrap(), question: question)
+		session.advanceWork()
+		session.startDue()
+		let event = session.nextEvent()
+		session.takeIn(event)
+	end 'events'
+end 'childAnswer'
+
+// answerJson is the answer's JSON object: what the question found, and the modules that may hide more of it.
+function answerJson(mutates session Session, held Count, consumes question ChildQuestion) returns String
+	var doc = JsonDoc.create()
+	var result = jsonrpc.ObjectBuilder.create()
+	var incomplete = IncompleteModules.none()
+	match consumes question 'question'
+		references(position, includeDeclaration) then incomplete = putLocations(session, held: held, position: position, includeDeclaration: includeDeclaration, result: result, doc: doc)
+		calls(position, direction) then incomplete = putCalls(session, held: held, position: position, direction: direction, result: result, doc: doc)
+		implementations(position) then incomplete = putImplementations(session, held: held, position: position, result: result, doc: doc)
+		workspaceSymbols(query) then incomplete = putSymbols(session, query: query, result: result, doc: doc)
+	end 'question'
+	var entries = JsonNodeIdArray.create(0)
+	for hidden in incomplete.entries 'modules'
+		var entry = jsonrpc.ObjectBuilder.create()
+		entry.putText(doc, key: "module", text: hidden.module)
+		entry.putText(doc, key: "cause", text: hidden.cause.name)
+		entries.push(entry.finish(doc))
+	end 'modules'
+	result.putNode("incompleteModules", node: doc.add(JsonNode.arrayNode(entries)))
+	let root = result.finish(doc)
+	doc.root = root
+	return Json.stringify(doc)
+end 'answerJson'
+
+function putLocations(mutates session Session, held Count, position TextPosition, includeDeclaration bool, mutates result jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns IncompleteModules
+	let asked = session.askedAt(0, held: held)
+	let (locations, incomplete) = referenceNodes(session, asked: asked, position: position, includeDeclaration: includeDeclaration, doc: doc)
+	result.putNode("locations", node: doc.add(JsonNode.arrayNode(locations)))
+	return incomplete
+end 'putLocations'
+
+// putCalls prepares the items at the position and expands each, as a client of the language server does in two requests.
+function putCalls(mutates session Session, held Count, position TextPosition, direction CallDirection, mutates result jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns IncompleteModules
+	let asked = session.askedAt(0, held: held)
+	let index = session.callsFor(asked)
+	var incomplete = index.incomplete.clone()
+	var items = JsonNodeIdArray.create(0)
+	var calls = JsonNodeIdArray.create(0)
+	for item in preparedAt(asked, position: position, index: index, incomplete: incomplete) 'items'
+		items.push(itemNode(item, origin: asked.document.uri, doc: doc))
+		match consumes expansionOf(asked, item: ExpandedItem.of(item), direction: direction, index: index, incomplete: incomplete) 'expansion'
+			calls(entries) then pushCallNodes(asked, entries: entries, direction: direction, into: calls, doc: doc)
+			lost then panic("putCalls: the item prepared of this snapshot is no declaration of it")
+		end 'expansion'
+	end 'items'
+	result.putNode("items", node: doc.add(JsonNode.arrayNode(items)))
+	result.putNode("calls", node: doc.add(JsonNode.arrayNode(calls)))
+	return incomplete
+end 'putCalls'
+
+function putImplementations(mutates session Session, held Count, position TextPosition, mutates result jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns IncompleteModules
+	let asked = session.askedAt(0, held: held)
+	let index = session.callsFor(asked)
+	var incomplete = index.incomplete.clone()
+	var files = AnswerFiles.new()
+	var found = JsonNodeIdArray.create(0)
+	for key in implementingAt(asked, position: position, index: index, incomplete: incomplete) 'implementing'
+		match consumes declarationItem(asked, index: index, key: key, detail: Option.none, files: files, incomplete: incomplete) 'item'
+			some(item) then found.push(itemNode(item, origin: asked.document.uri, doc: doc))
+			none then continue 'implementing'
+		end 'item'
+	end 'implementing'
+	result.putNode("implementations", node: doc.add(JsonNode.arrayNode(found)))
+	return incomplete
+end 'putImplementations'
+
+function putSymbols(mutates session Session, query String, mutates result jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns IncompleteModules
+	let search = searchedFor(session, query: query)
+	let symbols = search.ordered()
+	let listed = symbolNodes(session, symbols: symbols, most: commandline.mostSymbolsAnswered, doc: doc)
+	let omitted = try symbols.count() - listed.count() otherwise panic("putSymbols: more symbols listed than found")
+	result.putNode("symbols", node: doc.add(JsonNode.arrayNode(listed)))
+	result.putNumber(doc, key: "omitted", number: jsonCount(omitted))
+	return search.incomplete.clone()
+end 'putSymbols'

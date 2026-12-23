@@ -1,0 +1,114 @@
+// outgoingCallsOn are the calls that the function word names on the line of content, in the file uri names, makes.
+function outgoingCallsOn(mutates client LspClient, uri String, content String, line Count, word String) returns HierarchyEntries throws LspClientError
+	let item = try preparedItem(client, uri: uri, content: content, line: line, word: word)
+	return try client.outgoingCalls(item.item)
+end 'outgoingCallsOn'
+
+function outgoingProbes(mutates client LspClient, root FilePath, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	var answers = StringArray.create(0)
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 13, word: "boxed")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 17, word: "bounded")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 25, word: "spoken")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 29, word: "same")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 33, word: "walked")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 42, word: "named")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 52, word: "dropped")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 57, word: "chosen")))
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: b, content: CallUses, line: 62, word: "labels")))
+	let paintItem = try preparedItem(client, uri: b, content: CallUses, line: 6, word: "paint")
+	let painted = try client.incomingCalls(paintItem.item)
+	answers.push(entryTexts(try client.outgoingCalls(expanded(painted, name: "Crate.weight").item)))
+	// An item is expanded either way, so the callee of one answer leads on to its callers.
+	let named = try outgoingCallsOn(client, uri: b, content: CallUses, line: 42, word: "named")
+	let initialized = try client.incomingCalls(expanded(named, name: "Name.init").item)
+	answers.push(entryTexts(try client.outgoingCalls(expanded(initialized, name: "Seeded").item)))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'outgoingProbes'
+
+test 'outgoing calls list what a function calls, what a requirement may run and what the compiler calls for it'
+	let root = stagedCallProject("outgoing-calls")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try outgoingProbes(client, root: root, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading outgoing calls across two files")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let paint = "paint|12||{a}:{spanOn(CallDeclarations, line: 30, word: "paint")}"
+	let required = "Sized.size|6||{a}:{spanOn(CallDeclarations, line: 3, word: "size")}"
+	let met = "Crate.size|6|through Sized.size|{a}:{spanOn(CallDeclarations, line: 13, word: "size")}"
+	let boxedSizes = "{spanOn(CallUses, line: 14, word: "size")} 14:28-14:32"
+	let boundedSize = spanOn(CallUses, line: 18, word: "size")
+	let spoken = "Card.toString|6|made by the compiler for interpolation|{a}:{spanOn(CallDeclarations, line: 41, word: "toString")} @ {spanOn(CallUses, line: 26, word: "card")}"
+	let equals = "Card.equals|6|made by the compiler for an operator|{a}:{spanOn(CallDeclarations, line: 45, word: "equals")} @ {spanOn(CallUses, line: 30, word: "one == other")}"
+	let compare = "Card.compare|6|made by the compiler for an operator|{a}:{spanOn(CallDeclarations, line: 49, word: "compare")} @ {spanOn(CallUses, line: 30, word: "one < other")}"
+	let countdown = "Countdown.create|6||{a}:{spanOn(CallDeclarations, line: 70, word: "create")} @ {spanOn(CallUses, line: 35, word: "create")}"
+	let walk = spanOn(CallUses, line: 36, word: "down")
+	let current = "Countdown.current|6|made by the compiler for a for loop|{a}:{spanOn(CallDeclarations, line: 74, word: "current")} @ {walk}"
+	let advance = "Countdown.advance|6|made by the compiler for a for loop|{a}:{spanOn(CallDeclarations, line: 78, word: "advance")} @ {walk}"
+	let literal = "Name.init|6|made by the compiler for a literal or conversion|{a}:{spanOn(CallDeclarations, line: 62, word: "init")}"
+	let handle = "Handle.create|6||{a}:{spanOn(CallDeclarations, line: 87, word: "create")} @ {spanOn(CallUses, line: 53, word: "create")}"
+	let closed = "Handle.close|6||{a}:{spanOn(CallDeclarations, line: 91, word: "close")} @ {spanOn(CallUses, line: 54, word: "close")}"
+	let taken = "paint|12|taken as a function value|{a}:{spanOn(CallDeclarations, line: 30, word: "paint")} @ {spanOn(CallUses, line: 58, word: "paint")}"
+	let picked = "pick|13|a call of a function value|{b}:{spanOn(CallUses, line: 59, word: "pick")} @ {spanOn(CallUses, line: 59, word: "pick")}"
+	let labelAt = spanOn(CallUses, line: 63, word: "label")
+	let label = "Labeled.label|6||{a}:{spanOn(CallDeclarations, line: 97, word: "label")} @ {labelAt}"
+	let defaulted = "Labeled.label|6|through Labeled.label|{a}:{spanOn(CallDeclarations, line: 101, word: "label")} @ {labelAt}"
+	let fancy = "Fancy.label|6|through Labeled.label|{a}:{spanOn(CallDeclarations, line: 117, word: "label")} @ {labelAt}"
+	let wrapped = "Wrap.label|6|through Labeled.label|{a}:{spanOn(CallDeclarations, line: 131, word: "label")} @ {labelAt}"
+	let wanted = ["{required} @ {boxedSizes}\n{met} @ {boxedSizes}", "{required} @ {boundedSize}\n{met} @ {boundedSize}", "{spoken}", "{equals}\n{compare}", "{countdown}\n{current}\n{advance}", "{literal} @ {spanOn(CallUses, line: 43, word: "Name from \"joe\"")}", "{handle}\n{closed}", "{taken}\n{picked}", "{label}\n{defaulted}\n{fancy}\n{wrapped}", "{paint} @ {spanOn(CallDeclarations, line: 7, word: "paint")}", "{literal} @ {spanOn(CallUses, line: 3, word: "Name from \"seed\"")}", ""]
+	try Expect.equal(answers.joined(separator: "\n--\n"), expected: wanted.joined(separator: "\n--\n"), message: "outgoing calls through an interface value and a bound, the compiler's calls, a function value and a call of one, and the initialisers of a field and a constant")
+end 'outgoing calls list what a function calls, what a requirement may run and what the compiler calls for it'
+
+function storedCalls(mutates client LspClient, root FilePath, b String) returns HierarchyEntries throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	return try outgoingCallsOn(client, uri: b, content: CallUses, line: 47, word: "stored")
+end 'storedCalls'
+
+test 'outgoing calls list the library functions a function calls'
+	let root = stagedCallProject("outgoing-calls-library")
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let calls = try storedCalls(client, root: root, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading calls into the library")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let texts = entryTexts(calls)
+	try Expect.contains(texts, needle: "Map.create|6||", message: "a call into the standard library")
+	try Expect.contains(texts, needle: "Map.insert|6||", message: "a call into the standard library")
+	try Expect.contains(texts, needle: "Card.create|6||", message: "a call into the program")
+end 'outgoing calls list the library functions a function calls'
+
+function incompleteOutgoing(mutates client LspClient, root FilePath, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: CallUses)
+	var answers = StringArray.create(0)
+	let same = try preparedItem(client, uri: b, content: CallUses, line: 29, word: "same")
+	_ = try client.takeWarnings()
+	try client.changeDocument(b, content: "{CallUses}{CallUnparsed}", version: BrokenEditVersion)
+	answers.push("{(try client.outgoingCalls(same.item)).count()}")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{CallUses}{CallUnchecked}", version: FixedEditVersion)
+	answers.push("{(try client.outgoingCalls(same.item)).count()}")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'incompleteOutgoing'
+
+test 'outgoing calls name a module that does not parse and one that does not check'
+	let root = stagedCallProject("outgoing-calls-incomplete")
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try incompleteOutgoing(client, root: root, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading outgoing calls of a broken program")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let warned = "Outgoing calls may be incomplete in root module."
+	try Expect.equal(answers.joined(separator: "\n"), expected: ["2", warned.clone(), "2", warned].joined(separator: "\n"), message: "the calls the check read, and the module that may hide more")
+end 'outgoing calls name a module that does not parse and one that does not check'

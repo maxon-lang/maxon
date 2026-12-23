@@ -1,0 +1,341 @@
+// The tools that answer from the language server's checked state give what its requests give. Each case asks both servers
+// about one program on disk and compares the answers with every uri cut to its file's name.
+
+let LspCommandWord = "lsp"
+
+let QuestionDeclarations = "typealias Mark = int(0 to 1000)\n\ninterface Sized\n\tfunction size() returns Mark\nend 'Sized'\n\ntype Crate implements Sized\n\texport var weight as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{weight: 3\}\n\tend 'create'\n\n\tfunction size() returns Mark\n\t\treturn self.weight\n\tend 'size'\nend 'Crate'\n"
+
+let QuestionCallers = "function measure(box Sized) returns Mark\n\treturn box.size()\nend 'measure'\n\nfunction main() returns ExitCode\n\tlet box = Crate.create()\n\tprint(\"\{measure(box)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let QuestionBroken = "function broken(item Missing)\nend 'broken'\n"
+
+// A type and a caller that only a file of tests has.
+let QuestionTests = "type Tested implements Sized\n\tvar held as Mark\n\n\tstatic function make() returns Tested\n\t\treturn Tested\{held: 2\}\n\tend 'make'\n\n\tfunction size() returns Mark\n\t\treturn held\n\tend 'size'\nend 'Tested'\n\ntest 'measures'\n\tif measure(Tested.make()) != 2 then panic(\"measure\")\nend 'measures'\n"
+
+let QuestionTestsFileName = "a.maxtest"
+
+let DanglingSourceName = "gone.maxon"
+
+let DanglingTarget = "no-such-source.maxon"
+
+let SizeQuery = "size"
+
+let ItemsKey = "items"
+
+let CallsKey = "calls"
+
+let ImplementationsKey = "implementations"
+
+let SymbolsKey = "symbols"
+
+let OmittedKey = "omitted"
+
+let RootModule = "root module: unchecked"
+
+let MostSymbols = 100
+
+let SymbolsPastTheMost = 5
+
+let LspInitializeId = 1 as RequestId
+
+let UriScheme = "file://"
+
+// LspProbe is a `maxon lsp` session over the two files of a staged program.
+type LspProbe
+	var server as StreamingSubprocess
+	var replies as harness.FramedReader
+	var next as RequestId
+
+	static function over(root FilePath) returns Self
+		var server = harness.spawnServer(harness.testedCompilerPath(), arguments: [LspCommandWord], environment: Environment.inherit, what: "`maxon lsp`")
+		let output = harness.serverOutput(server, what: "`maxon lsp`")
+		var probe = Self{server: server, replies: harness.FramedReader.over(output), next: LspInitializeId}
+		_ = probe.asked("initialize", params: "\{\"capabilities\":\{\},\"rootUri\":{Json.quote(uriOf(root))}\}")
+		probe.told("initialized", params: "\{\}")
+		for name in [harness.FirstSiblingFileName, harness.SecondSiblingFileName] 'documents'
+			let file = root.join(name)
+			let text = try File.readText(file) otherwise panic("a staged file cannot be read: {file.path}")
+			probe.told("textDocument/didOpen", params: "\{\"textDocument\":\{\"uri\":{Json.quote(uriOf(file))},\"languageId\":\"maxon\",\"version\":1,\"text\":{Json.quote(text)}\}\}")
+		end 'documents'
+		return probe
+	end 'over'
+
+	function told(method String, params String)
+		self.write("\{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"params\":{params}\}")
+	end 'told'
+
+	// asked is the server's reply to a request, past every notification it sends before it.
+	function asked(mutates self, method String, params String) returns JsonDoc
+		let id = self.next
+		self.next = try id + 1 otherwise panic("out of range")
+		self.write("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{params}\}")
+		for _ in 0 upto harness.UnaddressedMessageBudget 'messages'
+			let body = try self.replies.next() otherwise (e) 'unread'
+				panic("`maxon lsp` did not answer {method}: {e.explained()}")
+			end 'unread'
+			let reply = try Json.parse(body) otherwise panic("`maxon lsp` sent what is not JSON: {body}")
+			if reply.hasChild(reply.root, key: "method") then continue 'messages'
+			if responseId(reply) == id as JsonInt then return reply
+		end 'messages'
+		panic("`maxon lsp` sent {harness.UnaddressedMessageBudget} messages and no answer to {method}")
+	end 'asked'
+
+	function write(body String)
+		try harness.writeFramed(self.server, body: body) otherwise (e) 'unwritten'
+			panic("`maxon lsp`: {e.explained()}")
+		end 'unwritten'
+	end 'write'
+
+	function close(mutates self)
+		_ = self.asked("shutdown", params: "null")
+		self.told("exit", params: "null")
+		self.server.closeStdin()
+		_ = try self.server.wait(WaitDeadline.within(harness.ChildRunDeadlineMs)) otherwise panic("`maxon lsp` did not exit")
+		self.server.release()
+	end 'close'
+end 'LspProbe'
+
+function uriOf(file FilePath) returns String
+	let slashed = "{file.path}".replace(harness.WindowsPathSeparator, with: harness.PortablePathSeparator)
+	return "{UriScheme}{slashed}" if slashed.startsWith(harness.PortablePathSeparator) else "{UriScheme}{harness.PortablePathSeparator}{slashed}"
+end 'uriOf'
+
+// byFileName cuts every uri of a JSON text to its file's name, so that two spellings of one directory compare equal.
+function byFileName(text String) returns String
+	let pieces = text.split(UriScheme)
+	var out = (try pieces.get(0) otherwise panic("a split text has a first piece")).clone()
+	for at in 1 upto pieces.count() 'uris'
+		let quoted = pieces.get(at).split("\"")
+		let segments = (try quoted.get(0) otherwise panic("a split text has a first piece")).split(harness.PortablePathSeparator)
+		out = "{out}{try segments.get(segments.count() - 1) otherwise panic("a uri has a last segment")}"
+		for rest in 1 upto quoted.count() 'rest'
+			out = "{out}\"{quoted.get(rest)}"
+		end 'rest'
+	end 'uris'
+	return out
+end 'byFileName'
+
+function textOfNode(doc JsonDoc, node JsonNodeId) returns String
+	return byFileName(Json.stringifyPrettyNode(doc, root: node))
+end 'textOfNode'
+
+function resultText(reply JsonDoc) returns String
+	return textOfNode(reply, node: resultNode(reply))
+end 'resultText'
+
+function partText(answer JsonDoc, key String) returns String
+	return textOfNode(answer, node: structuredChild(answer, key: key))
+end 'partText'
+
+// placesText is the file and range of each element of the list at node, its range held under rangeKey.
+function placesText(doc JsonDoc, node JsonNodeId, rangeKey String) returns String
+	let count = try doc.arrayLength(node) otherwise panic("not a list: {Json.stringify(doc)}")
+	var places = StringArray.create(0)
+	for at in 0 upto count 'places'
+		let place = try doc.arrayAt(node, index: at) otherwise panic("a list holds its count")
+		let uri = try doc.getString(place, key: "uri") otherwise panic("a place has no uri: {Json.stringify(doc)}")
+		let range = try doc.getChild(place, key: rangeKey) otherwise panic("a place has no {rangeKey}: {Json.stringify(doc)}")
+		places.push("{byFileName("{uri}")} {textOfNode(doc, node: range)}")
+	end 'places'
+	return places.joined(separator: "\n")
+end 'placesText'
+
+function positionParams(file FilePath, line Count, character Count) returns String
+	return "\{\"textDocument\":\{\"uri\":{Json.quote(uriOf(file))}\},\"position\":\{\"line\":{line},\"character\":{character}\}\}"
+end 'positionParams'
+
+function positionArguments(file FilePath, line Count, character Count) returns String
+	return argumentsOf([pathMember(file), "\"line\":{line}", "\"character\":{character}"])
+end 'positionArguments'
+
+// Asked is a tool's answer and what the language server says of the same, part by part.
+type Asked
+	var answer as JsonDoc
+	var toolParts as StringArray
+	var lspParts as StringArray
+
+	static function make(consumes answer JsonDoc, consumes toolParts StringArray, consumes lspParts StringArray) returns Self
+		return Self{answer: answer, toolParts: toolParts, lspParts: lspParts}
+	end 'make'
+end 'Asked'
+
+typealias Askings = Array with Asked
+
+function askedCalls(mutates lsp LspProbe, mutates mcp McpSession, id RequestId, file FilePath, line Count, character Count, incoming bool) returns Asked
+	let tool = IncomingCallsTool if incoming else OutgoingCallsTool
+	let answer = mcp.call(id, tool: tool, argumentsJson: positionArguments(file, line: line, character: character))
+	let prepared = lsp.asked("textDocument/prepareCallHierarchy", params: positionParams(file, line: line, character: character))
+	let item = try prepared.arrayAt(resultNode(prepared), index: 0) otherwise panic("the language server prepared nothing: {Json.stringify(prepared)}")
+	let method = "callHierarchy/incomingCalls" if incoming else "callHierarchy/outgoingCalls"
+	let calls = lsp.asked(method, params: "\{\"item\":{Json.stringifyPrettyNode(prepared, root: item)}\}")
+	return Asked.make(answer.clone(), toolParts: [partText(answer, key: ItemsKey), partText(answer, key: CallsKey)], lspParts: [resultText(prepared), resultText(calls)])
+end 'askedCalls'
+
+function askedImplementations(mutates lsp LspProbe, mutates mcp McpSession, id RequestId, file FilePath, line Count, character Count) returns Asked
+	let answer = mcp.call(id, tool: ImplementationsTool, argumentsJson: positionArguments(file, line: line, character: character))
+	let found = lsp.asked("textDocument/implementation", params: positionParams(file, line: line, character: character))
+	let toolPlaces = placesText(answer, node: structuredChild(answer, key: ImplementationsKey), rangeKey: "selectionRange")
+	return Asked.make(answer.clone(), toolParts: [toolPlaces], lspParts: [placesText(found, node: resultNode(found), rangeKey: "range")])
+end 'askedImplementations'
+
+function askedSymbols(mutates lsp LspProbe, mutates mcp McpSession, id RequestId, file FilePath, query String) returns Asked
+	let answer = mcp.call(id, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":{Json.quote(query)}"]))
+	let found = lsp.asked("workspace/symbol", params: "\{\"query\":{Json.quote(query)}\}")
+	return Asked.make(answer.clone(), toolParts: [partText(answer, key: SymbolsKey)], lspParts: [resultText(found)])
+end 'askedSymbols'
+
+// askedOfBoth asks each tool, and the language server, about the program staged at root: the calls of a method that only
+// a requirement's call reaches, the calls main and measure make, what implements the interface and its requirement, and
+// the names that hold `size`.
+function askedOfBoth(root FilePath) returns Askings
+	let a = root.join(harness.FirstSiblingFileName)
+	let b = root.join(harness.SecondSiblingFileName)
+	var lsp = LspProbe.over(root)
+	var mcp = McpSession.start()
+	mcp.handshake()
+	var askings = Askings.create(0)
+	askings.push(askedCalls(lsp, mcp: mcp, id: 2, file: a, line: 13, character: 10, incoming: true))
+	askings.push(askedCalls(lsp, mcp: mcp, id: 3, file: b, line: 4, character: 9, incoming: false))
+	askings.push(askedCalls(lsp, mcp: mcp, id: 4, file: b, line: 0, character: 9, incoming: false))
+	askings.push(askedImplementations(lsp, mcp: mcp, id: 5, file: a, line: 2, character: 10))
+	askings.push(askedImplementations(lsp, mcp: mcp, id: 6, file: a, line: 3, character: 10))
+	askings.push(askedSymbols(lsp, mcp: mcp, id: 7, file: b, query: SizeQuery))
+	_ = mcp.close()
+	lsp.close()
+	return askings
+end 'askedOfBoth'
+
+function stagedQuestionRoot(dirName String) returns FilePath
+	let root = harness.freshOutsideCheckoutDir(dirName)
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: "")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: QuestionDeclarations)
+	harness.writeCorpusFile(root, fileName: harness.SecondSiblingFileName, content: QuestionCallers)
+	return root
+end 'stagedQuestionRoot'
+
+// calledNames are the names of the other declaration of each call of the answer, on the side it is listed under.
+function calledNames(answer JsonDoc, side String) returns String
+	let calls = structuredChild(answer, key: CallsKey)
+	let count = try answer.arrayLength(calls) otherwise panic("`calls` is not a list: {toolCallText(answer)}")
+	var names = StringArray.create(0)
+	for at in 0 upto count 'calls'
+		let entry = try answer.arrayAt(calls, index: at) otherwise panic("a list holds its count")
+		let other = try answer.getChild(entry, key: side) otherwise panic("a call has no `{side}`: {toolCallText(answer)}")
+		names.push(try answer.getString(other, key: "name") otherwise panic("a call's item has no name: {toolCallText(answer)}"))
+	end 'calls'
+	return names.joined(separator: harness.Space)
+end 'calledNames'
+
+function answerAt(askings Askings, at Count) returns JsonDoc
+	return (try askings.get(at) otherwise panic("a question was not asked")).answer.clone()
+end 'answerAt'
+
+// expectOneAnswer holds each tool's answer to the language server's, and to the modules named beside it.
+function expectOneAnswer(askings Askings, incomplete String) throws TestFailure
+	for asked in askings 'askings'
+		let answer = asked.answer.clone()
+		try Expect.isFalse(toolCallIsError(answer), message: toolCallText(answer))
+		try expectTextCopyMatchesStructured(answer)
+		try Expect.isFalse(structuredHas(answer, key: StdoutKey), message: "the answer repeats what its members say: {toolCallText(answer)}")
+		try Expect.equal(asked.toolParts.joined(separator: "\n"), expected: asked.lspParts.joined(separator: "\n"), message: "the tool's answer is not the language server's: {toolCallText(answer)}")
+		try Expect.equal(incompleteModulesOf(answer), expected: incomplete, message: toolCallText(answer))
+	end 'askings'
+end 'expectOneAnswer'
+
+function expectTheLanguageServersAnswers(askings Askings, incomplete String) throws TestFailure
+	try expectOneAnswer(askings, incomplete: incomplete)
+	let incoming = answerAt(askings, at: 0)
+	try Expect.equal(calledNames(incoming, side: "from"), expected: "measure", message: toolCallText(incoming))
+	try Expect.contains(toolCallText(incoming), needle: "through Sized.size", message: toolCallText(incoming))
+	let fromMain = answerAt(askings, at: 1)
+	try Expect.equal(calledNames(fromMain, side: "to"), expected: "Crate.create measure", message: toolCallText(fromMain))
+	let fromMeasure = answerAt(askings, at: 2)
+	try Expect.equal(calledNames(fromMeasure, side: "to"), expected: "Sized.size Crate.size", message: toolCallText(fromMeasure))
+	let types = answerAt(askings, at: 3)
+	try Expect.equal(structuredArrayFields(types, key: ImplementationsKey, field: "name").joined(separator: harness.Space), expected: "Crate", message: toolCallText(types))
+	let methods = answerAt(askings, at: 4)
+	try Expect.equal(structuredArrayFields(methods, key: ImplementationsKey, field: "name").joined(separator: harness.Space), expected: "Crate.size", message: toolCallText(methods))
+	let symbols = answerAt(askings, at: 5)
+	try Expect.equal(structuredArrayFields(symbols, key: SymbolsKey, field: "name").joined(separator: harness.Space), expected: "size size Sized", message: toolCallText(symbols))
+	try Expect.equal(structuredInt(symbols, key: OmittedKey), expected: 0, message: toolCallText(symbols))
+end 'expectTheLanguageServersAnswers'
+
+test 'the call, implementation and symbol tools give what the language server gives across two files'
+	let root = stagedQuestionRoot("mcp-questions")
+	let askings = askedOfBoth(root)
+	harness.discardStagedDir(root)
+	try expectTheLanguageServersAnswers(askings, incomplete: "")
+end 'the call, implementation and symbol tools give what the language server gives across two files'
+
+test 'the call, implementation and symbol tools name a module whose errors may hide more'
+	let root = stagedQuestionRoot("mcp-questions-broken")
+	harness.writeCorpusFile(root, fileName: harness.BrokenFileName, content: QuestionBroken)
+	let askings = askedOfBoth(root)
+	harness.discardStagedDir(root)
+	try expectTheLanguageServersAnswers(askings, incomplete: RootModule)
+end 'the call, implementation and symbol tools name a module whose errors may hide more'
+
+test 'the tools and the language server answer a question asked of a source file with the program tests too'
+	let root = stagedQuestionRoot("mcp-questions-tests")
+	harness.writeCorpusFile(root, fileName: QuestionTestsFileName, content: QuestionTests)
+	let askings = askedOfBoth(root)
+	let measure = positionArguments(root.join(harness.SecondSiblingFileName), line: 0, character: 9)
+	let used = callTool(ReferencesTool, argumentsJson: measure)
+	harness.discardStagedDir(root)
+	try expectOneAnswer(askings, incomplete: "")
+	let fromMeasure = answerAt(askings, at: 2)
+	try Expect.equal(calledNames(fromMeasure, side: "to"), expected: "Sized.size Crate.size Tested.size", message: toolCallText(fromMeasure))
+	let types = answerAt(askings, at: 3)
+	try Expect.equal(structuredArrayFields(types, key: ImplementationsKey, field: "name").joined(separator: harness.Space), expected: "Crate Tested", message: toolCallText(types))
+	let files = byFileName(structuredArrayFields(used, key: LocationsKey, field: "uri").joined(separator: "\n"))
+	try Expect.contains(files, needle: QuestionTestsFileName, message: toolCallText(used))
+end 'the tools and the language server answer a question asked of a source file with the program tests too'
+
+test 'a project that cannot be loaded is answered with the module that hides everything'
+	let root = stagedQuestionRoot("mcp-questions-unloaded")
+	let dangling = root.join(DanglingSourceName)
+	harness.plantedDirectoryLink(dangling, target: DanglingTarget)
+	let file = root.join(harness.FirstSiblingFileName)
+	let position = positionArguments(file, line: 13, character: 10)
+	var mcp = McpSession.start()
+	mcp.handshake()
+	var answers = McpResponses.create(0)
+	answers.push(mcp.call(2, tool: ReferencesTool, argumentsJson: position))
+	answers.push(mcp.call(3, tool: IncomingCallsTool, argumentsJson: position))
+	answers.push(mcp.call(4, tool: OutgoingCallsTool, argumentsJson: position))
+	answers.push(mcp.call(5, tool: ImplementationsTool, argumentsJson: position))
+	answers.push(mcp.call(6, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":{Json.quote(SizeQuery)}"])))
+	_ = mcp.close()
+	harness.removedDirectoryLink(dangling)
+	harness.discardStagedDir(root)
+	for answer in answers 'answers'
+		try Expect.isFalse(toolCallIsError(answer), message: toolCallText(answer))
+		try Expect.equal(incompleteModulesOf(answer), expected: RootModule, message: toolCallText(answer))
+	end 'answers'
+end 'a project that cannot be loaded is answered with the module that hides everything'
+
+test 'workspace_symbols refuses an empty query and counts the matches past those it answers'
+	let root = harness.freshOutsideCheckoutDir("mcp-questions-many")
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: "")
+	var source = harness.WellFormedMainSource.clone()
+	for i in 0 upto MostSymbols + SymbolsPastTheMost 'functions'
+		source = "{source}\nfunction many{i}()\nend 'many{i}'\n"
+	end 'functions'
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: source)
+	let file = root.join(harness.StagedProgramFileName)
+	var mcp = McpSession.start()
+	mcp.handshake()
+	let empty = mcp.call(2, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":\"\""]))
+	let many = mcp.call(3, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(file), "\"query\":\"many\""]))
+	let directory = mcp.call(4, tool: WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(root), "\"query\":\"many\""]))
+	_ = mcp.close()
+	harness.discardStagedDir(root)
+	try Expect.isTrue(toolCallIsError(empty), message: toolCallText(empty))
+	try Expect.contains(toolRefusal(empty), needle: "give a part of the name", message: toolCallText(empty))
+	try Expect.isFalse(structuredHas(empty, key: ExitCodeKey), message: "a refused call ran a child: {toolCallText(empty)}")
+	try Expect.isFalse(toolCallIsError(many), message: toolCallText(many))
+	try Expect.equal(structuredArrayCount(many, key: SymbolsKey), expected: MostSymbols, message: toolCallText(many))
+	try Expect.equal(structuredInt(many, key: OmittedKey), expected: SymbolsPastTheMost as JsonInt, message: toolCallText(many))
+	try Expect.isTrue(toolCallIsError(directory), message: toolCallText(directory))
+	try Expect.contains(structuredText(directory, key: StderrKey), needle: "is a directory: give a source file", message: toolCallText(directory))
+end 'workspace_symbols refuses an empty query and counts the matches past those it answers'

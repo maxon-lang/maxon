@@ -1,0 +1,177 @@
+let SymbolDeclarations = "typealias Mark = int(0 to 7)\nlet sizeLimit = 5 as Mark\nenum Shade\n\tdark\n\tlight\nend 'Shade'\ninterface Sized\n\tfunction size() returns Mark\nend 'Sized'\ntype Crate implements Sized\n\texport typealias Weight = int(0 to 7)\n\texport var weight as Mark\n\texport static let SizeUnit = 1 as Mark\n\tfunction size() returns Mark\n\t\treturn self.weight\n\tend 'size'\nend 'Crate'\nunion Load\n\tfull(amount Mark)\n\tempty\nend 'Load'\nservice Pump\n\texport function prime()\n\tend 'prime'\nend 'Pump'\n"
+
+let SymbolExtension = "extension Crate\n\texport function resize() returns Mark\n\t\treturn self.weight\n\tend 'resize'\nend 'Crate'\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let SymbolTests = "test 'size of a crate'\n\tlet one = 1\n\tif one != 1 then panic(\"one\")\nend 'size of a crate'\n"
+
+let BrokenPart = "function partSize() returns ExitCode\n\treturn (\nend 'partSize'\n"
+
+let ReservedNames = "typealias Mark = int(0 to 7)\ntype Way\n\texport var to as Mark\n\texport static let from = 1 as Mark\n\tfunction is(type Mark) returns Mark\n\t\treturn max(self.to, type)\n\tend 'is'\nend 'Way'\nenum Word\n\tif\n\tstatic\nend 'Word'\nextension int\n\texport function doubled() returns Mark\n\t\treturn 2\n\tend 'doubled'\nend 'int'\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let RefusedAttributes = "function main() returns ExitCode\n\treturn 0\nend 'main'\n\n@nope\nlet limit = 3\n\n@nope\ntype Box\nend 'Box'\n"
+
+let SymbolTestsFileName = "a.maxtest"
+
+let BrokenPartFileName = "parts/part.maxon"
+
+typealias AnswerIndex = int(0 to 5)
+
+function answerAt(answers StringArray, at AnswerIndex) returns String
+	return (try answers.get(at as ElementIndex) otherwise panic("workspace symbols: the probes answered less often than asked")).clone()
+end 'answerAt'
+
+// stagedSymbolRoot is a project of the two files of declarations.
+function stagedSymbolRoot(dirName String) returns FilePath
+	let root = stagedProjectDiagnosticsRoot(dirName)
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: SymbolDeclarations)
+	harness.writeCorpusFile(root, fileName: harness.SecondSiblingFileName, content: SymbolExtension)
+	return root
+end 'stagedSymbolRoot'
+
+function symbolProbes(mutates client LspClient, root FilePath, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: SymbolExtension)
+	var answers = StringArray.create(0)
+	// Asked before any check has ended, so the answer waits for one.
+	answers.push((try client.workspaceSymbols("size")).joined(separator: "\n"))
+	answers.push((try client.workspaceSymbols("")).joined(separator: "\n"))
+	answers.push((try client.workspaceSymbols("cRATE")).joined(separator: "\n"))
+	answers.push((try client.workspaceSymbols("nothing has this")).joined(separator: "\n"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "{SymbolExtension}function added()\nend 'added'\n", version: BrokenEditVersion)
+	answers.push((try client.workspaceSymbols("added")).joined(separator: "\n"))
+	return answers
+end 'symbolProbes'
+
+test 'workspace symbols lists the declarations and members of every file, best match first'
+	let root = stagedSymbolRoot("workspace-symbols")
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try symbolProbes(client, root: root, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "searching the symbols of two files")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let sized = ["size 6 Sized {a}:7:10-7:14", "size 6 Crate {a}:13:10-13:14", "Sized 11 {a}:6:10-6:15", "sizeLimit 14 {a}:1:4-1:13", "SizeUnit 14 Crate {a}:12:19-12:27", "resize 6 Crate {b}:1:17-1:23"]
+	try Expect.equal(answerAt(answers, at: 0), expected: sized.joined(separator: "\n"), message: "the exact name, then the names that begin with it, then those that hold it")
+	var all = ["added", "Crate 23 {a}:9:5-9:10", "Crate 3 {b}:0:10-0:15", "dark 22 Shade {a}:3:1-3:5", "empty 22 Load {a}:19:1-19:6", "full 22 Load {a}:18:1-18:5", "light 22 Shade {a}:4:1-4:6", "Load 10 {a}:17:6-17:10", "main 12 {b}:5:9-5:13", "Mark 5 {a}:0:10-0:14", "prime 6 Pump {a}:22:17-22:22", "Pump 23 {a}:21:8-21:12", "resize 6 Crate {b}:1:17-1:23", "Shade 10 {a}:2:5-2:10", "size 6 Sized {a}:7:10-7:14", "size 6 Crate {a}:13:10-13:14", "Sized 11 {a}:6:10-6:15", "sizeLimit 14 {a}:1:4-1:13", "SizeUnit 14 Crate {a}:12:19-12:27", "Weight 5 Crate {a}:10:18-10:24", "weight 8 Crate {a}:11:12-11:18"]
+	_ = try all.remove(0) otherwise panic("the list has its first line")
+	try Expect.equal(answerAt(answers, at: 1), expected: all.joined(separator: "\n"), message: "the empty query lists every declaration and member, and none the compiler made of a union or a service")
+	let crate = ["Crate 23 {a}:9:5-9:10", "Crate 3 {b}:0:10-0:15"]
+	try Expect.equal(answerAt(answers, at: 2), expected: crate.joined(separator: "\n"), message: "a query matches whatever its case")
+	try Expect.equal(answerAt(answers, at: 3), expected: "", message: "a query no name holds finds nothing")
+	try Expect.equal(answerAt(answers, at: 4), expected: "", message: "a project that checks is not warned of")
+	try Expect.equal(answerAt(answers, at: 5), expected: "added 12 {b}:8:9-8:14", message: "a search after a change waits for its check")
+end 'workspace symbols lists the declarations and members of every file, best match first'
+
+function sharedModuleProbes(mutates client LspClient, root FilePath, b String, tests String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: SymbolExtension)
+	try client.openDocument(tests, content: SymbolTests)
+	var answers = StringArray.create(0)
+	answers.push((try client.workspaceSymbols("size")).joined(separator: "\n"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'sharedModuleProbes'
+
+test 'workspace symbols lists a module that two projects hold once, and the names of its tests'
+	let root = stagedSymbolRoot("workspace-symbols-shared")
+	harness.writeCorpusFile(root, fileName: SymbolTestsFileName, content: SymbolTests)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	let tests = fileUriOf(root.join(SymbolTestsFileName))
+	var client = LspClient.start()
+	let answers = try sharedModuleProbes(client, root: root, b: b, tests: tests) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "searching the symbols of a module two projects hold")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let wanted = ["size 6 Sized {a}:7:10-7:14", "size 6 Crate {a}:13:10-13:14", "size of a crate 12 {tests}:0:6-0:21", "Sized 11 {a}:6:10-6:15", "sizeLimit 14 {a}:1:4-1:13", "SizeUnit 14 Crate {a}:12:19-12:27", "resize 6 Crate {b}:1:17-1:23"]
+	try Expect.equal(answerAt(answers, at: 0), expected: wanted.joined(separator: "\n"), message: "the module is held by the project with its tests and by the one without")
+	try Expect.equal(answerAt(answers, at: 1), expected: "", message: "both projects check")
+end 'workspace symbols lists a module that two projects hold once, and the names of its tests'
+
+function brokenModuleProbes(mutates client LspClient, root FilePath, b String, part String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: SymbolExtension)
+	try client.openDocument(part, content: BrokenPart)
+	var answers = StringArray.create(0)
+	answers.push((try client.workspaceSymbols("resize")).joined(separator: "\n"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'brokenModuleProbes'
+
+test 'workspace symbols names a module that does not parse beside what it found'
+	let root = stagedSymbolRoot("workspace-symbols-broken")
+	harness.writeCorpusFile(root, fileName: BrokenPartFileName, content: BrokenPart)
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	let part = fileUriOf(root.join(BrokenPartFileName))
+	var client = LspClient.start()
+	let answers = try brokenModuleProbes(client, root: root, b: b, part: part) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "searching the symbols of a project with a broken module")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(answerAt(answers, at: 0), expected: "resize 6 Crate {b}:1:17-1:23", message: "what the modules that parse declare is found")
+	try Expect.equal(answerAt(answers, at: 1), expected: "Symbols may be incomplete in parts.", message: "the module that hides declarations is named, once")
+end 'workspace symbols names a module that does not parse beside what it found'
+
+function reservedNameProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: ReservedNames)
+	var answers = StringArray.create(0)
+	answers.push((try client.workspaceSymbols("")).joined(separator: "\n"))
+	answers.push(try client.references(a, line: 5, character: 18, includeDeclaration: true))
+	answers.push(try client.references(a, line: 5, character: 22, includeDeclaration: true))
+	let outline = try client.documentSymbols(a)
+	var names = StringArray.create(0)
+	for symbol in outline.symbols 'outline'
+		names.push(symbol.name.clone())
+	end 'outline'
+	answers.push(names.joined(separator: " "))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'reservedNameProbes'
+
+test 'a declaration named by a word reserved elsewhere is found at its name, and an extension of int is named int'
+	let root = stagedProjectDiagnosticsRoot("workspace-symbols-reserved")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: ReservedNames)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try reservedNameProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "searching the symbols that reserved words name")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let all = ["doubled 6 int {a}:13:17-13:24", "from 14 Way {a}:3:19-3:23", "if 22 Word {a}:9:1-9:3", "int 3 {a}:12:10-12:13", "is 6 Way {a}:4:10-4:12", "main 12 {a}:17:9-17:13", "Mark 5 {a}:0:10-0:14", "static 22 Word {a}:10:1-10:7", "to 8 Way {a}:2:12-2:14", "Way 23 {a}:1:5-1:8", "Word 10 {a}:8:5-8:9"]
+	try Expect.equal(answerAt(answers, at: 0), expected: all.joined(separator: "\n"), message: "each name is placed where it is written")
+	try Expect.equal(answerAt(answers, at: 1), expected: "{a}:2:12-2:14 {a}:5:18-5:20", message: "a field named `to`")
+	try Expect.equal(answerAt(answers, at: 2), expected: "{a}:4:13-4:17 {a}:5:22-5:26", message: "a parameter named `type`")
+	try Expect.equal(answerAt(answers, at: 3), expected: "Way Word int main", message: "the outline names an extension of `int` by that word")
+	try Expect.equal(answerAt(answers, at: 4), expected: "", message: "the program checks")
+end 'a declaration named by a word reserved elsewhere is found at its name, and an extension of int is named int'
+
+function refusedAttributeProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: RefusedAttributes)
+	var answers = StringArray.create(0)
+	answers.push((try client.workspaceSymbols("")).joined(separator: "\n"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'refusedAttributeProbes'
+
+test 'a declaration under a refused attribute is listed at its own name'
+	let root = stagedProjectDiagnosticsRoot("workspace-symbols-attribute")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: RefusedAttributes)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try refusedAttributeProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "searching the symbols of declarations under a refused attribute")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let all = ["Box 23 {a}:8:5-8:8", "limit 14 {a}:5:4-5:9", "main 12 {a}:0:9-0:13"]
+	try Expect.equal(answerAt(answers, at: 0), expected: all.joined(separator: "\n"), message: "the attribute is no part of the name")
+	try Expect.equal(answerAt(answers, at: 1), expected: "Symbols may be incomplete in root module.", message: "the refused attributes")
+end 'a declaration under a refused attribute is listed at its own name'

@@ -1,0 +1,37 @@
+// A statement's label is written where it opens, after its `end`, and in each `break` and `continue` that goes to it: a
+// rename and linked editing take all of them, and none of a sibling statement that reuses the label.
+
+let LabelProgram = "typealias Small = int(0 to 9)\n\nfunction main() returns ExitCode\n\tvar n = 0 as Small\n\twhile n < 3 'outer'\n\t\twhile n < 2 'inner'\n\t\t\tn = n + 1\n\t\t\tif n == 1 'first'\n\t\t\t\tcontinue 'outer'\n\t\t\tend 'first'\n\t\t\tbreak 'inner'\n\t\tend 'inner'\n\t\tn = n + 1\n\t\tif n == 2 then break 'outer'\n\tend 'outer'\n\twhile n < 5 'outer'\n\t\tn = n + 1\n\t\tbreak 'outer'\n\tend 'outer'\n\treturn 0\nend 'main'\n"
+
+// labelAnswers renames the first loop's label from the line that opens it and from the `continue` that names it, and asks
+// linked editing of its `break`.
+function labelAnswers(mutates client LspClient) returns StringArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: LabelProgram)
+	var answers = StringArray.create(0)
+	let fromOpener = try client.rename(TestDocumentUri, line: 4, character: 14, newName: "rows", edited: TestDocumentUri)
+	answers.push(try appliedEdits(LabelProgram, edits: fromOpener.edits))
+	let fromContinue = try client.rename(TestDocumentUri, line: 8, character: 14, newName: "rows", edited: TestDocumentUri)
+	answers.push(try appliedEdits(LabelProgram, edits: fromContinue.edits))
+	let linked = try client.linkedEditingRange(TestDocumentUri, line: 13, character: 25)
+	var ranges = StringArray.create(0)
+	for range in linked.ranges 'ranges'
+		ranges.push("{range.startLine}:{range.startCharacter}-{range.endLine}:{range.endCharacter}")
+	end 'ranges'
+	answers.push(ranges.joined(separator: " "))
+	return answers
+end 'labelAnswers'
+
+test 'renaming a label changes each break and continue that goes to its statement'
+	var client = LspClient.start()
+	let answers = try labelAnswers(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "renaming a statement's label")
+		return
+	end 'failed'
+	client.release()
+	let renamed = LabelProgram.replace("n < 3 'outer'", with: "n < 3 'rows'").replace("continue 'outer'", with: "continue 'rows'").replace("then break 'outer'\n\tend 'outer'", with: "then break 'rows'\n\tend 'rows'")
+	try Expect.equal(answerAt(answers, at: 0), expected: renamed, message: "renamed from the line that opens the loop")
+	try Expect.equal(answerAt(answers, at: 1), expected: renamed, message: "renamed from a `continue` that names it")
+	try Expect.equal(answerAt(answers, at: 2), expected: "4:14-4:19 14:6-14:11 8:14-8:19 13:24-13:29", message: "linked editing takes the same names")
+end 'renaming a label changes each break and continue that goes to its statement'

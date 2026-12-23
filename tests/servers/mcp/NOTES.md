@@ -38,7 +38,7 @@ convert is REMOVED below with its reason, or is COVERED by a case that holds its
 
 Forms the server answers another way:
 
-- `standard`: the roster includes `references`, `breaking_changes` and the `debug_*` tools. The protocol revision is `2025-11-25` for any version asked,
+- `standard`: the roster includes `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `breaking_changes` and the `debug_*` tools. The protocol revision is `2025-11-25` for any version asked,
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends

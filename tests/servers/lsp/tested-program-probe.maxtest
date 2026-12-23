@@ -1,0 +1,79 @@
+// A program with a file of tests, for the questions of a whole program that are asked from its source files.
+
+let TestedMain = "function main() returns ExitCode\n\treturn helper()\nend 'main'\n"
+
+// `Sized` and `sizeOf` are used by the tests alone, and `spare` by nothing: a check of the source files finds three declarations
+// unused, and one with the tests finds one.
+let TestedSizes = "interface Sized\n\tfunction size() returns ExitCode\nend 'Sized'\n\nfunction helper() returns ExitCode\n\treturn 0\nend 'helper'\n\nfunction sizeOf(item Sized) returns ExitCode\n\treturn item.size()\nend 'sizeOf'\n\nfunction spare() returns ExitCode\n\treturn 1\nend 'spare'\n"
+
+let TestedTests = "type Fake implements Sized\n\tvar held as ExitCode\n\n\tstatic function make() returns Fake\n\t\treturn Fake\{held: 0\}\n\tend 'make'\n\n\tfunction size() returns ExitCode\n\t\treturn held\n\tend 'size'\nend 'Fake'\n\nfunction fromTests() returns ExitCode\n\treturn helper()\nend 'fromTests'\n\ntest 'sizes'\n\tif fromTests() != sizeOf(Fake.make()) then panic(\"sizes\")\nend 'sizes'\n"
+
+let TestedSizesFileName = "sizes.maxon"
+
+let TestedTestsFileName = "a.maxtest"
+
+// Where each text writes what the cases ask about.
+let TestedMainCallLine = 1
+
+let TestedHelperLine = 4
+
+let TestedSizedLine = 0
+
+let TestedRequirementLine = 1
+
+let TestedSizeOfLine = 8
+
+let TestedFakeLine = 0
+
+let TestedFakeSizeLine = 7
+
+let TestedFromTestsLine = 12
+
+let TestedTestCallLine = 13
+
+let HelperName = "helper"
+
+// TestedProgram is the program staged in a directory of its own, and the uris of its files.
+type TestedProgram
+	export var root as FilePath
+	export var main as String
+	export var sizes as String
+	export var tests as String
+
+	// staged is the program on disk with its file of tests holding tests.
+	static function staged(dirName String, tests String = TestedTests) returns TestedProgram
+		let program = TestedProgram.untested(dirName)
+		harness.writeCorpusFile(program.root, fileName: TestedTestsFileName, content: tests)
+		return program
+	end 'staged'
+
+	static function untested(dirName String) returns TestedProgram
+		let root = stagedProjectDiagnosticsRoot(dirName)
+		harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: TestedMain)
+		harness.writeCorpusFile(root, fileName: TestedSizesFileName, content: TestedSizes)
+		return TestedProgram{root: root.clone(), main: fileUriOf(root.join(harness.StagedProgramFileName)), sizes: fileUriOf(root.join(TestedSizesFileName)), tests: fileUriOf(root.join(TestedTestsFileName))}
+	end 'untested'
+
+	// open starts the session at the program and opens its main file. The listing is answered once the first check has published,
+	// on the files no document holds too.
+	function open(mutates client LspClient) throws LspClientError
+		try client.openedAtRoot(root, uri: main, content: TestedMain)
+		_ = try client.awaitSettledProjectCheckSet(main)
+		_ = try client.listProjects()
+	end 'open'
+
+	// startHelperReferences asks, at main's call of helper, for the references of helper, its declaration among them.
+	function startHelperReferences(mutates client LspClient) returns LspRequestIdNumber throws LspClientError
+		return try client.startReferences(main, line: TestedMainCallLine, character: columnOn(TestedMain, line: TestedMainCallLine, word: HelperName), includeDeclaration: true)
+	end 'startHelperReferences'
+
+	function helperReferences(mutates client LspClient) returns String throws LspClientError
+		let asked = try self.startHelperReferences(client)
+		return try client.awaitReferences(asked)
+	end 'helperReferences'
+
+	// helperUses is the answer of startHelperReferences where the files hold the texts they are staged with.
+	function helperUses() returns String
+		return "{main}:{spanOn(TestedMain, line: TestedMainCallLine, word: HelperName)} {sizes}:{spanOn(TestedSizes, line: TestedHelperLine, word: HelperName)} {tests}:{spanOn(TestedTests, line: TestedTestCallLine, word: HelperName)}"
+	end 'helperUses'
+end 'TestedProgram'

@@ -1,0 +1,216 @@
+// The project a question of the whole program is answered from: the wait for its check, shown and cancelled, and how long the
+// session keeps it.
+
+let DroppedLead = "maxon: dropped, with its tests, after its last question:"
+
+let LoadBegins = "loading"
+
+let LoadEnds = "loaded"
+
+// HeldQuestion is a session over a program whose checks a gate holds once the program's own first check has ended.
+type HeldQuestion
+	var program as TestedProgram
+	var gate as WorkGate
+
+	static function staged(dirName String) returns HeldQuestion
+		let program = TestedProgram.staged(dirName)
+		let gate = WorkGate.openNamed(program.root.filename(), gatesDirName: "{dirName}-gates")
+		return HeldQuestion{program: program, gate: gate}
+	end 'staged'
+
+	// begun opens the program and asks for the references of helper, whose check the gate holds: the question, and the notices of
+	// loads that came with it.
+	function begun(mutates client LspClient) returns (LspRequestIdNumber, String) throws LspClientError
+		try program.open(client)
+		_ = try client.takeProjectLoadingNotices()
+		gate.close()
+		let asked = try program.startHelperReferences(client)
+		return (asked, loadsOf(try client.awaitProjectLoadingNotices(1)))
+	end 'begun'
+
+	function discard()
+		gate.discard()
+		harness.discardStagedDir(program.root)
+	end 'discard'
+
+	function abandoned(mutates client LspClient, failure LspClientError, doing String) throws TestFailure
+		gate.discard()
+		try abandonedStagedSession(client, staged: program.root, failure: failure, doing: doing)
+	end 'abandoned'
+end 'HeldQuestion'
+
+function loadsOf(notices ProjectLoadingNoticeArray) returns String
+	var shown = StringArray.create(0)
+	for notice in notices 'notices'
+		shown.push(LoadBegins if notice.loading else LoadEnds)
+	end 'notices'
+	return shown.joined(separator: " ")
+end 'loadsOf'
+
+function cancelledWait(mutates client LspClient, held HeldQuestion) returns StringArray throws LspClientError
+	let (asked, shown) = try held.begun(client)
+	try client.cancelRequest(asked)
+	var seen = [shown, try refusalTextOf(client, id: asked)]
+	// The gate still holds every check, so the load ends only because its check was given up.
+	seen.push(loadsOf(try client.awaitProjectLoadingNotices(1)))
+	let hover = try client.hover(held.program.main, line: 0, character: columnOn(TestedMain, line: 0, word: "main"))
+	seen.push("answered" if hover.isPresent else "nothing")
+	held.gate.open()
+	seen.push(try held.program.helperReferences(client))
+	return seen
+end 'cancelledWait'
+
+test 'a cancelled question ends its wait and the check that nothing else waits for, and the next one is answered'
+	let held = HeldQuestion.staged("program-question-cancelled")
+	var client = LspClient.start(environment: held.gate.environment())
+	let seen = try cancelledWait(client, held: held) otherwise (e) 'failed'
+		try held.abandoned(client, failure: e, doing: "cancelling a question whose check was held")
+		return
+	end 'failed'
+	client.release()
+	held.discard()
+	let wanted = [LoadBegins, "{RequestCancelledCode}", LoadEnds, "answered", held.program.helperUses()]
+	try Expect.equal(seen.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "the load shown, the cancelled answer, the load's end, a hover meanwhile, and a question after it")
+end 'a cancelled question ends its wait and the check that nothing else waits for, and the next one is answered'
+
+function sharedWait(mutates client LspClient, held HeldQuestion) returns StringArray throws LspClientError
+	let (first, shown) = try held.begun(client)
+	let second = try held.program.startHelperReferences(client)
+	try client.cancelRequest(first)
+	var seen = [shown, try refusalTextOf(client, id: first)]
+	held.gate.open()
+	seen.push(try client.awaitReferences(second))
+	seen.push(loadsOf(try client.awaitProjectLoadingNotices(1)))
+	seen.push(try held.program.helperReferences(client))
+	seen.push(loadsOf(try client.takeProjectLoadingNotices()))
+	return seen
+end 'sharedWait'
+
+test 'two questions wait for one check, which goes on when one of them is cancelled'
+	let held = HeldQuestion.staged("program-question-shared")
+	var client = LspClient.start(environment: held.gate.environment())
+	let seen = try sharedWait(client, held: held) otherwise (e) 'failed'
+		try held.abandoned(client, failure: e, doing: "asking twice while one check was held")
+		return
+	end 'failed'
+	client.release()
+	held.discard()
+	let found = held.program.helperUses()
+	let wanted = [LoadBegins, "{RequestCancelledCode}", found.clone(), LoadEnds, found, ""]
+	try Expect.equal(seen.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "one load begins, one question is cancelled, the other is answered, the load ends, and a third question loads nothing")
+end 'two questions wait for one check, which goes on when one of them is cancelled'
+
+function editedWait(mutates client LspClient, held HeldQuestion) returns StringArray throws LspClientError
+	try client.openedAtRoot(held.program.root, uri: held.program.sizes, content: TestedSizes)
+	try client.openDocument(held.program.main, content: TestedMain)
+	_ = try client.awaitSettledProjectCheckSet(held.program.main)
+	_ = try client.listProjects()
+	held.gate.close()
+	let asked = try held.program.startHelperReferences(client)
+	try client.changeDocument(held.program.sizes, content: "\n{TestedSizes}", version: BrokenEditVersion)
+	held.gate.open()
+	var seen = [try client.awaitReferences(asked)]
+	_ = try client.listProjects()
+	_ = try client.takeProjectLoadingNotices()
+	held.gate.close()
+	// The first question's project is stale after this edit, so the next question waits for a check again.
+	try client.changeDocument(held.program.sizes, content: TestedSizes, version: FixedEditVersion)
+	let outdated = try held.program.startHelperReferences(client)
+	try client.changeDocument(held.program.main, content: "\n{TestedMain}", version: BrokenEditVersion)
+	seen.push(try refusalTextOf(client, id: outdated))
+	held.gate.open()
+	return seen
+end 'editedWait'
+
+test 'an edit during the wait is in the answer, and one of the document asked about refuses it'
+	let held = HeldQuestion.staged("program-question-edited")
+	var client = LspClient.start(environment: held.gate.environment())
+	let seen = try editedWait(client, held: held) otherwise (e) 'failed'
+		try held.abandoned(client, failure: e, doing: "editing while a question waited")
+		return
+	end 'failed'
+	client.release()
+	held.discard()
+	let moved = held.program.helperUses().replace(":{spanOn(TestedSizes, line: TestedHelperLine, word: HelperName)}", with: ":{spanOn("\n{TestedSizes}", line: TestedHelperLine + 1, word: HelperName)}")
+	try Expect.equal(seen.joined(separator: "\n"), expected: "{moved}\n{ContentModifiedCode}", message: "the answer is of the text as it is once the check ends, and a question of a text that is gone is refused")
+end 'an edit during the wait is in the answer, and one of the document asked about refuses it'
+
+function dropAfterTheTime(mutates client LspClient, program TestedProgram, gate WorkGate) returns StringArray throws LspClientError
+	try program.open(client)
+	_ = try program.helperReferences(client)
+	_ = try client.takeProjectLoadingNotices()
+	_ = try program.helperReferences(client)
+	var seen = [loadsOf(try client.takeProjectLoadingNotices()), (try client.takeLogMessages(DroppedLead)).joined(separator: " ")]
+	gate.open()
+	seen.push(try client.awaitLogMessage(DroppedLead))
+	seen.push("{(try client.listProjects()).projects.count()}")
+	seen.push(try program.helperReferences(client))
+	seen.push(loadsOf(try client.takeProjectLoadingNotices()))
+	return seen
+end 'dropAfterTheTime'
+
+test 'the project of a question is kept until its time has passed, then dropped, and checked again for the next'
+	let program = TestedProgram.staged("program-question-dropped")
+	let gate = WorkGate.closedOnQuietOf(program.root, gatesDirName: "program-question-dropped-gates")
+	var client = LspClient.start(environment: gate.environment())
+	let seen = try dropAfterTheTime(client, program: program, gate: gate) otherwise (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "asking before and after the project of a question was dropped")
+		return
+	end 'failed'
+	client.release()
+	gate.discard()
+	harness.discardStagedDir(program.root)
+	let wanted = ["", "", "{DroppedLead} {program.root.path}", "1", program.helperUses(), "{LoadBegins} {LoadEnds}"]
+	try Expect.equal(seen.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "no load and no drop before the time has passed, the drop, the projects then listed, the next answer and its load")
+end 'the project of a question is kept until its time has passed, then dropped, and checked again for the next'
+
+test 'the project of a question goes on for an open file of tests past its time, and is dropped as that closes'
+	let program = TestedProgram.staged("program-question-tests-open")
+	let gate = WorkGate.closedOnQuietOf(program.root, gatesDirName: "program-question-tests-open-gates")
+	var client = LspClient.start(environment: gate.environment())
+	let seen = try keptByOpenTests(client, program: program, gate: gate) otherwise (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "closing a file of tests after the time of a question had passed")
+		return
+	end 'failed'
+	client.release()
+	gate.discard()
+	harness.discardStagedDir(program.root)
+	try Expect.equal(seen.joined(separator: "\n"), expected: "\n\n{DroppedLead} {program.root.path}", message: "nothing is loaded again and nothing dropped while the file of tests is open, and the project goes as it closes")
+end 'the project of a question goes on for an open file of tests past its time, and is dropped as that closes'
+
+function keptByOpenTests(mutates client LspClient, program TestedProgram, gate WorkGate) returns StringArray throws LspClientError
+	try program.open(client)
+	_ = try program.helperReferences(client)
+	try client.openDocument(program.tests, content: TestedTests)
+	_ = try client.awaitSettledProjectCheckSet(program.tests)
+	_ = try client.takeProjectLoadingNotices()
+	gate.open()
+	try client.changeDocument(program.tests, content: "{TestedTests}\n", version: BrokenEditVersion)
+	_ = try client.awaitSettledProjectCheckSet(program.tests)
+	var seen = [loadsOf(try client.takeProjectLoadingNotices()), (try client.takeLogMessages(DroppedLead)).joined(separator: " ")]
+	try client.closeDocument(program.tests)
+	seen.push(try client.awaitLogMessage(DroppedLead))
+	return seen
+end 'keptByOpenTests'
+
+function loadsOfAQuestion(mutates client LspClient, program TestedProgram) returns StringArray throws LspClientError
+	try program.open(client)
+	_ = try client.takeProjectLoadingNotices()
+	let answer = try program.helperReferences(client)
+	return [answer, loadsOf(try client.takeProjectLoadingNotices())]
+end 'loadsOfAQuestion'
+
+test 'a question of a program with no file of tests is answered from the project that is held already'
+	let program = TestedProgram.untested("program-question-untested")
+	var client = LspClient.start()
+	let seen = try loadsOfAQuestion(client, program: program) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: program.root, failure: e, doing: "asking about a program with no file of tests")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(program.root)
+	let known = "{program.main}:{spanOn(TestedMain, line: TestedMainCallLine, word: HelperName)} {program.sizes}:{spanOn(TestedSizes, line: TestedHelperLine, word: HelperName)}"
+	try Expect.equal(seen.joined(separator: "\n"), expected: "{known}\n", message: "the references, and no load of a second project")
+end 'a question of a program with no file of tests is answered from the project that is held already'

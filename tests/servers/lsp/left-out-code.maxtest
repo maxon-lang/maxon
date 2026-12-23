@@ -1,0 +1,397 @@
+// Code that `#if` leaves out names declarations that nothing resolves. An answer about the program names each module whose
+// left-out code may hold one of its entries, and no other. `os(wasi)` holds on no host that runs these tests.
+
+let LeftOutShared = "export typealias Mark = int(0 to 100)\n\nexport interface Sized\n\tfunction size() returns Mark\nend 'Sized'\n\nexport function helper() returns Mark\n\treturn 1\nend 'helper'\n\nexport function other() returns Mark\n\treturn 2\nend 'other'\n"
+
+let LeftOutProgram = "type Crate implements Sized\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\tfunction size() returns Mark\n\t\treturn helper()\n\tend 'size'\n\n\tfunction to() returns Mark\n\t\treturn 3\n\tend 'to'\nend 'Crate'\n\nfunction branching() returns Mark\n\t#if os(wasi)\n\t\treturn helper()\n\t#endif\n\treturn other()\nend 'branching'\n\nfunction steady() returns Mark\n\treturn other()\nend 'steady'\n\nfunction total() returns Mark\n\tlet step = other()\n\treturn step\nend 'total'\n\nfunction spare() returns Mark\n\t#if os(wasi)\n\t\treturn step\n\t#endif\n\treturn other()\nend 'spare'\n\nfunction main() returns ExitCode\n\tlet crate = Crate.make()\n\tprint(\"\{crate.size()\} \{crate.to()\} \{branching()\} \{steady()\} \{total()\} \{spare()\} \{quiet.quietly()\} \{calm.calmly()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// A local of the name `helper`, and left-out code of another function that names it.
+let LeftOutCalm = "typealias Tiny = int(0 to 100)\n\nexport function calmly() returns Tiny\n\tlet helper = 4 as Tiny\n\treturn helper\nend 'calmly'\n\nexport function restless() returns Tiny\n\t#if os(wasi)\n\t\treturn helper\n\t#endif\n\treturn 5\nend 'restless'\n"
+
+// A `helper` that no other module can name.
+let LeftOutQuiet = "typealias Small = int(0 to 100)\n\nfunction helper() returns Small\n\treturn 3\nend 'helper'\n\nexport function quietly() returns Small\n\treturn helper()\nend 'quietly'\n"
+
+// A module that is all left out: it names `helper` in an interpolation alone, and implements `Sized`.
+let LeftOutPlatform = "#if os(wasi)\n\texport function platformReport() returns String\n\t\treturn \"report \{helper()\}\"\n\tend 'platformReport'\n\n\ttype Barrel implements Sized\n\t\tstatic function make() returns Self\n\t\t\treturn Self\{\}\n\t\tend 'make'\n\n\t\tfunction size() returns Mark\n\t\t\treturn 4\n\t\tend 'size'\n\tend 'Barrel'\n#endif\n"
+
+let LeftOutProgramFileName = "b.maxon"
+
+type LeftOutUris
+	export var shared as String
+	export var program as String
+	export var calm as String
+	export var quiet as String
+	export var platform as String
+
+	static function under(root FilePath) returns LeftOutUris
+		return LeftOutUris{shared: fileUriOf(root.join(harness.FirstSiblingFileName)), program: fileUriOf(root.join(LeftOutProgramFileName)), calm: fileUriOf(root.join(FilePath.fromSlash("calm/c.maxon"))), quiet: fileUriOf(root.join(FilePath.fromSlash("quiet/q.maxon"))), platform: fileUriOf(root.join(FilePath.fromSlash("platform/p.maxon")))}
+	end 'under'
+end 'LeftOutUris'
+
+function stagedLeftOutProject(dirName String) returns FilePath
+	let root = stagedProjectDiagnosticsRoot(dirName)
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.FirstSiblingFileName, content: LeftOutShared))
+	files.push(harness.TreeFile.make(LeftOutProgramFileName, content: LeftOutProgram))
+	files.push(harness.TreeFile.make("calm/c.maxon", content: LeftOutCalm))
+	files.push(harness.TreeFile.make("quiet/q.maxon", content: LeftOutQuiet))
+	files.push(harness.TreeFile.make("platform/p.maxon", content: LeftOutPlatform))
+	harness.stageTree(root, files: files)
+	return root
+end 'stagedLeftOutProject'
+
+function openLeftOutProject(mutates client LspClient, root FilePath, uris LeftOutUris) throws LspClientError
+	try client.openedAtRoot(root, uri: uris.program, content: LeftOutProgram)
+	try client.openDocument(uris.shared, content: LeftOutShared)
+	try client.openDocument(uris.calm, content: LeftOutCalm)
+	try client.openDocument(uris.quiet, content: LeftOutQuiet)
+	try client.openDocument(uris.platform, content: LeftOutPlatform)
+end 'openLeftOutProject'
+
+// pushWarned adds what a request answered and then what it was warned.
+function pushWarned(mutates client LspClient, mutates into StringArray, answer String) throws LspClientError
+	into.push(answer.clone())
+	into.push((try client.takeWarnings()).joined(separator: " "))
+end 'pushWarned'
+
+// pushRenamed adds the file edited as the rename at the position leaves it, and what was warned.
+function pushRenamed(mutates client LspClient, mutates into StringArray, uri String, line LspCoordinate, character LspCoordinate, content String) throws LspClientError
+	let renamed = try client.rename(uri, line: line, character: character, newName: "moved", edited: uri)
+	let edited = try appliedEdits(content, edits: renamed.edits)
+	try pushWarned(client, into: into, answer: edited)
+end 'pushRenamed'
+
+function leftOutProbes(mutates client LspClient, root FilePath, uris LeftOutUris) returns StringArray throws LspClientError
+	try openLeftOutProject(client, root: root, uris: uris)
+	var answers = StringArray.create(0)
+	// 0: the callers of `helper`, which left-out code of three modules names
+	let probed1 = try client.references(uris.shared, line: 6, character: 16)
+	try pushWarned(client, into: answers, answer: probed1)
+	let prepared = try client.preparedCalls(uris.shared, line: 6, character: 16)
+	let helper = try prepared.get(0) otherwise panic("leftOutProbes: no item of helper")
+	_ = try client.incomingCalls(helper.item)
+	try pushWarned(client, into: answers, answer: "")
+	try pushRenamed(client, into: answers, uri: uris.shared, line: 6, character: 16, content: LeftOutShared)
+	// 6: `other`, which no left-out code names
+	let probed2 = try client.references(uris.shared, line: 10, character: 16)
+	try pushWarned(client, into: answers, answer: probed2)
+	try pushRenamed(client, into: answers, uri: uris.program, line: 18, character: 8, content: LeftOutProgram)
+	// 10: a `helper` that no module with left-out code can name, and two locals that left-out code of other functions name
+	try pushRenamed(client, into: answers, uri: uris.quiet, line: 2, character: 9, content: LeftOutQuiet)
+	try pushRenamed(client, into: answers, uri: uris.calm, line: 3, character: 5, content: LeftOutCalm)
+	try pushRenamed(client, into: answers, uri: uris.program, line: 26, character: 5, content: LeftOutProgram)
+	// 16: a method named by a reserved word, which the left-out names do not list
+	let probed3 = try client.references(uris.program, line: 9, character: 10)
+	try pushWarned(client, into: answers, answer: probed3)
+	// 18: the implementations of a requirement and of its interface
+	let probed4 = try client.implementations(uris.shared, line: 3, character: 10)
+	try pushWarned(client, into: answers, answer: probed4)
+	let probed5 = try client.implementations(uris.shared, line: 2, character: 17)
+	try pushWarned(client, into: answers, answer: probed5)
+	// 22: the calls of a function that holds a branch left out, and of its neighbour
+	let branching = try client.preparedCalls(uris.program, line: 14, character: 9)
+	_ = try client.outgoingCalls((try branching.get(0) otherwise panic("leftOutProbes: no item of branching")).item)
+	try pushWarned(client, into: answers, answer: "")
+	let steady = try client.preparedCalls(uris.program, line: 21, character: 9)
+	_ = try client.outgoingCalls((try steady.get(0) otherwise panic("leftOutProbes: no item of steady")).item)
+	try pushWarned(client, into: answers, answer: "")
+	return answers
+end 'leftOutProbes'
+
+test 'references, calls, implementations and rename name each module whose code left out by #if may hold an entry'
+	let root = stagedLeftOutProject("left-out-code")
+	let uris = LeftOutUris.under(root)
+	var client = LspClient.start()
+	let answers = try leftOutProbes(client, root: root, uris: uris) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking about a program with code left out")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let three = "root module, calm, platform, where `#if` leaves code out."
+	let wanted = ["{uris.program}:6:9-6:15", "References may be incomplete in {three}", "", "Incoming calls may be incomplete in {three}", LeftOutShared, "Cannot rename because references may be incomplete in {three}", "{uris.program}:18:8-18:13 {uris.program}:22:8-22:13 {uris.program}:26:12-26:17 {uris.program}:34:8-34:13", "", LeftOutProgram.replace("other", with: "moved"), "", LeftOutQuiet.replace("helper", with: "moved"), "", LeftOutCalm.replace("let helper = 4 as Tiny\n\treturn helper", with: "let moved = 4 as Tiny\n\treturn moved"), "", LeftOutProgram.replace("let step = other()\n\treturn step", with: "let moved = other()\n\treturn moved"), "", "{uris.program}:39:30-39:32", "References may be incomplete in root module, where `#if` leaves code out.", "{uris.program}:5:10-5:14", "Implementations may be incomplete in platform, where `#if` leaves code out.", "{uris.program}:0:5-0:10", "Implementations may be incomplete in platform, where `#if` leaves code out.", "", "Outgoing calls may be incomplete in root module, where `#if` leaves code out.", "", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "each answer and the warning before it")
+end 'references, calls, implementations and rename name each module whose code left out by #if may hold an entry'
+
+// standingProbes ask from a name in a branch left out, from a keyword in one, and from the line of a directive.
+function standingProbes(mutates client LspClient, root FilePath, uris LeftOutUris) returns StringArray throws LspClientError
+	try openLeftOutProject(client, root: root, uris: uris)
+	var answers = StringArray.create(0)
+	let probed6 = try client.references(uris.program, line: 16, character: 9)
+	try pushWarned(client, into: answers, answer: probed6)
+	let probed7 = try client.references(uris.platform, line: 11, character: 4)
+	try pushWarned(client, into: answers, answer: probed7)
+	try pushRenamed(client, into: answers, uri: uris.platform, line: 11, character: 4, content: LeftOutPlatform)
+	let probed8 = try client.implementations(uris.platform, line: 11, character: 4)
+	try pushWarned(client, into: answers, answer: probed8)
+	let probed9 = try client.preparedCalls(uris.program, line: 16, character: 9)
+	try pushWarned(client, into: answers, answer: entryTexts(probed9))
+	let probed10 = try client.references(uris.program, line: 15, character: 3)
+	try pushWarned(client, into: answers, answer: probed10)
+	return answers
+end 'standingProbes'
+
+test 'a request from code that #if leaves out names its module'
+	let root = stagedLeftOutProject("left-out-standing")
+	let uris = LeftOutUris.under(root)
+	var client = LspClient.start()
+	let answers = try standingProbes(client, root: root, uris: uris) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking from code that is left out")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let program = "root module, where `#if` leaves code out."
+	let platform = "platform, where `#if` leaves code out."
+	let wanted = ["", "References may be incomplete in {program}", "", "References may be incomplete in {platform}", LeftOutPlatform, "Cannot rename because references may be incomplete in {platform}", "", "Implementations may be incomplete in {platform}", "", "Call hierarchy may be incomplete in {program}", "", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "a name, a keyword and a directive's line")
+end 'a request from code that #if leaves out names its module'
+
+function repeatedSearches(mutates client LspClient, root FilePath, uris LeftOutUris) returns StringArray throws LspClientError
+	try openLeftOutProject(client, root: root, uris: uris)
+	var answers = StringArray.create(0)
+	for query in ["helper", "helper", "size", "helper", "other", "helper"] 'searches'
+		_ = try client.workspaceSymbols(query)
+		answers.push((try client.takeWarnings()).joined(separator: " "))
+	end 'searches'
+	return answers
+end 'repeatedSearches'
+
+test 'a symbol search warns again only when its warning differs from the last'
+	let root = stagedLeftOutProject("left-out-symbols")
+	let uris = LeftOutUris.under(root)
+	var client = LspClient.start()
+	let answers = try repeatedSearches(client, root: root, uris: uris) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "searching the symbols of a program with code left out")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let helper = "Symbols may be incomplete in root module, calm, platform, where `#if` leaves code out."
+	let wanted = [helper.clone(), "", "Symbols may be incomplete in platform, where `#if` leaves code out.", helper.clone(), "", helper]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "equal warnings are shown once, until another or none comes between")
+end 'a symbol search warns again only when its warning differs from the last'
+
+// A module whose one function does not check, beside left-out code that calls `helper`.
+let LeftOutBroken = "function broken(item Missing)\nend 'broken'\n\n#if os(wasi)\n\tfunction wasiBroken() returns Mark\n\t\treturn helper()\n\tend 'wasiBroken'\n#endif\n"
+
+let LeftOutSmall = "export typealias Mark = int(0 to 100)\n\nexport function helper() returns Mark\n\treturn 1\nend 'helper'\n\nfunction main() returns ExitCode\n\treturn 0 if helper() == 1 else 1\nend 'main'\n"
+
+function bothCauses(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: LeftOutSmall)
+	var answers = StringArray.create(0)
+	_ = try client.references(a, line: 2, character: 16)
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	_ = try client.workspaceSymbols("helper")
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'bothCauses'
+
+test 'a module that does not check and names the declaration in left-out code is said twice, once for each cause'
+	let root = stagedProjectDiagnosticsRoot("left-out-both-causes")
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.FirstSiblingFileName, content: LeftOutSmall))
+	files.push(harness.TreeFile.make("broken/x.maxon", content: LeftOutBroken))
+	harness.stageTree(root, files: files)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try bothCauses(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking about a module with both causes")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let both = "may be incomplete in broken, and in broken, where `#if` leaves code out."
+	try Expect.equal(answers.joined(separator: "\n"), expected: "References {both}\nSymbols {both}", message: "the unchecked modules first, then those with code left out")
+end 'a module that does not check and names the declaration in left-out code is said twice, once for each cause'
+
+// A module of the library, in a staged copy of it, that writes `equals` and `stagedOwn` in code that is left out.
+let LeftOutLibraryFile = "#if os(wasi)\n\tfunction stagedLeftOut() returns bool\n\t\treturn equals(stagedOwn())\n\tend 'stagedLeftOut'\n#endif\n"
+
+let LeftOutLibraryFileName = "StagedLeftOut.maxon"
+
+// `Tag.equals` meets the library's Equatable and is unexported; `stagedOwn` is exported from the root module, which reaches
+// every module by its visibility alone, and meets no requirement.
+let LeftOutLibraryUser = "type Tag implements Equatable\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\tfunction equals(other Self) returns bool\n\t\treturn true\n\tend 'equals'\nend 'Tag'\n\nexport function stagedOwn() returns bool\n\treturn Tag.make().equals(Tag.make())\nend 'stagedOwn'\n\nfunction main() returns ExitCode\n\treturn 0 if stagedOwn() else 1\nend 'main'\n"
+
+// libraryProbes asks the references and the callers of the method, then of the function.
+function libraryProbes(mutates client LspClient, project FilePath, uri String) returns StringArray throws LspClientError
+	try client.openedAtRoot(project, uri: uri, content: LeftOutLibraryUser)
+	var answers = StringArray.create(0)
+	for (line, character) in [(5 as LspCoordinate, 10 as LspCoordinate), (10, 16)] 'declarations'
+		_ = try client.references(uri, line: line, character: character)
+		answers.push((try client.takeWarnings()).joined(separator: " "))
+		let prepared = try client.preparedCalls(uri, line: line, character: character)
+		let item = try prepared.get(0) otherwise panic("libraryProbes: no item")
+		_ = try client.incomingCalls(item.item)
+		answers.push((try client.takeWarnings()).joined(separator: " "))
+	end 'declarations'
+	return answers
+end 'libraryProbes'
+
+test 'a module of the library is named only where the declaration is the library\'s or meets a requirement of it'
+	let caseDir = harness.freshOutsideCheckoutDir("left-out-library")
+	let checkout = stagedLibraryCheckout(caseDir)
+	harness.writeCorpusFile(harness.stdlibTierIn(checkout).join(CoreModuleDirName), fileName: LeftOutLibraryFileName, content: LeftOutLibraryFile)
+	let slot = harness.installTestedCompiler(checkout)
+	let project = stagedProjectDiagnosticsRoot("left-out-library-project")
+	harness.writeCorpusFile(project, fileName: harness.FirstSiblingFileName, content: LeftOutLibraryUser)
+	let uri = fileUriOf(project.join(harness.FirstSiblingFileName))
+	var client = LspClient.start(binary: slot)
+	let answers = try libraryProbes(client, project: project, uri: uri) otherwise (e) 'failed'
+		harness.discardStagedDir(caseDir)
+		try abandonedStagedSession(client, staged: project, failure: e, doing: "asking about declarations that a library module could name")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(project)
+	harness.discardStagedDir(caseDir)
+	let wanted = ["References may be incomplete in stdlib.core, where `#if` leaves code out.", "Incoming calls may be incomplete in stdlib.core, where `#if` leaves code out.", "", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "the method, which meets the library's requirement, and the function, which meets none")
+end 'a module of the library is named only where the declaration is the library\'s or meets a requirement of it'
+
+// A file of tests whose left-out code calls `helper`.
+let LeftOutTests = "#if os(wasi)\n\tfunction wasiTest() returns Mark\n\t\treturn helper()\n\tend 'wasiTest'\n#endif\n\ntest 'small'\n\tif helper() != 1 then panic(\"helper\")\nend 'small'\n"
+
+let LeftOutTestsFileName = "a.maxtest"
+
+// testFileProbes ask of `helper` from the source file with the file of tests closed, and then from its left-out code.
+function testFileProbes(mutates client LspClient, root FilePath, a String, tests String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: LeftOutSmall)
+	var answers = StringArray.create(0)
+	_ = try client.references(a, line: 2, character: 16)
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try pushRenamed(client, into: answers, uri: a, line: 2, character: 16, content: LeftOutSmall)
+	try client.openDocument(tests, content: LeftOutTests)
+	_ = try client.references(tests, line: 2, character: 10)
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'testFileProbes'
+
+test 'code that #if leaves out of a file of tests names its module'
+	let root = stagedProjectDiagnosticsRoot("left-out-tests")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: LeftOutSmall)
+	harness.writeCorpusFile(root, fileName: LeftOutTestsFileName, content: LeftOutTests)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let tests = fileUriOf(root.join(LeftOutTestsFileName))
+	var client = LspClient.start()
+	let answers = try testFileProbes(client, root: root, a: a, tests: tests) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking about code that a file of tests leaves out")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let short = "may be incomplete in root module, where `#if` leaves code out."
+	let wanted = ["References {short}", LeftOutSmall, "Cannot rename because references {short}", "References {short}"]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "references and a rename asked from the source file, and references asked from the left-out code of the tests")
+end 'code that #if leaves out of a file of tests names its module'
+
+// A parameter's name, and a payload's, is also the label a call writes before its argument.
+let LeftOutLabelled = "export typealias Mark = int(0 to 100)\n\nexport function pad(width Mark, height Mark) returns Mark\n\treturn width if height == 0 else height\nend 'pad'\n\nexport union Shape\n\trect(width Mark, depth Mark)\n\tempty\nend 'Shape'\n\nexport interface Grows\n\tfunction grow(by Mark, times Mark) returns Mark\nend 'Grows'\n\nfunction narrow(width Mark, height Mark) returns Mark\n\treturn width if height == 0 else height\nend 'narrow'\n\nfunction main() returns ExitCode\n\tlet shape = Shape.rect(1, depth: 2)\n\tprint(\"\{pad(1, height: 2)\} \{narrow(1, height: 3)\} \{shape\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// Left-out code that calls with each of those labels.
+let LeftOutLabelling = "#if os(wasi)\n\texport function wasiPad(item Grows) returns Mark\n\t\tlet shape = Shape.rect(1, depth: 2)\n\t\tlet grown = item.grow(1, times: 2)\n\t\treturn pad(grown, height: 2) if shape == Shape.empty else narrow(1, height: 3)\n\tend 'wasiPad'\n#endif\n"
+
+// Left-out code that writes each label's name, and no function or case that takes it.
+let LeftOutUnlabelling = "#if os(wasi)\n\texport function wasiOwn(height Mark, depth Mark, times Mark) returns Mark\n\t\treturn height + depth + times\n\tend 'wasiOwn'\n#endif\n"
+
+// labelProbes rename, then ask the references of, each parameter and payload of LeftOutLabelled that left-out code labels, and
+// rename the two that none does.
+function labelProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: LeftOutLabelled)
+	var answers = StringArray.create(0)
+	for (line, word) in [(2 as LspCoordinate, "height"), (7, "depth"), (12, "times")] 'labelled'
+		let character = columnOn(LeftOutLabelled, line: line as Count, word: word)
+		try pushRenamed(client, into: answers, uri: a, line: line, character: character, content: LeftOutLabelled)
+		_ = try client.references(a, line: line, character: character)
+		answers.push((try client.takeWarnings()).joined(separator: " "))
+	end 'labelled'
+	try pushRenamed(client, into: answers, uri: a, line: 15, character: columnOn(LeftOutLabelled, line: 15, word: "height"), content: LeftOutLabelled)
+	try pushRenamed(client, into: answers, uri: a, line: 2, character: columnOn(LeftOutLabelled, line: 2, word: "width"), content: LeftOutLabelled)
+	return answers
+end 'labelProbes'
+
+test 'a parameter or a payload names each module whose left-out code writes it as a label beside its function or case'
+	let root = stagedProjectDiagnosticsRoot("left-out-labels")
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.FirstSiblingFileName, content: LeftOutLabelled))
+	files.push(harness.TreeFile.make("labelling/l.maxon", content: LeftOutLabelling))
+	files.push(harness.TreeFile.make("own/o.maxon", content: LeftOutUnlabelling))
+	harness.stageTree(root, files: files)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try labelProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "renaming parameters that left-out code labels")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let short = "may be incomplete in labelling, where `#if` leaves code out."
+	let refused = [LeftOutLabelled.clone(), "Cannot rename because references {short}", "References {short}"]
+	var wanted = StringArray.create(0)
+	for _ in 0 upto 3 'labelled'
+		wanted.append(refused.clone())
+	end 'labelled'
+	let narrowed = LeftOutLabelled.replace("function narrow(width Mark, height Mark) returns Mark\n\treturn width if height == 0 else height", with: "function narrow(width Mark, moved Mark) returns Mark\n\treturn width if moved == 0 else moved").replace("narrow(1, height: 3)", with: "narrow(1, moved: 3)")
+	let widened = LeftOutLabelled.replace("function pad(width Mark, height Mark) returns Mark\n\treturn width if", with: "function pad(moved Mark, height Mark) returns Mark\n\treturn moved if")
+	wanted.append([narrowed, "", widened, ""])
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "a parameter, a union's payload and a requirement's parameter; then an unexported function's parameter and one that no call labels")
+end 'a parameter or a payload names each module whose left-out code writes it as a label beside its function or case'
+
+// Code that `#if` leaves out states a conformance by writing the interface, or one that extends it, and no requirement's name.
+let LeftOutConforming = "export typealias Mark = int(0 to 100)\n\nexport interface Sized\n\tfunction size() returns Mark\nend 'Sized'\n\nexport interface Boxed extends Sized\n\tfunction depth() returns Mark\nend 'Boxed'\n\nexport interface Named\n\tfunction called() returns Mark\nend 'Named'\n\nexport type Crate\n\texport static function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\texport function size() returns Mark\n\t\treturn 1\n\tend 'size'\nend 'Crate'\n\ntype Tin implements Sized\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\tfunction size() returns Mark\n\t\treturn 2\n\tend 'size'\nend 'Tin'\n\nfunction total(item Sized) returns Mark\n\treturn item.size()\nend 'total'\n\nfunction main() returns ExitCode\n\tprint(\"\{Crate.make().size()\} \{total(Tin.make())\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LeftOutExtending = "#if os(wasi)\n\textension Crate implements Sized\n\tend 'Crate'\n#endif\n"
+
+let LeftOutExtendingSub = "#if os(wasi)\n\textension Tray implements Boxed\n\tend 'Tray'\n#endif\n"
+
+// warnedOfIncoming adds what the incoming calls of the declaration at word on the line warn.
+function warnedOfIncoming(mutates client LspClient, mutates into StringArray, uri String, line LspCoordinate, word String) throws LspClientError
+	let item = try preparedItem(client, uri: uri, content: LeftOutConforming, line: line as Count, word: word)
+	_ = try client.incomingCalls(item.item)
+	into.push((try client.takeWarnings()).joined(separator: " "))
+end 'warnedOfIncoming'
+
+// conformanceProbes ask what a conformance that is left out could add to: the implementations of a requirement, of its
+// interface and of an interface that none states; the calls through the requirement; and the edits of a rename.
+function conformanceProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: LeftOutConforming)
+	var answers = StringArray.create(0)
+	for (line, word) in [(3 as LspCoordinate, "size"), (2, "Sized"), (11, "called")] 'implemented'
+		_ = try client.implementations(a, line: line, character: columnOn(LeftOutConforming, line: line as Count, word: word))
+		answers.push((try client.takeWarnings()).joined(separator: " "))
+	end 'implemented'
+	// The requirement, the method that meets it, the method that no conformance joins to it, and a function.
+	for (line, word) in [(3 as LspCoordinate, "size"), (29, "size"), (19, "size"), (34, "total")] 'called'
+		try warnedOfIncoming(client, into: answers, uri: a, line: line, word: word)
+	end 'called'
+	let total = try preparedItem(client, uri: a, content: LeftOutConforming, line: 34, word: "total")
+	_ = try client.outgoingCalls(total.item)
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try pushRenamed(client, into: answers, uri: a, line: 3, character: columnOn(LeftOutConforming, line: 3, word: "size"), content: LeftOutConforming)
+	try pushRenamed(client, into: answers, uri: a, line: 19, character: columnOn(LeftOutConforming, line: 19, word: "size"), content: LeftOutConforming)
+	return answers
+end 'conformanceProbes'
+
+test 'a requirement and the calls through it name each module whose left-out code writes its interface or one that extends it'
+	let root = stagedProjectDiagnosticsRoot("left-out-conformances")
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.FirstSiblingFileName, content: LeftOutConforming))
+	files.push(harness.TreeFile.make("platform/p.maxon", content: LeftOutExtending))
+	files.push(harness.TreeFile.make("deep/d.maxon", content: LeftOutExtendingSub))
+	harness.stageTree(root, files: files)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try conformanceProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "asking about a requirement that left-out code may implement")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let both = "may be incomplete in deep, platform, where `#if` leaves code out."
+	let platform = "may be incomplete in platform, where `#if` leaves code out."
+	var wanted = ["Implementations {both}", "Implementations {both}", ""]
+	wanted.append(["Incoming calls {both}", "Incoming calls {both}", "Incoming calls {platform}", "", "Outgoing calls {both}"])
+	wanted.append([LeftOutConforming.clone(), "Cannot rename because references {both}", LeftOutConforming.clone(), "Cannot rename because references {platform}"])
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "implementations, incoming calls, outgoing calls, then the renames of the requirement and of the method that only a left-out conformance joins to it")
+end 'a requirement and the calls through it name each module whose left-out code writes its interface or one that extends it'

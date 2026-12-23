@@ -1,0 +1,183 @@
+// What reading the names of a module looks up beside its tree, each made by one walk: a walk for each name is quadratic in
+// the module.
+type ModuleReading
+	var callees as ast.Callees
+	var locals as LocalBindings
+	var members as MemberBindings
+	var receivers as Receivers
+	var captures as CaptureOrigins
+	var functions as ModuleFunctions
+	var copiedParams as CopiedParams
+
+	static function of(p ast.Project, module Count) returns ModuleReading
+		let m = p.moduleAt(module)
+		let typing = p.typingAt(module)
+		return ModuleReading{callees: ast.calleesOf(m.tree), locals: localBindings(typing), members: memberBindings(m), receivers: Receivers.of(m.tree, typing: typing), captures: captureOrigins(typing), functions: ModuleFunctions.of(m), copiedParams: copiedParams(p, module: module)}
+	end 'of'
+end 'ModuleReading'
+
+// What reading the names of a module takes from the others, made once for all the modules that one request reads.
+type ProjectReading
+	var parameters as ParameterMaps
+	var parents as Option with TypeParents
+
+	static function new() returns ProjectReading
+		return ProjectReading{parameters: ParameterMaps.new(), parents: Option.none}
+	end 'new'
+
+	// programAncestors are child and every interface above it that the program's modules and its declaration say.
+	function programAncestors(mutates self, p ast.Project, child Count) returns project.CountList
+		if not parents.isSome() then parents = Option.some(programParents(p))
+		match parents 'made'
+			some(found) then return found.withAncestors(p, child: child)
+			none panic("ProjectReading.programAncestors: the parents were just made")
+		end 'made'
+	end 'programAncestors'
+end 'ProjectReading'
+
+function programParents(p ast.Project) returns TypeParents
+	var parents = TypeParents.none()
+	for m in 0 upto p.moduleCount() 'modules'
+		if isOfProgram(p.moduleAt(m)) then addParents(p, module: m, into: parents)
+	end 'modules'
+	return parents
+end 'programParents'
+
+typealias Starts = Array with Count
+
+// startingBy is how many of the starts, which are in order, are at or before the offset.
+function startingBy(starts Starts, offset Count) returns Count
+	let (after, _) = starts.binarySearchBy(function(start Count) gives Ordering.lessThan if start <= offset else Ordering.greaterThan)
+	return after
+end 'startingBy'
+
+typealias ReceiverTypes = Array with ast.TypeID
+
+// The receivers of the module's methods, by where the method that declares each starts.
+type Receivers
+	var starts as Starts
+	var types as ReceiverTypes
+
+	static function of(tree ast.Tree, typing ast.Typing) returns Receivers
+		var byStart = table.IntMap.new() as table.IntMap with ast.TypeID
+		for local in typing.locals 'locals'
+			if local.isSelf then byStart.insert(tree.startOf(local.definedAt) as Count, value: local.ty)
+		end 'locals'
+		var starts = Starts.create(0)
+		var types = ReceiverTypes.create(0)
+		for slot in byStart.inKeyOrder() 'methods'
+			starts.push(byStart.keyAt(slot))
+			types.push(byStart.valueAt(slot))
+		end 'methods'
+		return Receivers{starts: starts, types: types}
+	end 'of'
+
+	// latestAt is the receiver of the last method that starts at or before the offset.
+	function latestAt(offset Count) returns Option with ast.TypeID
+		let at = startingBy(starts, offset: offset)
+		if at == 0 then return Option.none
+		return Option.some(try types.get(table.predecessor(at)) otherwise panic("Receivers: a receiver for each start"))
+	end 'latestAt'
+end 'Receivers'
+
+// CaptureOrigins are, by the local that a closure reads a variable as, the local around the closure that it captures.
+typealias CaptureOrigins = table.IntMap with ast.LocalID
+
+function captureOrigins(typing ast.Typing) returns CaptureOrigins
+	var origins = CaptureOrigins.new()
+	for slot in typing.closures.inTableOrder() 'closures'
+		for capture in typing.closures.valueAt(slot).captures 'captures'
+			origins.insert(capture.innerLocal as Count, value: capture.outerLocal)
+		end 'captures'
+	end 'closures'
+	return origins
+end 'captureOrigins'
+
+// FunctionSpan is a listed function, where it stops, and the furthest that it or one that starts before it reaches.
+type FunctionSpan
+	var listed as Count
+	var stop as Count
+	var reach as Count
+
+	static function of(listed Count, stop Count, reach Count) returns FunctionSpan
+		return FunctionSpan{listed: listed, stop: stop, reach: reach}
+	end 'of'
+end 'FunctionSpan'
+
+typealias FunctionSpanList = Array with FunctionSpan
+
+// The functions of a module in the order they start, for asking which one holds a byte.
+type ModuleFunctions
+	var declared as ast.FuncDeclList
+	var starts as Starts
+	var spans as FunctionSpanList
+
+	static function of(m ast.Module) returns ModuleFunctions
+		let declared = functionsOf(m)
+		var byStart = table.IntMap.new() as table.IntMap with Count
+		for (i, f) in declared.enumerated() 'functions'
+			byStart.insert(table.pairKey(m.tree.startOf(f.id) as Count, value: i as Count), value: i as Count)
+		end 'functions'
+		var starts = Starts.create(0)
+		var spans = FunctionSpanList.create(0)
+		var reach = 0 as Count
+		for slot in byStart.inKeyOrder() 'ordered'
+			let at = byStart.valueAt(slot)
+			let f = try declared.get(at) otherwise panic("ModuleFunctions: a function just listed")
+			let begins = m.tree.startOf(f.id) as Count
+			let stop = spanEnd(m, start: begins, closer: f.closer, endRef: f.endRef)
+			if stop > reach then reach = stop
+			starts.push(begins)
+			spans.push(FunctionSpan.of(at, stop: stop, reach: reach))
+		end 'ordered'
+		return ModuleFunctions{declared: declared, starts: starts, spans: spans}
+	end 'of'
+
+	// holding is the function whose declaration spans the offset, the one that starts last where the span of a function that
+	// its file leaves open reaches over the next one.
+	function holding(offset Count) returns Option with ast.FuncDecl
+		var before = startingBy(starts, offset: offset)
+		while before > 0 'earlier'
+			before = table.predecessor(before)
+			let span = try spans.get(before) otherwise panic("ModuleFunctions: a span for each start")
+			if span.reach <= offset then break 'earlier'
+			if offset >= span.stop then continue 'earlier'
+			let found = try declared.get(span.listed) otherwise panic("ModuleFunctions: a span of a listed function")
+			return Option.some(found.clone())
+		end 'earlier'
+		return Option.none
+	end 'holding'
+end 'ModuleFunctions'
+
+// CopiedParams are, by their place in a module's resolution, the declarations that the type parameters an extension takes
+// copies of were copied from.
+typealias CopiedParams = table.IntMap with Referent
+
+// An extension's copies stand in the order of its type's parameters, from the place resolve noted for the first.
+function copiedParams(p ast.Project, module Count) returns CopiedParams
+	let m = p.moduleAt(module)
+	let resolution = p.resolutionAt(module)
+	var copied = CopiedParams.new()
+	for decl in m.decls 'decls'
+		var extended as ast.ExtensionDecl
+		match consumes extensionOf(decl) 'extension'
+			some(found) then extended = found
+			none then continue 'decls'
+		end 'extension'
+		var first as Count
+		match consumes resolution.extParams.copied(extended.id as Count) 'first'
+			some(found) then first = found
+			none then continue 'decls'
+		end 'first'
+		var target as ast.DeclRef
+		match consumes resolution.decls.copied(extended.target as Count) 'target'
+			some(found) then target = found
+			none then continue 'decls'
+		end 'target'
+		if target.module == diag.stdlibID then continue 'decls'
+		for (i, original) in moduleOf(p, id: target.module).declAt(target.ordinal as Count).declaredTypeParams().enumerated() 'originals'
+			copied.insert(try first + (i as Count) otherwise panic("copiedParams: a type parameter past a count"), value: Referent.declaration(target.module, node: original.id))
+		end 'originals'
+	end 'decls'
+	return copied
+end 'copiedParams'

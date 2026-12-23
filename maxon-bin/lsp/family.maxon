@@ -82,7 +82,7 @@ type TypeParents
 			var slot as Count
 			if parents.find(node, slot: slot) then above.append(parents.valueAt(slot).clone())
 			let handle = try node as ast.TypeID otherwise panic("withAncestors: a count past the handles")
-			for parent in typeEntryOf(p, t: handle).conforms 'declared'
+			for parent in declaredType(p, slot: ast.TypeSlot.none(), t: handle).conforms 'declared'
 				above.push(typeHandleOf(p, t: parent))
 			end 'declared'
 			for parent in above 'parents'
@@ -183,7 +183,7 @@ end 'memberDeclaredAt'
 
 // typeHandleOf is the handle that stands for the type t and each instance of it.
 function typeHandleOf(p ast.Project, t ast.TypeID) returns Count
-	return typeEntryOf(p, t: t).id as Count
+	return declaredType(p, slot: ast.TypeSlot.none(), t: t).id as Count
 end 'typeHandleOf'
 
 function addMembers(p ast.Project, module Count, name String, mutates into FamilyMembers)
@@ -228,24 +228,57 @@ function addMethods(p ast.Project, m ast.Module, methods ast.FuncDeclList, name 
 	end 'methods'
 end 'addMethods'
 
-// addParents adds what the module's types and interfaces say they implement or extend, in their declarations and in the
-// module's extensions.
-function addParents(p ast.Project, module Count, mutates into TypeParents)
+// Stated is one conformance that a declaration or an extension of a module states: the node that states it, and the
+// declaration's ordinal among the module's, none for an extension's.
+type Stated
+	var owner as ast.TypeID
+	var iface as ast.TypeID
+	var site as ast.NodeID
+	var declaring as Option with Count
+
+	static function of(owner ast.TypeID, iface ast.TypeID, site ast.NodeID, consumes declaring Option with Count) returns Stated
+		return Stated{owner: owner, iface: iface, site: site, declaring: declaring}
+	end 'of'
+end 'Stated'
+
+typealias Stateds = Array with Stated
+
+// statedConformances are what the module's types and interfaces say they implement or extend, in their declarations and in
+// the module's extensions.
+function statedConformances(p ast.Project, module Count) returns Stateds
 	let m = p.moduleAt(module)
-	for ordinal in 0 upto m.decls.count() 'decls'
+	var stated = Stateds.create(0)
+	for (ordinal, decl) in m.decls.enumerated() 'decls'
 		var declared as ast.TypeID
-		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addParents: too many declarations")) 'declared'
+		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("statedConformances: too many declarations")) 'declared'
 			some(found) then declared = found
 			none then continue 'decls'
 		end 'declared'
 		let entry = typeEntryOf(p, t: declared)
 		for parent in entry.conforms 'conforms'
-			into.add(entry.id as Count, parent: typeHandleOf(p, t: parent))
+			stated.push(Stated.of(entry.id, iface: parent, site: decl.nodeID(), declaring: Option.some(ordinal as Count)))
 		end 'conforms'
 	end 'decls'
 	for k in 0 upto m.tables.partCount() 'parts'
 		for conform in m.tables.extConformsAt(k) 'extensions'
-			into.add(typeHandleOf(p, t: conform.owner), parent: typeHandleOf(p, t: conform.iface))
+			stated.push(Stated.of(typeEntryOf(p, t: conform.owner).id, iface: conform.iface, site: conform.site, declaring: Option.none))
 		end 'extensions'
 	end 'parts'
+	return stated
+end 'statedConformances'
+
+// allParents are what every module says its types and interfaces implement or extend.
+function allParents(p ast.Project) returns TypeParents
+	var parents = TypeParents.none()
+	for m in 0 upto p.moduleCount() 'modules'
+		addParents(p, module: m, into: parents)
+	end 'modules'
+	return parents
+end 'allParents'
+
+// addParents adds what the module says its types and interfaces implement or extend.
+function addParents(p ast.Project, module Count, mutates into TypeParents)
+	for stated in statedConformances(p, module: module) 'stated'
+		into.add(stated.owner as Count, parent: typeHandleOf(p, t: stated.iface))
+	end 'stated'
 end 'addParents'

@@ -1,0 +1,65 @@
+// The call hierarchy and the workspace symbols name each member of a declaration with the type that holds it, for every
+// kind of member and every kind of declaration that holds one.
+
+let MemberProgram = "type Name implements InitableFromStringLiteral\n\texport let text as String\n\n\tstatic function init(consumes text String) returns Self\n\t\treturn Self\{text: text\}\n\tend 'init'\nend 'Name'\n\ntypealias Mark = int(0 to 1000)\n\nfunction deep() returns Mark\n\treturn 1\nend 'deep'\n\nlet Top = Name from \"top\"\n\nenum Shade\n\tdark\n\tstatic let Depth = Name from \"shade\"\nend 'Shade'\n\nunion Load\n\tfull(amount Mark)\n\tempty\n\tstatic let Depth = Name from \"load\"\nend 'Load'\n\ninterface Sized\n\tfunction size() returns Mark\nend 'Sized'\n\ntype Crate implements Sized\n\texport typealias Weight = int(0 to 7)\n\texport var weight = deep() as Mark\n\texport static let Unit = Name from \"unit\"\n\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction size() returns Mark\n\t\treturn deep()\n\tend 'size'\nend 'Crate'\n\nextension Crate\n\tstatic let Extra = Name from \"extra\"\n\n\tfunction resize() returns Mark\n\t\treturn deep()\n\tend 'resize'\nend 'Crate'\n\nextension Sized\n\tfunction doubled() returns Mark\n\t\treturn deep()\n\tend 'doubled'\nend 'Sized'\n\nfunction main() returns ExitCode\n\tlet box = Crate.create()\n\tprint(\"\{Top.text\}\{Shade.Depth.text\}\{Load.Depth.text\}\{Crate.Unit.text\}\{Crate.Extra.text\}\{box.weight\}\{box.size()\}\{box.resize()\}\{box.doubled()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// named is each entry's symbol kind and name, a line each.
+function named(entries HierarchyEntries) returns String
+	var texts = StringArray.create(0)
+	for entry in entries 'entries'
+		texts.push("{entry.kind} {entry.name}")
+	end 'entries'
+	return texts.joined(separator: ", ")
+end 'named'
+
+// symbolNames is each symbol the query finds, as its kind and its name spelled with its container, in the answer's order.
+function symbolNames(mutates client LspClient, query String) returns String throws LspClientError
+	var texts = StringArray.create(0)
+	for symbol in try client.workspaceSymbols(query) 'symbols'
+		let words = symbol.split(" ")
+		let name = try words.get(0) otherwise panic("symbolNames: a symbol with no name")
+		let kind = try words.get(1) otherwise panic("symbolNames: a symbol with no kind")
+		let container = try words.get(2) otherwise panic("symbolNames: a symbol with no place")
+		texts.push("{kind} {name}" if words.count() == 3 else "{kind} {container}.{name}")
+	end 'symbols'
+	return texts.joined(separator: ", ")
+end 'symbolNames'
+
+function memberProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: MemberProgram)
+	var answers = StringArray.create(0)
+	let initCallers = try incomingCallsOn(client, uri: a, content: MemberProgram, line: 3, word: "init")
+	answers.push(named(initCallers))
+	answers.push(named(try client.outgoingCalls(expanded(initCallers, name: "Crate.Extra").item)))
+	answers.push(named(try incomingCallsOn(client, uri: a, content: MemberProgram, line: 10, word: "deep")))
+	answers.push(named(try outgoingCallsOn(client, uri: a, content: MemberProgram, line: 59, word: "main")))
+	answers.push(try symbolNames(client, query: "depth"))
+	answers.push(try symbolNames(client, query: "unit"))
+	answers.push(try symbolNames(client, query: "extra"))
+	answers.push(try symbolNames(client, query: "top"))
+	answers.push(try symbolNames(client, query: "weight"))
+	answers.push(try symbolNames(client, query: "size"))
+	answers.push(try symbolNames(client, query: "doubled"))
+	answers.push(try symbolNames(client, query: "dark"))
+	answers.push(try symbolNames(client, query: "full"))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'memberProbes'
+
+test 'a member of every kind is named with the type that holds it, by the call hierarchy as by the symbols'
+	let root = stagedProjectDiagnosticsRoot("member-names")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: MemberProgram)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try memberProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "naming the members of a program")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let initCallers = "14 Top, 14 Shade.Depth, 14 Load.Depth, 14 Crate.Unit, 14 Crate.Extra"
+	let deepCallers = "8 Crate.weight, 6 Crate.size, 6 Crate.resize, 6 Sized.doubled"
+	let called = "6 Crate.create, 6 Crate.size, 6 Crate.resize, 6 Sized.doubled"
+	let wanted = [initCallers, "6 Name.init", deepCallers, called, "14 Shade.Depth, 14 Load.Depth", "14 Crate.Unit", "14 Crate.Extra", "14 Top", "5 Crate.Weight, 8 Crate.weight", "6 Sized.size, 6 Crate.size, 11 Sized, 3 Sized, 6 Crate.resize", "6 Sized.doubled", "22 Shade.dark", "22 Load.full", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "the names of a static let, a field, a method, a default, a requirement, a typealias and a case")
+end 'a member of every kind is named with the type that holds it, by the call hierarchy as by the symbols'

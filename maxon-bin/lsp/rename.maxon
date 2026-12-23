@@ -38,7 +38,7 @@ typealias RenamedFiles = Array with RenamedFile
 function renameAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let newName = try call.doc.getString(call.params, key: NewNameKey)
 	let position = try positionOf(call)
-	match consumes session.asked(call) 'asking'
+	match consumes session.asked(call, reach: AnswerReach.program) 'asking'
 		ready(asked) then return renameAnswer(asked, position: position, index: session.indexFor(asked), newName: newName)
 		parked then return jsonrpc.Reply.deferred
 		unopened then return jsonrpc.Reply.nothing()
@@ -46,13 +46,14 @@ function renameAnswerOf(mutates session Session, call jsonrpc.Call) returns json
 end 'renameAnswerOf'
 
 function renameAnswer(asked Asked, position TextPosition, index UseIndex, newName String) returns jsonrpc.Reply
-	if not index.incomplete.isEmpty() then return incompleteRename(index.incomplete)
+	let standing = leftOutModuleAt(asked, position: position)
 	var answer = usesAt(asked, position: position, index: index, includeDeclaration: true)
 	if answer.sites.isEmpty() 'label'
 		var read as ReadAt
 		match consumes readAt(asked, position: position) 'read'
 			some(found) then read = found
-			none then return jsonrpc.Reply.nothing()
+			// The check read nothing here, as in a body that a syntax error refused, which its module's errors say.
+			none then return incompleteRename(shortRename(asked, index: index, sought: LeftOutSought.nothing, standing: standing))
 		end 'read'
 		let module = asked.snapshot.project.moduleAt(read.file.module)
 		let span = FileTree.of(read.file.start, finish: read.file.finish)
@@ -62,32 +63,49 @@ function renameAnswer(asked Asked, position TextPosition, index UseIndex, newNam
 		let lines = asked.document.lines()
 		for block in blocks 'blocks'
 			if not block.isNamedAt(read.file.byteOf(read.offset)) then continue 'blocks'
-			if block.kind == BlockKind.labelled then return labelRename(asked, block: block, lines: lines, newName: newName)
+			if block.kind == BlockKind.labelled 'statement'
+				let short = shortRename(asked, index: index, sought: LeftOutSought.nothing, standing: standing)
+				if not short.isEmpty() then return incompleteRename(short)
+				return labelRename(asked, block: block, lines: lines, newName: newName)
+			end 'statement'
 			// A declaration's end label names the same symbol even when its callers are in another file.
 			answer = usesAt(asked, position: lines.positionOf(block.nameAt), index: index, includeDeclaration: true)
 			break 'blocks'
 		end 'blocks'
 	end 'label'
+	// No module's errors or left-out code can make a declaration of the library the program's to rename.
 	if answer.library 'library'
 		warnReader("Cannot rename a declaration or requirement of the standard library.")
 		return jsonrpc.Reply.nothing()
 	end 'library'
-	var incomplete = StringArray.create(0)
+	if answer.conversionInit 'conversion'
+		warnReader("Cannot rename the `{answer.name}` that `Type from value` calls.")
+		return jsonrpc.Reply.nothing()
+	end 'conversion'
+	var incomplete = shortRename(asked, index: index, sought: answer.sought, standing: standing)
+	if not incomplete.isEmpty() then return incompleteRename(incomplete)
 	let files = placedUses(asked, answer: answer, renaming: true, incomplete: incomplete)
 	if not incomplete.isEmpty() then return incompleteRename(incomplete)
 	return renameReply(files, newName: newName)
 end 'renameAnswer'
 
-function incompleteRename(modules StringArray) returns jsonrpc.Reply
-	warnReader("Cannot rename because references may be incomplete in {modules.joined(separator: ", ")}.")
+// shortRename are the modules that may hide a use that a rename would have to write.
+function shortRename(asked Asked, index UseIndex, sought LeftOutSought, standing Option with Count) returns IncompleteModules
+	var incomplete = index.incomplete.clone()
+	addLeftOut(asked.snapshot, sought: sought, standing: standing, into: incomplete)
+	return incomplete
+end 'shortRename'
+
+function incompleteRename(modules IncompleteModules) returns jsonrpc.Reply
+	warnShort("Cannot rename because references", modules: modules)
 	return jsonrpc.Reply.nothing()
 end 'incompleteRename'
 
 function labelRename(asked Asked, block Block, lines LineIndex, newName String) returns jsonrpc.Reply
 	var spans = Renamed.create(0)
-	spans.push(RenamedSpan.name(lines.spanOf(block.nameAt, until: block.nameEnd())))
-	let closer = block.closer.clone().unwrap()
-	spans.push(RenamedSpan.name(lines.spanOf(closer, until: endOfName(closer, name: block.name))))
+	for at in block.namesAt() 'names'
+		spans.push(RenamedSpan.name(lines.spanOf(at, until: endOfName(at, name: block.name))))
+	end 'names'
 	var files = RenamedFiles.create(0)
 	files.push(RenamedFile.of(asked.document.uri.clone(), spans: spans))
 	return renameReply(files, newName: newName)

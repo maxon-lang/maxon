@@ -249,6 +249,9 @@ public type InitializeResult
 	public var hasCompletionProvider = false
 	public var hasDefinitionProvider = false
 	public var hasReferencesProvider = false
+	public var hasWorkspaceSymbolProvider = false
+	public var hasCallHierarchyProvider = false
+	public var hasImplementationProvider = false
 	public var hasFormattingProvider = false
 	public var hasDocumentSymbolProvider = false
 	public var hasFoldingRangeProvider = false
@@ -943,6 +946,17 @@ public type LspClient
 		return notices
 	end 'takeProjectLoadingNotices'
 
+	// awaitProjectLoadingNotices takes the notices that came once there are at least wanted of them.
+	public function awaitProjectLoadingNotices(mutates self, wanted ElementIndex) returns ProjectLoadingNoticeArray throws LspClientError
+		let started = Clock.nowMs()
+		var notices = try self.takeProjectLoadingNotices()
+		while notices.count() < wanted 'untilNoticed'
+			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("{notices.count()} of {wanted} notices of a load arrived within {ProjectCheckPublishFailureBoundMs} ms")
+			notices.append(try self.takeProjectLoadingNotices())
+		end 'untilNoticed'
+		return notices
+	end 'awaitProjectLoadingNotices'
+
 	public function takeLogMessages(mutates self, needle String) returns StringArray throws LspClientError
 		var messages = StringArray.create(0)
 		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isLogMessageContaining(candidate, needle: needle), take: StashTake.every) 'eachLog'
@@ -1111,18 +1125,96 @@ public type LspClient
 	end 'definition'
 
 	function references(mutates self, uri String, line LspCoordinate, character LspCoordinate, includeDeclaration bool = false) returns String throws LspClientError
+		return try self.awaitReferences(try self.startReferences(uri, line: line, character: character, includeDeclaration: includeDeclaration))
+	end 'references'
+
+	function startReferences(mutates self, uri String, line LspCoordinate, character LspCoordinate, includeDeclaration bool = false) returns LspRequestIdNumber throws LspClientError
 		var doc = JsonDoc.create()
 		var context = JsonObjectBuilder.create()
 		context.putBool(doc, key: "includeDeclaration", value: includeDeclaration)
-		let (reply, result) = try self.requestWithContext(MethodReferences, uri: uri, line: line, character: character, doc: doc, context: context)
-		var locations = StringArray.create(0)
-		for id in try elementsOf(reply, id: result) 'eachLocation'
-			let path = try stringMember(reply, of: id, key: UriKey)
-			let span = try readRange(reply, id: try memberNode(reply, of: id, key: RangeKey))
-			locations.push("{path}:{span.startLine}:{span.startCharacter}-{span.endLine}:{span.endCharacter}")
-		end 'eachLocation'
-		return locations.joined(separator: " ")
-	end 'references'
+		return try self.startRequestWithContext(MethodReferences, uri: uri, line: line, character: character, doc: doc, context: context)
+	end 'startReferences'
+
+	function awaitReferences(mutates self, id LspRequestIdNumber) returns String throws LspClientError
+		let (reply, result) = try self.awaitReply(id)
+		return try locationsText(reply, id: result)
+	end 'awaitReferences'
+
+	// cancelRequest tells the server that nobody waits for the answer of the request id any more.
+	function cancelRequest(id LspRequestIdNumber) throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodCancelRequest)
+		var params = JsonObjectBuilder.create()
+		params.putInt(doc, key: JsonRpcIdKey, value: id as JsonInteger)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		try self.sendNotification(doc, message: message)
+	end 'cancelRequest'
+
+	// workspaceSymbols is each symbol the server finds for query, `name kind container uri:l:c-l:c`, in its order.
+	function workspaceSymbols(mutates self, query String) returns StringArray throws LspClientError
+		var doc = JsonDoc.create()
+		var message = beginMessage(doc, method: MethodWorkspaceSymbol)
+		var params = JsonObjectBuilder.create()
+		params.putString(doc, key: QueryKey, value: query)
+		let jsonRpcParamsNode = params.finish(doc)
+		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
+		let (reply, result) = try self.sendRequest(doc, message: message)
+		var symbols = StringArray.create(0)
+		for id in try elementsOf(reply, id: result) 'eachSymbol'
+			let name = try stringMember(reply, of: id, key: NameKey)
+			let kind = try integerMember(reply, of: id, key: KindKey)
+			var container = ""
+			if hasMember(reply, of: id, key: ContainerNameKey) then container = " {try stringMember(reply, of: id, key: ContainerNameKey)}"
+			let location = try memberNode(reply, of: id, key: LocationKey)
+			let path = try stringMember(reply, of: location, key: UriKey)
+			let span = try readRange(reply, id: try memberNode(reply, of: location, key: RangeKey))
+			symbols.push("{name} {kind}{container} {path}:{span.startLine}:{span.startCharacter}-{span.endLine}:{span.endCharacter}")
+		end 'eachSymbol'
+		return symbols
+	end 'workspaceSymbols'
+
+	function implementations(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns String throws LspClientError
+		let (reply, result) = try self.positionRequest(MethodImplementation, uri: uri, line: line, character: character)
+		return try locationsText(reply, id: result)
+	end 'implementations'
+
+	// preparedCalls are the call hierarchy items at the position, none where the server answers `null`.
+	function preparedCalls(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns HierarchyEntries throws LspClientError
+		let (reply, result) = try self.positionRequest(MethodPrepareCallHierarchy, uri: uri, line: line, character: character)
+		var entries = HierarchyEntries.create(0)
+		if isNull(reply, id: result) then return entries
+		for id in try elementsOf(reply, id: result) 'eachItem'
+			entries.push(try hierarchyEntry(reply, item: id, sites: StringArray.create(0)))
+		end 'eachItem'
+		return entries
+	end 'preparedCalls'
+
+	// incomingCalls and outgoingCalls send back an item the server answered, as a client expands one.
+	function incomingCalls(mutates self, item String) returns HierarchyEntries throws LspClientError
+		return try self.hierarchyCalls(MethodIncomingCalls, item: item, side: "from")
+	end 'incomingCalls'
+
+	function outgoingCalls(mutates self, item String) returns HierarchyEntries throws LspClientError
+		return try self.hierarchyCalls(MethodOutgoingCalls, item: item, side: "to")
+	end 'outgoingCalls'
+
+	function hierarchyCalls(mutates self, method String, item String, side String) returns HierarchyEntries throws LspClientError
+		let id = self.nextRequestId
+		self.nextRequestId = try id + 1 otherwise panic("out of range")
+		try self.writeFrame("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":\{\"item\":{item}\}\}")
+		let (reply, result) = try self.awaitReply(id)
+		var entries = HierarchyEntries.create(0)
+		if isNull(reply, id: result) then return entries
+		for call in try elementsOf(reply, id: result) 'eachCall'
+			var sites = StringArray.create(0)
+			for range in try elementsOf(reply, id: try memberNode(reply, of: call, key: "fromRanges")) 'eachRange'
+				sites.push(try lineRangeText(reply, id: range))
+			end 'eachRange'
+			entries.push(try hierarchyEntry(reply, item: try memberNode(reply, of: call, key: side), sites: sites))
+		end 'eachCall'
+		return entries
+	end 'hierarchyCalls'
 
 	function takeWarnings(mutates self) returns StringArray throws LspClientError
 		var warnings = StringArray.create(0)
@@ -1159,14 +1251,18 @@ public type LspClient
 	end 'completionWithTrigger'
 
 	function requestWithContext(mutates self, method String, uri String, line LspCoordinate, character LspCoordinate, mutates doc JsonDoc, mutates context JsonObjectBuilder) returns (JsonDoc, JsonNodeId) throws LspClientError
+		return try self.awaitReply(try self.startRequestWithContext(method, uri: uri, line: line, character: character, doc: doc, context: context))
+	end 'requestWithContext'
+
+	function startRequestWithContext(mutates self, method String, uri String, line LspCoordinate, character LspCoordinate, mutates doc JsonDoc, mutates context JsonObjectBuilder) returns LspRequestIdNumber throws LspClientError
 		var message = beginMessage(doc, method: method)
 		var params = positionParams(doc, uri: uri, line: line, character: character)
 		let contextNode = context.finish(doc)
 		params.putNode(doc, key: ContextKey, value: contextNode)
 		let jsonRpcParamsNode = params.finish(doc)
 		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
-		return try self.sendRequest(doc, message: message)
-	end 'requestWithContext'
+		return try self.sendWithoutAwaiting(doc, message: message)
+	end 'startRequestWithContext'
 
 	public function formatting(mutates self, uri String, tabSize TabWidth, insertSpaces bool) returns FormattingResult throws LspClientError
 		var doc = JsonDoc.create()
@@ -1771,12 +1867,74 @@ end 'clientCapabilities'
 // `capabilities.textDocument`. `synchronization` is what makes `didOpen` / `didChange` / `didClose`
 // legal; the rest are the requests the client exposes.
 function declaredTextDocumentFeatures() returns StringArray
-	return ["synchronization", "hover", "completion", "definition", "references", "formatting", "documentSymbol", "foldingRange", "linkedEditingRange", "rename", "codeAction", "semanticTokens"]
+	return ["synchronization", "hover", "completion", "definition", "references", "formatting", "documentSymbol", "foldingRange", "linkedEditingRange", "rename", "codeAction", "semanticTokens", "callHierarchy", "implementation"]
 end 'declaredTextDocumentFeatures'
 
 // ============================================================================================
 // READING A REPLY
 // ============================================================================================
+
+// HierarchyEntry is one item of a call hierarchy answer: `item` is its JSON, which a client sends back to expand it, and
+// `sites` the ranges of the calls, for an entry that is a call.
+public type HierarchyEntry
+	public var name as String
+	public var item as String
+	var kind as JsonInteger
+	var detail as String
+	var at as String
+	var whole as String
+	var sites as StringArray
+
+	static function make(consumes name String, consumes item String, kind JsonInteger, consumes detail String, consumes at String, consumes whole String, consumes sites StringArray) returns HierarchyEntry
+		return HierarchyEntry{name: name, item: item, kind: kind, detail: detail, at: at, whole: whole, sites: sites}
+	end 'make'
+
+	// isIn is whether the item's file is the one uri names.
+	function isIn(uri String) returns bool
+		return at.startsWith("{uri}:")
+	end 'isIn'
+
+	// text is the entry's name, symbol kind, detail and name range, and then the ranges of its calls.
+	function text() returns String
+		let named = "{name}|{kind}|{detail}|{at}"
+		if sites.isEmpty() then return named
+		return "{named} @ {sites.joined(separator: " ")}"
+	end 'text'
+end 'HierarchyEntry'
+
+typealias HierarchyEntries = Array with HierarchyEntry
+
+// entryTexts is the text of each entry, a line each.
+function entryTexts(entries HierarchyEntries) returns String
+	var texts = StringArray.create(0)
+	for entry in entries 'entries'
+		texts.push(entry.text())
+	end 'entries'
+	return texts.joined(separator: "\n")
+end 'entryTexts'
+
+function hierarchyEntry(doc JsonDoc, item JsonNodeId, consumes sites StringArray) returns HierarchyEntry throws LspClientError
+	let uri = try stringMember(doc, of: item, key: UriKey)
+	let selection = try lineRangeText(doc, id: try memberNode(doc, of: item, key: "selectionRange"))
+	let whole = try lineRangeText(doc, id: try memberNode(doc, of: item, key: RangeKey))
+	let detail = try stringMember(doc, of: item, key: "detail") if hasMember(doc, of: item, key: "detail") else ""
+	return HierarchyEntry.make(try stringMember(doc, of: item, key: NameKey), item: Json.stringifyPrettyNode(doc, root: item), kind: try integerMember(doc, of: item, key: "kind"), detail: detail, at: "{uri}:{selection}", whole: whole, sites: sites)
+end 'hierarchyEntry'
+
+function lineRangeText(doc JsonDoc, id JsonNodeId) returns String throws LspClientError
+	let span = try readRange(doc, id: id)
+	return "{span.startLine}:{span.startCharacter}-{span.endLine}:{span.endCharacter}"
+end 'lineRangeText'
+
+// locationsText is each location of an answer as `uri:range`, in the answer's order.
+function locationsText(doc JsonDoc, id JsonNodeId) returns String throws LspClientError
+	var locations = StringArray.create(0)
+	for location in try elementsOf(doc, id: id) 'eachLocation'
+		let path = try stringMember(doc, of: location, key: UriKey)
+		locations.push("{path}:{try lineRangeText(doc, id: try memberNode(doc, of: location, key: RangeKey))}")
+	end 'eachLocation'
+	return locations.joined(separator: " ")
+end 'locationsText'
 
 // Strict correlation on the integer `id`. A notification carries none and a reply to another request
 // carries a different one; both are somebody else's message. A
@@ -1836,6 +1994,9 @@ function readAdvertised(replyDoc JsonDoc, result JsonNodeId) returns InitializeR
 	advertised.hasCompletionProvider = advertises(replyDoc, capabilities: capabilities, key: CompletionProviderKey)
 	advertised.hasDefinitionProvider = advertises(replyDoc, capabilities: capabilities, key: DefinitionProviderKey)
 	advertised.hasReferencesProvider = advertises(replyDoc, capabilities: capabilities, key: ReferencesProviderKey)
+	advertised.hasWorkspaceSymbolProvider = advertises(replyDoc, capabilities: capabilities, key: WorkspaceSymbolProviderKey)
+	advertised.hasCallHierarchyProvider = advertises(replyDoc, capabilities: capabilities, key: CallHierarchyProviderKey)
+	advertised.hasImplementationProvider = advertises(replyDoc, capabilities: capabilities, key: ImplementationProviderKey)
 	advertised.hasFormattingProvider = advertises(replyDoc, capabilities: capabilities, key: FormattingProviderKey)
 	advertised.hasDocumentSymbolProvider = advertises(replyDoc, capabilities: capabilities, key: DocumentSymbolProviderKey)
 	advertised.hasFoldingRangeProvider = advertises(replyDoc, capabilities: capabilities, key: FoldingRangeProviderKey)
@@ -2282,6 +2443,14 @@ let MethodDidChange = "textDocument/didChange"
 
 let MethodDidClose = "textDocument/didClose"
 
+let MethodImplementation = "textDocument/implementation"
+
+let MethodPrepareCallHierarchy = "textDocument/prepareCallHierarchy"
+
+let MethodIncomingCalls = "callHierarchy/incomingCalls"
+
+let MethodOutgoingCalls = "callHierarchy/outgoingCalls"
+
 let MethodHover = "textDocument/hover"
 
 let MethodDefinition = "textDocument/definition"
@@ -2297,6 +2466,14 @@ let MethodDocumentSymbol = "textDocument/documentSymbol"
 let MethodFoldingRange = "textDocument/foldingRange"
 
 let MethodLinkedEditingRange = "textDocument/linkedEditingRange"
+
+let MethodWorkspaceSymbol = "workspace/symbol"
+
+let QueryKey = "query"
+
+let ContainerNameKey = "containerName"
+
+let LocationKey = "location"
 
 let MethodRename = "textDocument/rename"
 
@@ -2341,6 +2518,8 @@ let MethodNeverServed = "maxon/aMethodNoServerServes"
 let MethodPublishDiagnostics = "textDocument/publishDiagnostics"
 
 let MethodProjectLoading = "maxon/projectLoading"
+
+let MethodCancelRequest = "$/cancelRequest"
 
 let MethodLogMessage = "window/logMessage"
 
@@ -2415,6 +2594,12 @@ let CompletionProviderKey = "completionProvider"
 let DefinitionProviderKey = "definitionProvider"
 
 let ReferencesProviderKey = "referencesProvider"
+
+let WorkspaceSymbolProviderKey = "workspaceSymbolProvider"
+
+let CallHierarchyProviderKey = "callHierarchyProvider"
+
+let ImplementationProviderKey = "implementationProvider"
 
 let FormattingProviderKey = "documentFormattingProvider"
 

@@ -1,0 +1,99 @@
+// CheckTally counts the checks that the checkers of a session begin.
+service CheckTally
+	var begun as Count
+
+	static function create() returns Self
+		return Self{begun: 0}
+	end 'create'
+
+	export function begins(mutates self)
+		begun = table.successor(begun)
+	end 'begins'
+
+	export function total() returns Count
+		return begun
+	end 'total'
+end 'CheckTally'
+
+// TalliedChecker is a checker that tells tally of each check it begins.
+type TalliedChecker implements lsp.Checker
+	var checker as lsp.Checker
+	var tally as CheckTally.handle
+
+	static function make(consumes checker lsp.Checker, tally CheckTally.handle) returns TalliedChecker
+		return TalliedChecker{checker: checker, tally: tally.clone()}
+	end 'make'
+
+	function check(mutates self, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns lsp.CheckAnswer
+		try tally.begins() otherwise panic("TalliedChecker.check: the tally ended before the session")
+		return checker.check(files, version: version, stop: stop, records: records)
+	end 'check'
+
+	function readFilesMoved(records lsp.DiskRecords.handle, event Count) returns bool
+		return checker.readFilesMoved(records, event: event)
+	end 'readFilesMoved'
+
+	function readPlaces() returns frozen with project.RestedPlaces
+		return checker.readPlaces()
+	end 'readPlaces'
+end 'TalliedChecker'
+
+// TalliedCompiler is the language server's compiler with checkers that tell tally of their checks.
+type TalliedCompiler implements lsp.Compiler
+	var compiler as LspCompiler
+	var tally as CheckTally.handle
+
+	static function make(consumes compiler LspCompiler, tally CheckTally.handle) returns TalliedCompiler
+		return TalliedCompiler{compiler: compiler, tally: tally.clone()}
+	end 'make'
+
+	function home() returns ast.Home
+		return compiler.home()
+	end 'home'
+
+	function checkerOf(root lsp.ProjectRoot) returns lsp.Checker
+		return TalliedChecker.make(compiler.checkerOf(root), tally: tally)
+	end 'checkerOf'
+
+	function generator() returns lsp.Generator
+		return compiler.generator()
+	end 'generator'
+
+	function resolver() returns lsp.Resolver
+		return compiler.resolver()
+	end 'resolver'
+
+	function recordReading(projectDir String, records lsp.DiskRecords.handle, event Count) returns lsp.RecordReading
+		return compiler.recordReading(projectDir, records: records, event: event)
+	end 'recordReading'
+end 'TalliedCompiler'
+
+// questionOf asks a child's session for the references of `helped` at its call in the main file of a program, with a file of
+// tests that calls it too where tested, and is the answer and how many checks it took.
+function questionOf(name String, tested bool) returns (String, Count)
+	var made = TestDirectory.make("maxon-question", of: name)
+	let main = FilePath.joinedSpelling(made.path, name: "main.maxon")
+	writeSource(FilePath.joinedSpelling(made.path, name: "app.maxproj"), text: "")
+	writeSource(main, text: "function helped() returns ExitCode\n\treturn 0\nend 'helped'\n\nfunction main() returns ExitCode\n\treturn helped()\nend 'main'\n")
+	if tested then writeSource(FilePath.joinedSpelling(made.path, name: "a.maxtest"), text: "test 'helps'\n\tif helped() != 0 then panic(\"helped\")\nend 'helps'\n")
+	let tally = spawn CheckTally.create()
+	let compiler = LspCompiler.make(made.process.options(checkoutHome(), cache: TestCache.cold))
+	let request = "\{\"question\":\"references\",\"path\":{Json.quote(main)},\"line\":5,\"character\":8,\"includeDeclaration\":true\}"
+	let answer = match consumes lsp.questionAnswer(TalliedCompiler.make(compiler, tally: tally.handle), request: request) 'answer'
+		answered(text) gives text
+		refused(problem) panic("the question was refused: {problem}")
+	end 'answer'
+	let checks = await (try tally.handle.total() otherwise panic("the tally ended before its question"))
+	tally.handle.shutdown()
+	tally.wait()
+	made.ended()
+	return (answer, checks)
+end 'questionOf'
+
+test 'a session of one question makes one check, with or without files of tests'
+	let (tested, testedChecks) = questionOf("tested", tested: true)
+	let (untested, untestedChecks) = questionOf("untested", tested: false)
+	if not tested.contains("a.maxtest") then panic("the answer leaves the file of tests out: {tested}")
+	if untested.contains("a.maxtest") then panic("the answer names a file of tests that is not there: {untested}")
+	if testedChecks != 1 or untestedChecks != 1 then panic("a question took {testedChecks} checks with a file of tests and {untestedChecks} without, not 1 and 1")
+end 'a session of one question makes one check, with or without files of tests'

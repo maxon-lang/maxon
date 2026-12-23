@@ -121,7 +121,8 @@ end 'readAt'
 
 // siteAt is the name at the byte read, as the check resolved it.
 function siteAt(asked Asked, read ReadAt) returns Option with NameSite
-	let sites = sitesOf(asked.snapshot.project, module: read.file.module, file: read.file)
+	var others = ProjectReading.new()
+	let sites = sitesOf(asked.snapshot.project, module: read.file.module, file: read.file, others: others)
 	var found = false
 	var best = 0 as Count
 	var bestUntil = 0 as Count
@@ -158,21 +159,58 @@ function spansOffset(module ast.Module, id ast.NodeID, offset Count) returns boo
 	return offset < declarationEnd(module, id: id, start: start)
 end 'spansOffset'
 
-// functionHolding is the function of the module whose declaration spans the offset, the one that starts last where the
-// span of a function that its file leaves open reaches over the next one.
-function functionHolding(m ast.Module, offset Count) returns Option with ast.FuncDecl
-	var holding as Option with ast.FuncDecl
-	holding = Option.none
-	var latest = 0 as Count
-	for f in functionsOf(m) 'functions'
-		let begins = m.tree.startOf(f.id) as Count
-		if begins < latest or offset < begins then continue 'functions'
-		if offset >= spanEnd(m, start: begins, closer: f.closer, endRef: f.endRef) then continue 'functions'
-		holding = Option.some(f.clone())
-		latest = begins
-	end 'functions'
-	return holding
-end 'functionHolding'
+// Bytes are the bytes of a module's text from from until until.
+type Bytes
+	var from as Count
+	var until as Count
+
+	static function of(from Count, until Count) returns Bytes
+		return Bytes{from: from, until: until}
+	end 'of'
+
+	// expression is where the expression node is written, to the end of its line where its end is not known.
+	static function expression(tree ast.Tree, node ast.NodeID) returns Bytes
+		match consumes ast.exprExtent(tree, e: node) 'extent'
+			some(x) then return Bytes.of(x.begin as Count, until: x.until as Count)
+			none then break 'extent'
+		end 'extent'
+		let start = ast.exprStart(tree, e: node)
+		return Bytes.of(start, until: ast.logicalLineEnd(tree, at: start))
+	end 'expression'
+
+	// calledName is the name that the callee of a written call writes, or the whole callee where it writes none.
+	static function calledName(tree ast.Tree, callee ast.NodeID) returns Bytes
+		return match ast.useNameStart(tree, id: callee) 'name'
+			some(at) gives Bytes.of(at, until: ast.nameEnd(tree, at: at))
+			none gives Bytes.expression(tree, node: callee)
+		end 'name'
+	end 'calledName'
+end 'Bytes'
+
+// bytesHolding are the bytes of what holds a name at the byte at of the module that no declaration or member declares: the
+// function whose declaration spans it, or else the declaration of the module's top that it stands in.
+function bytesHolding(module ast.Module, at Count) returns Bytes
+	match consumes ModuleFunctions.of(module).holding(at) 'function'
+		some(f) then return bytesOfDeclaration(module, id: f.id)
+		none then break
+	end 'function'
+	var holder = NoNode
+	var from = 0 as Count
+	for decl in module.decls 'decls'
+		let start = module.tree.startOf(decl.nodeID()) as Count
+		if start <= at and (holder == NoNode or start >= from) 'later'
+			holder = decl.nodeID()
+			from = start
+		end 'later'
+	end 'decls'
+	if holder == NoNode then panic("bytesHolding: a name in no declaration of its module")
+	return bytesOfDeclaration(module, id: holder)
+end 'bytesHolding'
+
+function bytesOfDeclaration(module ast.Module, id ast.NodeID) returns Bytes
+	let start = module.tree.startOf(id) as Count
+	return Bytes.of(start, until: declarationEnd(module, id: id, start: start))
+end 'bytesOfDeclaration'
 
 function declarationEnd(module ast.Module, id ast.NodeID, start Count) returns Count
 	let (closer, endRef) = endsOf(module, id: id)
@@ -217,14 +255,12 @@ end 'declEnds'
 // sitesOf are the names of the module's tree in the file, each with what the check resolved it to; a name the check resolved
 // to nothing is left out. The check writes a node in place of one it rewrites (a bare call of a method is `self.method()`),
 // after the parser's nodes, so of two names at one span the later is the one the check read, and the earlier is left out.
-function sitesOf(p ast.Project, module Count, file ModuleFile) returns NameSites
+function sitesOf(p ast.Project, module Count, file ModuleFile, mutates others ProjectReading) returns NameSites
 	let m = p.moduleAt(module)
 	let tree = share(m.tree)
 	let typing = p.typingAt(module)
 	let resolution = p.resolutionAt(module)
-	let callees = ast.calleesOf(tree)
-	let locals = localBindings(typing)
-	let members = memberBindings(m)
+	let reading = ModuleReading.of(p, module: module)
 	var sites = NameSites.create(0)
 	var lastAtStart = SiteIndexes.new()
 	for at in 1 upto tree.records.count() 'records'
@@ -237,14 +273,14 @@ function sitesOf(p ast.Project, module Count, file ModuleFile) returns NameSites
 		end 'name'
 		let until = ast.nameEnd(tree, at: start)
 		if until <= start then continue 'records'
-		match consumes referentOf(p, m: m, typing: typing, resolution: resolution, callees: callees, locals: locals, members: members, id: id) 'referent'
+		match consumes referentOf(p, m: m, typing: typing, resolution: resolution, reading: reading, id: id) 'referent'
 			some(referent) then sites.push(NameSite.make(id, at: start, until: until, referent: referent))
 			none then continue 'records'
 		end 'referent'
 		lastAtStart.insert(start, value: sites.count() - 1)
 	end 'records'
 	// After the nodes, so that a name that no node spells is read as what it names.
-	for site in writtenSites(p, module: module, file: file, locals: locals) 'written'
+	for site in writtenSites(p, module: module, file: file, reading: reading, others: others) 'written'
 		sites.push(site.clone())
 		lastAtStart.insert(site.at, value: sites.count() - 1)
 	end 'written'
@@ -279,22 +315,22 @@ function isNamedDeclaration(kind ast.NodeKind) returns bool
 end 'isNamedDeclaration'
 
 // referentOf is what the name the node id writes stands for, as the module's resolve and check recorded it.
-function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, callees ast.Callees, locals LocalBindings, members MemberBindings, id ast.NodeID) returns Option with Referent
+function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, reading ModuleReading, id ast.NodeID) returns Option with Referent
 	let kind = m.tree.kindOf(id)
 	let key = id as Count
 	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr 'used'
 		var slot as Count
-		if callees.find(key, slot: slot) 'called'
-			let called = calledReferent(typing, call: callees.valueAt(slot))
+		if reading.callees.find(key, slot: slot) 'called'
+			let called = calledReferent(typing, call: reading.callees.valueAt(slot))
 			if called.isSome() then return called
 		end 'called'
-		if kind == ast.NodeKind.nameExpr then return namedReferent(p, m: m, typing: typing, resolution: resolution, id: id)
+		if kind == ast.NodeKind.nameExpr then return namedReferent(p, m: m, typing: typing, resolution: resolution, reading: reading, id: id)
 		let member = memberReferent(p, tree: m.tree, typing: typing, id: id)
 		if member.isSome() then return member
 		return nestedAliasReferent(p, m: m, resolution: resolution, id: id)
 	end 'used'
 	if kind == ast.NodeKind.typeRef or kind == ast.NodeKind.structLitExpr then return typeReferent(p, typing: typing, resolution: resolution, id: id)
-	return Option.some(declaredReferent(m, typing: typing, locals: locals, members: members, id: id))
+	return Option.some(declaredReferent(m, typing: typing, reading: reading, id: id))
 end 'referentOf'
 
 function calledReferent(typing ast.Typing, call ast.NodeID) returns Option with Referent
@@ -307,16 +343,16 @@ function calledReferent(typing ast.Typing, call ast.NodeID) returns Option with 
 	return Option.none
 end 'calledReferent'
 
-function namedReferent(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, id ast.NodeID) returns Option with Referent
+function namedReferent(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, reading ModuleReading, id ast.NodeID) returns Option with Referent
 	let key = id as Count
 	var slot as Count
 	if typing.names.find(key, slot: slot) 'named'
 		let info = typing.names.valueAt(slot)
 		match info.kind 'kind'
-			nameLocal then return localReferent(p, m: m, typing: typing, id: id, local: info.local)
+			nameLocal then return localReferent(p, m: m, typing: typing, reading: reading, id: id, local: info.local)
 			nameConst then return declRefReferent(p, ref: info.decl)
 			nameFunc then return Option.some(Referent.function(info.func))
-			nameSelfField then return selfFieldReferent(m.tree, typing: typing, info: info, id: id)
+			nameSelfField then return selfFieldReferent(m.tree, typing: typing, receivers: reading.receivers, info: info, id: id)
 			namePromiseHandle then return Option.none
 			nameUnresolved then return Option.none
 		end 'kind'
@@ -329,33 +365,29 @@ end 'namedReferent'
 // localReferent is what the name id, which the check read as local, stands for: the local that a capture stands for, or the
 // field that a factory assigns before its literal; none where the name is not the local's, as where a closure reads a field
 // or calls a method through the receiver it captured.
-function localReferent(p ast.Project, m ast.Module, typing ast.Typing, id ast.NodeID, local ast.LocalID) returns Option with Referent
-	let declared = capturedLocal(typing, local: local)
+function localReferent(p ast.Project, m ast.Module, typing ast.Typing, reading ModuleReading, id ast.NodeID, local ast.LocalID) returns Option with Referent
+	let declared = capturedLocal(typing, captures: reading.captures, local: local)
 	let entry = typing.localAt(declared as Count)
 	let written = m.tree.nameAt(ast.nameExprNameRef(m.tree, id: id))
-	if entry.deferredField then return deferredFieldReferent(p, m: m, id: id, field: written)
+	if entry.deferredField then return deferredFieldReferent(p, m: m, functions: reading.functions, id: id, field: written)
 	if isDeclaredByNoName(m.tree, entry: entry) and written != entry.name then return Option.none
 	return Option.some(Referent.local(m.id, local: declared))
 end 'localReferent'
 
 // capturedLocal is the local that local stands for: itself, or through each closure around it the one that was captured.
-function capturedLocal(typing ast.Typing, local ast.LocalID) returns ast.LocalID
+function capturedLocal(typing ast.Typing, captures CaptureOrigins, local ast.LocalID) returns ast.LocalID
 	var found = local
 	while typing.localAt(found as Count).isCapture 'capture'
-		let inner = found
-		for slot in typing.closures.inTableOrder() 'closures'
-			for capture in typing.closures.valueAt(slot).captures 'captures'
-				if capture.innerLocal == inner then found = capture.outerLocal
-			end 'captures'
-		end 'closures'
-		if found == inner then break 'capture'
+		var slot as Count
+		if not captures.find(found as Count, slot: slot) then break 'capture'
+		found = captures.valueAt(slot)
 	end 'capture'
 	return found
 end 'capturedLocal'
 
-function deferredFieldReferent(p ast.Project, m ast.Module, id ast.NodeID, field String) returns Option with Referent
+function deferredFieldReferent(p ast.Project, m ast.Module, functions ModuleFunctions, id ast.NodeID, field String) returns Option with Referent
 	var factory as ast.FuncDecl
-	match consumes functionHolding(m, offset: m.tree.startOf(id) as Count) 'holding'
+	match consumes functions.holding(m.tree.startOf(id) as Count) 'holding'
 		some(found) then factory = found
 		none then return Option.none
 	end 'holding'
@@ -373,19 +405,13 @@ end 'deferredFieldReferent'
 
 // A closure records its captured receiver. A bare field of a method has no holder recorded, but only a method
 // declares a receiver, so its declaration is the last such declaration before the read in source order.
-function selfFieldReferent(tree ast.Tree, typing ast.Typing, info ast.NameInfo, id ast.NodeID) returns Option with Referent
+function selfFieldReferent(tree ast.Tree, typing ast.Typing, receivers Receivers, info ast.NameInfo, id ast.NodeID) returns Option with Referent
 	if info.local != ast.noLocal then return Option.some(Referent.field(typing.localType(info.local), index: info.fieldIndex))
-	let read = tree.startOf(id)
-	var latest = 0 as diag.U32
-	var receiver = ast.noType
-	for local in typing.locals 'locals'
-		if not local.isSelf then continue 'locals'
-		let start = tree.startOf(local.definedAt)
-		if start <= read and start >= latest 'nearer'
-			latest = start
-			receiver = local.ty
-		end 'nearer'
-	end 'locals'
+	var receiver as ast.TypeID
+	match consumes receivers.latestAt(tree.startOf(id) as Count) 'receiver'
+		some(found) then receiver = found
+		none then return Option.none
+	end 'receiver'
 	if receiver == ast.noType then return Option.none
 	return Option.some(Referent.field(receiver, index: info.fieldIndex))
 end 'selfFieldReferent'
@@ -399,7 +425,8 @@ function memberReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.
 		if info.kind == ast.MemberKind.memberField then return fieldWritten(p, tree: tree, id: id, info: info)
 		if info.kind == ast.MemberKind.memberRawField or info.kind == ast.MemberKind.memberCaseRawField 'raw'
 			let owner = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: info.ownerTy)
-			let entry = typeEntryOf(p, t: owner)
+			let slot = ast.TypeSlot.none()
+			let entry = declaredType(p, slot: slot, t: owner)
 			if not entry.hasDecl or entry.decl.module == diag.stdlibID then return Option.none
 			let raw = moduleOf(p, id: entry.decl.module).tables.rawType(owner)
 			if raw == ast.noType then return Option.none
@@ -495,13 +522,13 @@ end 'declRefReferent'
 
 // declaredReferent is what a declaration's own name stands for: the local it binds, where it binds one, the member of a
 // type it declares, or the declaration.
-function declaredReferent(m ast.Module, typing ast.Typing, locals LocalBindings, members MemberBindings, id ast.NodeID) returns Referent
+function declaredReferent(m ast.Module, typing ast.Typing, reading ModuleReading, id ast.NodeID) returns Referent
 	var slot as Count
 	if typing.nodeLocals.find(id as Count, slot: slot) then return Referent.local(m.id, local: typing.nodeLocals.valueAt(slot))
 	var bound as Count
-	if locals.find(id as Count, slot: bound) and m.tree.kindOf(id) != ast.NodeKind.funcDecl then return Referent.local(m.id, local: locals.valueAt(bound))
+	if reading.locals.find(id as Count, slot: bound) and m.tree.kindOf(id) != ast.NodeKind.funcDecl then return Referent.local(m.id, local: reading.locals.valueAt(bound))
 	var member as Count
-	if members.find(id as Count, slot: member) then return members.valueAt(member).clone()
+	if reading.members.find(id as Count, slot: member) then return reading.members.valueAt(member).clone()
 	return Referent.declaration(m.id, node: id)
 end 'declaredReferent'
 
@@ -567,7 +594,11 @@ function functionPlace(p ast.Project, func ast.FuncID) returns Option with Place
 	let origin = entry.genericOrigin
 	if origin != ast.noFunc and origin != func then return functionPlace(p, func: origin)
 	if entry.module == diag.stdlibID or entry.nodeID == NoNode then return Option.none
-	return Option.some(Place.of(entry.module, at: nameStartOf(moduleOf(p, id: entry.module).tree, id: entry.nodeID)))
+	// A function the compiler makes stands at the node that asked for it (a lookup of a case, at its call), which declares it
+	// nowhere.
+	let tree = share(moduleOf(p, id: entry.module).tree)
+	if not isNamedDeclaration(tree.kindOf(entry.nodeID)) then return Option.none
+	return Option.some(Place.of(entry.module, at: nameStartOf(tree, id: entry.nodeID)))
 end 'functionPlace'
 
 // typeEntryOf is the entry of the declared type that t is, or is an instance of.
@@ -609,9 +640,14 @@ function memberPlace(p ast.Project, owner ast.TypeID, index Count, field bool) r
 	end 'decl'
 	let m = moduleOf(p, id: ref.module)
 	let decl = m.declAt(ref.ordinal as Count)
-	let nodes = messageNodes(decl) if isRequestShape(p, entry: declaredType(p, slot: ast.TypeSlot.none(), t: owner)) else memberNodesOf(decl, fields: field)
-	if index >= nodes.count() then return Option.none
-	return Option.some(Place.of(m.id, at: nameStartOf(m.tree, id: nodes.get(index))))
+	// A request union has cases alone, so a field asks nothing of it.
+	let message = not field and isRequestShape(p, entry: declaredType(p, slot: ast.TypeSlot.none(), t: owner))
+	var node as ast.NodeID
+	match consumes messageNodeAt(decl, index: index) if message else memberNodeAt(decl, index: index, fields: field) 'member'
+		some(found) then node = found
+		none then return Option.none
+	end 'member'
+	return Option.some(Place.of(m.id, at: nameStartOf(m.tree, id: node)))
 end 'memberPlace'
 
 // isRequestShape is whether entry, which has a declaration, is a service's request union or that union's companion. The
@@ -622,66 +658,73 @@ function isRequestShape(p ast.Project, entry ast.TypeEntry) returns bool
 	return entry.name == request or entry.name == ast.nestedAliasName(request, name: ast.unionCasesMember)
 end 'isRequestShape'
 
-// messageNodes are the messages that the declaration of a service declares, in the order of its request union's cases.
-function messageNodes(decl ast.Decl) returns MemberNodes
-	var nodes = MemberNodes.create(0)
+// messageNodeAt is the message at index among those the declaration of a service declares, which are the cases of its
+// request union in order.
+function messageNodeAt(decl ast.Decl, index Count) returns Option with ast.NodeID
 	match decl 'decl'
-		typeDecl(t) then pushMessageNodes(t.methods, into: nodes)
+		typeDecl(t) then return messageAt(t.methods, index: index)
 		enumDecl or
 		unionDecl or
 		funcDecl or
 		constDecl or
 		aliasDecl or
 		interfaceDecl or
-		extensionDecl then panic("messageNodes: a request union is declared by a service")
+		extensionDecl then panic("messageNodeAt: a request union is declared by a service")
 	end 'decl'
-	return nodes
-end 'messageNodes'
+end 'messageNodeAt'
 
-function pushMessageNodes(methods ast.FuncDeclList, mutates into MemberNodes)
+function messageAt(methods ast.FuncDeclList, index Count) returns Option with ast.NodeID
+	var passed = 0 as Count
 	for method in methods 'methods'
-		if ast.isMessageKind(method) then into.push(method.id)
+		if not ast.isMessageKind(method) then continue 'methods'
+		if passed == index then return Option.some(method.id)
+		passed = table.successor(passed)
 	end 'methods'
-end 'pushMessageNodes'
+	return Option.none
+end 'messageAt'
 
 typealias MemberNodes = Array with ast.NodeID
 
 // memberNodesOf are the nodes of the fields, or of the cases, that the declaration of a type declares, in order.
 function memberNodesOf(decl ast.Decl, fields bool) returns MemberNodes
 	var nodes = MemberNodes.create(0)
+	while true 'members'
+		match consumes memberNodeAt(decl, index: nodes.count(), fields: fields) 'member'
+			some(node) then nodes.push(node)
+			none then break 'members'
+		end 'member'
+	end 'members'
+	return nodes
+end 'memberNodesOf'
+
+// memberNodeAt is the node at index of memberNodesOf.
+function memberNodeAt(decl ast.Decl, index Count, fields bool) returns Option with ast.NodeID
 	match decl 'decl'
-		typeDecl(t) then pushFieldNodes(t.fields, wanted: fields, into: nodes)
-		enumDecl(e) then pushEnumCaseNodes(e.cases, wanted: not fields, into: nodes)
-		unionDecl(u) then pushUnionCaseNodes(u.cases, wanted: not fields, into: nodes)
+		typeDecl(t) then return fieldNodeAt(t.fields, index: index, wanted: fields)
+		enumDecl(e) then return enumCaseNodeAt(e.cases, index: index, wanted: not fields)
+		unionDecl(u) then return unionCaseNodeAt(u.cases, index: index, wanted: not fields)
 		funcDecl or
 		constDecl or
 		aliasDecl or
 		interfaceDecl or
-		extensionDecl then return nodes
+		extensionDecl then return Option.none
 	end 'decl'
-	return nodes
-end 'memberNodesOf'
+end 'memberNodeAt'
 
-function pushFieldNodes(fields ast.FieldDeclList, wanted bool, mutates into MemberNodes)
-	if not wanted then return
-	for f in fields 'fields'
-		into.push(f.id)
-	end 'fields'
-end 'pushFieldNodes'
+function fieldNodeAt(fields ast.FieldDeclList, index Count, wanted bool) returns Option with ast.NodeID
+	if not wanted or index >= fields.count() then return Option.none
+	return Option.some(fields.get(index).id)
+end 'fieldNodeAt'
 
-function pushEnumCaseNodes(cases ast.EnumCaseDeclList, wanted bool, mutates into MemberNodes)
-	if not wanted then return
-	for c in cases 'cases'
-		into.push(c.id)
-	end 'cases'
-end 'pushEnumCaseNodes'
+function enumCaseNodeAt(cases ast.EnumCaseDeclList, index Count, wanted bool) returns Option with ast.NodeID
+	if not wanted or index >= cases.count() then return Option.none
+	return Option.some(cases.get(index).id)
+end 'enumCaseNodeAt'
 
-function pushUnionCaseNodes(cases ast.UnionCaseDeclList, wanted bool, mutates into MemberNodes)
-	if not wanted then return
-	for c in cases 'cases'
-		into.push(c.id)
-	end 'cases'
-end 'pushUnionCaseNodes'
+function unionCaseNodeAt(cases ast.UnionCaseDeclList, index Count, wanted bool) returns Option with ast.NodeID
+	if not wanted or index >= cases.count() then return Option.none
+	return Option.some(cases.get(index).id)
+end 'unionCaseNodeAt'
 
 // Located is a place as the protocol names it: the uri of its document, and the range of its name there.
 type Located
@@ -693,18 +736,45 @@ type Located
 	end 'of'
 end 'Located'
 
+// PlacedFile is a file of a module, with what places the bytes of the module's text in it.
+type PlacedFile
+	var path as String
+	var start as Count
+	var finish as Count
+	var lines as LineIndex
+
+	// holding is the file of the module that holds the byte at of its text.
+	static function holding(m ast.Module, at Count) returns Option with PlacedFile
+		if m.files.isEmpty() then return Option.none
+		let fileIndex = ast.findFileIndex(m.files, offset: try at as diag.U32 otherwise panic("PlacedFile: a place past the protocol's offsets"))
+		if fileIndex >= m.files.count() or at >= m.files.get(fileIndex).endOff as Count then return Option.none
+		let file = m.files.get(fileIndex)
+		let start = file.start as Count
+		let finish = file.endOff as Count
+		let lines = LineIndex.of(m.tree.text.sliceBytes(start, endPos: finish))
+		return Option.some(PlacedFile{path: file.path.clone(), start: start, finish: finish, lines: lines})
+	end 'holding'
+
+	// byteOf is the byte of the file that the module's offset is.
+	function byteOf(offset Count) returns Count
+		return try offset - start otherwise panic("PlacedFile.byteOf: a place before its file")
+	end 'byteOf'
+
+	// spanOf is the range in the file of the bytes of the module's text from at to until.
+	function spanOf(at Count, until Count) returns Span
+		return lines.spanOf(self.byteOf(at), until: self.byteOf(until))
+	end 'spanOf'
+end 'PlacedFile'
+
 // locatedOf is the place in the document that holds it, named for the document that asked (Asked.uriOf).
 function locatedOf(asked Asked, p ast.Project, place Place) returns Option with Located
 	let m = moduleOf(p, id: place.module)
-	let fileIndex = ast.findFileIndex(m.files, offset: try place.at as diag.U32 otherwise panic("locatedOf: a place past the protocol's offsets"))
-	if fileIndex >= m.files.count() then return Option.none
-	let file = m.files.get(fileIndex)
-	let start = file.start as Count
-	let text = m.tree.text.sliceBytes(start, endPos: file.endOff as Count)
-	let lines = LineIndex.of(text)
-	let at = try place.at - start otherwise panic("locatedOf: a place before its file")
-	let until = try ast.nameEnd(m.tree, at: place.at) - start otherwise panic("locatedOf: a name ends before its file starts")
-	let span = lines.spanOf(at, until: until)
+	var file as PlacedFile
+	match consumes PlacedFile.holding(m, at: place.at) 'file'
+		some(found) then file = found
+		none then return Option.none
+	end 'file'
+	let span = file.spanOf(place.at, until: ast.nameEnd(m.tree, at: place.at))
 	return match consumes asked.uriOf(file.path) 'uri'
 		some(uri) gives Option.some(Located.of(uri, span: span))
 		none gives Option.none

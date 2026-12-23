@@ -12,24 +12,23 @@ let FunctionWord = "function"
 let SelfTypeWord = "Self"
 
 // writtenSites are those names of module that its file holds.
-function writtenSites(p ast.Project, module Count, file ModuleFile, locals LocalBindings) returns NameSites
+function writtenSites(p ast.Project, module Count, file ModuleFile, reading ModuleReading, mutates others ProjectReading) returns NameSites
 	var sites = NameSites.create(0)
 	addBoundNames(p, module: module, file: file, into: sites)
-	var parameters = ParameterMaps.new()
 	let tree = share(p.moduleAt(module).tree)
 	for at in 1 upto tree.records.count() 'records'
 		let id = ast.nodeOf(at)
 		if not file.holds(tree.startOf(id) as Count) then continue 'records'
 		let kind = tree.kindOf(id)
 		if kind == ast.NodeKind.structLitExpr then addFieldNames(p, module: module, file: file, literal: id, into: sites)
-		if kind == ast.NodeKind.callExpr then addLabels(p, module: module, file: file, call: id, parameters: parameters, into: sites)
+		if kind == ast.NodeKind.callExpr then addLabels(p, module: module, file: file, call: id, parameters: others.parameters, into: sites)
 		if kind == ast.NodeKind.matchCore then addCaseNames(p, module: module, file: file, core: id, into: sites)
-		if kind == ast.NodeKind.memberExpr then addMemberQualifier(p, module: module, file: file, member: id, into: sites)
+		if kind == ast.NodeKind.memberExpr then addMemberQualifier(p, module: module, file: file, member: id, reading: reading, others: others, into: sites)
 	end 'records'
-	addTypeParamNames(p, module: module, file: file, into: sites)
-	addPolicyFields(p, module: module, file: file, into: sites)
-	addPreconditionNames(p, module: module, file: file, locals: locals, into: sites)
-	addTypeQualifiers(p, module: module, file: file, into: sites)
+	addTypeParamNames(p, module: module, file: file, reading: reading, into: sites)
+	addPolicyFields(p, module: module, file: file, functions: reading.functions, into: sites)
+	addPreconditionNames(p, module: module, file: file, reading: reading, into: sites)
+	addTypeQualifiers(p, module: module, file: file, others: others, into: sites)
 	addStaticOwners(p, module: module, file: file, into: sites)
 	return sites
 end 'writtenSites'
@@ -165,41 +164,16 @@ function parametersOf(p ast.Project, module Count) returns FunctionParameters
 	let m = p.moduleAt(module)
 	let locals = localBindings(p.typingAt(module))
 	var byNode = FunctionParameters.new()
-	for decl in m.decls 'decls'
-		match decl 'decl'
-			funcDecl(f) then addParameters(m.id, node: f.id, params: f.params, locals: locals, into: byNode)
-			typeDecl(t) then addMethodParameters(m.id, methods: t.methods, locals: locals, into: byNode)
-			enumDecl(e) then addMethodParameters(m.id, methods: e.methods, locals: locals, into: byNode)
-			unionDecl(u) then addMethodParameters(m.id, methods: u.methods, locals: locals, into: byNode)
-			extensionDecl(x) then addMethodParameters(m.id, methods: x.methods, locals: locals, into: byNode)
-			interfaceDecl(i) then addRequirementParameters(m.id, methods: i.methods, locals: locals, into: byNode)
-			constDecl or
-			aliasDecl then continue 'decls'
-		end 'decl'
-	end 'decls'
+	for list in parameterListsOf(m) 'lists'
+		if list.params.isEmpty() then continue 'lists'
+		var names = ParameterNames.create(0)
+		for param in list.params 'parameters'
+			names.push(parameterReferent(locals, module: m.id, node: param.id))
+		end 'parameters'
+		byNode.insert(list.node as Count, value: names)
+	end 'lists'
 	return byNode
 end 'parametersOf'
-
-function addMethodParameters(module diag.ModuleID, methods ast.FuncDeclList, locals LocalBindings, mutates into FunctionParameters)
-	for f in methods 'methods'
-		addParameters(module, node: f.id, params: f.params, locals: locals, into: into)
-	end 'methods'
-end 'addMethodParameters'
-
-function addRequirementParameters(module diag.ModuleID, methods ast.FuncSigList, locals LocalBindings, mutates into FunctionParameters)
-	for f in methods 'methods'
-		addParameters(module, node: f.id, params: f.params, locals: locals, into: into)
-	end 'methods'
-end 'addRequirementParameters'
-
-function addParameters(module diag.ModuleID, node ast.NodeID, params ast.ParamList, locals LocalBindings, mutates into FunctionParameters)
-	if params.isEmpty() then return
-	var names = ParameterNames.create(0)
-	for param in params 'parameters'
-		names.push(parameterReferent(locals, module: module, node: param.id))
-	end 'parameters'
-	into.insert(node as Count, value: names)
-end 'addParameters'
 
 function localBindings(typing ast.Typing) returns LocalBindings
 	var bindings = LocalBindings.new()
@@ -280,7 +254,7 @@ function addCaseNames(p ast.Project, module Count, file ModuleFile, core ast.Nod
 end 'addCaseNames'
 
 // addTypeParamNames adds each type parameter's declaration and each name that resolve bound to one.
-function addTypeParamNames(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+function addTypeParamNames(p ast.Project, module Count, file ModuleFile, reading ModuleReading, mutates into NameSites)
 	let m = p.moduleAt(module)
 	let tree = share(m.tree)
 	let resolution = p.resolutionAt(module)
@@ -295,7 +269,7 @@ function addTypeParamNames(p ast.Project, module Count, file ModuleFile, mutates
 			some(found) then start = found
 			none then continue 'bound'
 		end 'use'
-		match consumes typeParamReferent(p, module: module, param: resolution.typeParamSlots.valueAt(slot)) 'param'
+		match consumes typeParamReferent(p, module: module, copied: reading.copiedParams, param: resolution.typeParamSlots.valueAt(slot)) 'param'
 			some(referent) then addName(tree, file: file, node: node, start: start, referent: referent, into: into)
 			none then continue 'bound'
 		end 'param'
@@ -312,29 +286,12 @@ end 'typeParamUseStart'
 
 // typeParamReferent is the declaration of the type parameter at param in module's resolution. An extension takes copies of
 // its type's parameters, whose nodes stand at the name of the type it extends: each is the parameter it was copied from.
-function typeParamReferent(p ast.Project, module Count, param Count) returns Option with Referent
+function typeParamReferent(p ast.Project, module Count, copied CopiedParams, param Count) returns Option with Referent
 	let m = p.moduleAt(module)
-	let resolution = p.resolutionAt(module)
-	let declared = try resolution.typeParams.get(param) otherwise panic("typeParamReferent: a type parameter past the resolution's")
+	let declared = try p.resolutionAt(module).typeParams.get(param) otherwise panic("typeParamReferent: a type parameter past the resolution's")
 	if nameWrittenAt(m.tree, start: m.tree.startOf(declared.id) as Count) == declared.name then return Option.some(Referent.declaration(m.id, node: declared.id))
-	for decl in m.decls 'decls'
-		var extended as ast.ExtensionDecl
-		match consumes extensionOf(decl) 'extension'
-			some(found) then extended = found
-			none then continue 'decls'
-		end 'extension'
-		let first = resolution.extParams.getOr(extended.id as Count, fallback: resolution.typeParams.count())
-		if param < first then continue 'decls'
-		var target as ast.DeclRef
-		match consumes resolution.decls.copied(extended.target as Count) 'target'
-			some(found) then target = found
-			none then continue 'decls'
-		end 'target'
-		if target.module == diag.stdlibID then return Option.none
-		for original in moduleOf(p, id: target.module).declAt(target.ordinal as Count).declaredTypeParams() 'originals'
-			if original.name == declared.name then return Option.some(Referent.declaration(target.module, node: original.id))
-		end 'originals'
-	end 'decls'
+	var slot as Count
+	if copied.find(param, slot: slot) then return Option.some(copied.valueAt(slot).clone())
 	return Option.none
 end 'typeParamReferent'
 
@@ -356,9 +313,9 @@ function nameWrittenAt(tree ast.Tree, start Count) returns String
 end 'nameWrittenAt'
 
 // addPolicyFields adds the field that a message's `@policy self.field` names.
-function addPolicyFields(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+function addPolicyFields(p ast.Project, module Count, file ModuleFile, functions ModuleFunctions, mutates into NameSites)
 	let m = p.moduleAt(module)
-	for f in functionsOf(m) 'functions'
+	for f in functions.declared 'functions'
 		if not f.policyOfSelf then continue 'functions'
 		var func as ast.FuncID
 		match consumes m.tables.nodeFunc(f.id) 'function'
@@ -392,11 +349,11 @@ end 'wordAfter'
 
 // addPreconditionNames adds the parameters and the fields that the `requires` lines of a function, or of a requirement, name:
 // the check lowers those lines apart from the bodies, so no other record holds them.
-function addPreconditionNames(p ast.Project, module Count, file ModuleFile, locals LocalBindings, mutates into NameSites)
+function addPreconditionNames(p ast.Project, module Count, file ModuleFile, reading ModuleReading, mutates into NameSites)
 	let m = p.moduleAt(module)
-	for f in functionsOf(m) 'functions'
+	for f in reading.functions.declared 'functions'
 		match consumes m.tables.nodeFunc(f.id) 'function'
-			some(func) then addLineNames(p, module: module, file: file, locals: locals, func: func, params: f.params, lines: f.body, into: into)
+			some(func) then addLineNames(p, module: module, file: file, locals: reading.locals, func: func, params: f.params, lines: f.body, into: into)
 			none then continue 'functions'
 		end 'function'
 	end 'functions'
@@ -408,9 +365,11 @@ function addPreconditionNames(p ast.Project, module Count, file ModuleFile, loca
 			some(found) then iface = found
 			none then continue 'decls'
 		end 'declared'
+		let slot = ast.TypeSlot.none()
+		let entry = declaredType(p, slot: slot, t: iface)
 		for sig in requirements 'requirements'
-			let declared = try typeEntryOf(p, t: iface).findSig(sig.name) otherwise continue 'requirements'
-			addLineNames(p, module: module, file: file, locals: locals, func: typeEntryOf(p, t: iface).sigAt(declared).func, params: sig.params, lines: sig.requiresList, into: into)
+			let declared = try entry.findSig(sig.name) otherwise continue 'requirements'
+			addLineNames(p, module: module, file: file, locals: reading.locals, func: entry.sigAt(declared).func, params: sig.params, lines: sig.requiresList, into: into)
 		end 'requirements'
 	end 'decls'
 end 'addPreconditionNames'
@@ -482,14 +441,15 @@ function addPlaceField(p ast.Project, tree ast.Tree, file ModuleFile, node ast.N
 		some(start) then addName(tree, file: file, node: node, start: start, referent: Referent.field(owner, index: index), into: into)
 		none then return ast.noType
 	end 'name'
-	let fields = typeEntryOf(p, t: owner).fields.clone()
-	if index >= fields.count() then return ast.noType
-	return fields.get(index).ty
+	let slot = ast.TypeSlot.none()
+	let entry = declaredType(p, slot: slot, t: owner)
+	if index >= entry.fields.count() then return ast.noType
+	return entry.fields.get(index).ty
 end 'addPlaceField'
 
 // addTypeQualifiers adds the names of the types that qualify a type, `Owner.member` and `Owner.message.member`, with the
 // message and the typealias they name.
-function addTypeQualifiers(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+function addTypeQualifiers(p ast.Project, module Count, file ModuleFile, mutates others ProjectReading, mutates into NameSites)
 	let tree = share(p.moduleAt(module).tree)
 	for member in p.resolutionAt(module).memberRefs 'members'
 		let qualifiers = ast.typeRefQualifierRef(tree, id: member.node)
@@ -507,7 +467,7 @@ function addTypeQualifiers(p ast.Project, module Count, file ModuleFile, mutates
 		end 'owner'
 		if not message.isEmpty() 'asked'
 			match consumes moduleOf(p, id: member.owner.module).tables.declType(member.owner.ordinal) 'declared'
-				some(ownerTy) then addMessageName(p, module: module, file: file, node: member.node, ref: tree.listAt(qualifiers, index: table.successor(ownerAt)), ownerTy: ownerTy, message: message, into: into)
+				some(ownerTy) then addMessageName(p, module: module, file: file, node: member.node, ref: tree.listAt(qualifiers, index: table.successor(ownerAt)), ownerTy: ownerTy, message: message, others: others, into: into)
 				none then continue 'members'
 			end 'declared'
 		end 'asked'
@@ -533,7 +493,7 @@ function addQualifier(tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.
 end 'addQualifier'
 
 // A message before sendError or awaitError and a case before a tag property have no value of their own.
-function addMemberQualifier(p ast.Project, module Count, file ModuleFile, member ast.NodeID, mutates into NameSites)
+function addMemberQualifier(p ast.Project, module Count, file ModuleFile, member ast.NodeID, reading ModuleReading, mutates others ProjectReading, mutates into NameSites)
 	let tree = share(p.moduleAt(module).tree)
 	let named = ast.memberExprObj(tree, id: member)
 	if tree.kindOf(named) != ast.NodeKind.memberExpr then return
@@ -549,19 +509,19 @@ function addMemberQualifier(p ast.Project, module Count, file ModuleFile, member
 		end 'tag'
 	end 'member'
 	if not ast.serviceMemberWord(ast.memberExprName(tree, id: member), ofMessage: true).isSome() then return
-	match consumes valueOwner(p, module: module, head: ast.memberExprObj(tree, id: named)) 'owner'
-		some(owner) then addMessageName(p, module: module, file: file, node: named, ref: ast.memberExprNameRef(tree, id: named), ownerTy: owner, message: ast.memberExprName(tree, id: named), into: into)
+	match consumes valueOwner(p, module: module, functions: reading.functions, head: ast.memberExprObj(tree, id: named)) 'owner'
+		some(owner) then addMessageName(p, module: module, file: file, node: named, ref: ast.memberExprNameRef(tree, id: named), ownerTy: owner, message: ast.memberExprName(tree, id: named), others: others, into: into)
 		none then return
 	end 'owner'
 end 'addMemberQualifier'
 
 // valueOwner is the type that head, written before a message in a value, names: what resolve bound it to, or, for `Self`,
 // which resolve binds to nothing, the type of the function that holds it.
-function valueOwner(p ast.Project, module Count, head ast.NodeID) returns Option with ast.TypeID
+function valueOwner(p ast.Project, module Count, functions ModuleFunctions, head ast.NodeID) returns Option with ast.TypeID
 	let m = p.moduleAt(module)
 	if m.tree.kindOf(head) == ast.NodeKind.nameExpr and m.tree.nameAt(ast.nameExprNameRef(m.tree, id: head)) == SelfTypeWord 'own'
 		var holding as ast.FuncDecl
-		match consumes functionHolding(m, offset: m.tree.startOf(head) as Count) 'holding'
+		match consumes functions.holding(m.tree.startOf(head) as Count) 'holding'
 			some(found) then holding = found
 			none then return Option.none
 		end 'holding'
@@ -577,8 +537,8 @@ function valueOwner(p ast.Project, module Count, head ast.NodeID) returns Option
 end 'valueOwner'
 
 // addMessageName adds the name at ref of node, which asks ownerTy for its message.
-function addMessageName(p ast.Project, module Count, file ModuleFile, node ast.NodeID, ref diag.U32, ownerTy ast.TypeID, message String, mutates into NameSites)
-	match consumes messageReferent(p, owner: ownerTy, message: message) 'message'
+function addMessageName(p ast.Project, module Count, file ModuleFile, node ast.NodeID, ref diag.U32, ownerTy ast.TypeID, message String, mutates others ProjectReading, mutates into NameSites)
+	match consumes messageReferent(p, owner: ownerTy, message: message, others: others) 'message'
 		some(referent) then addQualifier(share(p.moduleAt(module).tree), file: file, node: node, ref: ref, referent: referent, into: into)
 		none then return
 	end 'message'
@@ -586,15 +546,13 @@ end 'addMessageName'
 
 // messageReferent is what the message of owner stands for: the method of that name, or else the requirement of it that owner,
 // an interface, or one that it extends declares.
-function messageReferent(p ast.Project, owner ast.TypeID, message String) returns Option with Referent
-	for method in typeEntryOf(p, t: owner).methods 'methods'
-		if funcEntryOf(p, func: method.func).name == message then return Option.some(Referent.function(method.func))
+function messageReferent(p ast.Project, owner ast.TypeID, message String, mutates others ProjectReading) returns Option with Referent
+	let slot = ast.TypeSlot.none()
+	let functions = ast.FuncSlot.none()
+	for method in declaredType(p, slot: slot, t: owner).methods 'methods'
+		if ast.funcEntry(functions, funcReads: p.funcs, f: method.func).name == message then return Option.some(Referent.function(method.func))
 	end 'methods'
-	var parents = TypeParents.none()
-	for m in 0 upto p.moduleCount() 'modules'
-		if isOfProgram(p.moduleAt(m)) then addParents(p, module: m, into: parents)
-	end 'modules'
-	for above in parents.withAncestors(p, child: typeHandleOf(p, t: owner)) 'above'
+	for above in others.programAncestors(p, child: typeHandleOf(p, t: owner)) 'above'
 		let iface = try above as ast.TypeID otherwise panic("messageReferent: a count past the handles")
 		var declared as ast.DeclRef
 		match consumes declOfType(p, t: iface) 'declared'
@@ -640,13 +598,15 @@ function addStaticOwners(p ast.Project, module Count, file ModuleFile, mutates i
 		let segments = written.count()
 		if segments < 2 then continue 'names'
 		let owner = written.get(segments - 2)
-		let m = moduleOf(p, id: target.module)
-		for decl in m.decls 'decls'
-			if decl.name() != owner or not decl.isType() then continue 'decls'
-			let start = try member - (owner.byteLength() + QualifierSeparator.byteLength()) otherwise panic("addStaticOwners: an owner before its member")
-			addName(tree, file: file, node: node, start: start, referent: Referent.declaration(target.module, node: decl.nodeID()), into: into)
-			break 'decls'
-		end 'decls'
+		var ordinal as ast.DeclOrdinal
+		match consumes ast.declaredIn(p, module: target.module, name: owner) 'declared'
+			some(found) then ordinal = found
+			none then continue 'names'
+		end 'declared'
+		let decl = moduleOf(p, id: target.module).declAt(ordinal as Count)
+		if not decl.isType() then continue 'names'
+		let start = try member - (owner.byteLength() + QualifierSeparator.byteLength()) otherwise panic("addStaticOwners: an owner before its member")
+		addName(tree, file: file, node: node, start: start, referent: Referent.declaration(target.module, node: decl.nodeID()), into: into)
 	end 'names'
 end 'addStaticOwners'
 
