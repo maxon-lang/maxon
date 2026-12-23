@@ -153,6 +153,19 @@ test 'a panic without the scheduler lists the calls of the main thread'
 	requireInOrder(run.named, parts: ["\nmain thread: ", "(in export::inner)", "(in export::middle)", "(in export::outer)", "(in export::main)"], what: "the named panic")
 end 'a panic without the scheduler lists the calls of the main thread'
 
+// panickingConstant is a constant whose value panics, and constantsAround one that reads it and one that reads that.
+let panickingConstant = "typealias Num = int(0 to 1000)\n\ntype Info\n\texport var a as Num\n\texport var b as Num\n\n\tstatic function of(a Num, b Num) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Info'\n\nlet base = 3\n\nlet deep = Info.of(1 if base > 5 else panic(\"deep\"), b: 1)\n\n"
+
+let constantsAround = "let middle = Info.of(deep.a, b: 2)\n\nlet outer = middle.a if middle.b > 0 else 2\n\n"
+
+test 'a panic in a constant that others read names each of them, and in one that a function reads the function alone'
+	let nested = programTraced("nested-constants", source: "{panickingConstant}{constantsAround}{mainEnding("outer")}")
+	requireInOrder(nested.named, parts: ["panic at <fragment>:", ": deep\n", "(in export::main)", "inlined export::deep value called at ", "<fragment>:17:", "inlined export::middle value called at ", "<fragment>:22:"], what: "the panic two constants deep")
+	let read = programTraced("read-constant", source: "{panickingConstant}{mainEnding("deep.b")}")
+	requireInOrder(read.named, parts: ["panic at <fragment>:", ": deep\n", "(in export::main)"], what: "the panic of the constant that main reads")
+	if read.named.contains(" value") then panic("panic trace: a constant that main reads has a call of its own: {read.named}")
+end 'a panic in a constant that others read names each of them, and in one that a function reads the function alone'
+
 // callsBeside is how many calls a list holds, those only likely not counted, before and after the calls it leaves out, and how many those are.
 type CallsBeside
 	var before as Count

@@ -1308,6 +1308,7 @@ function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.word8(v.form.ordinal as Word64)
 	w.flag(v.runsCode)
 	w.flag(v.runsWhereRead)
+	w.flag(v.known)
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
 	w.word64(v.brand as Word64)
@@ -1323,10 +1324,11 @@ extension ConstValue
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
 		let theRunsCode = r.flag()
 		let theRunsWhereRead = r.flag()
+		let theKnown = r.flag()
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
 		let theBrand = r.word64() as Brand
-		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand}
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -1601,6 +1603,8 @@ function storeFuncEntry(mutates w table.CacheWriter, v FuncEntry)
 	w.text(v.widenedTable)
 	storeArrayOfFuncID(w, v: v.widenedMethods)
 	storeArrayOfCount(w, v: v.byteParams)
+	w.word32(v.holds as Word64)
+	storeArrayOfTypeID(w, v: v.heldParams)
 	w.flag(v.refused)
 	w.flag(v.boundsRefused)
 	w.flag(v.paramsKnown)
@@ -1658,6 +1662,8 @@ extension FuncEntry
 		let theWidenedTable = r.text()
 		let theWidenedMethods = loadArrayOfFuncID(r)
 		let theByteParams = loadArrayOfCount(r)
+		let theHolds = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theHeldParams = loadArrayOfTypeID(r)
 		let theRefused = r.flag()
 		let theBoundsRefused = r.flag()
 		let theParamsKnown = r.flag()
@@ -1665,7 +1671,7 @@ extension FuncEntry
 		let theThrowsUndeclared = r.flag()
 		let thePreconditions = loadArrayOfRequireTerm(r)
 		let theParamNames = MemberRoster.of(theParams)
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, byteParams: theByteParams, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, byteParams: theByteParams, holds: theHolds, heldParams: theHeldParams, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
 	end 'cacheLoad'
 end 'FuncEntry'
 
@@ -3922,13 +3928,15 @@ end 'PatternInfo'
 function storeRawFold(mutates w table.CacheWriter, v RawFold)
 	w.word8(v.kind.ordinal as Word64)
 	storeArrayOfFoldedValue(w, v: v.cases)
+	w.flag(v.runs)
 end 'storeRawFold'
 
 extension RawFold
 	static function cacheLoad(mutates r table.CacheReader) returns RawFold
 		let theKind = try RawKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored RawKind is out of its range")
 		let theCases = loadArrayOfFoldedValue(r)
-		return RawFold{kind: theKind, cases: theCases}
+		let theRuns = r.flag()
+		return RawFold{kind: theKind, cases: theCases, runs: theRuns}
 	end 'cacheLoad'
 end 'RawFold'
 

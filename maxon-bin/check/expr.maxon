@@ -207,6 +207,14 @@ function interpolatesItself(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 	return isNumberType(p, ms: ms, t: t) or ast.selfPermits(ms.types, reads: p.types, t: t, use: ast.SelfUse.interpolation) or t == p.builtins.stringTy or t == p.builtins.characterTy or t == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy
 end 'interpolatesItself'
 
+// readsTextOf records that part, an interpolated value of the type t, is written as the raw value of its case where t is an enum
+// whose cases write theirs. It is false where those raw values are refused.
+function readsTextOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let orig = ast.originOf(ms.types, reads: p.types, t: t)
+	if kindOfType(p, ms: ms, t: orig) != ast.TypeKind.enumTy or not ast.hasExplicitRaw(p, ms: ms, t: orig) then return true
+	return readAsRaw(c, p: p, ms: ms, e: part, t: t, errs: errs) != ast.noType
+end 'readsTextOf'
+
 // refuseSelfOperation refuses (E2004) a use of the `Self` of an extension of the integers that ast.selfAllows does not allow:
 // what is its words, as maxon words the operation, and operand is the node of the `Self`.
 function refuseSelfOperation(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, use ast.SelfUse, operation String, operand ast.NodeID, mutates errs diag.ErrorList)
@@ -230,7 +238,7 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	// A literal written above i64.max has no alias to admit it here, as in maxon; a constant folded past it, or a let's, is
 	// written as maxon writes it (strPart).
 	if not literalIsSigned(c, p: p, ms: ms, e: part, t: t, errs: errs) then return false
-	if interpolatesItself(p, ms: ms, t: t) then return true
+	if interpolatesItself(p, ms: ms, t: t) then return readsTextOf(c, p: p, ms: ms, part: part, t: t, errs: errs)
 	if refusedHook(c, p: p, ms: ms, node: part, t: t, name: toStringMethod, errs: errs) then return false
 	// Any specifier but 'q' is handed to the value's 'toString(format)', so only that method answers it.
 	let formats = spec.present and not spec.quotes
@@ -713,25 +721,41 @@ function numberRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		noEnumNumber then panic("numberRead: readsNumber reads a value of '{nameOfType(p, ms: ms, t: t)}', which has no number behind it")
 		refusedRaws then return refuseRawsRead(c, p: p, ms: ms, e: e, t: t, errs: errs)
 		integerRaws(raw) then return integerRead(c, p: p, ms: ms, e: e, raw: raw)
-		floatRaws then return runtimeRead(c, ms: ms, e: e, number: p.builtins.anonFloatTy)
+		floatRaws then return runtimeRead(c, p: p, ms: ms, e: e, raw: p.builtins.anonFloatTy)
 	end 'number'
 end 'numberRead'
 
 // integerRead is numberRead for an enum whose cases are integers, which raw, their range, holds.
 function integerRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, raw ast.TypeID) returns ast.TypeID
 	let written = caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
-	if not written.isSome() then return runtimeRead(c, ms: ms, e: e, number: raw)
+	if not written.isSome() then return runtimeRead(c, p: p, ms: ms, e: e, raw: raw)
 	let constant = written.unwrap()
-	recordType(c, e: e, t: constant)
+	readCaseNumber(c, p: p, ms: ms, e: e, number: constant)
 	return constant
 end 'integerRead'
 
-// runtimeRead is the number, of the type number, that the operand e is read as when it runs: the raw value of the case its
-// value holds (rawReads).
-function runtimeRead(mutates c Checker, ms ast.ModuleState, e ast.NodeID, number ast.TypeID) returns ast.TypeID
-	ast.recordConversion(c.typing.rawReads, tree: ms.tree(), node: e, to: number)
-	return number
+// readCaseNumber records that e, which writes a case of an enum, is read as number, the constant its raw value is.
+function readCaseNumber(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, number ast.TypeID)
+	recordType(c, e: e, t: number)
+	noteStoredReads(c, p: p, ms: ms, site: e)
+end 'readCaseNumber'
+
+// runtimeRead is raw, the type of what e, a value of an enum, is read as when it runs: the raw value of the case its value
+// holds (rawReads).
+function runtimeRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, raw ast.TypeID) returns ast.TypeID
+	ast.recordConversion(c.typing.rawReads, tree: ms.tree(), node: e, to: raw)
+	noteStoredReads(c, p: p, ms: ms, site: e)
+	return raw
 end 'runtimeRead'
+
+// readAsRaw is runtimeRead of the raw value of the case that e, a value of the enum t, holds, and noType where the raw values
+// of t are refused.
+function readAsRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
+		some(raw) then return runtimeRead(c, p: p, ms: ms, e: e, raw: raw)
+		none then return ast.noType
+	end 'read'
+end 'readAsRaw'
 
 // textRead is the type of the operand e, of type t, of the comparison op beside an operand of type other: where t is an enum
 // whose cases write Strings or Characters and other is that type, the raw value of the case the value holds, read when it
@@ -741,10 +765,7 @@ function textRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if other != p.builtins.stringTy and other != p.builtins.characterTy then return t
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
 	if not ast.rawRefused(p, ms: ms, t: orig) and ast.rawKindOf(p, ms: ms, t: orig) != literalKindOf(p, ms: ms, t: other) then return t
-	match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
-		some(_) then return runtimeRead(c, ms: ms, e: e, number: other)
-		none then return ast.noType
-	end 'read'
+	return readAsRaw(c, p: p, ms: ms, e: e, t: t, errs: errs)
 end 'textRead'
 
 // readsNumber is whether an operand of the type t of the operator op, beside one of the type other, is the number behind

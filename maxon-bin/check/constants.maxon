@@ -591,7 +591,7 @@ end 'constRefsUnlessAbandoned'
 function startStoredValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, owner ast.TypeID, node ast.NodeID)
 	enterContext(c, p: p, ms: ms, code: CheckedCode.value(name.clone()), owner: owner, calls: false)
 	c.constName = name.clone()
-	beginStoredBody(c, code: ast.StoredCode.make(c.modID, node: node, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
+	beginStoredBody(c, code: ast.plainValueCode(c.modID, node: node))
 end 'startStoredValue'
 
 // checkConst types a constant's value, which gives the constant its type: arithmetic of an unnamed range over operands of
@@ -612,7 +612,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	keepValueLocals(c, node: cd.value)
 	if c.constNamesParams 'perInstance'
 		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams)
-		c.storedNow = Option.some(ast.StoredCode.make(c.modID, node: cd.value, params: params.clone(), args: params, declaredBy: ast.noFunc))
+		c.storedNow = Option.some(ast.StoredCode.ofValue(c.modID, node: cd.value, params: params.clone(), args: params))
 	end 'perInstance'
 	let runsCode = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs) or c.typing.fieldUses.has(cd.value as Count)
 	// A closure gives its value a type whatever its body reaches, which holds expressions with no type or record: no range
@@ -652,13 +652,15 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		var value = ast.ConstValue.make(t, number: constantNumber(c, p: p, ms: ms, e: cd.value, t: t, s: s))
 		if c.constNamesParams then value.instanceOf = ast.originOf(ms.types, reads: p.types, t: owner)
 		value.runsCode = runsCode
-		let number = ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t)
-		value.runsWhereRead = number and ast.constantRuns(p, ms: ms, t: ms.tree(), typing: c.typing, e: cd.value)
 		let named = ast.namedCase(p, ms: ms, tree: ms.tree(), typing: c.typing, e: cd.value)
 		value.namesCase = named.isSome()
 		if value.namesCase then value.caseIndex = named.unwrap()
 		value.brand = keptBrand(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: cd.value))
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
+		let integer = ast.isIntType(ms.types, reads: p.types, t: t)
+		let number = integer or ast.isFloatType(ms.types, reads: p.types, t: t)
+		value.runsWhereRead = ast.constantRuns(p, ms: ms, t: ms.tree(), typing: c.typing, e: cd.value) if number else value.form.mayBeBuilt()
+		value.known = integer and value.instanceOf == ast.noType and not value.runsWhereRead and s.lo.eq(s.hi)
 		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
 		ast.setDeclConst(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), value: value)
 	end 'typed'

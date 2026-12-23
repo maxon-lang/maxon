@@ -516,11 +516,11 @@ type Lowerer
 	var copyables as table.IntMap with bool
 	// constantRuns answers ast.constantRuns, which lowering asks at each level of a nest that runs.
 	var constantRuns as ast.ConstantRuns
-	// stored is what the reads inside the constant's value being lowered have computed (readOnce).
-	var stored as StoredReads
+	// inStored is whether the code being lowered is stored code (ast.StoredCode), in place or in the function that holds it.
+	var inStored as bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), stored: StoredReads.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -598,17 +598,38 @@ function leaveValue(mutates l Lowerer, outer NamedLocals)
 	l.slotBase = outer.base
 end 'leaveValue'
 
-// enterDefault makes what is lowered next the default that site leaves out, and gives what it leaves, which l.keeping is
-// given again after it. What a binding of a statement keeps of it is what the checker recorded at the site; a default left
-// out within a kept default keeps what that record says of it.
-function enterDefault(mutates l Lowerer, p ast.Project, site ast.DefaultSite) returns DefaultKeeping
-	let recorded = ast.keptInDefault(p.typingAt(ast.modIndex(site.module)), site: site)
+// DefaultReader is what the reader of a default had, which leaveDefault gives back: Lowerer.inStored and keeping.
+type DefaultReader
+	export var inStored as bool
+	export var keeping as DefaultKeeping
+
+	static function make(inStored bool, consumes keeping DefaultKeeping) returns Self
+		return Self{inStored: inStored, keeping: keeping}
+	end 'make'
+end 'DefaultReader'
+
+// enterDefault makes what is lowered next the default that site leaves out, where there is one, and gives what leaveDefault
+// takes. What a binding of a statement keeps of it is what the checker recorded at the site; a default left out within a kept
+// default keeps what that record says of it.
+function enterDefault(mutates l Lowerer, p ast.Project, site Option with ast.DefaultSite) returns DefaultReader
+	let reader = DefaultReader.make(l.inStored, keeping: l.keeping.clone())
+	if not site.isSome() then return reader
+	let left = site.clone().unwrap()
+	l.inStored = true
+	let recorded = ast.keptInDefault(p.typingAt(ast.modIndex(left.module)), site: left)
 	var sites = ast.DefaultSites.create(0)
 	if recorded.count() == 0 then sites = l.keeping.sites.clone()
-	sites.push(site.clone())
+	sites.push(left)
 	let values = l.keeping.values.clone() if recorded.count() == 0 else recorded
-	return exchange(l.keeping, value: DefaultKeeping.make(sites, values: values))
+	l.keeping = DefaultKeeping.make(sites, values: values)
+	return reader
 end 'enterDefault'
+
+function leaveDefault(mutates l Lowerer, consumes reader DefaultReader)
+	var outer = reader
+	l.inStored = outer.inStored
+	l.keeping = exchange(outer.keeping, value: DefaultKeeping.none())
+end 'leaveDefault'
 
 // keptOfDefault is whether a binding keeps the value of e, a node of the default being lowered.
 function keptOfDefault(l Lowerer, e ast.NodeID) returns bool

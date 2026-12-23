@@ -211,6 +211,15 @@ function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 	return l.b.finish()
 end 'lowerBody'
 
+// lowerHeldValue lowers the body of a value stub (ast.valueStub), as a function whose one statement returns the value at node.
+function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns IrFunction
+	pushScope(l, block: true)
+	let v = storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
+	let result = placedResult(l, p: p, ms: ms, v: v, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy)
+	leaveReturn(l, p: p, ms: ms, value: Option.some(result), storeSlot: l.resultWords == 0)
+	return l.b.finish()
+end 'lowerHeldValue'
+
 // lowerTestBody lowers the body of a test, which handles every error it raises (the check gives it that handler): a failure
 // that reaches that handler leaves the test with its report (leaveTest).
 function lowerTestBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ref diag.U32)
@@ -606,8 +615,9 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		end 'borrowed'
 		// The checker lends a constant whose form is a box or assumed (check.lendsConstant), and only reads the let; a box is a
 		// datum, so this is one assumed that lowering builds where it is read (ast.constantForm): a fresh value, which the let
-		// owns for its scope.
+		// owns for its scope and reads where it lies.
 		_ = disownTemp(l, v: v)
+		settleLent(l, v: v)
 		storeOwned(l, p: p, ms: ms, local: sym, v: v)
 		return
 	end 'lent'
@@ -1444,7 +1454,8 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).adapts != ast.noFunc 'adapter'
 		return lowerAdapterStub(p, ms: ms, fn: fn, instances: instances)
 	end 'adapter'
-	ast.enterBody(p, ms: ms, f: fn)
+	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds
+	if holds == 0 then ast.enterBody(p, ms: ms, f: fn)
 	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
 	var bindParams = ast.TypeIDList.create(0)
 	var bindArgs = ast.TypeIDList.create(0)
@@ -1452,9 +1463,12 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if origin != ast.noFunc 'instance'
 		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
-	end 'instance'
+	end 'instance' else if holds != 0 'value'
+		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).heldParams)
+		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
+	end 'value'
 	begin(l, p: p, ms: ms, fn: fn, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone(), name: "")
-	var f = lowerBody(l, p: p, ms: ms)
+	var f = lowerBody(l, p: p, ms: ms) if holds == 0 else lowerHeldValue(l, p: p, ms: ms, node: holds)
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
 	f.takeSignature(sig)
 	f.linkReplaced = linkReplacedRuntime(p, ms: ms, fn: fn, module: l.fnModule)

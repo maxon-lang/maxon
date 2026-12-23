@@ -82,7 +82,8 @@ release's version as its heading when the release is cut.
 - A module-level or `static let`, or the raw value of a case, that is one number given by a branch that panics
   (`let x = 1 if limit > 5 else panic("x")`, alone, inside an operator such as `1 + (...)`, or through a constant that
   names it) panics where it is read, as does a case counted up from such a case. 0.6.0 gave the number and never ran the
-  branch.
+  branch. So does a raw value that is the known part of a constant that has to be built: `first = pair.0 as Count` of
+  `let pair = (5, "a" if limit > 5 else panic("x"))` builds the pair at each read of `first`'s number.
   Fix: write the number the program means, or a condition that holds.
 
 #### Ownership and borrowing
@@ -238,6 +239,8 @@ release's version as its heading when the release is cut.
 - `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.
 - With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
   27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
+- The stack trace of a panic in the value of a constant that another constant, a raw value or a default reads lists a call for each
+  constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone.
 
 ### Fixed
 
@@ -262,6 +265,13 @@ release's version as its heading when the release is cut.
 - An `exchange` whose value takes what its place reads, or changes the index that names its place
   (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
 - An assignment whose value takes what the call in its target reads, `board.at(length(name)).n = keep(name)`, was `E3102`.
+- A raw value that is a number whose expression compares values of a generic type
+  (`add = 1 if Pair{l: "a"} == Pair{l: "b"} else panic("add")`) stopped the compiler, "was not found among the instances of the
+  module".
+- A default that a message or a `consumes` parameter owns leaked where the call was never made: a send that its service refused,
+  or a later argument that threw, `try joined(n: given(3)) otherwise 0` with the first argument left out.
+- A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module makes
+  (`let one = (Rec.of(1), 2)`), leaked the tuple, and in a loop read one that was freed.
 
 ## 0.7.0 — 2026-12-23
 

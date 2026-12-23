@@ -3,7 +3,7 @@
 // whether it throws. The interpreter runs what the executable is lowered from, so only those show a call that was dropped.
 
 // foldedWrong starts the line that a program prints where a shape gives another value, or makes other calls, than computed.
-export let foldedWrong = "folded-wrong"
+let foldedWrong = "folded-wrong"
 
 // foldedSeedOffset keeps the stream of these shapes apart from the program's own, the knots' and the crowded loop's.
 let foldedSeedOffset = 224737 as Count
@@ -386,12 +386,315 @@ end 'foldedDeclarations'
 function foldedLines(seed Count) returns StringList
 	var gen = FoldedGen.new(seed)
 	var out = foldedDeclarations()
+	out.append(foldedConstantLines(seed))
 	var checks = ["{kwFunction} folded()"]
 	for number in 0 upto foldedShapes 'shapes'
 		gen.shape(number, out: out, checks: checks)
 	end 'shapes'
+	checks.push("{tabs(1)}foldedConstants()")
 	out.append(checks)
 	out.push("{kwEnd} 'folded'")
 	out.push("")
 	return out
 end 'foldedLines'
+
+// Constants that hold and read one another, whole and by a part. The one effect that the value of a constant has is a line of
+// output, so what a read of one runs is what the program prints there: an `init` prints its number, and the program prints the
+// line that the generator computed, after foldedWanted, before the line of the reads themselves (foldedDiffers).
+
+// foldedWanted starts the line that says what the line after it has to be.
+let foldedWanted = "folded-wanted "
+
+let foldedConstantsOffset = 350377 as Count
+
+let foldedConstantCount = 8 as Count
+
+// foldedLongestLog is the most bytes of output of a constant that others read, which keeps a chain of them short.
+let foldedLongestLog = 60 as Count
+
+// FoldedPart is what a read of a constant names: the suffix after its name, and the value there. known says that the check knows
+// the value, which a raw value has to be.
+type FoldedPart
+	var suffix as String
+	var value as Count
+	var known as bool
+
+	static function make(suffix String, value Count, known bool) returns Self
+		return Self{suffix: suffix.clone(), value: value, known: known}
+	end 'make'
+end 'FoldedPart'
+
+typealias FoldedParts = Array with FoldedPart
+
+// FoldedConstant is a constant, or an enum whose raw value one is: what building it prints, the parts that hold a number, and
+// what the program prints it by where it has none.
+type FoldedConstant
+	var name as String
+	var log as String
+	var parts as FoldedParts
+	var shown as String
+	var text as String
+
+	static function make(name String, log String) returns Self
+		return Self{name: name.clone(), log: log.clone(), parts: FoldedParts.create(0), shown: "", text: ""}
+	end 'make'
+
+	function holds(mutates self, suffix String, value Count, known bool)
+		self.parts.push(FoldedPart.make(suffix, value: value, known: known))
+	end 'holds'
+end 'FoldedConstant'
+
+typealias FoldedConstants = Array with FoldedConstant
+
+// FoldedRead is an expression of a constant that gives a number.
+type FoldedRead
+	var text as String
+	var log as String
+	var value as Count
+	var known as bool
+
+	static function make(consumes text String, consumes log String, value Count, known bool) returns Self
+		return Self{text: text, log: log, value: value, known: known}
+	end 'make'
+
+	// typed is the expression as a FoldedArgument.
+	function typed() returns String
+		return "({self.text} {kwAs} FoldedArgument)"
+	end 'typed'
+end 'FoldedRead'
+
+type FoldedConstantGen
+	var rng as Rand
+	var inits as Count
+	var constants as FoldedConstants
+
+	static function new(seed Count) returns Self
+		return Self{rng: Rand.new((seed mod maxWord) + foldedConstantsOffset), inits: 0, constants: FoldedConstants.create(0)}
+	end 'new'
+
+	// loud is a value of the type whose `init` prints, and what that prints.
+	function loud(mutates self) returns String
+		self.inits = table.successor(self.inits)
+		return "FoldedLoud from \"{self.inits};\""
+	end 'loud'
+
+	function read(mutates self, depth FoldedDepth) returns FoldedRead
+		return match self.rng.pick(6) 'form'
+			0 gives self.literal()
+			1 gives self.init(self.rng.chance(50))
+			2 gives self.literal() if depth == 0 else self.chosen((depth - 1) as FoldedDepth)
+			default gives self.named()
+		end 'form'
+	end 'read'
+
+	function literal(mutates self) returns FoldedRead
+		let value = self.rng.pick(9)
+		return FoldedRead.make("{value}", log: "", value: value, known: true)
+	end 'literal'
+
+	// init is a field of a value that is built there, one, which the check knows by its type, or n.
+	function init(mutates self, one bool) returns FoldedRead
+		let loud = self.loud()
+		return FoldedRead.make("({loud}).{"one" if one else "n"}", log: "{self.inits};", value: 1 if one else 3, known: one)
+	end 'init'
+
+	function earlier(mutates self) returns FoldedConstant
+		return (try self.constants.get(self.rng.pick(self.constants.count())) otherwise panic("fuzz: a constant past the last")).clone()
+	end 'earlier'
+
+	function part(mutates self, of FoldedConstant) returns FoldedPart
+		return (try of.parts.get(self.rng.pick(of.parts.count())) otherwise panic("fuzz: a part past the last")).clone()
+	end 'part'
+
+	// named is a part of a constant made before.
+	function named(mutates self) returns FoldedRead
+		if self.constants.count() == 0 then return self.init(true)
+		let from = self.earlier()
+		if from.parts.count() == 0 or from.log.byteLength() > foldedLongestLog then return self.init(true)
+		let part = self.part(from)
+		return FoldedRead.make("{from.name}{part.suffix}", log: from.log.clone(), value: part.value, known: part.known)
+	end 'named'
+
+	// chosen is a conditional, which runs its condition and the arm that it takes.
+	function chosen(mutates self, depth FoldedDepth) returns FoldedRead
+		let test = self.read(depth)
+		let limit = self.rng.pick(5)
+		let yes = self.read(depth)
+		let no = yes.clone() if self.rng.chance(30) else self.read(depth)
+		let taken = yes.clone() if test.value > limit else no.clone()
+		let known = yes.known and no.known and yes.value == no.value
+		return FoldedRead.make("({yes.typed()} {kwIf} {test.typed()} > {limit} {kwElse} {no.typed()})", log: "{test.log}{taken.log}", value: taken.value, known: known)
+	end 'chosen'
+
+	// constant declares one constant into out, which the ones after it may read.
+	function constant(mutates self, mutates out StringList)
+		let name = "foldedConst{self.constants.count()}"
+		let made = match self.rng.pick(8) 'form'
+			0 gives self.number(name, out: out)
+			1 or
+			2 gives self.pair(name, out: out)
+			3 gives self.record(name, out: out)
+			4 gives self.built(name, out: out)
+			5 gives self.raw(name, out: out)
+			6 gives self.nested(name, out: out)
+			default gives self.compared(name, out: out)
+		end 'form'
+		self.constants.push(made)
+	end 'constant'
+
+	function number(mutates self, name String, mutates out StringList) returns FoldedConstant
+		let value = self.read(foldedDeepest as FoldedDepth)
+		out.push("{kwLet} {name} = {value.text} {kwAs} FoldedArgument")
+		var made = FoldedConstant.make(name, log: value.log)
+		made.holds("", value: value.value, known: value.known)
+		return made
+	end 'number'
+
+	// pair is a tuple, whose first part is often a literal, which the check knows though the read builds the pair, and whose
+	// second may have an arm that panics, which no read takes.
+	function pair(mutates self, name String, mutates out StringList) returns FoldedConstant
+		let written = self.rng.chance(60)
+		let first = self.literal() if written else self.read(1 as FoldedDepth)
+		let second = self.read(1 as FoldedDepth)
+		let held = "({second.typed()} {kwIf} foldedBase > 2 {kwElse} panic(\"folded\"))" if self.rng.chance(50) else second.typed()
+		out.push("{kwLet} {name} = ({first.text if written else first.typed()}, {held})")
+		var made = FoldedConstant.make(name, log: "{first.log}{second.log}")
+		made.holds(".0", value: first.value, known: written)
+		made.holds(".1", value: second.value, known: false)
+		return made
+	end 'pair'
+
+	function record(mutates self, name String, mutates out StringList) returns FoldedConstant
+		let a = self.read(1 as FoldedDepth)
+		let b = self.read(1 as FoldedDepth)
+		out.push("{kwLet} {name} = FoldedInfo.of({a.typed()}, b: {b.typed()})")
+		var made = FoldedConstant.make(name, log: "{a.log}{b.log}")
+		made.holds(".a", value: a.value, known: false)
+		made.holds(".b", value: b.value, known: false)
+		return made
+	end 'record'
+
+	function built(mutates self, name String, mutates out StringList) returns FoldedConstant
+		out.push("{kwLet} {name} = {self.loud()}")
+		var made = FoldedConstant.make(name, log: "{self.inits};")
+		made.holds(".one", value: 1, known: true)
+		made.holds(".n", value: 3, known: false)
+		return made
+	end 'built'
+
+	// raw is an enum whose first raw value is a number that the check knows, and whose second counts up from it.
+	function raw(mutates self, name String, mutates out StringList) returns FoldedConstant
+		var value = self.read(1 as FoldedDepth)
+		if not value.known then value = self.init(true)
+		let owner = "FoldedRaw{self.constants.count()}"
+		out.push("enum {owner}")
+		out.push("{tabs(1)}first = {value.text} {kwAs} FoldedArgument")
+		out.push("{tabs(1)}second")
+		out.push("{kwEnd} '{owner}'")
+		var made = FoldedConstant.make(owner, log: value.log)
+		made.holds(".first.rawValue", value: value.value, known: true)
+		made.holds(".second.rawValue", value: table.successor(value.value), known: true)
+		return made
+	end 'raw'
+
+	// nested is a tuple that holds a whole constant made before, and a list that does where nothing reads a part of it.
+	function nested(mutates self, name String, mutates out StringList) returns FoldedConstant
+		if self.constants.count() == 0 then return self.built(name, out: out)
+		let from = self.earlier()
+		if from.log.byteLength() > foldedLongestLog or from.name.startsWith("FoldedRaw") then return self.pair(name, out: out)
+		if self.rng.chance(30) 'listed'
+			out.push("{kwLet} {name} = [{from.name}, {from.name}]")
+			var list = FoldedConstant.make(name, log: "{from.log}{from.log}")
+			list.shown = "{name}.count()"
+			list.text = "2"
+			return list
+		end 'listed'
+		out.push("{kwLet} {name} = ({from.name}, 7)")
+		var made = FoldedConstant.make(name, log: from.log)
+		for part in from.parts 'parts'
+			made.holds(".0{part.suffix}", value: part.value, known: part.known)
+		end 'parts'
+		made.holds(".1", value: 7, known: true)
+		return made
+	end 'nested'
+
+	// compared is a bool of two comparisons, the second of which runs only where the first holds.
+	function compared(mutates self, name String, mutates out StringList) returns FoldedConstant
+		let a = self.read(1 as FoldedDepth)
+		let b = self.read(1 as FoldedDepth)
+		let c = self.read(1 as FoldedDepth)
+		out.push("{kwLet} {name} = {a.typed()} > {b.typed()} {kwAnd} {c.typed()} > 2")
+		let holds = a.value > b.value
+		var made = FoldedConstant.make(name, log: "{a.log}{b.log}{c.log if holds else ""}")
+		made.shown = name.clone()
+		made.text = kwTrue.clone() if holds and c.value > 2 else kwFalse.clone()
+		return made
+	end 'compared'
+
+	// shownLines print what two reads of the constant made have to run and give, and then the reads.
+	function shownLines(mutates self, made FoldedConstant, mutates checks StringList)
+		if made.parts.count() == 0 'whole'
+			checks.push("{tabs(1)}{printedText("{foldedWanted}{made.log}|{made.text}")}")
+			checks.push("{tabs(1)}{printedText("|{braced(made.shown)}")}")
+			return
+		end 'whole'
+		let a = self.part(made)
+		let b = self.part(made)
+		checks.push("{tabs(1)}{printedText("{foldedWanted}{made.log}{made.log}|{a.value} {b.value}")}")
+		checks.push("{tabs(1)}{printedText("|{braced("{made.name}{a.suffix}")} {braced("{made.name}{b.suffix}")}")}")
+	end 'shownLines'
+end 'FoldedConstantGen'
+
+// foldedConstantLines are the constants of the seed and `foldedConstants`, which reads each in main's frame.
+function foldedConstantLines(seed Count) returns StringList
+	var gen = FoldedConstantGen.new(seed)
+	var out = StringList.create(0)
+	out.push("{kwTypealias} FoldedOne = int(1 {kwTo} 1)")
+	out.push("")
+	out.push("{kwLet} foldedBase = 3")
+	out.push("")
+	out.push("{kwType} FoldedLoud {kwImplements} InitableFromStringLiteral")
+	out.push("{tabs(1)}{kwExport} {kwVar} one {kwAs} FoldedOne")
+	out.push("{tabs(1)}{kwExport} {kwVar} n {kwAs} FoldedArgument")
+	out.push("{tabs(1)}{kwExport} {kwStatic} {kwFunction} init(value String) {kwReturns} Self")
+	out.push("{tabs(2)}{printCall}value{printClose}")
+	out.push("{tabs(2)}{kwReturn} Self{braced("one: 1, n: 3")}")
+	out.push("{tabs(1)}{kwEnd} 'init'")
+	out.push("{kwEnd} 'FoldedLoud'")
+	out.push("")
+	out.push("{kwType} FoldedInfo")
+	out.push("{tabs(1)}{kwExport} {kwVar} a {kwAs} FoldedArgument")
+	out.push("{tabs(1)}{kwExport} {kwVar} b {kwAs} FoldedArgument")
+	out.push("{tabs(1)}{kwStatic} {kwFunction} of(a FoldedArgument, b FoldedArgument) {kwReturns} Self")
+	out.push("{tabs(2)}{kwReturn} Self{braced("a: a, b: b")}")
+	out.push("{tabs(1)}{kwEnd} 'of'")
+	out.push("{kwEnd} 'FoldedInfo'")
+	out.push("")
+	for _ in 0 upto foldedConstantCount 'constants'
+		gen.constant(out)
+		out.push("")
+	end 'constants'
+	out.push("{kwFunction} foldedConstants()")
+	for made in gen.constants.clone() 'reads'
+		gen.shownLines(made, checks: out)
+	end 'reads'
+	out.push("{kwEnd} 'foldedConstants'")
+	out.push("")
+	return out
+end 'foldedConstantLines'
+
+// foldedDiffers is whether output says that an expression of one constant, or a read of a constant, gave or ran anything but
+// what the generator computed.
+export function foldedDiffers(output String) returns bool
+	if containsText(output, needle: foldedWrong) then return true
+	var wanted = Option.none as Option with String
+	for line in output.split("\n") 'lines'
+		if wanted.isSome() 'answer'
+			if line != wanted.unwrap() then return true
+			wanted = Option.none
+			continue 'lines'
+		end 'answer'
+		if line.startsWith(foldedWanted) then wanted = Option.some(line.sliceBytes(foldedWanted.byteLength(), endPos: line.byteLength()).clone())
+	end 'lines'
+	return wanted.isSome()
+end 'foldedDiffers'

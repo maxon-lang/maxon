@@ -2850,6 +2850,7 @@ other:
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`, an instance of an interface `export::Source with String`, a float range `export::Ratio=float(...)`, a bit pattern `Octet=bits(8)`, a function type `export::Handler=function(let Count=int(...)) Count=int(...)`, after its typealias where that makes it a type of its own, with `mutating ` before `function` where it mutates its captures; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
 | a stub that is called in place of a function | `export::Shelf.peek lent by value` (a load stub), `export::UpBag.createIterator widened by table export::UpCursor as export::Cursor with Integer by export` (a widening stub), `kinds::put[Small=int(0 to 200)] given the bytes 0` (a byte stub, with the places of its parameters): the function's link name and what the stub does besides, never the module that makes it |
+| a value stub, which gives the value of a constant or of a case (see "Constants in the data section") | `export::limit value`, `export::Op.add value`, `export::Crate.width value[bool]` of a static let of a generic type: the constant or the case, and the type arguments and the conformances that its value is given, as an instance has them |
 | the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries, as an instance's has them, where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
@@ -5094,6 +5095,18 @@ as the whole constant (a number is a constant of the code and a string a literal
 interpolated string, a map or a list, a function value or a closure, a value boxed into an interface, a
 conditional or a match, or an operator or a cast the checker does not fold. The raw values of an enum or a union are data
 only when every case's is, so a read has the same owner whatever the case.
+
+A function's own code builds such a value in place, in its own frame. Stored code (the value of a constant or a case, or a
+default) that reads one calls a **value stub** (`ast.valueStub`), a function of no parameters that builds the value and gives it
+to its caller to own. So each value is lowered once in place for each function that reads it and once as a stub, where built in
+place in one another a chain of constants that each read the one before twice would double the code at every link. Every read
+runs the value: one that prints prints at each, and a panic in it lists a call for each constant between it and the function.
+The search for instances makes the stubs in the reader's module (`ir.noteValueStub`), keyed by the module and the node of the
+value, its type arguments and its conformances, and the link keeps one of each name. A word, a datum, a cast of one number and an
+integer that the check knows and that runs nothing (`ConstValue.known`) have no stub, and a default is built in place wherever
+it is left out: `ast.storedRead` says which, to the search for instances and to lowering alike. Whether a value runs where it is
+read, though the check knows what the read gives, is asked of a constant of any type (`ConstValue.runsWhereRead`): a part of a
+pair or a record that has to be built, `pair.0`, builds it.
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
@@ -6138,7 +6151,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
   `maxon-bin/fuzz/library.txt`. Each program also runs expressions of one constant that hold calls, throws and `try`s
   (`maxon-bin/fuzz/folded.maxon`): the generator computes their values and the order of their calls, and the program prints
-  `folded-wrong` where one differs, which fails the run, since the interpreter and the executable lower them alike. The
+  `folded-wrong` where one differs, which fails the run, since the interpreter and the executable lower them alike. It reads
+  constants whole and by a part too, which hold and read one another, and prints before each read the line that it has to
+  print, with what the `init`s of the constants it builds print (`fuzz.foldedDiffers`). The
   generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a

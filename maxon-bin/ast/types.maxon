@@ -298,13 +298,19 @@ end 'FoldedValue'
 export typealias FoldedValueList = Array with FoldedValue
 
 // RawFold is the raw values of the cases of an enum or a union whose cases write constants, which the constants stage folded:
-// what they are (never a value), and the raw value of each case in the order the cases are declared.
+// what they are (never a value), the raw value of each case in the order the cases are declared, and whether a read of any runs
+// an expression (FoldedValue.runs).
 export type RawFold
 	export var kind as RawKind
 	export var cases as FoldedValueList
+	export var runs as bool
 
 	export static function make(kind RawKind, consumes cases FoldedValueList) returns RawFold
-		return RawFold{kind: kind, cases: cases}
+		var runs = false
+		for case in cases 'cases'
+			if case.runs != 0 then runs = true
+		end 'cases'
+		return RawFold{kind: kind, cases: cases, runs: runs}
 	end 'make'
 end 'RawFold'
 
@@ -1156,6 +1162,10 @@ export type FuncEntry
 	export var widenedTable as String
 	export var widenedMethods as FuncIDList
 	export var byteParams as ParamIndexList
+	// holds is, for a value stub (valueStub), the stored code whose value it gives, by its node in the function's module, and 0
+	// for every other function; heldParams are the type parameters that code may name, which typeArgs binds.
+	export var holds as NodeID
+	export var heldParams as TypeIDList
 	// refused is whether an error that halts refused the function's signature, so that its entry may lack what the declaration
 	// writes: a call of it is a consequence of that error.
 	export var refused as bool
@@ -1183,7 +1193,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: 0 as NodeID, heldParams: TypeIDList.create(0), refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
@@ -4910,8 +4920,39 @@ function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutate
 	return id
 end 'adapterStub'
 
-// isLinkedOnce is whether the code of a function is made by every module that needs it, as an instance's or a send stub's
-// is, so that the link keeps one definition of its name.
+// valueStub is the function that gives the value of code, the stored code of a constant or a case, of the type t: other stored
+// code that reads it calls this function, where a function's own code has the value in place, so that a chain of values that
+// each read the one before again is lowered once a link. It takes nothing, and each call makes a value, which its caller owns.
+// holder is the constant or the case, and code.args and witnesses what its type parameters are bound to and given. There is one
+// for each in the slot of the module whose stage asks for it, as an instance is.
+export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses WitnessList, holder MemberCode, t TypeID) returns FuncID
+	var stub = FuncEntry.make("{holder.name} value", visibility: "export", module: code.module, nodeID: holder.declared)
+	stub.holds = code.node
+	stub.heldParams = code.params.clone()
+	stub.typeArgs = code.args.clone()
+	stub.witnesses = witnesses.clone()
+	stub.retTy = t
+	let id = allocFuncIn(ft, f: stub)
+	ft.instCache.insert(valueStubKey(code, witnesses: witnesses), value: id)
+	return id
+end 'valueStub'
+
+// madeValueStub is the stub of code, given witnesses, that the slot's module made (valueStub).
+export function madeValueStub(ft FuncSlot, code StoredCode, witnesses WitnessList) returns Option with FuncID
+	return ft.instCache.copied(valueStubKey(code, witnesses: witnesses))
+end 'madeValueStub'
+
+function valueStubKey(code StoredCode, witnesses WitnessList) returns String
+	return "value;{code.module};{code.node};{code.args.joined(separator: ",")}{witnessKey(witnesses)}"
+end 'valueStubKey'
+
+// isStub is whether f is a function that the compiler makes in the place of one: a send stub, an adapter's or a value's.
+export function isStub(f FuncEntry) returns bool
+	return f.sendsTo != noFunc or f.adapts != noFunc or f.holds != 0
+end 'isStub'
+
+// isLinkedOnce is whether the code of a function is made by every module that needs it, as an instance's or a stub's is, so
+// that the link keeps one definition of its name.
 export function isLinkedOnce(f FuncEntry) returns bool
-	return f.genericOrigin != noFunc or f.sendsTo != noFunc or f.adapts != noFunc
+	return f.genericOrigin != noFunc or isStub(f)
 end 'isLinkedOnce'

@@ -1,23 +1,33 @@
-// Stored code is an expression stored at a declaration that runs where it is read, in the reader's frame: the default of a
-// parameter that a call leaves out (a send's and a spawn's among them), the default of a field that a record literal leaves
-// out, the value of a constant and the raw value of a case that is a record or a function, both built where they are read.
+// Stored code is an expression stored at a declaration that runs where it is read: the default of a parameter that a call leaves
+// out (a send's and a spawn's among them), the default of a field that a record literal leaves out, the value of a constant and
+// the raw value of a case, where a read builds or runs them. It runs in the reader's frame, but for a value that other stored
+// code reads, which runs in one of its own (valueStub).
 // storedCodeAt is the one place that says which stored code a site runs: the instance finder follows each to the instances it
 // needs, a lint past a failure to the refused declarations it reaches, the wait inference to what it may wait for and send,
 // and the settling of reads (check/reads.maxon) to the type parameters that it reads at the site's type arguments.
 
 // StoredCode is one piece of stored code a site runs: the module whose tree holds it, its node there, the type parameters it
 // may name (its function's, or its type's; a raw value names none) and what the site binds them to, in the site's own terms,
-// and for a parameter's default the function whose text holds it (noFunc for any other).
+// and for a parameter's default the function whose text holds it (noFunc for any other). isValue is whether it is the value of
+// a constant or of a case, and no default, and known the integer that a constant's value is where a read of it has nothing to
+// run (ConstValue.known): storedRead says by them how a read takes the value.
 export type StoredCode
 	export var module as diag.ModuleID
 	export var node as NodeID
 	export var params as TypeIDList
 	export var args as TypeIDList
 	export var declaredBy as FuncID
+	export var isValue as bool
+	export var known as Option with I128
 
 	export static function make(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList, declaredBy FuncID) returns StoredCode
-		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy}
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy, isValue: false, known: Option.none}
 	end 'make'
+
+	// ofValue is the value node of a constant or of a case, which only a static let of a generic type gives type parameters.
+	export static function ofValue(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList) returns StoredCode
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: noFunc, isValue: true, known: Option.none}
+	end 'ofValue'
 
 	// isSameText is whether other is this text at these type arguments.
 	function isSameText(other StoredCode) returns bool
@@ -86,12 +96,13 @@ end 'StoredWalk'
 
 // storedCodeAt appends to out the stored code that the node site of tree runs, by typing, the typing of the module whose tree
 // it is: the defaults of the parameters a call leaves out (a call, an interpolation's hook, a for's calls of the iteration
-// protocol), the defaults of the fields a record literal leaves out, the value of a constant it reads where that value runs
-// code (ConstValue.runsCode), and the raw values a member read builds (rawValuesRead). The built-ins' defaults, constants and
-// raw values are values with no code of their own.
+// protocol), the defaults of the fields a record literal leaves out, the value of a constant it reads where that value is
+// built where it is read, and the raw values it builds (rawValuesRead) or whose numbers it runs (rawNumbersRead). The
+// built-ins' defaults, constants and raw values are values with no code of their own.
 export function storedCodeAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, mutates out StoredCodeList)
 	var call as Count
 	if typing.calls.find(site as Count, slot: call) then omittedDefaults(p, ms: ms, info: typing.calls.valueAt(call), out: out)
+	rawNumbersRead(p, ms: ms, tree: tree, typing: typing, site: site, out: out)
 	var hook as Count
 	if typing.hooks.find(site as Count, slot: hook) then omittedDefaults(p, ms: ms, info: typing.hooks.valueAt(hook), out: out)
 	var loop as Count
@@ -176,9 +187,53 @@ function rawValuesRead(p Project, ms ModuleState, tree Tree, typing Typing, site
 	let named = namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)
 	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: named) 'cases'
 		let node = typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr
-		out.push(StoredCode.make(declaring, node: node, params: TypeIDList.create(0), args: TypeIDList.create(0), declaredBy: noFunc))
+		out.push(plainValueCode(declaring, node: node))
 	end 'cases'
 end 'rawValuesRead'
+
+// plainValueCode is the value node, of module, of a case or of a constant that is one for all.
+export function plainValueCode(module diag.ModuleID, node NodeID) returns StoredCode
+	return StoredCode.ofValue(module, node: node, params: TypeIDList.create(0), args: TypeIDList.create(0))
+end 'plainValueCode'
+
+// RawRead is a read of the raw value of the enum or union owner: of the case named, or of whichever a value holds.
+type RawRead
+	var owner as TypeID
+	var named as Option with Count
+
+	static function make(owner TypeID, consumes named Option with Count) returns Self
+		return Self{owner: owner, named: named}
+	end 'make'
+end 'RawRead'
+
+// rawReadAt is the read that site makes of a raw value, if it makes one: a member read, a value or a case that goes where a
+// number or a text does (Typing.rawReads), or a lookup by raw value, which compares each case's.
+function rawReadAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Option with RawRead
+	var member as Count
+	if typing.members.find(site as Count, slot: member) 'member'
+		let info = typing.members.valueAt(member)
+		if readsRawValues(info.kind) then return Option.some(RawRead.make(info.ownerTy, named: namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)))
+		if info.kind == MemberKind.memberEnumCase and isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: site)) then return Option.some(RawRead.make(info.ownerTy, named: Option.some(info.enumCase)))
+	end 'member'
+	if typing.rawReads.has(site as Count) then return Option.some(RawRead.make(contentType(ms.types, reads: p.types, t: nodeType(typing, node: site)), named: Option.none))
+	var call as Count
+	if not typing.calls.find(site as Count, slot: call) or typing.calls.valueAt(call).intrinsic != Intrinsic.intrEnumFromRawValue then return Option.none
+	return Option.some(RawRead.make(funcEntry(ms.funcs, funcReads: p.funcs, f: typing.calls.valueAt(call).fn).ownerTy, named: Option.none))
+end 'rawReadAt'
+
+// rawNumbersRead are the expressions that the read of a raw value at site runs where the raw values are numbers (rawNumberRuns).
+function rawNumbersRead(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, mutates out StoredCodeList)
+	let found = rawReadAt(p, ms: ms, tree: tree, typing: typing, site: site)
+	if not found.isSome() then return
+	let read = found.unwrap()
+	let origin = typeEntry(ms.types, reads: p.types, t: read.owner).effectiveOrigin()
+	if not rawNumbersRun(p, ms: ms, t: origin) then return
+	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: read.named) 'cases'
+		let runs = rawNumberRuns(p, ms: ms, t: origin, index: i)
+		if runs.isSome() then out.push(plainValueCode(declaring, node: runs.unwrap()))
+	end 'cases'
+end 'rawNumbersRead'
 
 // omittedDefaults are the defaults of the parameters that the call info leaves out, each with the function's type parameters
 // bound to the call's type arguments, as lowering binds them (ir.lowerDefault). A default that is `__line__` or `__file__` is
@@ -207,22 +262,28 @@ function leftFields(p Project, ms ModuleState, lit StructLitInfo, mutates out St
 	end 'fields'
 end 'leftFields'
 
-// constantRead is the value of the constant ref that site reads, where it runs code. A constant that is one for each instance
-// of its generic type is read with the type's parameters bound: to the instance's arguments where the site reads it through
-// an instance, and to themselves where the type's own code reads it bare.
+// constantRead is the value of the constant ref that site reads, where the read builds it.
 function constantRead(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef, mutates out StoredCodeList)
 	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
-	if ref.module == diag.stdlibID or not tablesOf(p, ms: ms, module: ref.module).constRunsCode(ref.ordinal) then return
+	if ref.module == diag.stdlibID or not tablesOf(p, ms: ms, module: ref.module).constIsBuilt(ref.ordinal) then return
+	out.push(constantCode(p, ms: ms, typing: typing, site: site, ref: ref))
+end 'constantRead'
+
+// constantCode is the value of the constant ref as site reads it. A constant that is one for each instance of its generic type
+// is read with the type's parameters bound: to the instance's arguments where the site reads it through an instance, and to
+// themselves where the type's own code reads it bare.
+export function constantCode(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef) returns StoredCode
 	let node = constValueNode(p, ref: ref)
 	let params = storedConstantParams(p, ms: ms, ref: ref)
 	var slot as Count
 	if typing.staticInstances.find(site as Count, slot: slot) 'instance'
-		out.push(StoredCode.make(ref.module, node: node, params: params, args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: typing.staticInstances.valueAt(slot)).typeArgs), declaredBy: noFunc))
-		return
+		return StoredCode.ofValue(ref.module, node: node, params: params, args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: typing.staticInstances.valueAt(slot)).typeArgs))
 	end 'instance'
 	let args = params.clone()
-	out.push(StoredCode.make(ref.module, node: node, params: params, args: args, declaredBy: noFunc))
-end 'constantRead'
+	var code = StoredCode.ofValue(ref.module, node: node, params: params, args: args)
+	code.known = knownInteger(p, ms: ms, ref: ref)
+	return code
+end 'constantCode'
 
 // storedConstantParams are the type parameters of the generic type whose instances each have the constant ref, which its value
 // is read with bound, and none for any other constant. The finder of the instances a constant's value needs and the lowering of
@@ -234,14 +295,14 @@ export function storedConstantParams(p Project, ms ModuleState, ref DeclRef) ret
 	end 'value'
 end 'storedConstantParams'
 
-// MemberCode is a member of a type that holds stored code, a field with its default or a case with its raw value.
+// MemberCode is what holds stored code: a field with its default, a case with its raw value or a constant with its value.
 export type MemberCode
 	export var name as String
 	// declared is the member's own node, and node that of its stored code.
 	export var declared as NodeID
 	export var node as NodeID
 
-	static function make(consumes name String, declared NodeID, node NodeID) returns Self
+	export static function make(consumes name String, declared NodeID, node NodeID) returns Self
 		return Self{name: name, declared: declared, node: node}
 	end 'make'
 end 'MemberCode'

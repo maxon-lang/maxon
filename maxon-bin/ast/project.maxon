@@ -27,8 +27,12 @@ export type ConstValue
 	// runsCode is whether the value's check recorded code that a read of the constant runs: a call, a wait or a send, or a use
 	// that needs an instance of a generic (storedCodeAt).
 	export var runsCode as bool
-	// runsWhereRead is whether a read of the constant runs its value even where the check knows what it is (constantRuns).
+	// runsWhereRead is whether a read of the constant runs its value even where the check knows what the read gives, the whole
+	// or a part (constantRuns): a number for what its expression runs, and any other value unless it is a word or a datum.
 	export var runsWhereRead as bool
+	// known is whether the value is one integer, the low end of number, that runs nothing: stored code that reads the constant
+	// takes the integer, where it would compute it again.
+	export var known as bool
 	// caseIndex, where namesCase, is the case of an enum or a union that the value names (namedCase).
 	export var namesCase as bool
 	export var caseIndex as Count
@@ -36,8 +40,14 @@ export type ConstValue
 	export var brand as Brand
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false, runsWhereRead: false, namesCase: false, caseIndex: 0, brand: noBrand}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: noBrand}
 	end 'make'
+
+	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
+	function mayBeBuilt() returns bool
+		if known then return runsCode
+		return runsCode or instanceOf != noType or form.mayBeBuilt()
+	end 'mayBeBuilt'
 end 'ConstValue'
 
 export function declKey(ref DeclRef) returns Count
@@ -288,16 +298,16 @@ export type ModuleTables
 		return Option.none
 	end 'declConst'
 
-	// constRunsCode is the runsCode of the constant ord, read in place: false for a constant with no value.
-	export function constRunsCode(ord DeclOrdinal) returns bool
+	// constIsBuilt is whether a read of the constant ord may build its value, read in place: false for a constant with no value.
+	export function constIsBuilt(ord DeclOrdinal) returns bool
 		var k = partCount()
 		while k > 0 'parts'
 			k = k - 1
 			var slot as Count
-			if part(k).declConsts.find(ord as Count, slot: slot) then return part(k).declConsts.valueAt(slot).runsCode
+			if part(k).declConsts.find(ord as Count, slot: slot) then return part(k).declConsts.valueAt(slot).mayBeBuilt()
 		end 'parts'
 		return false
-	end 'constRunsCode'
+	end 'constIsBuilt'
 
 	export function setDeclConst(mutates self, ord DeclOrdinal, consumes value ConstValue)
 		let k = written()
@@ -392,6 +402,15 @@ export type ModuleTables
 			none then panic("the raw values of a type are read before the constants stage folded them")
 		end 'part'
 	end 'rawFoldCase'
+
+	// rawFoldRuns is RawFold.runs of the type t, false for one with no fold.
+	export function rawFoldRuns(t TypeID) returns bool
+		var slot as Count
+		return match rawFoldPart(t, slot: slot) 'part'
+			some(k) gives part(k).rawFolds.valueAt(slot).runs
+			none gives false
+		end 'part'
+	end 'rawFoldRuns'
 
 	export function setRawFold(mutates self, t TypeID, consumes fold RawFold)
 		let k = written()

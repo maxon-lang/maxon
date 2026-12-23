@@ -1,0 +1,93 @@
+// A chain of values that each read the one before twice is lowered once a link, whatever the values are: a value that another
+// one reads is a call of the function that holds it (ast.valueStub), where in place it would double the code at every link.
+
+let storedLinks = 8 as Count
+
+// mostPerLink is more than the lowering makes of a link of any chain, in functions and instructions.
+let mostPerLink = 40 as Count
+
+let chainHead = "typealias Num = int(0 to 1000)\n\nlet base = 3\n\nlet pick = 1\n\ntype Info\n\texport var a as Num\n\texport var b as Num\n\n\tstatic function of(a Num, b Num) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Info'\n\n"
+
+// ChainShape is a chain: its first value, a link, in which BEFORE stands for the value before and NOW for the link's own, and how
+// main reads the last one.
+type ChainShape
+	var name as String
+	var first as String
+	var link as String
+	var read as String
+
+	static function make(name String, first String, link String, read String) returns Self
+		return Self{name: name.clone(), first: first.clone(), link: link.clone(), read: read.clone()}
+	end 'make'
+
+	function source(links Count) returns String
+		var out = "{chainHead}{first}"
+		for i in 0 upto links 'links'
+			out = "{out}{link.replace("NOW", with: "{table.successor(i)}").replace("BEFORE", with: "{i}")}"
+		end 'links'
+		return "{out}function main() returns ExitCode\n\tprint(\"\{{read.replace("NOW", with: "{links}")}\}\\n\")\n\treturn 0\nend 'main'\n"
+	end 'source'
+end 'ChainShape'
+
+typealias ChainShapes = Array with ChainShape
+
+function chainShapes() returns ChainShapes
+	var shapes = ChainShapes.create(0)
+	shapes.push(ChainShape.make("words", first: "let c0 = 1 if base > 2 else panic(\"c\")\n\n", link: "let cNOW = cBEFORE - cBEFORE + 1\n\n", read: "cNOW"))
+	shapes.push(ChainShape.make("arms", first: "let c0 = 1 if base > 2 else panic(\"c\")\n\n", link: "let cNOW = cBEFORE if pick > 5 else cBEFORE + 0\n\n", read: "cNOW"))
+	shapes.push(ChainShape.make("records", first: "let c0 = Info.of(3, b: 1)\n\n", link: "let cNOW = Info.of(cBEFORE.a, b: cBEFORE.b)\n\n", read: "cNOW.a"))
+	shapes.push(ChainShape.make("records of a branch", first: "let c0 = Info.of(3 if base > 2 else 4, b: 1)\n\n", link: "let cNOW = Info.of(cBEFORE.a, b: cBEFORE.b)\n\n", read: "cNOW.a"))
+	shapes.push(ChainShape.make("parts", first: "let c0 = (5, 1 if base > 2 else panic(\"c\"))\n\n", link: "let cNOW = (cBEFORE.0 as Num, cBEFORE.1 as Num)\n\n", read: "cNOW.0"))
+	shapes.push(ChainShape.make("raw numbers", first: "enum C0\n\tonly = 1 if base > 2 else panic(\"c\")\nend 'C0'\n\n", link: "enum CNOW\n\tonly = CBEFORE.only.rawValue - CBEFORE.only.rawValue + 1\nend 'CNOW'\n\n", read: "CNOW.only.rawValue"))
+	shapes.push(ChainShape.make("raw records", first: "enum C0\n\tonly = Info.of(3 if base > 2 else 4, b: 1)\nend 'C0'\n\n", link: "enum CNOW\n\tonly = Info.of(CBEFORE.only.rawValue.a, b: CBEFORE.only.rawValue.b)\nend 'CNOW'\n\n", read: "CNOW.only.rawValue.a"))
+	return shapes
+end 'chainShapes'
+
+// SizeOf is how much the lowering makes of a program's own module, before the optimizer.
+type SizeOf
+	var functions as Count
+	var instructions as Count
+
+	static function make(functions Count, instructions Count) returns Self
+		return Self{functions: functions, instructions: instructions}
+	end 'make'
+end 'SizeOf'
+
+function loweredSize(name String, source String) returns SizeOf
+	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
+	let generated = loweredProgram(p, path: "{name}.maxon", text: source)
+	for functions in generated.modules 'modules'
+		var instructions = 0 as Count
+		var program = false
+		for f in functions 'functions'
+			if f.decl == generated.entry then program = true
+			instructions = try instructions + f.instrs.count() otherwise panic("storedcalls: a size past a count")
+		end 'functions'
+		if program then return SizeOf.make(functions.count(), instructions: instructions)
+	end 'modules'
+	panic("storedcalls: no module holds main")
+end 'loweredSize'
+
+function chainSize(shape ChainShape, links Count) returns Count
+	let size = loweredSize(shape.name, source: shape.source(links))
+	return try size.functions + size.instructions otherwise panic("storedcalls: a size past a count")
+end 'chainSize'
+
+test 'a chain of constants or raw values that each read the one before twice is lowered in proportion to its links'
+	var superlinear = ""
+	for shape in chainShapes() 'shapes'
+		let one = chainSize(shape, links: storedLinks)
+		let two = chainSize(shape, links: storedLinks * 2)
+		if one > storedLinks * mostPerLink or two > one * 2 then superlinear = "{superlinear}\n{shape.name}: {one} functions and instructions of {storedLinks} links and {two} of twice as many"
+	end 'shapes'
+	if superlinear != "" then panic("storedcalls: the lowering is not linear in the links of a chain:{superlinear}")
+end 'a chain of constants or raw values that each read the one before twice is lowered in proportion to its links'
+
+// plainNumbers holds constants that cost no more in place than a call of them does: a number, one that the check computed and
+// one that a cast converts.
+let plainNumbers = "typealias Num = int(0 to 1000)\n\ntypealias Real = float(0.0 to 100.0)\n\nlet whole = 5 as Num\n\nlet sum = whole + 1\n\nlet half = 1.5 as Real\n\nlet turned = 2 as Real\n\nlet wholes = [whole, sum]\n\nlet reals = [half, turned]\n\nfunction main() returns ExitCode\n\tprint(\"\{wholes.count()\} \{reals.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a constant that is a number, computed or converted, is read inside another in place'
+	let made = loweredSize("plain", source: plainNumbers).functions
+	if made != 1 then panic("storedcalls: {made} functions are made of a program of main and plain numbers")
+end 'a constant that is a number, computed or converted, is read inside another in place'

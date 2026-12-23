@@ -4389,8 +4389,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   a send of a kind that names a policy may wait for the policy's admit, on no other party, and adds nothing to the walk.
   **Stored code runs at its reader**: the default of a parameter that a call, a send or a spawn leaves out, the default of a
   field that a record literal leaves out, the value of a constant, and the raw value of a case that is a record or a
-  function (one laid out in the data section runs nothing), run in the frame of the code that reads them (the last two are
-  built where they are read), so the walk follows each from its reader as it follows a call (`ast.storedCodeAt` says which
+  function (one laid out in the data section runs nothing), run where the code that reads them does (the last two are built at
+  each read), so the walk follows each from its reader as it follows a call (`ast.storedCodeAt` says which
   each site runs). A read that names its case, `Kinds.one.rawValue` or a field read off `Kinds.one`, runs that case's raw
   value alone; a read through any other value runs any case's. Each is judged once where it is declared, with its type parameters bound at the reader; that of
   another module by what its module published (`ast.CallFacts.storedWaiting`). A parameter's default that is a function
@@ -4598,8 +4598,8 @@ read through an instance, a typealias of one (`typealias CountBox = Box with Cou
 parameters, or by its bare name in the type's own methods, whose instance binds them; through the generic type's own name
 nothing says which instance, and it is `E2056`, saying to read it through one. The check records the instance at the read
 (`Typing.staticInstances`) and types the read with the parameters bound; lowering builds the value where it is read with
-them bound (`lowerInstanceConstant`), and finding instances follows the read to the calls of the value with them bound
-(`ir.visitConstant`), so an instance never read is never built, and the value is never laid out in the data section. Any
+them bound (`valueIn`), and finding instances follows the read to the calls of the value with them bound
+(`ir.visitStored`), so an instance never read is never built, and the value is never laid out in the data section. Any
 other static let of a generic type is one value, read through the type itself (`Box.limit`); read through an instance or a
 typealias of one it is maxon's `E2073`. A `static var` is not supported.
 

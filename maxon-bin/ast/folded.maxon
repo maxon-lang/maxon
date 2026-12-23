@@ -162,7 +162,8 @@ export type ConstantRuns
 	end 'call'
 end 'ConstantRuns'
 
-// nameRuns is constantRuns of a name: a constant's value runs where it is read, and anything else a name reads has run.
+// nameRuns is constantRuns of a name, whose value may be of any type where a part of it is read: a constant's value runs where
+// it is read, and anything else a name reads has run.
 function nameRuns(p Project, ms ModuleState, typing Typing, e NodeID) returns bool
 	var slot as Count
 	if not typing.names.find(e as Count, slot: slot) then return false
@@ -173,6 +174,24 @@ function nameRuns(p Project, ms ModuleState, typing Typing, e NodeID) returns bo
 		none gives false
 	end 'value'
 end 'nameRuns'
+
+// knownInteger is the integer that the constant ref is, where a read of it has nothing to run (ConstValue.known).
+function knownInteger(p Project, ms ModuleState, ref DeclRef) returns Option with I128
+	return match consumes declConst(p, ms: ms, ref: ref) 'value'
+		some(value) gives match value.number 'number'
+			between(low, _) gives Option.some(low.clone()) if value.known else Option.none
+			noNumber or
+			rawsRefused gives Option.none
+		end 'number'
+		none gives Option.none
+	end 'value'
+end 'knownInteger'
+
+// rawNumbersRun is whether a read of the raw value of any case of the enum or union t, an origin, runs an expression
+// (rawNumberRuns).
+function rawNumbersRun(p Project, ms ModuleState, t TypeID) returns bool
+	return typeEntry(ms.types, reads: p.types, t: t).rawValued and rawTablesOf(p, ms: ms, t: t).rawFoldRuns(t)
+end 'rawNumbersRun'
 
 // rawNumberRuns is the expression that a read of the raw value of the case at index of the enum or union t runs, in the
 // module that declares it (FoldedValue.runs), where it runs one: only a number that the constants stage folded from an

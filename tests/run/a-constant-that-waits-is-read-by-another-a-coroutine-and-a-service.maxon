@@ -1,0 +1,88 @@
+// The value of a constant may wait, for a sleep or for a coroutine's result, and be read inside another constant's: by main, by a
+// coroutine that others run beside, in a parallel loop and by a service that a message reaches.
+// unsupported-targets: wasm32-wasi
+//> main
+//> true
+//> a coroutine
+//> 12 true
+//> a loop
+//> 24
+//> a service
+//> 6
+typealias Num = int(0 to 1000)
+
+typealias Sums = Array with Num
+
+type Slow implements InitableFromStringLiteral
+	export var n as Num
+
+	static function answer(n Num) returns Num
+		sleep(1)
+		return n
+	end 'answer'
+
+	export static function init(value String) returns Self
+		let promise = async Slow.answer(3)
+		sleep(1)
+		return Self{n: await promise}
+	end 'init'
+end 'Slow'
+
+let waited = (Slow from "slow").n > 2
+
+let twice = waited and waited
+
+type Info
+	export var a as Num
+	export var b as Num
+
+	static function of(a Num, b Num) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+end 'Info'
+
+let made = Info.of((Slow from "slow").n, b: 3)
+
+let copied = Info.of(made.a, b: made.b)
+
+function sum() returns Num
+	return try copied.a + copied.b otherwise 0
+end 'sum'
+
+service Counter
+	var total as Num
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self) returns Num
+		self.total = try self.total + copied.a + copied.b otherwise 0
+		return self.total
+	end 'add'
+end 'Counter'
+
+function main() returns ExitCode
+	print("main\n")
+	print("{twice}\n")
+	print("a coroutine\n")
+	let first = async sum()
+	let second = async sum()
+	let both = (await first) + (await second)
+	print("{both} {twice and waited}\n")
+	print("a loop\n")
+	var sums = Sums.filled(4, value: 0)
+	parallel (_, slot) in sums.enumerated() 'each'
+		slot = sum() if twice else 1
+	end 'each'
+	var total = 0 as Num
+	for each in sums 'sums'
+		total = try total + each otherwise 0
+	end 'sums'
+	print("{total}\n")
+	print("a service\n")
+	let counter = spawn Counter.create()
+	print("{try await counter.add() otherwise panic("no reply")}\n")
+	counter.shutdown()
+	return 0
+end 'main'

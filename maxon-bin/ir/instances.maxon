@@ -826,8 +826,9 @@ function neededConditions(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, si
 end 'neededConditions'
 
 // visitStored follows the stored code that site runs (ast.storedCodeAt) to the uses of each, in the module that holds it, with
-// its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so.
-// Lowering builds it inside the code that runs it, so code met inside itself at the same type arguments is refused
+// its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so, or
+// where stored code reads a value, in the value's stub (noteValueStub).
+// Such code runs inside the code that reads it, so code met inside itself at the same type arguments is refused
 // (refuseEndless), and so is a parameter's default whose type arguments nest without end, which never meets itself again.
 function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let from = found.stored.read.count()
@@ -851,6 +852,7 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			continue 'each'
 		end 'growing'
 		let given = witnesses.unwrap()
+		if ast.storedRead(p, ms: ms, code: code, inStored: found.stored.inside.count() > 0).callsStub() then noteValueStub(p, ms: ms, code: code, given: given, found: found)
 		if found.refusals.any() and found.refusals.readsAgain(code, witnesses: given) then continue 'each'
 		if found.stored.hasFollowed(code, witnesses: given) then continue 'each'
 		ast.enterExpr(p, module: code.module, node: code.node)
@@ -866,6 +868,26 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	end 'each'
 	found.stored.read.truncate(from)
 end 'visitStored'
+
+// noteValueStub adds the stub of code, a value that stored code reads, to those found. What the value needs is found where the
+// search follows the read, as the stub's lowering runs it.
+function noteValueStub(p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, given ast.WitnessList, mutates found InstanceSet)
+	let stub = valueStubOf(p, ms: ms, code: code, given: given)
+	if not found.has(stub) then found.add(stub)
+end 'noteValueStub'
+
+// valueStubOf is the stub of code, a value read with its type parameters bound to code.args and given the conformances given
+// (ast.valueStub). A value that bounds nothing is given those of its reader (storedWitnesses), which are no part of what it is.
+function valueStubOf(p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, given ast.WitnessList) returns ast.FuncID
+	let witnesses = given.clone() if storedBounds(p, ms: ms, code: code).count() > 0 else ast.WitnessList.create(0)
+	match ast.madeValueStub(ms.funcs, code: code, witnesses: witnesses) 'made'
+		some(stub) then return stub
+		none then break
+	end 'made'
+	let typing = p.typingAt(ast.modIndex(code.module))
+	let t = ast.substituteType(ms.types, reads: p.types, t: ast.nodeType(typing, node: code.node), params: code.params, args: code.args)
+	return ast.valueStub(ms.funcs, code: code, witnesses: witnesses, holder: codeHolder(p, code: code), t: t)
+end 'valueStubOf'
 
 // useRunning is the call at site of module that runs a default of the function declaredBy, by leaving its argument out, and
 // none for the stored code of a declaration: a field's default or a static let's value, whose declaredBy is none.
@@ -925,40 +947,35 @@ function storedName(p ast.Project, ms ast.ModuleState, code ast.StoredCode) retu
 		end 'params'
 		panic("ir: a function's stored code is the default of none of its parameters")
 	end 'parameter'
-	for decl in p.moduleAt(ast.modIndex(code.module)).decls 'decls'
-		let name = heldNameAt(decl, node: code.node)
-		if name.isSome() then return name.unwrap()
-	end 'decls'
-	panic("ir: stored code that no declaration of its module holds")
+	return codeHolder(p, code: code).name.clone()
 end 'storedName'
 
-// heldNameAt names the constant, the field or the raw value of decl whose stored code is the node, if decl holds it.
-function heldNameAt(decl ast.Decl, node ast.NodeID) returns Option with String
-	return match decl 'decl'
-		constDecl(cd) gives constantNameAt(cd, node: node)
+// codeHolder is the constant, the field or the case that holds code, no parameter's default, as a diagnostic names it.
+function codeHolder(p ast.Project, code ast.StoredCode) returns ast.MemberCode
+	for decl in p.moduleAt(ast.modIndex(code.module)).decls 'decls'
+		let held = heldAt(decl, node: code.node)
+		if held.isSome() then return held.unwrap()
+	end 'decls'
+	panic("ir: stored code that no declaration of its module holds")
+end 'codeHolder'
+
+// heldAt is the constant decl, or its field or case, whose stored code is the node, if decl holds it.
+function heldAt(decl ast.Decl, node ast.NodeID) returns Option with ast.MemberCode
+	match decl 'decl'
+		constDecl(cd) then return Option.some(ast.MemberCode.make(cd.name.clone(), declared: cd.id, node: node)) if cd.value == node else Option.none
 		typeDecl or
 		enumDecl or
-		unionDecl gives memberNameAt(decl, node: node)
+		unionDecl or
 		funcDecl or
 		aliasDecl or
 		interfaceDecl or
-		extensionDecl gives Option.none
+		extensionDecl then break
 	end 'decl'
-end 'heldNameAt'
-
-// constantNameAt is the name of the constant cd, where its value is the node.
-function constantNameAt(cd ast.ConstDecl, node ast.NodeID) returns Option with String
-	if cd.value != node then return Option.none
-	return Option.some(cd.name.clone())
-end 'constantNameAt'
-
-// memberNameAt names the field or the case of the type decl whose stored code is the node, if one's is.
-function memberNameAt(decl ast.Decl, node ast.NodeID) returns Option with String
 	for held in ast.memberCodeOf(decl) 'members'
-		if held.node == node then return Option.some("{decl.name()}.{held.name}")
+		if held.node == node then return Option.some(ast.MemberCode.make("{decl.name()}.{held.name}", declared: held.declared, node: node))
 	end 'members'
 	return Option.none
-end 'memberNameAt'
+end 'heldAt'
 
 // requireShareable refuses, in an instance of generic code, the value that a freeze at site is given when it
 // cannot cross between threads at the instance's type arguments: the check judged every other such value where it was
@@ -1561,7 +1578,7 @@ function followInstances(p ast.Project, mutates ms ast.ModuleState, mutates foun
 		while next < levelEnd 'level'
 			let instance = table.itemAt(found.list, at: next)
 			next = table.successor(next)
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).sendsTo != ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).adapts != ast.noFunc then continue 'level'
+			if ast.isStub(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance)) then continue 'level'
 			visitInstanceUses(p, ms: ms, instance: instance, found: found, errs: errs)
 		end 'level'
 	end 'levels'
