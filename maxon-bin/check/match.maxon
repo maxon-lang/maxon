@@ -140,6 +140,7 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) 'unfit'
 		return ast.noType
 	end 'unfit'
+	noteLentSubjects(c, ms: ms, core: core)
 	let expect = c.expect
 	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core), subject: operandBrand(c, p: p, ms: ms, e: subject, t: st))
 	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), isLoop: false, node: core)
@@ -166,6 +167,19 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not builtJoined(c, p: p, ms: ms, values: givenValues(ms, core: core), joined: state.result, off: state.at, clash: Clash.arms, errs: errs) then return ast.noType
 	return state.result
 end 'checkMatch'
+
+// noteLentSubjects records, for each payload a pattern of the match binds with 'mutates', that it is lent from the subject
+// (Typing.lentSubjects), which the analyses after the check follow a change through it to.
+function noteLentSubjects(mutates c Checker, ms ast.ModuleState, core ast.NodeID)
+	if ast.matchCoreConsumes(ms.tree(), id: core) then return
+	let subject = ast.matchCoreSubject(ms.tree(), id: core)
+	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
+	for i in 0 upto ms.tree().listLen(arms) 'arms'
+		for binding in ast.mutatesBindings(ms.tree(), arm: ms.tree().listAt(arms, index: i) as ast.NodeID) 'bindings'
+			c.typing.lentSubjects.insert(binding as Count, value: subject)
+		end 'bindings'
+	end 'arms'
+end 'noteLentSubjects'
 
 // checkFallthrough refuses an arm that falls through after a 'return', and one that falls into an arm that binds a payload: the
 // arm it falls into is reached from a case it does not name, so its bindings would take apart a case the value does not hold.
@@ -195,7 +209,7 @@ end 'checkFallthrough'
 function patternBindsNames(tree ast.Tree, pattern ast.NodeID) returns bool
 	let bindings = ast.patternBindingsRef(tree, id: pattern)
 	for i in 0 upto tree.listLen(bindings) 'each'
-		if tree.nameAt(tree.listAt(bindings, index: i)) != "_" then return true
+		if ast.patternBindingName(tree, id: tree.listAt(bindings, index: i) as ast.NodeID) != "_" then return true
 	end 'each'
 	return false
 end 'patternBindsNames'
@@ -527,15 +541,21 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		checkFail(c.modID, off: off, code: diag.errMatchArmPayloadBindingConflict, msg: "an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own", errs: errs)
 	end 'alternatives'
 	for i in 0 upto payloadCount 'payload'
-		let bindingName = ms.tree().nameAt(ms.tree().listAt(bindingsRef, index: i)).clone()
+		let binding = ms.tree().listAt(bindingsRef, index: i) as ast.NodeID
+		let bindingName = ast.patternBindingName(ms.tree(), id: binding).clone()
 		if bindingName == "_" 'ignored'
 			locals.push(ast.noLocal)
 			continue 'payload'
 		end 'ignored'
+		let lent = ast.patternBindingIsMutates(ms.tree(), id: binding)
+		if lent and owned 'consumed'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: binding), code: diag.errMutatesBindingConsumed, msg: "'match consumes' takes its subject apart, so '{bindingName}' already owns its payload; drop 'mutates', and bind it to a 'var' to change it, or match without 'consumes' to change the payload in place", errs: errs)
+		end 'consumed'
 		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: st, caseIndex: caseIdx, index: i)
-		let id = declareLocal(c, p: p, ms: ms, name: bindingName, t: payloadTy, isVar: false, definedAt: pattern, off: off, errs: errs)
+		let id = declareLocal(c, p: p, ms: ms, name: bindingName, t: payloadTy, isVar: false, definedAt: binding, off: off, errs: errs)
 		if id == ast.noLocal then return false
-		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = ast.isManagedType(ms.types, reads: p.types, t: payloadTy) and not owned
+		// A payload lent to be changed is the subject's, a scalar too: a copy of one would take the change and lose it.
+		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = (lent or ast.isManagedType(ms.types, reads: p.types, t: payloadTy)) and not owned
 		if ast.mayCarryBrand(ms.types, reads: p.types, t: payloadTy) 'branded'
 			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: st)).caseAt(caseIdx).payloadAt(i).brand
 		end 'branded'

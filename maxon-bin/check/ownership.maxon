@@ -428,7 +428,7 @@ end 'onlyFields'
 function samePath(a AccessPath, b AccessPath) returns bool
 	if a.root != b.root or a.steps.count() != b.steps.count() then return false
 	for i in 0 upto a.steps.count() 'each'
-		if not a.steps.get(i).sameField(b.steps.get(i)) then return false
+		if not a.steps.get(i).same(b.steps.get(i)) then return false
 	end 'each'
 	return true
 end 'samePath'
@@ -670,6 +670,9 @@ enum OwnProjectionKind
 	// projectDrain is the array that a `for x in xs.drain()` moves the elements out of: nothing may read, change or move it
 	// while the body runs, since its slots up to the variable's are empty and its count is the walk's.
 	projectDrain
+	// projectMatchLend is the subject of a match while an arm that binds a payload with 'mutates' runs: nothing may read,
+	// change or move it, since the arm may be changing it through the binding.
+	projectMatchLend
 end 'OwnProjectionKind'
 
 // OwnProjection is a place that stays borrowed while code runs which must not change it: a match subject whose payload
@@ -826,20 +829,48 @@ typealias OwnHolders = Array with OwnHolder
 
 typealias OwnProjections = Array with OwnProjection
 
-// OwnLender is the collection that the variable of an enclosing for borrows its elements from, while the body runs, and
-// since is how many places were held when the body began, the loop's own hold of the collection the last of them: a change
-// through the variable is a change of the element to whatever the body holds after that, and to every let.
+// OwnLender is the place that a variable lent a place to change (ast.lentToChange) is lent from, while the loop's body or
+// the match's arm runs: an element of the collection a for walks, or a payload of a match's subject, which step selects
+// from source. since is how many places were held when the body began, the loop's or the arm's own hold of the source the
+// last of them: a change through the variable is a change of the place lent to whatever the body holds after that, and to
+// every let.
 type OwnLender
 	var local as ast.LocalID
-	var collection as AccessPath
+	var source as AccessPath
+	var step as PathStep
 	var since as Count
 
-	static function make(local ast.LocalID, consumes collection AccessPath, since Count) returns OwnLender
-		return OwnLender{local: local, collection: collection, since: since}
+	static function make(local ast.LocalID, consumes source AccessPath, consumes step PathStep, since Count) returns OwnLender
+		return OwnLender{local: local, source: source, step: step, since: since}
 	end 'make'
+
+	// through is path, a part of the variable, as the same part of the place it is lent from.
+	function through(path AccessPath) returns AccessPath
+		var out = source.clone()
+		out.steps.push(step.clone())
+		for i in 0 upto path.steps.count() 'each'
+			out.steps.push(path.steps.get(i).clone())
+		end 'each'
+		return out
+	end 'through'
 end 'OwnLender'
 
 typealias OwnLenders = Array with OwnLender
+
+// OwnBorrowingMatch is a match that borrows its subject, whose arms are being checked: held is how many places were held
+// when it began, and lending whether a coroutine had anything lent then, either of which may stand in the way of a
+// 'mutates' that a refused change would advise (matchMutatesFix).
+type OwnBorrowingMatch
+	var core as ast.NodeID
+	var held as Count
+	var lending as bool
+
+	static function make(core ast.NodeID, held Count, lending bool) returns OwnBorrowingMatch
+		return OwnBorrowingMatch{core: core, held: held, lending: lending}
+	end 'make'
+end 'OwnBorrowingMatch'
+
+typealias OwnBorrowingMatches = Array with OwnBorrowingMatch
 
 // CallAccess is an argument of a call that names a place, with how the callee takes it.
 type CallAccess
@@ -970,21 +1001,20 @@ type Ownership
 	// follow such a use in the body and still reach it, in the closure's next call, so they meet when the body ends.
 	var changedCaptures as BoolIntMap
 	var rebuilds as OwnRebuilds
-	// lenders are the collections that the variables of the enclosing for loops borrow their elements from, innermost
-	// last.
+	// lenders are the places that the variables of the enclosing for loops and match arms are lent from, innermost last.
 	var lenders as OwnLenders
 	// borrowingMatches are the matches being checked that borrow their subject rather than consume it, innermost last: the
-	// fix of a move out of one of their bindings names the match.
-	var borrowingMatches as ast.NodeIDList
+	// fix of a move out of one of their bindings, or of a change of one, names the match.
+	var borrowingMatches as OwnBorrowingMatches
 	// holders are the locals in scope bound to function values that hold borrows, innermost last, and mutableHeld whether
 	// the function has made a hold that refuses reads, which only then are looked at.
 	var holders as OwnHolders
 	var mutableHeld as bool
-	// draining is how many walks of a drain enclose the code being checked, whose arrays refuse every use
-	// (requireUndrained), and drainPart the object of the last place it looked at, which is part of that place and not a
-	// use of its own.
-	var draining as Count
-	var drainPart as ast.NodeID
+	// closed is how many walks of a drain and arms that lend a payload to change enclose the code being checked, whose
+	// places refuse every use (requireReadable), and closedPart the object of the last place it looked at, which is part of
+	// that place and not a use of its own.
+	var closed as Count
+	var closedPart as ast.NodeID
 	// closureTy is, for the body of a closure, the closure's function type, which a message names.
 	var closureTy as ast.TypeID
 	// borrowing holds by type whether a value of it holds a borrow, as far as the pass has asked (holdsBorrowOf).
@@ -1082,14 +1112,14 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
 		return try accesses.get(at) otherwise panic("Ownership.accesses: an index past the end")
 	end 'accessAt'
 
-	function borrowingMatchAt(at Count) returns borrowed ast.NodeID
+	function borrowingMatchAt(at Count) returns borrowed OwnBorrowingMatch
 		return try borrowingMatches.get(at) otherwise panic("Ownership.borrowingMatches: an index past the end")
 	end 'borrowingMatchAt'
 
@@ -1243,8 +1273,8 @@ function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.inFlight = ast.NodeIDList.create(0)
 	o.holders = OwnHolders.create(0)
 	o.mutableHeld = false
-	o.draining = 0 as Count
-	o.drainPart = 0 as ast.NodeID
+	o.closed = 0 as Count
+	o.closedPart = 0 as ast.NodeID
 	o.handedOn = ast.LocalIDList.create(0)
 	o.linearDrains = OwnDrains.create(0)
 	o.ownerFound = diag.ErrorList.create(0)

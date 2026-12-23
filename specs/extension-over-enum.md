@@ -595,7 +595,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:11:11: Duplicate method 'opposite' in type 'Direction'
+error E3006: specs/extension-over-enum/error.an-enum-extension-method-repeats-an-enum-method.maxon:11:11: Duplicate method 'opposite' in type 'Direction', first declared at specs/extension-over-enum/error.an-enum-extension-method-repeats-an-enum-method.maxon:5:11
 ```
 
 <!-- test: error.two-extensions-of-an-enum-declare-one-method -->
@@ -621,7 +621,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:13:11: Duplicate method 'code' in type 'Direction'
+error E3006: specs/extension-over-enum/error.two-extensions-of-an-enum-declare-one-method.maxon:13:11: Duplicate method 'code' in type 'Direction', first declared at specs/extension-over-enum/error.two-extensions-of-an-enum-declare-one-method.maxon:7:11
 ```
 
 <!-- test: error.an-enum-extension-may-not-declare-storage -->
@@ -1039,7 +1039,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:3:11: Duplicate method 'opposite' in type 'Direction'
+error E3006: specs/extension-over-enum/error.an-enum-extension-method-repeats-an-enum-method-declared-after-it.maxon:3:11: Duplicate method 'opposite' in type 'Direction', first declared at specs/extension-over-enum/error.an-enum-extension-method-repeats-an-enum-method-declared-after-it.maxon:11:11
 ```
 
 <!-- test: error.an-enum-extension-method-repeats-a-method-of-an-enum-in-another-file -->
@@ -1066,7 +1066,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:13:18: Duplicate method 'opposite' in type 'Direction'
+error E3006: specs/extension-over-enum/error.an-enum-extension-method-repeats-a-method-of-an-enum-in-another-file.maxon:13:18: Duplicate method 'opposite' in type 'Direction', first declared at direction.maxon:4:18
 ```
 
 <!-- test: error.a-nested-typealias-in-an-enum-extension-is-refused -->
