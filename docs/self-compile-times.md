@@ -1311,6 +1311,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 01:49:00 | 1e0cb3fd | The release notes since 0.6.0 state the end state, area by area | 364383 | 6292 | 7968 | 7290 | 16521060 | 1485.2 | 1554.8 | eric-pc x64-windows | C2 +13.2% since a255eb91, Cached +26.2% since a255eb91, Lint +11.6% since 110dad17 | 4718 | 90231 | 3.6 | 1.3 | 1.1 | 17671 | — |
 | 2026-12-23 02:06:58 | 11b45b34 | Lint checks comments only on declarations it could delete | 365222 | 6375 | 7164 | 7195 | 16556516 | 1490.3 | 1553.4 | eric-pc x64-windows | C2 +11.5% since a255eb91, Cached +27.5% since a255eb91, Peak MB +2.5% since 9fc50c13, Lint +11.6% since 110dad17 | 4775 | 90231 | 5.3 | 0.6 | 0.5 | 17709 | — |
 | 2026-12-23 02:12:19 | b4c7890c | Hover answers past an error that halts a body | 365257 | 6273 | 7205 | 7084 | 16557668 | 1487.4 | 1548.7 | eric-pc x64-windows | C2 +9.8% since a255eb91, Cached +26.1% since a255eb91, Lint +8.9% since 110dad17 | 4725 | 90231 | 2.3 | 1.3 | 0.8 | 17279 | — |
+| 2026-12-23 02:22:07 | f31adbcb | A constant that holds itself is never laid out | 365259 | 6260 | 7242 | 7082 | 16557668 | 1486.1 | 1548.9 | eric-pc x64-windows | C2 +9.8% since a255eb91, Cached +26.3% since a255eb91, Lint +7.4% since 110dad17 | 4732 | 90231 | 1.1 | 0.7 | 0.8 | 17038 | — |
 
 ## Accepted rises
 
@@ -1793,6 +1794,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 01:49:00 | 1e0cb3fd | eric-pc x64-windows | 6 | 81005316 | 11846.5 | 14515 | 1283.9 | 2.022 | 2.21 | 1.93 | — | 59618331 | 2.027 |
 | 2026-12-23 02:06:58 | 11b45b34 | eric-pc x64-windows | 6 | 81124383 | 11850.5 | 14562 | 1264.8 | 2.022 | 2.11 | 1.91 | — | 59553360 | 2.027 |
 | 2026-12-23 02:12:19 | b4c7890c | eric-pc x64-windows | 6 | 81124383 | 11850.5 | 14234 | 1263.7 | 2.022 | 2.28 | 1.94 | — | 59553360 | 2.027 |
+| 2026-12-23 02:22:07 | f31adbcb | eric-pc x64-windows | 6 | 81124383 | 11850.5 | 14000 | 1263.7 | 2.022 | 2.21 | 1.91 | — | 59553360 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
