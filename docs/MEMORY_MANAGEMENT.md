@@ -107,6 +107,8 @@ A borrow lasts until the borrowed value is read for the last time on every path.
 
 A `for` lends each element read-only. A loop that changes its elements says so, `for mutates x in xs`, and then each change reaches the element where it stands, with no copy.
 
+A `match` arm that changes a payload says so too, `port(mutates p) then p.wait()`: the change reaches the payload where it stands, and the arm does not use the subject (`E3186`).
+
 ### Clone
 
 ```maxon

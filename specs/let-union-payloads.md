@@ -19,10 +19,11 @@ union Op
 end 'Op'
 ```
 
-The payload is never reassigned for the whole life of the value:
+The payload's declaration takes no convention; a payload is changed only through a binding that says so
+(`port(mutates p)`, the spec of `match-mutates`):
 
-- A `match` binding of a payload borrows the match subject, whatever the scrutinee: assigning to it is `E2013`, and so
-  is a field store through it, a receiver-writing method on it and passing it to a parameter that writes it.
+- A `match` binding of a payload with no `mutates` borrows the match subject, whatever the scrutinee: assigning to it is
+  `E2013`, and so is a field store through it, a receiver-writing method on it and passing it to a parameter that writes it.
 - The value stored into it at construction is moved in: a `var` handed to it is read again only as a copy
   (`.clone()`), and reading the `var` itself afterwards is `E3102`.
 - A read of the payload may be bound to a `var` as a copy.
@@ -176,7 +177,7 @@ error E2013: <fragment>:10:20: 'items' borrows part of the match subject and can
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-let-payload -->
-Assigning to the binding of a payload reassigns a `let`.
+Assigning to a binding that lacks `mutates` is refused, and the refusal offers the marker.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -204,11 +205,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-let-payload.maxon:20:19: 'cell' is a let and cannot be reassigned
+error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-let-payload.maxon:20:19: 'cell' cannot be changed because 'cell' is bound without 'mutates', which only reads the payload; write 'mutates cell' in the pattern to change the payload in place
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-payload-under-a-var-scrutinee -->
-A `var` scrutinee does not make a payload reassignable: every payload is a `let`.
+A `var` scrutinee does not make a binding writable by itself: the binding says `mutates`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -228,7 +229,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-payload-under-a-var-scrutinee.maxon:12:20: 'level' is a let and cannot be reassigned
+error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-payload-under-a-var-scrutinee.maxon:12:20: 'level' cannot be changed because 'level' is bound without 'mutates', which only reads the payload; write 'mutates level' in the pattern to change the payload in place
 ```
 
 <!-- test: error.let-before-a-payload -->

@@ -25,42 +25,43 @@ end 'FlagFlow'
 
 // FlagSubject is a parameter of a function of the module, or its receiver at ast.selfIndex, that the function takes to change
 // and whose type the flow follows: its name in the body, or none for a receiver, which the body names as self or by its fields.
-// elements are the loops of the body that lend its elements to their variables to be changed.
+// lends are the loops and match arms of the body that lend places of it to their variables to be changed.
 type FlagSubject
 	export var fn as ast.FuncID
 	export var flow as FlagFlow
 	export var index as Count
 	export var ty as ast.TypeID
 	export var name as String
-	export var elements as ElementLoops
+	export var lends as BodyLends
 
 	static function make(fn ast.FuncID, flow FlagFlow, index Count, ty ast.TypeID, consumes name String) returns FlagSubject
-		return FlagSubject{fn: fn, flow: flow, index: index, ty: ty, name: name, elements: ElementLoops.create(0)}
+		return FlagSubject{fn: fn, flow: flow, index: index, ty: ty, name: name, lends: BodyLends.create(0)}
 	end 'make'
 
-	// lentBy is whether the loop at the node loop lends its variable an element of the subject, whose type it sets.
-	function lentBy(loop ast.NodeID, sets elementTy ast.TypeID) returns bool
-		elementTy = ast.noType
-		for element in elements 'elements'
-			if element.loop != loop then continue 'elements'
-			elementTy = element.ty
+	// lentBy is whether the loop or the arm at the node by lends its variables a place of the subject, which it sets.
+	function lentBy(by ast.NodeID, sets place SubjectPlace) returns bool
+		place = SubjectPlace.none()
+		for lend in lends 'lends'
+			if lend.by != by then continue 'lends'
+			place = lend.place.clone()
 			return true
-		end 'elements'
+		end 'lends'
 		return false
 	end 'lentBy'
 end 'FlagSubject'
 
-// ElementLoop is a loop that lends its variable an element of a subject to be changed, and the element's type.
-type ElementLoop
-	export var loop as ast.NodeID
-	export var ty as ast.TypeID
+// BodyLend is a loop or a match arm that lends its variables a place of a subject to be changed: an element of the collection
+// the loop walks, or a payload of what the arm's match is on.
+type BodyLend
+	export var by as ast.NodeID
+	export var place as SubjectPlace
 
-	static function make(loop ast.NodeID, ty ast.TypeID) returns ElementLoop
-		return ElementLoop{loop: loop, ty: ty}
+	static function make(by ast.NodeID, consumes place SubjectPlace) returns BodyLend
+		return BodyLend{by: by, place: place}
 	end 'make'
-end 'ElementLoop'
+end 'BodyLend'
 
-typealias ElementLoops = Array with ElementLoop
+typealias BodyLends = Array with BodyLend
 
 typealias FlagSubjects = Array with FlagSubject
 
@@ -119,29 +120,58 @@ end 'noteSubjects'
 
 function noteSubject(c Checker, p ast.Project, ms ast.ModuleState, consumes subject FlagSubject, mutates subjects FlagSubjects)
 	var s = subject
-	noteElements(c, p: p, ms: ms, subject: s)
+	noteLends(c, p: p, ms: ms, subject: s)
 	subjects.push(s)
 end 'noteSubject'
 
-// noteElements finds the subject's elements that a loop of the body lends to be changed, those of an element among them.
-function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject)
+// noteLends finds the places of the subject that a loop or a match arm of the body lends to be changed, those within a place
+// so lent among them.
+function noteLends(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: subject.fn)
 	var more = true
 	while more 'rounds'
 		more = false
 		for id in (entry.nodeID as Count) upto (entry.endNode as Count) 'nodes'
 			let n = id as ast.NodeID
-			if ms.tree().kindOf(n) != ast.NodeKind.forStmt or ast.forStmtTo(ms.tree(), id: n) != 0 or not ast.lendsElementWritably(ms.tree(), st: n) then continue 'nodes'
-			var noted as ast.TypeID
-			if subject.lentBy(n, elementTy: noted) then continue 'nodes'
-			let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: n))
-			if not walked.found then continue 'nodes'
-			let element = lentOf(p, ms: ms, holder: walked, m: placeMethod(c, p: p, ms: ms, t: walked.ty, name: elementMethod))
-			subject.elements.push(ElementLoop.make(n, ty: element.ty))
-			more = true
+			let k = ms.tree().kindOf(n)
+			if k == ast.NodeKind.forStmt 'loop'
+				if noteElements(c, p: p, ms: ms, subject: subject, loop: n) then more = true
+			end 'loop' else if k == ast.NodeKind.matchCore 'match'
+				if notePayloads(c, p: p, ms: ms, subject: subject, core: n) then more = true
+			end 'match'
 		end 'nodes'
 	end 'rounds'
+end 'noteLends'
+
+// noteElements notes the loop where it lends its variable an element of the subject, and is whether it newly did.
+function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject, loop ast.NodeID) returns bool
+	if ast.forStmtTo(ms.tree(), id: loop) != 0 or not ast.lendsElementWritably(ms.tree(), st: loop) then return false
+	var noted as SubjectPlace
+	if subject.lentBy(loop, place: noted) then return false
+	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: loop))
+	if not walked.found then return false
+	let element = lentOf(p, ms: ms, holder: walked, m: placeMethod(c, p: p, ms: ms, t: walked.ty, name: elementMethod))
+	subject.lends.push(BodyLend.make(loop, place: SubjectPlace.at(element.ty, depth: elementDepth)))
+	return true
 end 'noteElements'
+
+// notePayloads notes each arm of the match core that binds a payload of the subject with 'mutates', and is whether it newly
+// noted one. A change of the payload is judged as a change of what the match is on.
+function notePayloads(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject, core ast.NodeID) returns bool
+	if ast.matchCoreConsumes(ms.tree(), id: core) then return false
+	var found = false
+	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
+	for i in 0 upto ms.tree().listLen(arms) 'arms'
+		let arm = ms.tree().listAt(arms, index: i) as ast.NodeID
+		var noted as SubjectPlace
+		if ast.mutatesBindings(ms.tree(), arm: arm).count() == 0 or subject.lentBy(arm, place: noted) then continue 'arms'
+		let held = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.matchCoreSubject(ms.tree(), id: core))
+		if not held.found then return found
+		subject.lends.push(BodyLend.make(arm, place: held.clone()))
+		found = true
+	end 'arms'
+	return found
+end 'notePayloads'
 
 // walkedCollection is the collection that the loop s walks, which it may walk through its enumerated().
 function walkedCollection(t ast.Tree, s ast.NodeID) returns ast.NodeID
@@ -253,11 +283,17 @@ function namedPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, at a
 	if binder.isSome() 'bound'
 		let declared = binder.unwrap()
 		if ms.tree().kindOf(declared) == ast.NodeKind.forStmt 'element'
-			var ty as ast.TypeID
-			let lent = subject.lentBy(declared, elementTy: ty)
+			var element as SubjectPlace
+			let lent = subject.lentBy(declared, place: element)
 			if not lent or name != loopElementName(ms.tree(), s: declared) then return SubjectPlace.none()
-			return SubjectPlace.at(ty, depth: elementDepth)
+			return element
 		end 'element'
+		if ms.tree().kindOf(declared) == ast.NodeKind.matchArm 'payload'
+			var held as SubjectPlace
+			let lent = subject.lentBy(declared, place: held)
+			if not lent or not ast.lendsName(ms.tree(), arm: declared, name: name) then return SubjectPlace.none()
+			return held
+		end 'payload'
 		if receiver or ms.tree().kindOf(declared) != ast.NodeKind.param then return SubjectPlace.none()
 	end 'bound'
 	if not receiver 'parameter'

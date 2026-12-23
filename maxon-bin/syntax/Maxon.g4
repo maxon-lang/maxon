@@ -624,8 +624,14 @@ throwsArm builds ThrowStmt
 // there, so they stay names everywhere else, and the open end is the subject type's own bound.
 pattern
     : {atOpenLow}? openLow=Name (inclusive='to' | 'upto') high=patternValue
-    | {atPatternCase}? caseName=(Name | Keyword | ~'true' | ~'false' | ~'default') ('.' member=(Name | Keyword))? (hasBindings=^'(' (bindings+=(Name | 'from' | 'to' | '_') (',' bindings+=(Name | 'from' | 'to' | '_'))*)? ')')?
+    | {atPatternCase}? caseName=(Name | Keyword | ~'true' | ~'false' | ~'default') ('.' member=(Name | Keyword))? (hasBindings=^'(' (bindings+=patternBinding (',' bindings+=patternBinding)*)? ')')?
     | value=patternValue ((inclusive='to' | 'upto') ({atOpenHigh}? openHigh=Name | high=patternValue))?
+    ;
+
+// A name that an arm binds a payload to; _ binds none. `mutates name` lends the payload to the name to change, in place.
+patternBinding
+    : isMutates='mutates' name=(Name | 'from' | 'to')
+    | name=(Name | 'from' | 'to' | '_')
     ;
 
 /** a literal pattern */
