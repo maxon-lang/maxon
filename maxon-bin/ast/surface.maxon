@@ -51,6 +51,7 @@ export type SurfaceDraft
 		var draft = SurfaceDraft.none()
 		draft.omitted = m.leftOut.clone()
 		for decl in m.decls 'decls'
+			draft.placeRaws(m.tree, decl: decl)
 			match decl 'decl'
 				funcDecl(f) then draft.addFunction(m.tree, f: f, copied: false, owner: Option.none)
 				constDecl(cd) then draft.addTopLevelConstant(m.tree, cd: cd)
@@ -129,19 +130,45 @@ export type SurfaceDraft
 		if ends.isSome() then self.hideables.push(Hideable.make(cd.name, extent: Extent.make(t.startOf(cd.id), until: textOffset(ends.unwrap())), member: shownMember("let", owner: owner, name: cd.name)))
 	end 'addConstant'
 
-	// leaveBody omits the body of f but the preconditions it starts with, which its callers in other modules prove.
+	// leaveBody omits the body of f but the preconditions it starts with, which its callers in other modules prove: from the line of
+	// the first other statement, since a default that holds a block has the header, whose every line shows, on several.
 	function leaveBody(mutates self, t Tree, f FuncDecl)
 		if f.closer == 0 then return
-		var header = t.startOf(f.id) as Count
-		// An annotation stands on a line of its own above the header.
-		if f.isAnnotated then header = logicalLineAfter(t, at: header)
+		var first = f.closer
 		for i in 0 upto t.listLen(f.body) 'statements'
 			let statement = t.listAt(f.body, index: i) as NodeID
-			if t.kindOf(statement) != NodeKind.requiresStmt then break 'statements'
-			header = t.startOf(statement) as Count
+			if t.kindOf(statement) == NodeKind.requiresStmt then continue 'statements'
+			first = statement
+			break 'statements'
 		end 'statements'
-		self.omitted.push(Extent.make(textOffset(logicalLineEnd(t, at: header)), until: textOffset(table.successor(t.startOf(f.closer) as Count))))
+		self.omitted.push(Extent.make(textOffset(logicalLineBegin(t, at: t.startOf(first) as Count)), until: textOffset(table.successor(t.startOf(f.closer) as Count))))
 	end 'leaveBody'
+
+	// placeRaws places the raw values that the cases of decl write, stored code where one is a function or a record (StoredCode).
+	function placeRaws(mutates self, t Tree, decl Decl)
+		match decl 'decl'
+			enumDecl(ed) then self.placeEnumRaws(t, cases: ed.cases)
+			unionDecl(ud) then self.placeUnionRaws(t, cases: ud.cases)
+			funcDecl(_) then return
+			constDecl(_) then return
+			typeDecl(_) then return
+			aliasDecl(_) then return
+			interfaceDecl(_) then return
+			extensionDecl(_) then return
+		end 'decl'
+	end 'placeRaws'
+
+	function placeEnumRaws(mutates self, t Tree, cases EnumCaseDeclList)
+		for each in cases 'cases'
+			self.placeStored(t, value: each.raw)
+		end 'cases'
+	end 'placeEnumRaws'
+
+	function placeUnionRaws(mutates self, t Tree, cases UnionCaseDeclList)
+		for each in cases 'cases'
+			self.placeStored(t, value: each.raw)
+		end 'cases'
+	end 'placeUnionRaws'
 
 	function placeDefaults(mutates self, t Tree, params ParamList)
 		for param in params 'params'
@@ -154,7 +181,7 @@ export type SurfaceDraft
 		if value == 0 or not namesPlace(t, id: value) then return
 		let begin = exprStart(t, e: value)
 		let ends = exprEnd(t, e: value)
-		self.placed.push(Extent.make(textOffset(begin), until: textOffset(ends.unwrap() if ends.isSome() else table.successor(begin))))
+		self.placed.push(Extent.make(textOffset(begin), until: textOffset(ends.unwrap() if ends.isSome() else pastLastNode(t, root: value))))
 	end 'placeStored'
 
 	// nameUses files each name that the module's code writes where another module may read it, and that a hideable has, under
@@ -505,6 +532,18 @@ function childrenNamePlace(t Tree, id NodeID) returns bool
 	end 'children'
 	return false
 end 'childrenNamePlace'
+
+// pastLastNode is past the start of the last node of the expression root in the text, on whose lines its code is, where the text
+// does not say where the expression ends (exprEnd), as that of a closure whose handler is a block.
+function pastLastNode(t Tree, root NodeID) returns Count
+	var nodes = NodeIDList.create(0)
+	subtreeNodes(t, root: root, out: nodes)
+	var last = t.startOf(root)
+	for node in nodes 'nodes'
+		if t.startOf(node) > last then last = t.startOf(node)
+	end 'nodes'
+	return table.successor(last as Count)
+end 'pastLastNode'
 
 // anyNamesPlace is whether a node of the list at ref names a place (namesPlace).
 function anyNamesPlace(t Tree, ref diag.U32) returns bool

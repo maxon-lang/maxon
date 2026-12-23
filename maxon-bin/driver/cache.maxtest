@@ -1414,6 +1414,77 @@ test 'an edit of what no other module can name lowers its module alone, and one 
 	expectEdits("cache-surface", base: "{generic}{factory}{reader}{hidden}{long}", top: top, main: main, edits: [BaseEdit.make("an edit of an unexported constant", before: "seven = 7", after: "seven = 8", remakesTop: false), BaseEdit.make("an edit of the body of an unexported function that is a leaf", before: "return n == seven", after: "return n != seven", remakesTop: false), BaseEdit.make("an unexported function more", before: "end 'small'\n", after: "end 'small'\n\nfunction more(n Count) returns Count\n\treturn steps(n)\nend 'more'\n", remakesTop: false), BaseEdit.make("an edit of the body of a function that a constant of top folds", before: "first: 5", after: "first: 6", remakesTop: true), BaseEdit.make("an edit of which constant a leaf reads", before: "try few.get", after: "try more.get", remakesTop: true), BaseEdit.make("an edit of an unexported constant that a leaf reads", before: "few = [11", after: "few = [13", remakesTop: true), BaseEdit.make("a comment above a generic function that top has an instance of", before: "export function stopped", after: "// above\n// it\nexport function stopped", remakesTop: true)])
 end 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
 
+// StoredEdit is an edit of a declaration of base whose stored code top runs, what the code is, and the expression of top that runs it.
+type StoredEdit
+	let what as String
+	let base as String
+	let run as String
+	let before as String
+	let after as String
+
+	static function make(what String, base String, run String, before String, after String) returns StoredEdit
+		return StoredEdit{what: what.clone(), base: base.clone(), run: run.clone(), before: before.clone(), after: after.clone()}
+	end 'make'
+end 'StoredEdit'
+
+// storedHead is what the stored code of every StoredEdit calls: a function that fails and one that answers the line of its call.
+let storedHead = "export function told(line Count = __line__) returns Count\n\treturn line\nend 'told'\n\nexport enum Failed implements Error\n\tnow\nend 'Failed'\n\nexport function risky(n Count) returns Count throws Failed\n\tif n > 3 then throw Failed.now\n\treturn n\nend 'risky'\n\nexport enum Side\n\tleft\n\tright\nend 'Side'\n\n"
+
+// storedEdits are an edit of each kind of stored code that stands past the first line of its declaration, or in a case.
+function storedEdits() returns Array with StoredEdit
+	let closure = "function(n Count) gives try risky(n) otherwise (e) 'handled'\n\t\tprint(\"\{e\} \{told()\}\\n\")\n\t\t// here\n\t\tif told() mod 2 == 0 then panic(\"even\")\n\t\tpanic(\"odd\")\n\tend 'handled'"
+	let line = "\t\t// here\n"
+	let longer = "{line}\t\t// longer\n"
+	let ofCase = "\tone = function(n Count) gives told()\n"
+	let picked = "export function picked(n Count = match Side.right 's'\n\tleft gives 1\n\tright gives 17\nend 's') returns Count\n{manySteps().replace("note()", with: "print(\"\")")}\treturn n\nend 'picked'\n"
+	let ofMethod = "export type Box\n\texport var n as Count\n\n\texport static function at(n Count = match Side.right 's'\n\t\tleft gives 1\n\t\tright gives 7\n\tend 's', k Count = 17) returns Count\n{manySteps().replace("\tnote()", with: "\t\tprint(\"\")")}\t\tprint(\"\{n\}\\n\")\n\t\treturn k\n\tend 'at'\nend 'Box'\n"
+	let handled = "\tlet f = base.Step.one.rawValue\n\treturn f(9)\n"
+	return [StoredEdit.make("the line of the raw value of an enum's case", base: "export enum Step\n{ofCase}end 'Step'\n", run: handled, before: ofCase, after: "\t// longer\n{ofCase}"), StoredEdit.make("the line of the raw value of a union's case", base: "export union Step\n{ofCase}end 'Step'\n", run: handled, before: ofCase, after: "\t// longer\n{ofCase}"), StoredEdit.make("a block in the raw value of a case", base: "export enum Step\n\tone = {closure}\nend 'Step'\n", run: handled, before: line, after: longer), StoredEdit.make("a block in a static let", base: "export type Box\n\texport static let guarded = {closure}\nend 'Box'\n", run: "\treturn base.Box.guarded(9)\n", before: line, after: longer), StoredEdit.make("a block in a static let of an extension", base: "export type Box\n\texport var n as Count\nend 'Box'\n\nextension Box\n\texport static let guarded = {closure}\nend 'Box'\n", run: "\treturn base.Box.guarded(9)\n", before: line, after: longer), StoredEdit.make("a block in a constant", base: "export let guarded = {closure.replace("\n\t", with: "\n")}\n", run: "\treturn base.guarded(9)\n", before: "\t// here\n", after: "\t// here\n\t// longer\n"), StoredEdit.make("a value on a later line of a header", base: picked, run: "\treturn base.picked()\n", before: "right gives 17", after: "right gives 18"), StoredEdit.make("a parameter after a block in a method's header", base: ofMethod, run: "\treturn base.Box.at()\n", before: "k Count = 17", after: "k Count = 18"), StoredEdit.make("the line of a call on a later line of a header", base: picked.replace("gives 17", with: "gives told()"), run: "\treturn base.picked()\n", before: "\tright gives", after: "\t// longer\n\tright gives")]
+end 'storedEdits'
+
+// storedAnswer is what the program answers as options build it and, behind it, its executable.
+function storedAnswer(program LayeredProgram, runtime SharedRuntime, options Options) returns (String, String)
+	let answer = program.answerOf(buildCacheEdit(program, runtime: runtime, options: options))
+	return (answer, readText(program.exe))
+end 'storedAnswer'
+
+test 'an edit of stored code past the first line of its declaration, or in a case, is read by the module that runs it'
+	var process = TestProcess.start()
+	let runtime = editRuntime(process.options(checkoutHome()))
+	var faults = ast.StringList.create(0)
+	for edit in storedEdits() 'edits'
+		var made = TestDirectory.make("cache-stored", of: "layered")
+		let program = LayeredProgram.make(made)
+		program.write("top", text: "export function two() returns Count\n{edit.run}end 'two'\n")
+		program.write(layeredMain, text: "function main() returns ExitCode\n\tlet n = top.two()\n\tprint(\"\{n\}\\n\")\n\tif n mod 2 == 0 then return 3\n\treturn 4\nend 'main'\n")
+		for debugInfo in [true, false] 'spans'
+			var options = cachedOptions(made, name: "cache")
+			options.debugInfo = debugInfo
+			var anew = uncachedOptions(made)
+			anew.debugInfo = debugInfo
+			program.write("base", text: "{storedHead}{edit.base}")
+			let cold = buildCacheEdit(program, runtime: runtime, options: options)
+			if not cold.errors.isEmpty() then panic("{edit.what}: the cold build reports {joinErrors(cold.errors)}")
+			program.edit("base", before: edit.before, after: edit.after)
+			let (warm, warmBytes) = storedAnswer(program, runtime: runtime, options: options)
+			let (clean, cleanBytes) = storedAnswer(program, runtime: runtime, options: anew)
+			let spans = "with" if debugInfo else "without"
+			if warm != clean 'answers'
+				faults.push("{edit.what}, {spans} debug info: the build from the cache gives\n{warm}\nand one that keeps nothing\n{clean}")
+				continue 'spans'
+			end 'answers'
+			if warmBytes != cleanBytes then faults.push("{edit.what}, {spans} debug info: the build from the cache gives another executable than one that keeps nothing")
+			// A unit that the cache holds under a key that leaves something out stops a compile that verifies the cache.
+			options.verifiesCache = true
+			let verified = buildCacheEdit(program, runtime: runtime, options: options)
+			if not verified.errors.isEmpty() then faults.push("{edit.what}, {spans} debug info: the build that verifies the cache reports {joinErrors(verified.errors)}")
+		end 'spans'
+		made.ended()
+	end 'edits'
+	process.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'an edit of stored code past the first line of its declaration, or in a case, is read by the module that runs it'
+
 test 'an edit of which parameter a function returns a place of is read by the module that calls it'
 	var made = TestDirectory.make("cache-lent", of: "layered")
 	let options = cachedOptions(made, name: "cache")
