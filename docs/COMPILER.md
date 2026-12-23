@@ -6526,7 +6526,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   functions of a loop with code of its own before or after an inner loop of two or three trips with a branch in it. The inner
   loop is over the registers as written and not once unrolled, and the code around it over them with its leaf copied and not
   as written, so the shape compiles only where a point of a block that holds code of both loops counts for the loop in
-  which the program wrote its instruction. A shape of `twoLoops` is functions of two hot loops one
+  which the program wrote its instruction. A shape of `turnedValues`, on one in ten of those others, is one or two functions
+  of a loop that turns 15 to 31 integers or floats round, in one to three cycles, before or after a call or an inner loop
+  that leaves them in memory, so it compiles only where storing and passing on the values of a turn is no work of the loop.
+  A shape of `twoLoops` is functions of two hot loops one
   after the other, of integers or of floats, and the same two inside a third loop. Neither calls anything, each names about as
   many variables as the registers of the target's architecture let a loop name by itself, so that the shape is written once
   for each architecture, both name more than that together, and the second reads one that the first assigned. Each of the two

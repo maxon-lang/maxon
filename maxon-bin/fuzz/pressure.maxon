@@ -19,6 +19,8 @@
 // The loops of `unrolledLoops` have an inner loop of constant trips, which the unroller copies, and each of their two loops
 // is over the registers in one form of the function alone.
 //
+// The loops of `turnedLoops` turn more values round than x64 has registers, beside a call or an inner loop.
+//
 // `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
 //
 // The integers stay far below 2^24, which the fold keeps. The floats start as whole numbers from 0 and below
@@ -34,6 +36,7 @@ export enum PressureFamily
 	twoLoops
 	stackedArguments
 	unrolledInner
+	turnedValues
 end 'PressureFamily'
 
 // WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
@@ -190,6 +193,21 @@ let unrolledLoopsLeast = 1 as Count
 
 let unrolledLoopsExtra = 2 as Count
 
+// A loop that turns values round turns more than x64 has registers, and as many as arm64 has on some. One more than the
+// greatest, with the sum beside them, is past the variables that a header keeps in SSA (maxBlockPhiArgs).
+let turnedLeast = 15 as Count
+
+let turnedExtra = 17 as Count
+
+// The values turned go round in one cycle and more.
+let cyclesLeast = 1 as Count
+
+let cyclesExtra = 3 as Count
+
+let turnedLoopsLeast = 1 as Count
+
+let turnedLoopsExtra = 2 as Count
+
 // The registers of each class that a loop may hold values in.
 let x64GeneralRegisters = 14 as Count
 
@@ -287,6 +305,13 @@ function statementWeight(kind StatementKind, family PressureFamily) returns Coun
 end 'statementWeight'
 
 typealias NameSet = table.StringMap with bool
+
+// RoundWork is what stands beside the turn in a round of a loop that turns values.
+enum RoundWork
+	call
+	innerLoop
+	both
+end 'RoundWork'
 
 // CallPlace is where in a round a loop makes its call: in every round, or on one of the two arms of a choice.
 enum CallPlace
@@ -451,7 +476,8 @@ type Pressure
 			divided or
 			twoLoops or
 			stackedArguments or
-			unrolledInner gives false
+			unrolledInner or
+			turnedValues gives false
 		end 'family'
 	end 'floatTurn'
 
@@ -527,9 +553,14 @@ type Pressure
 			let at = try order.get(i) otherwise panic("fuzz: a permutation short of its names")
 			turned.push((try names.get(at) otherwise panic("fuzz: a permutation past its names")).clone())
 		end 'turned'
-		if turned.count() < 2 then return
+		if turned.count() >= 2 then self.turnRound(turned, isFloat: isFloat)
+	end 'turn'
+
+	// turnRound gives each of the names the value of the next, and the last that of the first, by a temporary.
+	function turnRound(mutates self, turned StringList, isFloat bool)
 		let kept = "t{self.number()}"
-		self.line("{kwLet} {kept} = {turned.get(0)}")
+		let first = try turned.get(0) otherwise panic("fuzz: a turn of no names")
+		self.line("{kwLet} {kept} = {first}")
 		for i in 1 upto turned.count() 'next'
 			let previous = try turned.get(table.predecessor(i)) otherwise panic("fuzz: a turn past its names")
 			let into = self.assigned(previous, isFloat: isFloat)
@@ -538,7 +569,7 @@ type Pressure
 		let last = try turned.get(table.predecessor(turned.count())) otherwise panic("fuzz: a turn of no names")
 		let into = self.assigned(last, isFloat: isFloat)
 		self.line("{into} = {kept}")
-	end 'turn'
+	end 'turnRound'
 
 	// spread gives one value to several variables, or a variable the difference of another from itself.
 	function spread(mutates self, w Window, isFloat bool)
@@ -1395,6 +1426,68 @@ type Pressure
 		return names
 	end 'unrolledLoops'
 
+	// roundWork writes what a loop does beside its turn, which leaves the values turned in memory across it.
+	function roundWork(mutates self, work RoundWork, counter String)
+		if work != RoundWork.innerLoop then self.line("g = crowdCall(g)")
+		if work == RoundWork.call then return
+		let inner = self.open("{kwFor} j {kwIn} 0 {kwUpto} s", letter: "l")
+		self.line("g = g {kwXor} j {kwXor} {counter}")
+		self.close(inner)
+	end 'roundWork'
+
+	// turnedLoop writes a function of a loop that turns values round, in cycles, beside a call or an inner loop and reads none
+	// of them itself. A turn only stores and passes on the values it turns, which is no work of the loop.
+	function turnedLoop(mutates self, name String)
+		let isFloat = self.rng.chance(evenChance)
+		let count = self.rng.atLeast(turnedLeast, extra: turnedExtra)
+		let cycles = self.rng.atLeast(cyclesLeast, extra: cyclesExtra)
+		let work = chosen(self.rng, from: RoundWork.allCases)
+		let turnsFirst = self.rng.chance(evenChance)
+		self.line("{kwFunction} {name}(s Count)")
+		indent = table.successor(indent)
+		self.declaration(kwVar, name: "g", typeName: "Count")
+		let values = self.declared(kwVar, prefix: "v", count: count, typeName: "FullRangeFloat" if isFloat else "Count")
+		let order = self.some(table.placesUpTo(count), k: count)
+		let length = (try count / cycles otherwise panic("fuzz: a turn of no cycles"))
+		let label = self.open("{kwFor} o {kwIn} 0 {kwUpto} s", letter: "l")
+		if not turnsFirst then self.roundWork(work, counter: "o")
+		var from = 0 as Count
+		for cycle in 0 upto cycles 'cycles'
+			let size = (try count - from otherwise panic("fuzz: a turn past its names")) if cycle == table.predecessor(cycles) else length
+			var turned = StringList.create(0)
+			for place in ringSlice(order, from: from, count: size) 'places'
+				turned.push((try values.get(place) otherwise panic("fuzz: a turn past its names")).clone())
+			end 'places'
+			self.turnRound(turned, isFloat: isFloat)
+			from = try from + size otherwise panic("fuzz: a turn past memory")
+		end 'cycles'
+		if turnsFirst then self.roundWork(work, counter: "o")
+		self.close(label)
+		self.line(printed("g"))
+		var steps = StringList.create(0)
+		for i in 0 upto values.count() 'each'
+			steps.push(foldStep("t", value: values.get(i), place: i, isFloat: isFloat))
+		end 'each'
+		printedFold(out, depth: indent, total: "t", zero: "0.0 {kwAs} FullRangeFloat" if isFloat else "0 {kwAs} Count", steps: steps)
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'turnedLoop'
+
+	// turnedLoops writes what such loops call and their functions, and gives the names of the functions.
+	function turnedLoops(mutates self) returns StringList
+		var names = StringList.create(0)
+		out.append(stayingLines())
+		indent = 0
+		for _ in 0 upto self.rng.atLeast(turnedLoopsLeast, extra: turnedLoopsExtra) 'each'
+			let name = "crowdTurned{self.number()}"
+			self.turnedLoop(name)
+			names.push(name.clone())
+		end 'each'
+		indent = 1
+		return names
+	end 'turnedLoops'
+
 	// pairs writes the functions of the loops, for each architecture as wide as its registers let them be, and gives their names.
 	function pairs(mutates self) returns StringList
 		var names = StringList.create(0)
@@ -1422,6 +1515,7 @@ type Pressure
 			twoLoops gives self.pairs()
 			stackedArguments gives self.stackedLoops()
 			unrolledInner gives self.unrolledLoops()
+			turnedValues gives self.turnedLoops()
 			general or
 			floats or
 			mixed or
@@ -1450,7 +1544,8 @@ function intVariables(mutates rng Rand, family PressureFamily) returns Count
 		floats or
 		twoLoops or
 		stackedArguments or
-		unrolledInner gives 0
+		unrolledInner or
+		turnedValues gives 0
 		mixed or
 		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
@@ -1466,7 +1561,8 @@ function floatVariables(mutates rng Rand, family PressureFamily) returns Count
 		divided or
 		twoLoops or
 		stackedArguments or
-		unrolledInner gives 0
+		unrolledInner or
+		turnedValues gives 0
 	end 'family'
 end 'floatVariables'
 
