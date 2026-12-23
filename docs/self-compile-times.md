@@ -1355,6 +1355,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 08:51:25 | 5d226668 | fuzz makes programs that run out of registers, and names the seed of a worker that hangs | 372145 | 6230 | 7190 | 7134 | 16921444 | 1521.9 | 1587.3 | eric-pc x64-windows | C2 +8.9% since a255eb91, Cached +25.2% since c1b215c0, Peak MB +3.1% since 9fc50c13, Lint +7.0% since 110dad17 | 4763 | 90334 | 0.3 | 0.6 | 0.2 | 17248 | — |
 | 2026-12-23 09:15:06 | 98d45e50 | The machine model holds the frames of a stack as one compact stack of words | 372507 | 6283 | 7239 | 7120 | 16913636 | 1532.7 | 1600.2 | eric-pc x64-windows | C2 +8.6% since a255eb91, Cached +25.1% since c1b215c0, Peak MB +3.7% since 9fc50c13, Lint +6.8% since 110dad17 | 4761 | 90336 | 0.9 | 1.2 | 2.3 | 17223 | — |
 | 2026-12-23 09:27:41 | 3b7691a0 | Pass the target into focused package assertions on seeded and seedless hosts | 372507 | 6388 | 7264 | 7178 | 16913636 | 1514.9 | 1578.4 | eric-pc x64-windows | C2 +9.5% since a255eb91, Cached +25.5% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +9.4% since 110dad17 | 4778 | 90336 | 1.5 | 1.1 | 0.4 | 17650 | — |
+| 2026-12-23 09:38:49 | ba4dad50 | A panic prints its calls as offsets, with the build ID of its executable | 373031 | 6305 | 7706 | 7388 | 16943396 | 1540.4 | 1606.2 | eric-pc x64-windows | C2 +12.5% since a255eb91, Cached +27.7% since c1b215c0, Peak MB +4.1% since 9fc50c13, Lint +12.9% since 110dad17 | 4868 | 90552 | 2.2 | 1.3 | 2.0 | 18234 | — |
 
 ## Accepted rises
 
@@ -1869,6 +1870,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 08:51:25 | 5d226668 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13062 | 1205.7 | 2.022 | 2.07 | 1.81 | — | 59887548 | 2.027 |
 | 2026-12-23 09:15:06 | 98d45e50 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13375 | 1205.7 | 2.022 | 2.22 | 1.86 | — | 59887548 | 2.027 |
 | 2026-12-23 09:27:41 | 3b7691a0 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13156 | 1205.7 | 2.022 | 2.09 | 1.83 | — | 59887548 | 2.027 |
+| 2026-12-23 09:38:49 | ba4dad50 | eric-pc x64-windows | 6 | 81637985 | 11184.0 | 13203 | 1208.6 | 2.022 | 2.18 | 1.84 | — | 59887593 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
