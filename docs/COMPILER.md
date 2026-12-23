@@ -5473,6 +5473,17 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   appended to, which the native append does in place and may move the bytes of, a stale borrow. The copy of a view is a
   String of its own, as the native copy copies the bytes.
   A freed object keeps its row, for the report of a use after the free.
+- **Frame areas and frame boxes.** A frame area (`framearea`) and a frame box are each one record for the whole frame,
+  so a reference to one carries a version that says when it was made: each run of the instruction gives a reference of a
+  new version, from the counter of the structures' versions, which travels beside the record's handle through registers,
+  slots, parameters, borrowed fields, the arguments of a coroutine and the environment of a parallel loop, and which an
+  address that `fieldAddr` takes into the record carries. Each word of the record keeps the version of the reference that
+  last stored it and that of the one that gave it the contents it has. A read through a reference older than the contents
+  (a field read, a read through an address, a copy, a call through an interface value, a cast of one) is a stale borrow,
+  which names the instruction that gave the word its contents. A store of the address of the inner area that the word
+  holds already is no new contents, and a read of that word through an older reference gives the inner area at a version no
+  newer than that reference, so an area copied onto itself is clean and an inner area filled again is still seen through
+  the older outer reference.
 - **Typed places** (`placetypes.maxon`). An object has the type that the IR gives it: a box that of its `alloc` or of the `copy`
   that made it, an interface value that of its table, a closure what its body captures, and an array the elements of the first
   typed place that held it, or of its `copy`. The word map of each such type (`ir.boxMap`) is computed once, as the program is
@@ -5501,7 +5512,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
   a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
-  another owner holds it, a stale borrow (an element's address used after its structure changed), exclusivity (two argument
+  another owner holds it, a stale borrow (an element's address used after its structure changed, or a frame area or frame
+  box read through a reference made before it was given new contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
   what its place holds, or a layout that disagrees with itself), and three that only threads can break (below). A violation in a program the checker

@@ -1,0 +1,204 @@
+//> mark 1
+//> mark 2
+//> mark 3
+//> mark 4
+//> mark 5
+//> mark 6
+//> mark 7
+//> mark 8
+//> mark 9
+//> mark 10
+//> mark 11
+//> loop 12
+//> bound 13
+//> result 14
+//> tuple 15
+//> mark 16/17
+// A clone of an interface value holds a record of its own, wherever the record it was made of lies and however it was
+// reached: in a field of another, at any depth, in an element of an array, behind a parameter that changes it, through a
+// binding or a result that borrows it. It reads the same after that record is changed or gone. A Mark's words lie in place
+// in what holds it, and a Dot is a box of its own.
+typealias Num = int(0 to 1000000)
+
+interface Named extends Cloneable
+	function label() returns String
+end 'Named'
+
+type Mark implements Named
+	export var k as Num
+
+	static function make(k Num) returns Self
+		return Self{k: k}
+	end 'make'
+
+	function label() returns String
+		return "mark {k}"
+	end 'label'
+
+	function keepSelf(mutates self, mutates shelf Shelf)
+		shelf.add(self)
+		k = 0
+	end 'keepSelf'
+end 'Mark'
+
+type Dot implements Named
+	export var name as String
+	export var k as Num
+
+	static function make(name String, k Num) returns Self
+		return Self{name: name.clone(), k: k}
+	end 'make'
+
+	function label() returns String
+		return "{name} {k}"
+	end 'label'
+end 'Dot'
+
+type Pair implements Named
+	export var left as Mark
+	export var right as Mark
+
+	static function make(left Num, right Num) returns Self
+		return Self{left: Mark.make(left), right: Mark.make(right)}
+	end 'make'
+
+	function label() returns String
+		return "{left.label()}/{right.k}"
+	end 'label'
+end 'Pair'
+
+type Holder
+	export var mark as Mark
+
+	static function make(k Num) returns Self
+		return Self{mark: Mark.make(k)}
+	end 'make'
+end 'Holder'
+
+type Outer
+	export var holder as Holder
+	export var pair as Pair
+
+	static function make(k Num) returns Self
+		return Self{holder: Holder.make(k), pair: Pair.make(16, right: 17)}
+	end 'make'
+end 'Outer'
+
+typealias Names = Array with Named
+
+typealias Marks = Array with Mark
+
+typealias Dots = Array with Dot
+
+typealias Holders = Array with Holder
+
+type Shelf
+	var held as Names
+
+	static function make() returns Self
+		return Self{held: Names.create(0)}
+	end 'make'
+
+	function add(mutates self, n Named)
+		held.push(n.clone())
+	end 'add'
+
+	function out()
+		for h in held 'h'
+			print("{h.label()}\n")
+		end 'h'
+	end 'out'
+end 'Shelf'
+
+type Keeper
+	var own as Holder
+
+	static function make() returns Self
+		return Self{own: Holder.make(4)}
+	end 'make'
+
+	function keepOwn(mutates shelf Shelf)
+		shelf.add(own.mark)
+	end 'keepOwn'
+end 'Keeper'
+
+function firstOf(dots Dots) returns borrowed Dot
+	return try dots.get(0) otherwise panic("dot")
+end 'firstOf'
+
+function twice(dot Dot) returns borrowed (Dot, Dot)
+	return (dot, dot)
+end 'twice'
+
+function keepChanged(mutates shelf Shelf, mutates mark Mark)
+	shelf.add(mark)
+	mark.k = 0
+end 'keepChanged'
+
+function keepMarks(mutates shelf Shelf)
+	var local = Mark.make(1)
+	shelf.add(local)
+	local.k = 0
+	for i in 0 upto 1 'once'
+		let made = Holder.make(2)
+		shelf.add(made.mark)
+	end 'once'
+	var outer = Outer.make(3)
+	shelf.add(outer.holder.mark)
+	outer.holder.mark.k = 0
+	let keeper = Keeper.make()
+	keeper.keepOwn(shelf)
+	var whole = Mark.make(5)
+	whole.keepSelf(shelf)
+	var changed = Holder.make(6)
+	keepChanged(shelf, mark: changed.mark)
+	var holders = Holders.create(0)
+	holders.push(Holder.make(7))
+	shelf.add(holders.get(0).mark)
+	holders.clear()
+	var marks = Marks.create(0)
+	marks.push(Mark.make(8))
+	shelf.add(marks.get(0))
+	marks.clear()
+	marks.push(Mark.make(9))
+	for mark in marks 'm'
+		shelf.add(mark)
+	end 'm'
+	marks.clear()
+	var field = Holder.make(10)
+	shelf.add(field.mark)
+	field.mark.k = 0
+	var replaced = Holder.make(11)
+	shelf.add(replaced.mark)
+	replaced = Holder.make(0)
+end 'keepMarks'
+
+function keepDots(mutates shelf Shelf)
+	var dots = Dots.create(0)
+	dots.push(Dot.make("loop", k: 12))
+	for dot in dots 'd'
+		shelf.add(dot)
+	end 'd'
+	dots.clear()
+	dots.push(Dot.make("bound", k: 13))
+	let bound = dots.get(0)
+	shelf.add(bound)
+	dots.clear()
+	dots.push(Dot.make("result", k: 14))
+	shelf.add(firstOf(dots))
+	dots.clear()
+	dots.push(Dot.make("tuple", k: 15))
+	let pair = twice(dots.get(0))
+	shelf.add(pair.1)
+	dots.clear()
+	let outer = Outer.make(0)
+	shelf.add(outer.pair)
+end 'keepDots'
+
+function main() returns ExitCode
+	var shelf = Shelf.make()
+	keepMarks(shelf)
+	keepDots(shelf)
+	shelf.out()
+	return 0
+end 'main'

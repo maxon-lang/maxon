@@ -39,6 +39,15 @@ function freeLabel(vm Vm, o Count) returns String
 	return ir.boxKindName(vm.h.oKindAt(o))
 end 'freeLabel'
 
+// violationQuoting is violation of a message that quotes the instruction at the site quoted, between prefix and tail.
+function violationQuoting(mutates vm Vm, kind Count, consumes prefix String, quoted Count, consumes tail String) returns Halt
+	let halt = violation(vm, kind: kind, message: prefix)
+	let last = table.predecessor(vm.violations.count())
+	vm.violationAt(last).takenAt = quoted
+	vm.violationAt(last).tail = tail
+	return halt
+end 'violationQuoting'
+
 // violation records a rule broken at the place the run is at, and gives what ends the run.
 function violation(mutates vm Vm, kind Count, consumes message String) returns Halt
 	var v = Violation.make(kind, fn: 0, block: 0, instr: 0, message: message)
@@ -155,6 +164,9 @@ end 'HolderFault'
 // view asks it.
 function holderFaultOf(vm Vm, holder Count, version Count) returns HolderFault
 	if vm.h.oFreedFlagAt(holder) then return HolderFault.freed
+	// A frame area or a frame box takes new contents in place, which a read is held to word by word (numberRead), and its
+	// words are never another object's.
+	if vm.h.oStampsAt(holder) != 0 then return HolderFault.sound
 	if version < vm.h.oBornAt(holder) then return HolderFault.reused
 	if vm.h.oVersionAt(holder) != version then return HolderFault.changed
 	return HolderFault.sound
@@ -170,6 +182,44 @@ function requireHolder(mutates vm Vm, holder Count, version Count, borrow String
 		changed then throw violation(vm, kind: staleBorrow, message: "{what} uses {borrow} {objectText(vm, o: holder)} that was taken before the structure changed")
 	end 'fault'
 end 'requireHolder'
+
+// stampWrite stamps the word c of a frame area or a frame box before it is given the object stored, or 0 where it is given
+// no object, through a reference of the version. The address of the area that the word holds already is no new contents.
+// Version 0 is that of no reference to a frame area or a frame box, which the write of any other place is told by with no
+// lookup.
+function stampWrite(mutates vm Vm, c Count, version ir.Word, stored Count)
+	if version == 0 then return
+	let at = vm.h.stampsOf(c)
+	if at == 0 then return
+	let through = versionOf(version)
+	vm.h.stamps.noteStore(at, version: through)
+	if stored != 0 and stored == vm.h.refOf(c) and vm.h.oStampsAt(stored) != 0 then return
+	let site = vm.site()
+	vm.h.stamps.noteContents(at, version: through, where: site)
+end 'stampWrite'
+
+// numberRead is the number that a read of the word c through a reference of the version gives, which every read of a word
+// of a frame area or a frame box asks: a word given new contents since the reference was made is a stale borrow. A word
+// that holds the area's own inner area, stored again since, gives it at a version no newer than the reference's. Version 0 is
+// that of no reference to a frame area or a frame box (stampWrite).
+function numberRead(mutates vm Vm, c Count, version ir.Word, what String) returns ir.Word throws Halt
+	let number = vm.h.cellWords.nAt(c)
+	if version == 0 then return number
+	let at = vm.h.stampsOf(c)
+	if at == 0 then return number
+	let through = versionOf(version)
+	if vm.h.stamps.sinceAt(at) > through 'stale'
+		let holder = vm.h.cellHolderAt(c)
+		let record = "area" if vm.h.oFrameAreaAt(holder) else "box"
+		let owner = vm.prog.symbolAt(siteFn(vm.h.oAllocAt(holder))).clone()
+		let writer = vm.h.stamps.siteAt(at)
+		let prefix = "{what} uses a reference to a frame {record} of {owner} that was given new contents since it was made, by `"
+		let tail = "` at {siteText(vm, site: writer)}"
+		throw violationQuoting(vm, kind: staleBorrow, prefix: prefix, quoted: writer, tail: tail)
+	end 'stale'
+	if vm.h.stamps.writtenAt(at) > through and number > version then return version
+	return number
+end 'numberRead'
 
 // requireLender goes on when the view, a String that lends another's bytes (Heap.newView), still stands: the String it lends
 // from must not be freed or changed since the view was made. A String that is no view lends from none.

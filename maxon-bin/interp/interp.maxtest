@@ -1644,6 +1644,403 @@ test 'an address of an element of a freed array is a use after free once another
 	expectViolation("reused", out: runMain(p, main: b.idle()), kind: "use after free", fragments: says("an address into a value that was freed", b: "", c: "", d: ""))
 end 'an address of an element of a freed array is a use after free once another array holds its place'
 
+// namedArea names the frame area of words words at the frame box box, in a register of the kind a lent tuple's is.
+function namedArea(mutates b Fn, box Count, words Count) returns ir.Reg
+	let d = b.reg(ir.IrKind.kindManaged)
+	b.emit(ir.newFrameArea(d, words: words, box: box))
+	return d
+end 'namedArea'
+
+// areaBoxes reserves the frame boxes of an area of words words.
+function areaBoxes(mutates b Fn, words Count) returns Count
+	return b.b.f.newFrameBoxes(ir.frameAreaBoxes(words))
+end 'areaBoxes'
+
+// putInArea stores src at the offset of obj, as a borrow where it is an object.
+function putInArea(mutates b Fn, obj ir.Reg, offset Count, src ir.Reg)
+	let lends = ir.owning(b.b.f.kindAt(src))
+	b.emit(ir.newStoreField(obj, offset: offset, src: src, borrow: lends))
+end 'putInArea'
+
+function putNumber(mutates b Fn, obj ir.Reg, offset Count, n ir.Word)
+	let v = b.konst(n)
+	putInArea(b, obj: obj, offset: offset, src: v)
+end 'putNumber'
+
+// filledArea names the one-word area at the frame box box and stores n in it.
+function filledArea(mutates b Fn, box Count, n ir.Word) returns ir.Reg
+	let area = namedArea(b, box: box, words: 1)
+	putNumber(b, obj: area, offset: 0, n: n)
+	return area
+end 'filledArea'
+
+// filledPair names the two-word area at the frame box box and stores 1 and 2 in it.
+function filledPair(mutates b Fn, box Count) returns ir.Reg
+	let area = namedArea(b, box: box, words: 2)
+	putNumber(b, obj: area, offset: 0, n: 1)
+	putNumber(b, obj: area, offset: secondWord, n: 2)
+	return area
+end 'filledPair'
+
+function numberAt(mutates b Fn, obj ir.Reg, offset Count) returns ir.Reg
+	return partWord(b, obj: obj, offset: offset, kind: ir.IrKind.kindScalar)
+end 'numberAt'
+
+// innerOf is the inner area whose address the first word of the area obj holds.
+function innerOf(mutates b Fn, obj ir.Reg) returns ir.Reg
+	return partWord(b, obj: obj, offset: 0, kind: ir.IrKind.kindManaged)
+end 'innerOf'
+
+// nestedArea names a tuple's area of one word, which holds the address of an inner area of two, as lowering shapes it.
+function nestedArea(mutates b Fn, outer Count, inner Count) returns ir.Reg
+	let held = namedArea(b, box: inner, words: 2)
+	let into = namedArea(b, box: outer, words: 1)
+	putInArea(b, obj: into, offset: 0, src: held)
+	return namedArea(b, box: outer, words: 1)
+end 'nestedArea'
+
+// filler is a function that stores 7 in the area it is given, after it sleeps ms milliseconds where that is not 0.
+function filler(mutates p ast.Project, ms ir.Word, nested bool) returns ir.IrFunction
+	var f = Fn.new(p, name: "fill", convs: convs1(ast.Convention.convLet))
+	var into = f.param(0, kind: ir.IrKind.kindManaged)
+	if ms != 0 then f.sleep(ms)
+	if nested then into = innerOf(f, obj: into)
+	putNumber(f, obj: into, offset: 0, n: 7)
+	return f.idle()
+end 'filler'
+
+// Rerun is a loop whose head runs twice, so that what the head names is named again while kept holds what the first pass
+// named: keep lends it and begins the code of the first pass alone, which again closes.
+type Rerun
+	var done as Count
+	var kept as Count
+	var head as ir.BlockID
+	var second as ir.BlockID
+
+	static function start(mutates b Fn) returns Rerun
+		let done = b.slot(ir.IrKind.kindScalar)
+		let kept = b.slot(ir.IrKind.kindManaged)
+		let no = b.konst(0)
+		b.store(done, v: no)
+		let head = b.b.newBlock()
+		goOn(b, after: head)
+		return Rerun{done: done, kept: kept, head: head, second: ir.noBlock}
+	end 'start'
+
+	function keep(mutates self, mutates b Fn, v ir.Reg)
+		let passed = b.load(done)
+		second = whenEqual(b, value: passed, n: 0)
+		b.emit(ir.newStoreSlot(kept, src: v, borrow: true))
+	end 'keep'
+
+	// again ends the first pass and gives, in the code that follows the loop, what keep was given.
+	function again(mutates b Fn) returns ir.Reg
+		let yes = b.konst(1)
+		b.store(done, v: yes)
+		b.b.terminate(b.cur, t: ir.newJump(head))
+		b.cur = second
+		return b.load(kept)
+	end 'again'
+end 'Rerun'
+
+// countTable is the table of an interface value of iface that holds a count, whose methods are methods.
+function countTable(p ast.Project, iface ast.TypeID, methods ast.FuncIDList) returns ir.WitnessTable
+	return ir.WitnessTable.make("table {iface}", concrete: p.builtins.countTy, iface: iface, methods: methods.clone())
+end 'countTable'
+
+// frameBoxed boxes value in a frame box of its own, and gives the interface value and where its record is in the frame.
+function frameBoxed(mutates b Fn, table ir.WitnessTable, value ir.Reg) returns (ir.Reg, Count)
+	let boxed = b.reg(ir.IrKind.kindManaged)
+	let made = b.b.frameBox(boxed, t: table.clone(), src: value)
+	let record = ir.frameBoxBox(made)
+	b.emit(made)
+	return (boxed, record)
+end 'frameBoxed'
+
+function callThrough(mutates b Fn, boxed ir.Reg)
+	let call = b.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: boxed, args: ir.RegList.create(0), err: ir.noReg, sig: ir.FloatSignature.words(), owns: table.noArgs, lends: false)
+	b.emit(call)
+end 'callThrough'
+
+function castOf(mutates b Fn, boxed ir.Reg, ty ast.TypeID)
+	let answer = b.reg(ir.IrKind.kindScalar)
+	let named = b.b.typed(ty)
+	b.emit(ir.newIsType(answer, src: boxed, ty: named))
+end 'castOf'
+
+function firstWordAddress(mutates b Fn, obj ir.Reg) returns ir.Reg
+	let address = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newFieldAddr(address, obj: obj, offset: 0))
+	return address
+end 'firstWordAddress'
+
+// staleBox is the interface value of a frame box of table whose instruction has run again since it gave it.
+function staleBox(mutates b Fn, table ir.WitnessTable) returns ir.Reg
+	var rerun = Rerun.start(b)
+	let value = b.load(rerun.done)
+	let (boxed, _) = frameBoxed(b, table: table, value: value)
+	rerun.keep(b, v: boxed)
+	return rerun.again(b)
+end 'staleBox'
+
+function expectStaleArea(out Outcome, holder String)
+	expectViolation("stale area", out: out, kind: "stale borrow", fragments: says("a field read uses a reference to a frame area of {holder} that was given new contents since it was made", b: "at main b", c: "", d: ""))
+end 'expectStaleArea'
+
+test 'a read through a reference made before its frame area was given new contents is a stale borrow'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 1)
+	var rerun = Rerun.start(b)
+	let area = namedArea(b, box: box, words: 1)
+	rerun.keep(b, v: area)
+	putNumber(b, obj: area, offset: 0, n: 1)
+	let old = rerun.again(b)
+	putNumber(b, obj: area, offset: 0, n: 2)
+	_ = numberAt(b, obj: old, offset: 0)
+	let main = b.idle()
+	expectStaleArea(runMain(p, main: main), holder: "main")
+end 'a read through a reference made before its frame area was given new contents is a stale borrow'
+
+test 'a read through an address taken in a frame area before it was given new contents is a stale borrow'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 1)
+	let area = filledArea(b, box: box, n: 1)
+	let address = firstWordAddress(b, obj: area)
+	_ = filledArea(b, box: box, n: 2)
+	_ = b.loadAt(address, kind: ir.IrKind.kindScalar)
+	let main = b.idle()
+	expectViolation("stale address", out: runMain(p, main: main), kind: "stale borrow", fragments: says("a read through an address uses a reference to a frame area of main that was given new contents", b: "", c: "", d: ""))
+end 'a read through an address taken in a frame area before it was given new contents is a stale borrow'
+
+test 'an inner area read through the outer reference made before both were given new contents is a stale borrow'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let outer = areaBoxes(b, words: 1)
+	let inner = areaBoxes(b, words: 2)
+	let area = nestedArea(b, outer: outer, inner: inner)
+	let first = innerOf(b, obj: area)
+	putNumber(b, obj: first, offset: 0, n: 1)
+	let again = nestedArea(b, outer: outer, inner: inner)
+	let second = innerOf(b, obj: again)
+	putNumber(b, obj: second, offset: 0, n: 2)
+	let held = innerOf(b, obj: area)
+	_ = numberAt(b, obj: held, offset: 0)
+	let main = b.idle()
+	expectStaleArea(runMain(p, main: main), holder: "main")
+end 'an inner area read through the outer reference made before both were given new contents is a stale borrow'
+
+test 'a frame box read through the interface value made before its site ran again is a stale borrow'
+	var p = ir.irProject()
+	let table = countTable(p, iface: p.builtins.copyableTy, methods: ast.FuncIDList.create(0))
+	var b = Fn.main(p)
+	let old = staleBox(b, table: table)
+	_ = numberAt(b, obj: old, offset: ir.ifaceValueOffset)
+	let main = b.idle()
+	expectViolation("stale box", out: runMain(p, main: main), kind: "stale borrow", fragments: says("a field read uses a reference to a frame box of main that was given new contents", b: "", c: "", d: ""))
+end 'a frame box read through the interface value made before its site ran again is a stale borrow'
+
+test 'a copy of a frame area through a reference made before a word of it was stored is a stale borrow'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 2)
+	let area = filledPair(b, box: box)
+	let again = namedArea(b, box: box, words: 2)
+	putNumber(b, obj: again, offset: secondWord, n: 3)
+	let copy = b.reg(ir.IrKind.kindManaged)
+	let copied = b.b.copy(copy, src: area, ty: p.builtins.countTy)
+	b.emit(copied)
+	b.drop(copy)
+	let main = b.idle()
+	expectViolation("stale copy", out: runMain(p, main: main), kind: "stale borrow", fragments: says("a copy uses a reference to a frame area of main that was given new contents", b: "", c: "", d: ""))
+end 'a copy of a frame area through a reference made before a word of it was stored is a stale borrow'
+
+// The interface value is read through the reference its frame box instruction gave, after one of the box's words was stored
+// through a later name of the box's record, which alone makes that word stale.
+function storedIntoBox(mutates p ast.Project, offset Count, n ir.Word, reads BoxRead) returns Outcome
+	var method = Fn.new(p, name: "method", convs: convs1(ast.Convention.convLet))
+	let methodFn = method.idle()
+	let table = countTable(p, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [methodFn.decl])
+	var b = Fn.main(p)
+	let value = b.konst(1)
+	let (boxed, record) = frameBoxed(b, table: table, value: value)
+	let again = namedArea(b, box: record, words: 2)
+	putNumber(b, obj: again, offset: offset, n: n)
+	match reads 'reads'
+		call then callThrough(b, boxed: boxed)
+		cast then castOf(b, boxed: boxed, ty: p.builtins.countTy)
+	end 'reads'
+	let main = b.idle()
+	return runAlone(p, main: main, other: methodFn)
+end 'storedIntoBox'
+
+// BoxRead is how storedIntoBox reads its interface value: a call through it, or a cast of it.
+enum BoxRead
+	call
+	cast
+end 'BoxRead'
+
+function expectStaleBox(out Outcome, what String)
+	expectViolation("stale box", out: out, kind: "stale borrow", fragments: says("{what} uses a reference to a frame box of main that was given new contents", b: "", c: "", d: ""))
+end 'expectStaleBox'
+
+test 'a call through an interface value whose table word was stored since it was made is a stale borrow'
+	var p = ir.irProject()
+	let out = storedIntoBox(p, offset: ir.ifaceTableOffset, n: 0, reads: BoxRead.call)
+	expectStaleBox(out, what: "a call through an interface value")
+end 'a call through an interface value whose table word was stored since it was made is a stale borrow'
+
+test 'a call through an interface value whose value word was stored since it was made is a stale borrow'
+	var p = ir.irProject()
+	let out = storedIntoBox(p, offset: ir.ifaceValueOffset, n: 5, reads: BoxRead.call)
+	expectStaleBox(out, what: "a call through an interface value")
+end 'a call through an interface value whose value word was stored since it was made is a stale borrow'
+
+test 'a cast of an interface value whose table word was stored since it was made is a stale borrow'
+	var p = ir.irProject()
+	let out = storedIntoBox(p, offset: ir.ifaceTableOffset, n: 0, reads: BoxRead.cast)
+	expectStaleBox(out, what: "a cast of an interface value")
+end 'a cast of an interface value whose table word was stored since it was made is a stale borrow'
+
+test 'a word of a frame area that an OS entry stored since a reference was made is a stale borrow through it'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 1)
+	let area = filledArea(b, box: box, n: 1)
+	let again = namedArea(b, box: box, words: 1)
+	let address = firstWordAddress(b, obj: again)
+	let name = b.text("MAXON_INTERP_TEST_UNSET")
+	_ = b.runtime(ir.Rt.rtOsEnvironmentVariable, kind: ir.IrKind.kindString, args: ir.regs2(name, b: address))
+	_ = numberAt(b, obj: area, offset: 0)
+	let main = b.idle()
+	expectStaleArea(runMain(p, main: main), holder: "main")
+end 'a word of a frame area that an OS entry stored since a reference was made is a stale borrow through it'
+
+// The second run of the box's instruction takes it anew before the copy, whose table traps it.
+test 'a copy of a stale interface value is a stale borrow before its table traps the copy'
+	var p = ir.irProject()
+	let table = countTable(p, iface: p.builtins.droppableTy, methods: ast.FuncIDList.create(0))
+	var b = Fn.main(p)
+	let old = staleBox(b, table: table)
+	let copy = b.reg(ir.IrKind.kindManaged)
+	let copied = b.b.copy(copy, src: old, ty: p.builtins.droppableTy)
+	b.emit(copied)
+	let main = b.idle()
+	expectStaleBox(runMain(p, main: main), what: "a copy")
+end 'a copy of a stale interface value is a stale borrow before its table traps the copy'
+
+test 'a reference to a frame area that a coroutine holds while its caller gives the area new contents is a stale borrow'
+	var p = ir.irProject()
+	var reader = Fn.new(p, name: "reader", convs: convs1(ast.Convention.convLet))
+	let lent = reader.param(0, kind: ir.IrKind.kindManaged)
+	reader.sleep(10)
+	_ = numberAt(reader, obj: lent, offset: 0)
+	let readerFn = reader.idle()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 1)
+	let first = filledArea(b, box: box, n: 1)
+	let promise = startAsync(b, target: readerFn.decl, args: ir.regs1(first))
+	b.sleep(1)
+	_ = filledArea(b, box: box, n: 2)
+	awaitPromise(b, promise: promise)
+	let main = b.idle()
+	// The later name of the area writes it with nothing that orders that before the coroutine's read: the race oracle's
+	// subject, so it is left out.
+	let out = run(p, modules: modulesOf(main, others: others1(readerFn)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: false, stdin: "", hash: HashPinning.drawn)
+	expectViolation("stale in a coroutine", out: out, kind: "stale borrow", fragments: says("function reader", b: "a frame area of main that was given new contents", c: "", d: ""))
+end 'a reference to a frame area that a coroutine holds while its caller gives the area new contents is a stale borrow'
+
+test 'a stale reference that a parallel body takes from its environment is a stale borrow'
+	var p = ir.irProject()
+	var (chunk, part) = newChunk(p)
+	let env = partWord(chunk, obj: part, offset: ir.partEnvOffset, kind: ir.IrKind.kindManaged)
+	_ = numberAt(chunk, obj: env, offset: 0)
+	let body = chunk.idle()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 1)
+	let first = filledArea(b, box: box, n: 1)
+	_ = filledArea(b, box: box, n: 2)
+	let one = 1 as ir.Word
+	_ = runLoop(b, body: body, count: one, env: Option.some(first))
+	let main = b.idle()
+	expectStaleArea(runMain(p, main: main), holder: "main")
+end 'a stale reference that a parallel body takes from its environment is a stale borrow'
+
+test 'a frame area copied onto itself word by word through old and new references reports nothing'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 2)
+	let first = filledPair(b, box: box)
+	// A pair's loads come before its stores, as a value held in place is copied.
+	let paired = namedArea(b, box: box, words: 2)
+	let low = numberAt(b, obj: first, offset: 0)
+	let high = numberAt(b, obj: first, offset: secondWord)
+	putInArea(b, obj: paired, offset: 0, src: low)
+	putInArea(b, obj: paired, offset: secondWord, src: high)
+	// A word at a time, as a lent tuple is.
+	let single = namedArea(b, box: box, words: 2)
+	for offset in [0 as Count, secondWord] 'words'
+		let word = numberAt(b, obj: paired, offset: offset)
+		putInArea(b, obj: single, offset: offset, src: word)
+	end 'words'
+	let last = numberAt(b, obj: single, offset: secondWord)
+	let main = b.ret(last)
+	expectClean("a flat copy", out: runMain(p, main: main), exit: 2)
+end 'a frame area copied onto itself word by word through old and new references reports nothing'
+
+test 'a nested frame area copied onto itself reports nothing'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let outer = areaBoxes(b, words: 1)
+	let inner = areaBoxes(b, words: 2)
+	let first = nestedArea(b, outer: outer, inner: inner)
+	for offset in [0 as Count, secondWord] 'filled'
+		let into = innerOf(b, obj: first)
+		putNumber(b, obj: into, offset: offset, n: 2)
+	end 'filled'
+	let again = nestedArea(b, outer: outer, inner: inner)
+	for offset in [0 as Count, secondWord] 'words'
+		let from = innerOf(b, obj: first)
+		let v = numberAt(b, obj: from, offset: offset)
+		let area = innerOf(b, obj: again)
+		putInArea(b, obj: area, offset: offset, src: v)
+	end 'words'
+	let held = innerOf(b, obj: again)
+	let last = numberAt(b, obj: held, offset: secondWord)
+	let main = b.ret(last)
+	expectClean("a nested copy", out: runMain(p, main: main), exit: 2)
+end 'a nested frame area copied onto itself reports nothing'
+
+test 'a frame area that a callee fills is read by its caller with no report'
+	var p = ir.irProject()
+	let fill = filler(p, ms: 0, nested: true)
+	var b = Fn.main(p)
+	let outer = areaBoxes(b, words: 1)
+	let inner = areaBoxes(b, words: 2)
+	let first = nestedArea(b, outer: outer, inner: inner)
+	b.call(fill.decl, args: ir.regs1(first))
+	let area = nestedArea(b, outer: outer, inner: inner)
+	b.call(fill.decl, args: ir.regs1(area))
+	let held = innerOf(b, obj: area)
+	let last = numberAt(b, obj: held, offset: 0)
+	let main = b.ret(last)
+	expectClean("a callee's fill", out: runAlone(p, main: main, other: fill), exit: 7)
+end 'a frame area that a callee fills is read by its caller with no report'
+
+test 'a frame area that a coroutine fills across an await is read by its caller with no report'
+	var p = ir.irProject()
+	let fill = filler(p, ms: 5, nested: false)
+	var b = Fn.main(p)
+	let box = areaBoxes(b, words: 1)
+	let area = filledArea(b, box: box, n: 1)
+	let promise = startAsync(b, target: fill.decl, args: ir.regs1(area))
+	awaitPromise(b, promise: promise)
+	let last = numberAt(b, obj: area, offset: 0)
+	let main = b.ret(last)
+	expectClean("a coroutine's fill", out: runAlone(p, main: main, other: fill), exit: 7)
+end 'a frame area that a coroutine fills across an await is read by its caller with no report'
+
 // The step limit alone bounds a run: a program of more instructions than its limit is ended on the instruction past it, and runs
 // to its end under the default limit.
 test 'a run past its step limit is a timeout'
