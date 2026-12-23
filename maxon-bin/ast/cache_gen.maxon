@@ -25,6 +25,24 @@ extension ArithInfo
 	end 'cacheLoad'
 end 'ArithInfo'
 
+function storeArrayOfArrayOfBrand(mutates w table.CacheWriter, v Array with (Array with Brand))
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeArrayOfBrand(w, v: item)
+	end 'items'
+end 'storeArrayOfArrayOfBrand'
+
+function loadArrayOfArrayOfBrand(mutates r table.CacheReader) returns Array with (Array with Brand)
+	let n = r.items()
+	var a as Array with (Array with Brand)
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(loadArrayOfBrand(r))
+	end 'items'
+	return a
+end 'loadArrayOfArrayOfBrand'
+
 function storeArrayOfArrayOfFuncEntry(mutates w table.CacheWriter, v Array with (Array with FuncEntry))
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -99,6 +117,27 @@ function loadArrayOfBoundCall(mutates r table.CacheReader) returns Array with Bo
 	end 'items'
 	return a
 end 'loadArrayOfBoundCall'
+
+function storeArrayOfBrand(mutates w table.CacheWriter, v Array with Brand)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		w.word64(item as Word64)
+	end 'items'
+end 'storeArrayOfBrand'
+
+function loadArrayOfBrand(mutates r table.CacheReader) returns Array with Brand
+	let n = r.items()
+	var a as Array with Brand
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(8, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 8 otherwise panic("cache: a place past memory")
+		a.push(r.word64At(at, offset: 0) as Brand)
+	end 'items'
+	return a
+end 'loadArrayOfBrand'
 
 function storeArrayOfCapture(mutates w table.CacheWriter, v Array with Capture)
 	w.word64(v.count() as Word64)
@@ -1535,6 +1574,7 @@ function storeFuncEntry(mutates w table.CacheWriter, v FuncEntry)
 	w.word8(v.result.ordinal as Word64)
 	w.flag(v.lendsPlace)
 	w.word64(v.errTy as Word64)
+	w.word64(v.errBrand as Word64)
 	w.word64(v.policy as Word64)
 	w.flag(v.policyWritten)
 	w.flag(v.policyUnsettled)
@@ -1591,6 +1631,7 @@ extension FuncEntry
 		let theResult = try ResultConv.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ResultConv is out of its range")
 		let theLendsPlace = r.flag()
 		let theErrTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theErrBrand = r.word64() as Brand
 		let thePolicy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let thePolicyWritten = r.flag()
 		let thePolicyUnsettled = r.flag()
@@ -1622,7 +1663,7 @@ extension FuncEntry
 		let theThrowsUndeclared = r.flag()
 		let thePreconditions = loadArrayOfRequireTerm(r)
 		let theParamNames = MemberRoster.of(theParams)
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, byteParams: theByteParams, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, byteParams: theByteParams, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
 	end 'cacheLoad'
 end 'FuncEntry'
 
@@ -4101,8 +4142,8 @@ function storeTablesPart(mutates w table.CacheWriter, v TablesPart)
 	storeArrayOfConformanceHead(w, v: v.heads)
 	storeStringMapOfBool(w, v: v.genericSends)
 	storeIntMapOfDeclRef(w, v: v.memberDecls)
-	storeIntMapOfBrand(w, v: v.elemBrands)
 	storeIntMapOfBrand(w, v: v.partBrands)
+	storeArrayOfArrayOfBrand(w, v: v.composedParts)
 	storeArrayOfDeclOrdinal(w, v: v.refusedDecls)
 	storeArrayOfTypeID(w, v: v.refusedRaws)
 	storeArrayOfNodeID(w, v: v.refusedMembers)
@@ -4130,13 +4171,13 @@ extension TablesPart
 		let theHeads = loadArrayOfConformanceHead(r)
 		let theGenericSends = loadStringMapOfBool(r)
 		let theMemberDecls = loadIntMapOfDeclRef(r)
-		let theElemBrands = loadIntMapOfBrand(r)
 		let thePartBrands = loadIntMapOfBrand(r)
+		let theComposedParts = loadArrayOfArrayOfBrand(r)
 		let theRefusedDecls = loadArrayOfDeclOrdinal(r)
 		let theRefusedRaws = loadArrayOfTypeID(r)
 		let theRefusedMembers = loadArrayOfNodeID(r)
 		let theRefusedExtensions = loadArrayOfRefusedExtension(r)
-		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, memberBounds: theMemberBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, elemBrands: theElemBrands, partBrands: thePartBrands, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers, refusedExtensions: theRefusedExtensions}
+		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, memberBounds: theMemberBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, partBrands: thePartBrands, composedParts: theComposedParts, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers, refusedExtensions: theRefusedExtensions}
 	end 'cacheLoad'
 end 'TablesPart'
 

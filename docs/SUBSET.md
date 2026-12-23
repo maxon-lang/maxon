@@ -1157,18 +1157,43 @@ operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and e
 through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
 What carries one: a parameter, a field, a payload and a result as declared, a local as its value, a match binding as its
-payload, a `Self` result as its receiver (or the typealias of its static call), a `Self` parameter (`equals`' operand, the
-right side of `==`) as its receiver, a cast as its target, and a name bound from any of these, by a `let`, a
-for, a destructuring or an `if try`. A promise carries what its `await` gives: the send of a message the brand its header, or
+payload, a `Self` result (written `Self`, or as the type at its own parameters in order) as its receiver (or the typealias
+of its static call), a `Self` parameter (`equals`' operand, the right side of `==`) as its receiver, a cast as its target,
+and a name bound from any of these, by a `let`, a for, a destructuring or an `if try`. A promise carries what its `await` gives: the send of a message the brand its header, or
 the requirement it is sent by, writes for the reply, and an `async` call that of the call's result. A handle and an owner of
-a generic service that declares a typealias in its body carry a brand of the typealias it was spawned through, of a kind
-of its own (`ast.isHandleBrand`), by which a typealias of the body (`IntPool.Idx`) that a message gives or takes is told
-apart. Two of one instance spawned through two typealiases do not merge, and a message names each by its type with
-`(of APool)`, since no type spells it; either fits a typealias of the handle (`AHandle`), which is a brand as of any
-instance. A handle of a service that declares no typealias carries none. The payloads of `T.request`, `T.Message` and the error of a
+a generic service that declares a typealias in its body, or of a typealias of the service that writes a branded argument, carry a
+brand of the typealias it was spawned through, of a kind of its own (`ast.isHandleBrand`), by which a typealias of the body (`IntPool.Idx`) that a message gives or takes is told
+apart. Two of one instance spawned through two typealiases do not merge where the service declares a typealias in its
+body, or where the two write different brands for an argument, and a message names each by its type with `(of APool)`,
+since no type spells it; either fits a typealias of the handle (`AHandle`), which is a brand as of any
+instance. A handle of any other carries none. The payloads of `T.request`, `T.Message` and the error of a
 send that gives its arguments back carry their parameters' brands. A literal, an instance written out, a call of a function that
-declares no typealias and a merge of values of no brand carry none, and fit any brand; any value fits a place of no brand. An
-array literal at a place of a brand (an argument, `Rows from [b]`) has each element judged against the brand of the place's
+declares no typealias and a merge of values of no brand carry none, and fit any brand; any value fits a place of no brand.
+
+**A member seen through an instance.** What a use has of a member of a generic type through a value or a typealias of an
+instance (`XsBox` for `typealias XsBox = Box with Xs`) is decided in one place (`seenBrand`), for a field, a result, a
+parameter, a payload, an element and an error alike, also of a requirement called through a typealias of an interface. A brand
+that the member's declaration writes is its own. A result that is the generic type at other arguments or in another order
+(`flip() returns Pair with (B, A)`) is an instance written out, which carries none. A type parameter
+is the argument that the typealias writes for it, which the typealias records with its parts (`ast.ModuleTables.partBrands`), so
+`box.held` of an `XsBox` is an `Xs` and `XsBox.create(ys)` is `E3005`. So are the elements of the library's collections (`Slots
+with Xs` gives and takes `Xs`, `Map with (String, Xs)` its values, a map's `for` its entries' parts and a map literal its keys
+and values). A `for` that walks through a cursor gives each element what the cursor's `current()` declares, read at the
+collection's arguments, so a user's iterable is seen as a library one is. A typealias of the generic type's body is the
+instance's member (below). A tuple or a promise is each of its parts so, so `(T, Count)` through `XsBox` is `(Xs, Count)` and
+`(Idx, Count)` through `IntPool` is `(IntPool.Idx, Count)`. The head of the construction of a case (`XsCell.held(x)`,
+`XsCell.empty`, `IntPool.request.use(1)`) is a typealias as any: the payload is held to it, and a match binds the payload as
+seen through its subject. A call of a `let` bound to a named function gives what the function declares. An instance written out
+(`Array with Xs` as a parameter's type, a nested typealias of one) is no typealias and gives no brand, and neither do a function
+value's type or a closure.
+
+**Errors.** An error that is an instance of a generic type (`union Fail uses T implements Error`) carries the brand that its
+`throws` writes, to the handler that names it, to the payloads it matches and to the await of a promise of it. `return` re-brands;
+`throw` does not, nor does a `try` that passes a failure on: an `XsFail` leaving a function that `throws OtherFail` is `E3005` at a
+`throw`, which `as` re-brands, and `E3059` at a `try`. A `try` block that names its error takes one brand of it (`E3991`), and a
+method meets a requirement only where the two declare the same brand of the error (`E3016`).
+
+An array literal at a place of a brand (an argument, `Rows from [b]`) has each element judged against the brand of the place's
 elements, as `push` judges it, but for an element written from a literal itself (`B from [1]`), which carries none there. A
 tuple and a promise keep the brands of their parts: a parameter, a field, a result or a cast's target written `(Xs, Item)` or
 `Promise with Xs` records them (`ast.ModuleTables.partBrands`, `ast.partsBrandOf`), as the send or the `async` call that
@@ -1193,7 +1218,7 @@ brand carries none. A parameter declared `ArrayView with Byte`, as `File.writeBi
 the array as they are. A call of a `let` bound to a named function takes that
 function's parameters' brands, and a method meets an interface's requirement only where the brands both declare agree
 (`E3016`). Only the check knows brands (`ast.Brand`, the handle of the typealias's declaration): the type table, the IR, the
-instance table and the code see the instance. A typealias nested in the body of a type brands only a field declared with it, as in maxon: reading the field gives its brand and storing a value of another brand into it is refused, while a local, a parameter or a result written through it carries no brand.
+instance table and the code see the instance. A typealias nested in the body of a type brands only a field declared with it, as in maxon: reading the field gives its brand and storing a value of another brand into it is refused, while a local, a parameter or a result written through it carries no brand of the typealias. It reads as what it is written as, so through a nested typealias of a tuple or a promise they carry the brands of its parts.
 
 **Brands of the typealiases of a generic type.** A scalar typealias (an `int` or a `float` range, or `bits(n)`) that the body of a
 generic type, or an extension of one, declares is one type, the declaration's, and every instance has it: its values carry the brand

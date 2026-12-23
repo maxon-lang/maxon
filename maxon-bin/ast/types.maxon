@@ -1095,6 +1095,8 @@ export type FuncEntry
 	// records it in its module's typing (CallFacts.lendsPlace).
 	export var lendsPlace as bool
 	export var errTy as TypeID
+	// errBrand is the brand of the error that the `throws` type is written with, as retBrand is the result's.
+	export var errBrand as Brand
 	// policy is, for a message of a service, the overload policy its kind names (`@policy T`), or noType for none and for
 	// Keep, which compile alike; pendingSlot is, where the policy is a CoalescingPolicy, the kind's pending word among its
 	// type's, plus 1, and noPendingSlot otherwise. policyField is, for a policy a field of the service holds
@@ -1178,7 +1180,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
@@ -2601,6 +2603,28 @@ end 'viewBrand'
 export function isViewBrand(b Brand) returns bool
 	return (b as Count) >= viewSpan
 end 'isViewBrand'
+
+// viewedBrand is the brand of the value that a view of brand b is of, and b itself where it is no view's.
+export function viewedBrand(b Brand) returns Brand
+	if not isViewBrand(b) then return b
+	return try ((b as Count) - viewSpan) as Brand otherwise panic("ast: the brand {b} is no view's")
+end 'viewedBrand'
+
+// BrandColumn is a brand for each part of a type or position of a function type, in their order.
+export typealias BrandColumn = Array with Brand
+
+typealias BrandColumnList = Array with BrandColumn
+
+// composedNodes is the first of the node numbers that no tree reaches, which name the brands of parts that a use composes
+// (ModuleTables.composeParts).
+let composedNodes = 2147483648 as Count
+
+// composedIndex is the place in a module's tables of the composed parts that node numbers, or none where it is a node of a
+// tree.
+export function composedIndex(node NodeID) returns Option with Count
+	if (node as Count) < composedNodes then return Option.none
+	return Option.some(try (node as Count) - composedNodes otherwise panic("ast: the node {node} numbers no composed brand"))
+end 'composedIndex'
 
 // isBrandBetween is whether b is one of the brands of a kind, which are those from the bit of its span up to the next's.
 function isBrandBetween(b Brand, low Count, high Count) returns bool
@@ -4032,6 +4056,8 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	inst.intrinsic = funcEntry(ft, funcReads: funcReads, f: origin).intrinsic
 	inst.result = funcEntry(ft, funcReads: funcReads, f: origin).result
 	inst.genericOrigin = origin
+	inst.retBrand = funcEntry(ft, funcReads: funcReads, f: origin).retBrand
+	inst.errBrand = funcEntry(ft, funcReads: funcReads, f: origin).errBrand
 	inst.facts.takesCount = funcEntry(ft, funcReads: funcReads, f: origin).facts.takesCount
 	inst.extendedIface = funcEntry(ft, funcReads: funcReads, f: origin).extendedIface
 	inst.typeArgs = cloneTypeArgs(args)

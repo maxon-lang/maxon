@@ -247,20 +247,44 @@ end 'ClosureFrame'
 export type Caught
 	export var errors as ast.TypeIDList
 	export var sources as ast.NodeIDList
+	// brands are the brands of the errors, at the same index.
+	export var brands as ast.BrandColumn
 	// unknown is whether code the try covers has no type, so that what it can fail with is unknown.
 	export var unknown as bool
 
 	export static function make() returns Caught
-		return Caught{errors: ast.TypeIDList.create(0), sources: ast.NodeIDList.create(0), unknown: false}
+		return Caught{errors: ast.TypeIDList.create(0), sources: ast.NodeIDList.create(0), brands: ast.BrandColumn.create(0), unknown: false}
 	end 'make'
 
-	export function add(mutates self, e ast.TypeID, source ast.NodeID)
-		for error in errors 'seen'
-			if error == e then return
+	// add holds the failure of source with the error e of brand brand, which its caller has joined with those held
+	// (caughtBrand): a brand names the failure of no brand that is held for e, and is another error beside any other brand.
+	export function add(mutates self, e ast.TypeID, source ast.NodeID, brand ast.Brand)
+		for (i, error) in errors.enumerated() 'seen'
+			if error != e then continue 'seen'
+			let held = brandAt(i as Count)
+			if held == brand or brand == ast.noBrand then return
+			if held == ast.noBrand 'named'
+				try brands.set(i as Count, value: brand) otherwise panic("Caught.brands: an index past the end")
+				try sources.set(i as Count, value: source) otherwise panic("Caught.sources: an index past the end")
+				return
+			end 'named'
 		end 'seen'
 		errors.push(e)
 		sources.push(source)
+		brands.push(brand)
 	end 'add'
+
+	export function brandAt(at Count) returns ast.Brand
+		return try brands.get(at) otherwise panic("Caught.brands: an index past the end")
+	end 'brandAt'
+
+	// brandOfError is the brand of the error e, and noBrand where it is none of the errors held.
+	export function brandOfError(e ast.TypeID) returns ast.Brand
+		for (i, error) in errors.enumerated() 'held'
+			if error == e then return brandAt(i as Count)
+		end 'held'
+		return ast.noBrand
+	end 'brandOfError'
 
 	export function sourceAt(at Count) returns ast.NodeID
 		return try sources.get(at) otherwise panic("Caught.sources: an index past the end")

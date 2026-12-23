@@ -135,6 +135,22 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: re-brand the value with `as` (`(await reply) as Ys`, `reply as Promise with Ys`, `h as Pool.handle with Count`),
   which `maxon fix` writes for most of these, or declare the place with the type the value has.
 
+- A value seen through an instance keeps the instance's brand, so a value of one typealias of a generic instance is `E3005`
+  where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`). Through
+  `typealias XsBox = Box with Xs` that is what `Box uses T` declares as a `T`: a field, a parameter, a result, a tuple's item,
+  a loop's element and a payload, so also what `Slots with Xs` and `Map with (String, Xs)` give and take, the values of a map
+  literal, and a case of a generic union, of `XsBox.request` or of `XsBox.Message` made of another brand or passed where
+  `OtherBox` is wanted. It is also: the items of a tuple over a typealias of the type's body (`(Idx, Count)` is
+  `(IntPool.Idx, Count)` through `IntPool`); an error that is itself an instance, which `throw` no longer takes into a function
+  that `throws` another brand, nor a `try` pass on (`E3059`), nor one `try` block name two of (`E3991`), nor a method throw for
+  an interface's requirement of another (`E3016`); the parts of a tuple or promise typealias that a type's body declares; and
+  what a `let` bound to a function gives. What a requirement gives and takes through a typealias of a generic interface is
+  seen through it too. Handles of a generic service spawned through two typealiases that write different brands no longer
+  merge (`E2028`, `E3005`).
+  Fix: re-brand the value with `as` (`box.held as Ys`, `throw e as OtherFail`, `h as Pool.handle with Ys`), which `maxon fix`
+  writes for most of these, or declare the place with the type the value has. Where a `try` passed the error on, give it a
+  handler that throws it re-branded, `otherwise (e) 'why'` with `throw e as OtherFail` in it.
+
 #### Enums and unions
 
 - Integer raw values that no one 64-bit type holds (a negative one beside one past `i64.max`, or counting past `u64.max`)

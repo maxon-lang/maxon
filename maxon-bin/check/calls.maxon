@@ -1725,7 +1725,7 @@ function unionConstructor(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		failAt(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: "case '{caseName}' carries no payload: write '{writableName(p, ms: ms, name: unionName.clone(), t: ut)}.{caseName}'", errs: errs)
 		return ast.noType
 	end 'noPayload'
-	let specs = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex)
+	let specs = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex, owner: constructedBrand(p, ms: ms, call: call))
 	let names = ParamNames.payload(ut, caseIndex: caseIndex)
 	if refusePayloadNames(c, p: p, ms: ms, call: call, names: names, specs: specs, unionName: unionName, caseName: caseName, errs: errs) 'badNames'
 		return ast.noType
@@ -1889,7 +1889,8 @@ end 'messagesHere'
 // constructMessage types the construction at call of the case at caseIndex of the message union ut of a generic type, named
 // without type arguments, from the payload values ordered, at the instance that messageInstance gives it.
 function constructMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ut ast.TypeID, caseIndex Count, consumes ordered ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	let declared = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex)
+	let owner = constructedBrand(p, ms: ms, call: call)
+	let declared = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex, owner: owner)
 	let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
 	var waiting = ordered.clone()
 	var instance = ut
@@ -1898,7 +1899,7 @@ function constructMessage(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		byValues(written) then instance = instanceOfValues(c, p: p, ms: ms, call: call, ut: ut, written: written, specs: declared, ordered: ordered, waiting: waiting, errs: errs)
 	end 'from'
 	if instance == ast.noType then return ast.noType
-	let specs = payloadSpecs(p, ms: ms, ut: instance, caseIndex: caseIndex)
+	let specs = payloadSpecs(p, ms: ms, ut: instance, caseIndex: caseIndex, owner: owner)
 	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, errs: errs) then return ast.noType
 	return constructCase(c, p: p, ms: ms, call: call, ut: instance, caseIndex: caseIndex, ordered: ordered, bound: false, errs: errs)
 end 'constructMessage'
@@ -2021,14 +2022,15 @@ function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let callee = "{unionName}.{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}"
 	var info = ast.CallInfo.make(ast.CallKind.callUnionCtor, fn: ast.noFunc, receiverTy: ast.noType)
 	info.unionCase = caseIndex
-	var specs = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex)
+	let owner = constructedBrand(p, ms: ms, call: call)
+	var specs = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex, owner: owner)
 	var resolved = ut
 	if not bound 'unbound'
 		if ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams.count() > 0 'generic'
 			resolved = inferredUnion(c, p: p, ms: ms, call: call, ut: ut, specs: specs, ordered: ordered, errs: errs)
 		end 'generic'
 		if resolved == ast.noType then return ast.noType
-		specs = payloadSpecs(p, ms: ms, ut: resolved, caseIndex: caseIndex)
+		specs = payloadSpecs(p, ms: ms, ut: resolved, caseIndex: caseIndex, owner: owner)
 		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
 		if not bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: true, arguments: arguments, errs: errs) then return ast.noType
 	end 'unbound'
@@ -2050,14 +2052,15 @@ function caseIndexNamed(p ast.Project, ms ast.ModuleState, orig ast.TypeID, name
 end 'caseIndexNamed'
 
 // payloadSpecs are the parameters a union's constructor of a case takes: the payload, each consumed.
-function payloadSpecs(p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID, caseIndex Count) returns ast.ParamSpecList
+// owner is the brand of the typealias that the construction is written through (headBrand), or noBrand.
+function payloadSpecs(p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID, caseIndex Count, owner ast.Brand) returns ast.ParamSpecList
 	let orig = ast.originOf(ms.types, reads: p.types, t: ut)
 	var specs = ast.ParamSpecList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payload.count() 'each'
 		let name = ast.payloadName(ms.types, reads: p.types, owner: ut, caseIndex: caseIndex, index: i)
 		let t = ast.payloadType(ms.types, reads: p.types, owner: ut, caseIndex: caseIndex, index: i)
 		var spec = ast.ParamSpec.make(name, ty: t, conv: ast.Convention.convConsumes)
-		spec.brand = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).payloadAt(i).brand
+		spec.brand = payloadBrand(p, ms: ms, union_: orig, caseIndex: caseIndex, index: i, owner: owner)
 		specs.push(spec)
 	end 'each'
 	return specs

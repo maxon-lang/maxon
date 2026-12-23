@@ -1,0 +1,93 @@
+// A tuple that a method, a static, a field or a message gives of a typealias of a generic type's body carries the member of
+// the instance it is reached through in each item, as a result of that typealias alone does, and so does a parameter that
+// takes one.
+// expect-error: E3005 at 62:13 containing argument type mismatch for 'i': expected 'NamePool.Idx', got 'IntPool.Idx'
+// expect-error: E3005 at 64:9 containing argument type mismatch for 'i': expected 'NamePool.Idx', got 'IntPool.Idx'
+// expect-error: E3005 at 71:7 containing argument type mismatch for 'p': expected '(IntPool.Idx, Count)', got '(NamePool.Idx, Count)'
+// expect-error: E3005 at 72:7 containing argument type mismatch for 'p': expected '(IntPool.Idx, Count)', got '(NamePool.Idx, Count)'
+// expect-error: E3005 at 78:9 containing argument type mismatch for 'i': expected 'NamePool.Idx', got 'IntPool.Idx'
+// expect-error: E3005 at 86:9 containing argument type mismatch for 'i': expected 'NameWorker.Idx', got 'IntWorker.Idx'
+type Pool uses T
+	export typealias Idx = int(0 to 15)
+	export var pair as (Idx, Count)
+
+	static function create() returns Self
+		return Self{pair: (1, 2)}
+	end 'create'
+
+	static function first() returns (Idx, Count)
+		return (3, 4)
+	end 'first'
+
+	function both() returns (Idx, Count)
+		return (3, 4)
+	end 'both'
+
+	function take(p (Idx, Count))
+		print("{p.1}\n")
+	end 'take'
+end 'Pool'
+
+service Worker uses T
+	export typealias Idx = int(0 to 15)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function both() returns (Idx, Count)
+		return (3, 4)
+	end 'both'
+end 'Worker'
+
+typealias IntPool = Pool with Count
+
+typealias NamePool = Pool with String
+
+typealias IntWorker = Worker with Count
+
+typealias NameWorker = Worker with String
+
+function takesName(i NamePool.Idx) returns Count
+	return i as Count
+end 'takesName'
+
+function takesWorker(i NameWorker.Idx) returns Count
+	return i as Count
+end 'takesWorker'
+
+function methods() returns Count
+	let pool = IntPool.create()
+	let (i, n) = pool.both()
+	let item = takesName(pool.both().0)
+	let first = IntPool.first()
+	return takesName(i) + n + item + takesName(first.0) + takesName(pool.pair.0)
+end 'methods'
+
+function parameters()
+	let pool = IntPool.create()
+	let other = NamePool.create()
+	let (i, n) = other.both()
+	pool.take((i, n))
+	pool.take(other.both())
+end 'parameters'
+
+function started() returns Count
+	let a = async IntPool.first()
+	let (i, n) = await a
+	return takesName(i) + n
+end 'started'
+
+function sent() returns Count
+	let worker = spawn IntWorker.create()
+	let (i, n) = try await worker.both() otherwise panic("sent")
+	worker.handle.shutdown()
+	worker.wait()
+	return takesWorker(i) + n
+end 'sent'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

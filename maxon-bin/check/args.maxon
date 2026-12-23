@@ -338,7 +338,8 @@ function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	for i in 0 upto specs.count() 'each'
 		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
 		if e == 0 then continue 'each'
-		if checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: specs.get(i).ty, errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))) == ast.noType then return false
+		let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
+		if checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: specs.get(i).ty, errs: errs, brand: brand) == ast.noType then return false
 	end 'each'
 	return true
 end 'checkArgsExpecting'
@@ -359,7 +360,8 @@ function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'each'
 		end 'refused'
 		if not argsChecked 'type'
-			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: argumentWant(specs.get(i)), errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))) == ast.noType 'failed'
+			let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
+			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: argumentWant(specs.get(i)), errs: errs, brand: brand) == ast.noType 'failed'
 				return false
 			end 'failed'
 		end 'type'
@@ -485,7 +487,8 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// carries no brand and stays exempt.
 	let origin = ast.originOf(ms.types, reads: p.types, t: t) if t != ast.noType else ast.noType
 	let array = t != ast.noType and (origin == p.builtins.arrayOrigin or origin == p.builtins.arrayViewOrigin)
-	if array and refusesBrand(c, p: p, ms: ms, e: value, expected: paramBrand(c, p: p, ms: ms, call: call, spec: spec), place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'arrayBrand'
+	let expected = paramBrand(c, p: p, ms: ms, call: call, spec: spec)
+	if array and refusesBrand(c, p: p, ms: ms, e: value, expected: expected, place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'arrayBrand'
 		return false
 	end 'arrayBrand'
 	if spec.has(ast.ParamFlag.byteBuffer) and fixedBytes(p, ms: ms, t: t) then return true
@@ -494,7 +497,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// A built-in's let parameter of an array that has a span entry takes a view of its element, which the lowering gives the
 	// span entry as a span (ast.lendsAsView, the other way round).
 	if spec.has(ast.ParamFlag.takesView) and spec.conv == ast.Convention.convLet and ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: spec.ty, want: t) then return true
-	if not array and refusesBrand(c, p: p, ms: ms, e: value, expected: paramBrand(c, p: p, ms: ms, call: call, spec: spec), place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'brand'
+	if not array and refusesBrand(c, p: p, ms: ms, e: value, expected: expected, place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'brand'
 		return false
 	end 'brand'
 	if refusesFunctionBrands(c, p: p, ms: ms, e: value, expected: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'functionBrands'
@@ -564,7 +567,8 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'payload'
 	if refusesConstantReceiverWord(c, p: p, ms: ms, call: call, value: value, t: t, spec: spec, errs: errs) then return false
 	let wrong = argumentMismatch(spec, callee: callee, element: takesElement(c, p: p, ms: ms, call: call, spec: spec))
-	return coerce(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, target: spec.ty, wrong: wrong, errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: spec))
+	let brand = paramBrand(c, p: p, ms: ms, call: call, spec: spec)
+	return coerce(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, target: spec.ty, wrong: wrong, errs: errs, brand: brand)
 end 'coerceArg'
 
 // refusesConstantReceiverWord refuses the argument value, of the type t, of a parameter declared as the callee's `Self` where

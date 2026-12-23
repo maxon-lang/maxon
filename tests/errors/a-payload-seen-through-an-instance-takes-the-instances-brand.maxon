@@ -1,0 +1,109 @@
+// A payload of a generic union, and of the request and message unions of a generic service, is seen through the typealias of
+// the instance that the value was made through: a type parameter's is the argument the typealias writes, and a typealias of
+// the service's body is that instance's own. So it is when a case is constructed and when a match binds it.
+// expect-error: E3005 at 63:19 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 70:24 containing argument type mismatch for 'one': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 74:9 containing argument type mismatch for 'cell': expected 'OtherCell', got 'XsCell'
+// expect-error: E3005 at 78:9 containing argument type mismatch for 'cell': expected 'OtherCell', got 'XsCell'
+// expect-error: E3005 at 85:16 containing argument type mismatch for 'i': expected 'NameBox.Idx', got 'CountBox.Idx'
+// expect-error: E3005 at 93:16 containing argument type mismatch for 'i': expected 'NameBox.Idx', got 'CountBox.Idx'
+// expect-error: E3005 at 100:19 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+union Cell uses T
+	held(one T)
+	empty
+end 'Cell'
+
+typealias XsCell = Cell with Xs
+
+typealias OtherCell = Cell with Xs
+
+service Box uses T
+	export typealias Idx = int(0 to 15)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function keep(one T)
+		print("kept\n")
+	end 'keep'
+
+	export function use(i Idx)
+		print("{i}\n")
+	end 'use'
+end 'Box'
+
+typealias XsBox = Box with Xs
+
+typealias CountBox = Box with Count
+
+typealias NameBox = Box with String
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function takesName(i NameBox.Idx) returns Count
+	return i as Count
+end 'takesName'
+
+function takesOther(consumes cell OtherCell) returns Count
+	return match consumes cell 'cell'
+		held(one) gives one.count()
+		empty gives 0
+	end 'cell'
+end 'takesOther'
+
+function matched(consumes cell XsCell) returns Count
+	return match consumes cell 'cell'
+		held(one) gives takesYs(one)
+		empty gives 0
+	end 'cell'
+end 'matched'
+
+function constructed() returns Count
+	let ys = Ys from [1]
+	return matched(XsCell.held(ys))
+end 'constructed'
+
+function value() returns Count
+	return takesOther(XsCell.held(Xs from [1]))
+end 'value'
+
+function bare() returns Count
+	return takesOther(XsCell.empty)
+end 'bare'
+
+function requested() returns Count
+	let request = CountBox.request.use(3)
+	return match request 'request'
+		keep(one) gives one
+		use(i) gives takesName(i)
+	end 'request'
+end 'requested'
+
+function messaged() returns Count
+	let message = CountBox.Message.use(3)
+	return match message 'message'
+		keep(one) gives one
+		use(i) gives takesName(i)
+	end 'message'
+end 'messaged'
+
+function kept() returns Count
+	let request = XsBox.request.keep(Xs from [1])
+	return match consumes request 'request'
+		keep(one) gives takesYs(one)
+		use(i) gives 0
+	end 'request'
+end 'kept'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

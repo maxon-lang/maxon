@@ -789,17 +789,26 @@ function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var lent as bool
 	let elem = forElement(c, p: p, ms: ms, s: s, source: source, lent: lent, errs: errs)
 	if elem == ast.noType then return
-	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: walkedBrand(c, p: p, ms: ms, s: s, collection: source, elem: elem), errs: errs)
+	let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: source, elem: elem)
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: brand, errs: errs)
 end 'checkForEach'
 
-// walkedBrand is the brand of the elements, of type elem, that the for s walks collection for: the one the current() of
-// the cursor it walks through declares, and else the collection's elements' (elemBrand).
-function walkedBrand(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, collection ast.NodeID, elem ast.TypeID) returns ast.Brand
-	if c.typing.iterations.has(s as Count) 'cursor'
-		let current = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: iterationOf(c, s: s).current.signature()).retBrand
-		if current != ast.noBrand then return current
-	end 'cursor'
-	return elemBrand(c, p: p, ms: ms, collection: collection, elem: elem)
+// walkedBrand is the brand of the elements, of type elem, that the for s walks collection for: where it walks through a
+// cursor, the one the current() of the cursor declares, seen through the collection (seenBrand), and else the collection's
+// elements' (elemBrand).
+function walkedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, collection ast.NodeID, elem ast.TypeID) returns ast.Brand
+	if not c.typing.iterations.has(s as Count) then return elemBrand(c, p: p, ms: ms, collection: collection, elem: elem)
+	let walk = iterationOf(c, s: s)
+	let current = declaredFunc(p, ms: ms, fn: walk.current.signature())
+	var given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: current).retTy
+	// The cursor that a factory makes is written over the collection's own type parameters, which current() is then read at.
+	if walk.hasFactory 'made'
+		let made = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: walk.factory.signature())).retTy
+		given = ast.atInstance(ms.types, reads: p.types, instance: made, t: given)
+	end 'made'
+	let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: current).retBrand
+	let owner = brandOf(c, p: p, ms: ms, e: collection)
+	return composedSeenBrand(p, ms: ms, t: given, declared: written, owner: owner)
 end 'walkedBrand'
 
 // forElement types the collection source that the for s walks and gives the type of the element each pass binds, or none,
@@ -886,7 +895,8 @@ function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
 	c.typing.drains.insert(s as Count, value: true)
 	let elem = typeElemType(p, ms: ms, ownerTy: t)
-	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: false, brand: elemBrand(c, p: p, ms: ms, collection: receiver, elem: elem), errs: errs)
+	let brand = elemBrand(c, p: p, ms: ms, collection: receiver, elem: elem)
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: false, brand: brand, errs: errs)
 end 'checkDrain'
 
 // checkEnumerated types `for (i, x) in xs.enumerated()`: the for over the elements of xs, which also binds the index of
@@ -922,7 +932,8 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 		element = declareLocal(c, p: p, ms: ms, name: elementName, t: elem, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: elementAt), errs: errs)
 	end 'named'
 	if element != ast.noLocal 'declared'
-		c.typing.localAt(element as Count).brand = walkedBrand(c, p: p, ms: ms, s: s, collection: receiver, elem: elem)
+		let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: receiver, elem: elem)
+		c.typing.localAt(element as Count).brand = brand
 		checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
 	end 'declared'
 	leaveForBody(c)
@@ -1686,6 +1697,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let head = ast.memberExprObj(ms.tree(), id: targetNode)
 		target = checkMember(c, p: p, ms: ms, e: targetNode, errs: errs)
 		c.assigned = 0 as ast.NodeID
+		if target != ast.noType then recordUseBrand(c, p: p, ms: ms, e: targetNode, t: target)
 		if failedSince(errs, mark: mark) and (try errs.get(mark) otherwise panic("errs: index out of range")).code == diag.errUnknownStaticMember and storesThroughDeclaredType(c, p: p, ms: ms, head: head) 'typeBase'
 			// A store through a declared type's name to a member it has no static of is a store through a base that binds no
 			// value, which maxon refuses as that name's undefined variable, at the statement, `Self` too where a parameter takes
@@ -2016,10 +2028,16 @@ end 'endCatching'
 // a parallel loop around it asks (requireLoopError).
 function recordFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
 	requireLoopError(c, p: p, ms: ms, error: e, source: source, errs: errs)
-	if c.tries.count() == 0 then return
+	let brand = thrownBrand(c, p: p, ms: ms, source: source) if ast.mayCarryBrand(ms.types, reads: p.types, t: e) else ast.noBrand
+	if c.tries.count() == 0 'leaves'
+		refusesLeavingBrand(c, p: p, ms: ms, e: e, brand: brand, source: source, errs: errs)
+		return
+	end 'leaves'
 	let last = c.tries.count() - 1
-	c.tries.get(last).errors.add(e, source: source)
-	c.tries.get(last).certain.add(e, source: source)
+	// Two brands of one error are two errors to a handler that names it, and a brand joins a failure of none.
+	let kept = caughtBrand(c, p: p, ms: ms, caught: c.tries.get(last).errors, e: e, brand: brand)
+	c.tries.get(last).errors.add(e, source: source, brand: kept)
+	c.tries.get(last).certain.add(e, source: source, brand: kept)
 end 'recordFailure'
 
 // requireLoopError asks of the error of the node source what the innermost parallel loop around it does with it, where no try
@@ -2065,7 +2083,7 @@ end 'requireLoopDrop'
 // case of an enum, which crosses anywhere.
 function recordAccessFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
 	if c.tries.count() == 0 then return
-	c.tries.get(c.tries.count() - 1).errors.add(e, source: source)
+	c.tries.get(c.tries.count() - 1).errors.add(e, source: source, brand: ast.noBrand)
 end 'recordAccessFailure'
 
 // requireDroppableError is E3919 at node for an error that the code there may drop, as drops says, and cannot: fix says how
@@ -2126,6 +2144,7 @@ function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if handled == ast.noType then return
 	let local = declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: declaredBy, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	if local == ast.noLocal then return
+	c.typing.localAt(local as Count).brand = caught.brandOfError(handled)
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	c.bindings.push(TryBinding.make(local))
 	checkStmts(c, p: p, ms: ms, body: body, errs: errs)
@@ -2154,7 +2173,7 @@ function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if caught.errors.count() == 1 then return caught.errors.get(0)
 	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors)
 	if merged != ast.noType then return merged
-	let names = clashTypes(p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1))
+	let names = clashNames(c, p: p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1), aBrand: caught.brandAt(0), bBrand: caught.brandAt(1))
 	let first = caughtText(ms.tree(), source: caught.sourceAt(0), err: names.first)
 	let second = caughtText(ms.tree(), source: caught.sourceAt(1), err: names.second)
 	let droppable = binding.clone() if ms.tree().kindOf(s) == ast.NodeKind.tryStmt else ""

@@ -509,7 +509,7 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'index'
 	var locals = ast.LocalIDList.create(0)
 	if ast.patternHasBindings(ms.tree(), id: pattern) 'binds'
-		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
+		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, through: state.subject, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
 			return
 		end 'bad'
 	end 'binds'
@@ -527,7 +527,7 @@ end 'reportUnknownCase'
 
 // bindCase declares the locals that a pattern binds to the payload of a case of a union, and refuses bindings for an
 // enum's.
-function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, caseIdx Count, owned bool, altCount Count, mutates locals ast.LocalIDList, mutates errs diag.ErrorList) returns bool
+function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, through ast.Brand, caseIdx Count, owned bool, altCount Count, mutates locals ast.LocalIDList, mutates errs diag.ErrorList) returns bool
 	let off = offsetOf(c, p: p, ms: ms, node: pattern)
 	let caseName = ast.patternCaseName(ms.tree(), id: pattern).clone()
 	let bindingsRef = ast.patternBindingsRef(ms.tree(), id: pattern)
@@ -561,7 +561,8 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		// A payload lent to be changed is the subject's, a scalar too: a copy of one would take the change and lose it.
 		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = (lent or ast.isManagedType(ms.types, reads: p.types, t: payloadTy)) and not owned
 		if ast.mayCarryBrand(ms.types, reads: p.types, t: payloadTy) 'branded'
-			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: st)).caseAt(caseIdx).payloadAt(i).brand
+			let brand = payloadBrand(p, ms: ms, union_: ast.originOf(ms.types, reads: p.types, t: st), caseIndex: caseIdx, index: i, owner: through)
+			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = brand
 		end 'branded'
 		locals.push(id)
 	end 'payload'

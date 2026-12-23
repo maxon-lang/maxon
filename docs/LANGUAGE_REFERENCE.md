@@ -1120,12 +1120,24 @@ no cost, and `return` re-brands implicitly.
   `as`: `(await reply) as Ys` re-brands the value, and `reply as Promise with Ys` the promise.
 - The payloads of a service's `request` and `Message` unions, and of the error of a send that gives its arguments
   back, carry the brands of the message's parameters.
+- A member seen through an instance carries that instance's brands. With `typealias XsBox = Box with Xs`, what
+  `Box uses T` declares as a `T` is an `Xs` through an `XsBox`: a field, a parameter, a result, an item of a tuple, a
+  payload, an element of a collection (`Slots with Xs`, `Map with (String, Xs)`) and an error, also through a typealias
+  of a generic interface. A tuple's `Idx` items are `IntPool.Idx` through `IntPool`, and a payload of `IntPool.request`
+  is that instance's. A method gives the typealias of what it is called on where it returns `Self`, or the type at its
+  own parameters in order. An instance written out (`Array with Xs` as a type, or a result that is the generic type at
+  other arguments or in another order, as `flip() returns Pair with (B, A)`), a function value's type and a closure give
+  no brand.
+- An error that is an instance of a generic type keeps the brand its `throws` writes. `throw` does not re-brand as
+  `return` does: an error of another brand thrown is **E3005** until `as` re-brands it, one that a `try` would pass on is
+  **E3059**, and a `try` block that names its error takes one brand of it (**E3991**).
 - A handle and an owner of a generic service that declares a typealias in its body are of the typealias it was spawned
   through (`IntPool`), so a [typealias of the service's body](#typealiases-in-generic-types) that a message gives or
   takes is `IntPool.Idx`, as a method's is. Those spawned through two typealiases of one instance do not merge: a
   conditional of them is **E2028**, a `match`'s arms or a store **E3005**, until `h as Pool.handle with Count` writes the
-  type of neither. A service that declares no typealias has nothing to tell apart, so its handles are one, whichever
-  typealias they were spawned through. A typealias that names a handle (`typealias AHandle = Pool.handle with Count`) is a
+  type of neither. So are those of two typealiases that write different brands for an argument of the service
+  (`Box with Xs`, `Box with Ys`). A service of which neither holds has nothing to tell apart, so its handles are one,
+  whichever typealias they were spawned through. A typealias that names a handle (`typealias AHandle = Pool.handle with Count`) is a
   brand like any other, which a spawned handle fits.
 - A field read and a `match` payload binding wear the alias the field or payload was declared with, as its declaring file resolves it: with `held(v Xs)`, the
   binding `v` in `held(v) then …` is an `Xs`.

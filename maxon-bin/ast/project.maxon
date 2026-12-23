@@ -459,23 +459,53 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).memberDecls.insert(node as Count, value: d)
 	end 'bindMemberDecl'
 
-	export function elemBrand(ord DeclOrdinal) returns Brand
-		var k = partCount()
-		while k > 0 'parts'
-			k = k - 1
-			if part(k).elemBrands.isEmpty() then continue 'parts'
-			var slot as Count
-			if part(k).elemBrands.find(ord as Count, slot: slot) then return part(k).elemBrands.valueAt(slot)
+	// composeParts is the node number of the composed parts whose brands are parts, adding them where the tables hold none
+	// alike (composedIndex).
+	export function composeParts(mutates self, consumes parts BrandColumn) returns NodeID
+		var at = 0 as Count
+		var held = false
+		for k in 0 upto partCount() 'parts'
+			for i in 0 upto part(k).composedParts.count() 'composed'
+				if part(k).composedPartsAt(i).equals(parts) 'alike'
+					held = true
+					break 'parts'
+				end 'alike'
+				at = table.successor(at)
+			end 'composed'
 		end 'parts'
-		return noBrand
-	end 'elemBrand'
+		if not held 'added'
+			let k = written()
+			(try open.get(k) otherwise panic("open: index out of range")).composedParts.push(parts)
+		end 'added'
+		return try (composedNodes + at) as NodeID otherwise panic("ast: a module composes too many brands")
+	end 'composeParts'
 
-	export function setElemBrand(mutates self, ord DeclOrdinal, b Brand)
-		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).elemBrands.insert(ord as Count, value: b)
-	end 'setElemBrand'
+	// composedCount is the number of the parts of the composed parts at place index (composeParts).
+	export function composedCount(index Count) returns Count
+		var at = index
+		for k in 0 upto partCount() 'parts'
+			let held = part(k).composedParts.count()
+			if at < held then return part(k).composedPartsAt(at).count()
+			at = at - held
+		end 'parts'
+		panic("ast: no composed parts at place {index}")
+	end 'composedCount'
+
+	function composedBrand(index Count, part Count) returns Brand
+		var at = index
+		for k in 0 upto partCount() 'parts'
+			let held = self.part(k).composedParts.count()
+			if at < held then return try self.part(k).composedPartsAt(at).get(part) otherwise noBrand
+			at = at - held
+		end 'parts'
+		panic("ast: no composed parts at place {index}")
+	end 'composedBrand'
 
 	export function partBrand(node NodeID, index Count) returns Brand
+		match composedIndex(node) 'composed'
+			some(composed) then return composedBrand(composed, part: index)
+			none then break
+		end 'composed'
 		let key = nodeWideKey(node as Count, low: index)
 		var k = partCount()
 		while k > 0 'parts'
@@ -699,14 +729,14 @@ type TablesPart
 	// memberDecls are the typealiases that the types written Owner.member are bound to, and the static lets that the values
 	// written so are, by their node, which a check stage finds after the resolve, as an extension of Owner may add them.
 	var memberDecls as NodeDeclMap
-	// elemBrands are the brands of the elements of the typealiases of instances that write their element through a branded
-	// typealias, `typealias Rows = Array with Row`, by the typealias's ordinal: the brand of a value read out of or stored
-	// into a value of the typealias, which the instance cannot hold, as brands share instances.
-	var elemBrands as OrdinalBrandMap
-	// partBrands are the brands of the parts, of a tuple's items and of what a promise gives, that carry one: of the types
-	// written `(Xs, Item)` or `Promise with Xs`, the typealiases of them and the promises the module's sends and `async`
-	// calls make, by nodeWideKey of the node and the part's index: brands share the type as they share an instance.
+	// partBrands are the brands of the parts of a type, its items or type arguments, that carry one: of the types written
+	// `(Xs, Item)` or `Promise with Xs`, of the typealiases of them and of instances (`typealias Rows = Array with Row`),
+	// and of the promises the module's sends and `async` calls make, by nodeWideKey of the node and the part's index: brands
+	// share the type as they share an instance.
 	var partBrands as OrdinalBrandMap
+	// composedParts are the brands of parts that the module's uses compose of a member's declaration and the brand of the
+	// instance it is seen through, each by its place (composedIndex).
+	var composedParts as BrandColumnList
 	// refusedDecls are the declarations, by their ordinal, whose type or value the stage refused, which reported why: a
 	// typealias left without a type, a constant without a value. A read of what such a declaration lacks is a consequence of
 	// that refusal, and a read of what one lacks that is not here is a read before the stage that declares it.
@@ -721,7 +751,7 @@ type TablesPart
 	var refusedExtensions as RefusedExtensionList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), partBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedParts: BrandColumnList.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0)}
 	end 'new'
 
 	function pushMemberBound(mutates self, consumes b MemberRegionBound)
@@ -772,6 +802,10 @@ type TablesPart
 		return try declTypes.get(at) otherwise panic("TablesPart.declTypes: an index past the end")
 	end 'declTypeAt'
 
+	function composedPartsAt(at Count) returns borrowed BrandColumn
+		return try composedParts.get(at) otherwise panic("TablesPart.composedParts: an index past the end")
+	end 'composedPartsAt'
+
 	function funcLocalAt(at Count) returns borrowed FuncLocals
 		return try funcLocals.get(at) otherwise panic("TablesPart.funcLocals: an index past the end")
 	end 'funcLocalAt'
@@ -803,19 +837,17 @@ export function sendErrorIsGeneric(p Project, ms ModuleState, service DeclRef, m
 	return tablesOf(p, ms: ms, module: service.module).sendIsGeneric(service.ordinal, message: message)
 end 'sendErrorIsGeneric'
 
-// elemBrandOf is the brand of the elements of a value of brand b (ModuleTables.elemBrands), noBrand where they carry none.
-export function elemBrandOf(p Project, ms ModuleState, b Brand) returns Brand
-	if b == noBrand or isPartsBrand(b) then return noBrand
-	let ref = brandDecl(b)
-	return tablesOf(p, ms: ms, module: ref.module).elemBrand(ref.ordinal)
-end 'elemBrandOf'
-
 // partBrandOf is the brand of the part at index of a value of the parts brand b (isPartsBrand), as its module records it
 // (ModuleTables.partBrands), and noBrand where the part carries none.
 export function partBrandOf(p Project, ms ModuleState, b Brand, index Count) returns Brand
 	if not isPartsBrand(b) then return noBrand
 	return recordedPartBrand(p, ms: ms, module: partsBrandModule(b), node: partsBrandNode(b), index: index)
 end 'partBrandOf'
+
+// composedCountOf is the number of the parts of the composed parts at place index of the tables of module.
+export function composedCountOf(p Project, ms ModuleState, module diag.ModuleID, index Count) returns Count
+	return tablesOf(p, ms: ms, module: module).composedCount(index)
+end 'composedCountOf'
 
 // recordedPartBrand is the brand that module recorded for the part at index at node (ModuleTables.partBrands).
 export function recordedPartBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand

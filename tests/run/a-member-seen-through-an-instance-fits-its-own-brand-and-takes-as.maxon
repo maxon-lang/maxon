@@ -1,0 +1,178 @@
+// What a use has of a member seen through an instance fits a place of the instance's brand, goes into one of another brand
+// through `as`, and takes a value of no brand: an argument of a type parameter, a typealias of a generic type's body, a
+// thrown error, a typealias of a tuple that a type's body declares, and a `let` bound to a function.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+type Box uses T
+	export var held as T
+
+	static function create(consumes held T) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function pair() returns (T, Count) where T implements Cloneable
+		return (self.held.clone(), 1)
+	end 'pair'
+
+	function swap(mutates self, consumes next T) where T implements Droppable
+		self.held = next
+	end 'swap'
+end 'Box'
+
+typealias XsBox = Box with Xs
+
+type Pool uses T
+	export typealias Idx = int(0 to 15)
+	typealias Both = (Xs, Count)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function both() returns (Idx, Count)
+		return (3, 4)
+	end 'both'
+
+	function take(p (Idx, Count))
+		print("took {p.0} {p.1}\n")
+	end 'take'
+
+	function held() returns Both
+		return (Xs from [1, 2], 5)
+	end 'held'
+end 'Pool'
+
+typealias IntPool = Pool with Count
+
+typealias NamePool = Pool with String
+
+union Cell uses T
+	held(one T)
+	empty
+end 'Cell'
+
+typealias XsCell = Cell with Xs
+
+union Fail uses T implements Error
+	broke(item T)
+end 'Fail'
+
+typealias XsFail = Fail with Xs
+
+typealias OtherFail = Fail with Xs
+
+typealias XsSlots = Slots with Xs
+
+typealias XsMap = Map with (String, Xs)
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function make() returns Xs
+	return Xs from [1]
+end 'make'
+
+function takesName(i NamePool.Idx) returns Count
+	return i as Count
+end 'takesName'
+
+function opened(consumes cell XsCell) returns Count
+	return match consumes cell 'cell'
+		held(one) gives try takesXs(one) + takesYs(one as Ys) otherwise 0
+		empty gives 0
+	end 'cell'
+end 'opened'
+
+function failing() returns Count throws XsFail
+	throw XsFail.broke(make())
+end 'failing'
+
+function rethrown() returns Count throws OtherFail
+	return try failing() otherwise (e) 'why'
+		throw e as OtherFail
+	end 'why'
+end 'rethrown'
+
+function unbrandedThrown() returns Count throws OtherFail
+	throw Fail.broke(make())
+end 'unbrandedThrown'
+
+function failedCount(consumes f OtherFail) returns Count
+	return match consumes f 'kind'
+		broke(item) gives takesXs(item)
+	end 'kind'
+end 'failedCount'
+
+function members()
+	var box = XsBox.create(Xs from [1, 2, 3])
+	print("{takesXs(box.held)} {takesYs(box.held as Ys)}\n")
+	box.swap([1, 2])
+	let (held, n) = box.pair()
+	print("{takesXs(held)} {n}\n")
+	let other = Ys from [1]
+	box.held = other as Xs
+	print("{takesXs(box.held)}\n")
+end 'members'
+
+function instances()
+	let pool = IntPool.create()
+	let names = NamePool.create()
+	let (i, n) = pool.both()
+	pool.take((i, n))
+	pool.take((1, 2))
+	let (j, m) = names.both()
+	pool.take((j as IntPool.Idx, m))
+	print("{takesName(i as NamePool.Idx)} {takesName(j)}\n")
+	let (xs, five) = pool.held()
+	print("{takesXs(xs)} {five}\n")
+end 'instances'
+
+function collections()
+	var all = XsSlots.create(1)
+	try all.put(0, value: make()) otherwise panic("room")
+	let taken = try all.take(0) otherwise panic("held")
+	var m = XsMap.create()
+	try m.insert("a", value: taken) otherwise panic("new")
+	for (key, value) in m 'each'
+		print("{key} {takesXs(value)}\n")
+	end 'each'
+end 'collections'
+
+function errors()
+	_ = try rethrown() otherwise (e) 'why'
+		print("{failedCount(e)}\n")
+		return
+	end 'why'
+end 'errors'
+
+function main() returns ExitCode
+	members()
+	instances()
+	print("{opened(XsCell.held(make()))}\n")
+	collections()
+	errors()
+	_ = try unbrandedThrown() otherwise 0
+	let f = make
+	print("{takesXs(f())}\n")
+	return 0
+end 'main'
+
+//> 3 3
+//> 2 1
+//> 1
+//> took 3 4
+//> took 1 2
+//> took 3 4
+//> 3 3
+//> 2 5
+//> 2
+//> a 1
+//> 1
+//> 1

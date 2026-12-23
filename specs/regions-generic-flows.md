@@ -1151,7 +1151,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/regions-generic-flows/a-tuple-bound-to-a-local-into-a-list-of-plain-tuples-refused.maxon:21:8: argument type mismatch for 'value': expected '(Box, Box)', got '(frozen with Box, Box)'
+error E3005: specs/regions-generic-flows/a-tuple-bound-to-a-local-into-a-list-of-plain-tuples-refused.maxon:21:8: argument type mismatch for 'value': expected 'PlainPair', got '(frozen with Box, Box)'
 ```
 
 <!-- test: a-tuple-with-another-item-capability-is-another-type -->
@@ -1513,7 +1513,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:9: argument type mismatch for 'value': expected 'List with Box', got 'FrozenBoxList'
+error E3005: <fragment>:23:9: argument type mismatch for 'value': expected 'BoxList', got 'FrozenBoxList'
 ```
 
 <!-- test: a-frozen-value-in-a-map-literal-stays-frozen -->

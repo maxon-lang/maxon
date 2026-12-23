@@ -567,6 +567,7 @@ A value's type is not the type required where it stands.
 The compiler reports it as:
 
 - `type mismatch: 'expected {expected}, got {got}'`
+- `Cannot throw '{got}' from function declared to throw '{expected}'`
 - `Cannot cast a value of type '{got}' to '{expected}': a cast does not freeze a value — freeze it with 'freeze(value)' before the cast`
 - `Cannot cast a value of type '{got}' to '{expected}': a cast does not thaw a frozen value — copy it out with 'thaw(value)' before the cast`
 - `type mismatch: 'expected {expected}, got {got}' — cast the value with 'as {expected}'`

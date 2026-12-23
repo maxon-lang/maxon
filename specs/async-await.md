@@ -1767,7 +1767,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: specs/async-await/async-await.error.a-throwing-promise-given-to-a-map-of-plain-promises-is-refused.maxon:19:4: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'Promise with Integer', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.a-throwing-promise-given-to-a-map-of-plain-promises-is-refused.maxon:19:4: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
 ```
 
 <!-- test: async-await.error.a-throwing-promise-given-to-a-parameter-that-omits-its-error-is-refused -->

@@ -1,0 +1,116 @@
+// An error that is an instance of a generic union carries the brand that the `throws` writes, to the handler that names it
+// and to the await of a promise of it. A `throw` and a `try` that passes it on do not take it into a function that throws
+// another brand, a `try` block does not give its handler two, and a method that throws one does not meet a requirement
+// that throws another.
+// expect-error: E3016 at 30:6 containing Partial interface implementation: type 'Maker' has 1 method(s) with wrong signature:
+// expect-error: E3005 at 60:10 containing argument type mismatch for 'f': expected 'OtherFail', got 'XsFail'
+// expect-error: E3005 at 67:28 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 74:3 containing Cannot throw 'XsFail' from function declared to throw 'OtherFail'
+// expect-error: E3005 at 79:2 containing Cannot throw 'XsFail' from function declared to throw 'OtherFail'
+// expect-error: E3059 at 83:13 containing type mismatch: 'try propagates 'XsFail' but enclosing function throws 'OtherFail' — add 'otherwise' to convert'
+// expect-error: E3005 at 89:10 containing argument type mismatch for 'f': expected 'OtherFail', got 'XsFail'
+// expect-error: E3005 at 98:9 containing argument type mismatch for 'a': expected 'Promise with (Count, OtherFail)', got 'Promise with (Count, XsFail)'
+// expect-error: E3991 at 105:11 containing 'failing()' fails with 'XsFail' and 'otherwiseFailing()' fails with 'OtherFail', but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...', or drop '(e)', since a 'try' block whose handler names no error takes every error
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+union Fail uses T implements Error
+	broke(item T)
+end 'Fail'
+
+typealias XsFail = Fail with Xs
+
+typealias OtherFail = Fail with Xs
+
+interface Fails
+	function fail() returns Count throws OtherFail
+end 'Fails'
+
+type Maker implements Fails
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function fail() returns Count throws XsFail
+		return try failing()
+	end 'fail'
+end 'Maker'
+
+function failing() returns Count throws XsFail
+	throw XsFail.broke(Xs from [1])
+end 'failing'
+
+function otherwiseFailing() returns Count throws OtherFail
+	throw OtherFail.broke(Xs from [1])
+end 'otherwiseFailing'
+
+function takesOther(consumes f OtherFail) returns Count
+	return match consumes f 'kind'
+		broke(item) gives item.count()
+	end 'kind'
+end 'takesOther'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function caught() returns Count
+	return try failing() otherwise (e) 'why'
+		return takesOther(e)
+	end 'why'
+end 'caught'
+
+function payload() returns Count
+	return try failing() otherwise (e) 'why'
+		match e 'kind'
+			broke(item) then return takesYs(item)
+		end 'kind'
+	end 'why'
+end 'payload'
+
+function rethrown() returns Count throws OtherFail
+	return try failing() otherwise (e) 'why'
+		throw e
+	end 'why'
+end 'rethrown'
+
+function thrown() returns Count throws OtherFail
+	throw XsFail.broke(Xs from [1])
+end 'thrown'
+
+function passed() returns Count throws OtherFail
+	return try failing()
+end 'passed'
+
+function awaited() returns Count
+	let a = async failing()
+	return try await a otherwise (e) 'why'
+		return takesOther(e)
+	end 'why'
+end 'awaited'
+
+function waits(consumes a Promise with (Count, OtherFail)) returns Count
+	return try await a otherwise 0
+end 'waits'
+
+function promised() returns Count
+	return waits(async failing())
+end 'promised'
+
+function both()
+	try 'work'
+		print("{try failing() otherwise 0}{try otherwiseFailing() otherwise 0}\n")
+		let n = failing()
+		let m = otherwiseFailing()
+		print("{n}{m}\n")
+	end 'work' otherwise (e) 'why'
+		match e 'kind'
+			broke(item) then print("{item.count()}\n")
+		end 'kind'
+	end 'why'
+end 'both'
+
+function main() returns ExitCode
+	return 0
+end 'main'
