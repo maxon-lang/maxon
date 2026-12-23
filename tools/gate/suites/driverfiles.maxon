@@ -3,8 +3,7 @@
 
 export let driverFilesStep = "driver files"
 
-// lintDriverFilesStep is the step that lints the files that driverFilesStep checks, which `check` leaves out of the lint tier, but
-// maxon.maxtasks: the pinned release judges that file, and it has no `lint`.
+// lintDriverFilesStep is the step that lints the files that driverFilesStep checks, which `check` leaves out of the lint tier.
 export let lintDriverFilesStep = "lint driver files"
 
 // testsDirectory holds the corpus, where a driver file is its case's subject, refused on purpose by some cases.
@@ -50,8 +49,7 @@ enum DriverFileJudge
 end 'DriverFileJudge'
 
 // judgeOf is the one place that says who judges the driver file, its path from the repository's root with slashes: repositoryTasks is
-// the pinned release's alone, against that release's library, and the tree's compiler never lints it, since the release has no `lint`
-// verb until one ships it.
+// the pinned release's alone, against that release's library.
 function judgeOf(file String) returns DriverFileJudge
 	if file == repositoryTasks then return DriverFileJudge.pinnedRelease
 	return DriverFileJudge.compilerUnderTest
@@ -66,54 +64,20 @@ function releaseNote(file String, step String, release compilers.Release) return
 	end 'judge'
 end 'releaseNote'
 
-// noMainLine begins the line of the release's refusal of a file that declares no `main`: its `check` holds every file to one, and
-// compiles a file of tasks only for the task that runs, so a file of tasks that compiles is refused for that alone.
-let noMainLine = "error E3001:"
-
-let errorLine = "error "
-
-// checkByRelease has the installed release check the file, which holds it to every rule of that release but the one that wants a `main`.
-function checkByRelease(suite Suite, release compilers.Release, file String) throws sys.Failure
-	let args = ["check", file.clone()]
+// judgeByRelease has the installed release run the verb over the file for the step.
+function judgeByRelease(suite Suite, release compilers.Release, verb String, file String, step String) throws sys.Failure
+	let args = [verb.clone(), file.clone()]
 	let out = try sys.ran(suite.root, env: suite.env, name: release.compiler, args: args)
-	if out.succeeded then return
-	let refusal = sys.fail("{out.output}{sys.commandText(release.compiler, args: args)}: {out.ending}{releaseNote(file, step: driverFilesStep, release: release)}")
-	var refusedForNoMain = false
-	for line in out.output.lines() 'lines'
-		let text = line.trim()
-		if text.startsWith(noMainLine) 'noMain'
-			refusedForNoMain = true
-			continue 'lines'
-		end 'noMain'
-		if text.startsWith(errorLine) then throw refusal
-	end 'lines'
-	if not refusedForNoMain then throw refusal
-end 'checkByRelease'
+	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(release.compiler, args: args)}: {out.ending}{releaseNote(file, step: step, release: release)}")
+end 'judgeByRelease'
 
-function compileDriverFile(suite Suite, verb String, file String) throws sys.Failure
-	var args = StringArray.create(0)
-	args.push(verb.clone())
-	args.push(file.clone())
-	try suite.compile(args)
-end 'compileDriverFile'
-
-// checkDriverFiles checks each driver file: the pinned release's by that release, which reads its own library where the tree's
-// compiler would read the tree's and refuse the file for it, the rest by the compiler under test.
-function checkDriverFiles(suite Suite, release compilers.Release) throws sys.Failure
+// judgeDriverFiles runs the verb over each driver file for the step: over the pinned release's by that release, which reads its own
+// library where the tree's compiler would read the tree's and refuse the file for it, over the rest by the compiler under test.
+function judgeDriverFiles(suite Suite, release compilers.Release, verb String, step String) throws sys.Failure
 	for file in try driverFilesUnder(suite.root) 'files'
 		match judgeOf(file) 'judge'
-			pinnedRelease then try checkByRelease(suite, release: release, file: file)
-			compilerUnderTest then try compileDriverFile(suite, verb: checkVerb, file: file)
+			pinnedRelease then try judgeByRelease(suite, release: release, verb: verb, file: file, step: step)
+			compilerUnderTest then try suite.compile([verb.clone(), file.clone()])
 		end 'judge'
 	end 'files'
-end 'checkDriverFiles'
-
-// lintDriverFiles has the compiler under test lint each driver file it judges.
-function lintDriverFiles(suite Suite) throws sys.Failure
-	for file in try driverFilesUnder(suite.root) 'files'
-		match judgeOf(file) 'judge'
-			pinnedRelease then continue 'files'
-			compilerUnderTest then try compileDriverFile(suite, verb: lintVerb, file: file)
-		end 'judge'
-	end 'files'
-end 'lintDriverFiles'
+end 'judgeDriverFiles'

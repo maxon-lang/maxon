@@ -206,25 +206,30 @@ test 'the proof of the task build is a compiler whose stamp says the chain built
 	if chained.isSome() then panic("the chain's compiler failed the proof")
 end 'the proof of the task build is a compiler whose stamp says the chain built it'
 
-// releaseRefusal is what the installed release's check of the root's file of tasks fails with, or "" when it passes.
-function releaseRefusal(root String, release compilers.Release) returns String
-	try checkByRelease(suiteAt(root, hostOnly: false), release: release, file: repositoryTasks) otherwise (error) 'refused'
+// releaseRefusal is what the verb of the installed release over the root's file of tasks fails with, or "" when it passes.
+function releaseRefusal(root String, release compilers.Release, verb String, step String) returns String
+	try judgeByRelease(suiteAt(root, hostOnly: false), release: release, verb: verb, file: repositoryTasks, step: step) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	return ""
 end 'releaseRefusal'
 
-// The file of tasks that the repository ships is the installed release's to compile: what that release refuses fails the step, and its
-// refusal of a file with no `main` is not one.
+// The file of tasks that the repository ships is the installed release's to compile and to lint: what that release refuses fails the step.
 test 'the installed release checks the repository file of tasks and refuses a file it cannot compile'
 	let release = try compilers.installedRelease(repositoryRoot) otherwise (error) 'fetched'
 		panic("the installed release cannot be had: {error.text()}")
 	end 'fetched'
-	let shipped = releaseRefusal(repositoryRoot, release: release)
+	let shipped = releaseRefusal(repositoryRoot, release: release, verb: checkVerb, step: driverFilesStep)
 	if shipped != "" then panic("the installed release refused {repositoryTasks}: {shipped}")
+	let linted = releaseRefusal(repositoryRoot, release: release, verb: lintVerb, step: lintDriverFilesStep)
+	if linted != "" then panic("the installed release's lint refused {repositoryTasks}: {linted}")
 	let root = taskTree([repositoryTasks], texts: ["export function build() returns ExitCode\n\treturn missing()\nend 'build'\n"])
-	let failure = releaseRefusal(root, release: release)
+	let failure = releaseRefusal(root, release: release, verb: checkVerb, step: driverFilesStep)
 	sys.removeTree(root)
+	let untidy = taskTree([repositoryTasks], texts: ["export function build() returns ExitCode\n\tlet unused = 1 as Count\n\treturn 0\nend 'build'\n"])
+	let untidyFailure = releaseRefusal(untidy, release: release, verb: lintVerb, step: lintDriverFilesStep)
+	sys.removeTree(untidy)
+	if not untidyFailure.contains("unused") or not untidyFailure.contains("{lintDriverFilesStep}: {repositoryTasks} is compiled by") then panic("the lint read \"{untidyFailure}\"")
 	if not failure.contains("E3004") or not failure.contains("is compiled by the installed release {release.tag}") then panic("the refusal read \"{failure}\"")
 end 'the installed release checks the repository file of tasks and refuses a file it cannot compile'
 

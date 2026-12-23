@@ -582,7 +582,7 @@ makes both its steps, the one that compiles the tree and `lint <tree>`, which `m
 tier out ("The lint tier"), so a tree that only a compile step held would never meet a discarded result, an unused export or an unused
 declaration. A gate test holds every unit that is compiled for every target (`tools/gate/suites/targetunits.maxon`) to a row, so no tree is
 compiled by the gate without being linted, and holds a row's `--tests` to whether its tree holds a file of tests. The driver files have
-the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` is judged only by the release that `tools/scripts/release-tag` pins, which `driver files` checks and `driver tasks` runs, and the tree's compiler never lints it, since a fresh clone builds with that release alone and a release without a `lint` verb leaves the file no lint tier. The step `lint support files` lints each support file of the corpus by itself, since no lint of a program that names one judges it ("Tests", `// with:`).
+the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` is judged only by the release that `tools/scripts/release-tag` pins, which checks it in `driver files`, lints it in `lint driver files` and runs it in `driver tasks`, and never by the tree's compiler, since a fresh clone builds with that release alone. The step `lint support files` lints each support file of the corpus by itself, since no lint of a program that names one judges it ("Tests", `// with:`).
 
 The focused gate selects `compiler reproduces itself` (C2 and C3 are the same bytes, and on a clean commit the time of C2's build is
 recorded) for changes to compiler build inputs

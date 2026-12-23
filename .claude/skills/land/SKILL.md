@@ -241,7 +241,7 @@ of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/
 `tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) adds that tree's `lint <tree>` (`maxon lint`, with
 `--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules; the library's, ~10 s, judges it
 whole against its uses, so a path under `tests/library/` or `tests/support/` calls for it too); a driver file adds `lint driver files`,
-which lints every driver file but `maxon.maxtasks` (the pinned release judges that one, and it has no `lint`), and a support file of the
+which lints every driver file, `maxon.maxtasks` with the pinned release that judges it, and a support file of the
 corpus adds `lint support files`; a path under `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --tests
 --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another
 target compiles is met here; a path under `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of

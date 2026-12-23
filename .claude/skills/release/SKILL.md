@@ -227,7 +227,7 @@ shipped.
 merge keeps the tag an ancestor of `main`; rebased copies would reappear in the next release's
 `--commits-since`.
 
-## 6b · Move `maxon.maxtasks` and its pin, when the release changed an API it calls or first ships `lint`
+## 6b · Move `maxon.maxtasks` and its pin, when the release changed an API it calls
 
 ⛔ **`maxon.maxtasks` IS COMPILED BY THE INSTALLED RELEASE THAT `tools/scripts/release-tag` NAMES, NEVER BY THE TREE'S
 COMPILER** (`docs/COMPILER.md`, "Use", where `maxon run build` is described; `maxon-bin/AGENTS.md`, "Building and testing"). The gate's steps `driver files` and `driver tasks` and CI's job
@@ -241,10 +241,6 @@ only then:
 2. Write `vX.Y.Z` to `tools/scripts/release-tag`, in the same commit.
 3. `./tools/gate.sh check --focused` passes: it fetches the release, compiles the file by it in `driver files` and runs every
    task in `driver tasks`.
-
-⛔ **The first release that ships the `lint` verb moves the pin to itself even when no API the file calls changed**, and in that
-same commit `lint driver files` (`tools/gate/suites/driverfiles.maxon`, `lintDriverFiles`) lints `maxon.maxtasks` with that release,
-beside `checkByRelease` (`judgeOf` is the one place that says who judges a driver file). Until then the file has no lint tier.
 
 ⚠ **THIS IS A COMMIT ON `main` AFTER A CLEAN POSTFLIGHT, NOT A COMMIT ON THE RELEASE BRANCH.** The pin names a release the
 gate downloads, and the release exists only once the tag has published it; on the branch the pin would name nothing and
