@@ -83,8 +83,8 @@ end 'resultNumber'
 // scheduler that decides which of them runs with the count of the switch points it was asked at, the frame chains of the
 // stacks that no thread runs on, the signals pending for the process that every thread blocks, the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
-// and how the run ended once it has. Once it has ended,
-// nothing it does changes the outcome.
+// whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
+// taken, and what the probes came to, and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
 	var kernel as Kernel
@@ -104,6 +104,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var waitsBegun as Count
 	var layouts as FrameLayouts
 	var framesHeld as Count
+	var probes as bool
+	var probing as bool
+	var probeSteps as Count
+	var tally as ProbeTally
 	// carried is the words a jump takes to its block's parameters, a field so that a jump makes no list.
 	var carried as Words
 
@@ -112,7 +116,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, carried: Words.create(0)}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), carried: Words.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -126,12 +130,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'halted'
 
 	function outcome(mutates self) returns ModelOutcome
-		let how = match consumes exchange(ending, value: Ending.none) 'ending'
+		let how = self.takeEnding()
+		var outcome = ModelOutcome.make(how, out: kernel.stdout.clone(), err: kernel.stderr.clone(), switchPoints: switchPoints, steps: retired)
+		outcome.probes = tally.clone()
+		return outcome
+	end 'outcome'
+
+	// takeEnding is how the run ended, past which it may go on.
+	function takeEnding(mutates self) returns ModelEnd
+		return match consumes exchange(ending, value: Ending.none) 'ending'
 			some(found) gives found
 			none gives panic("model: the outcome of a run that has not ended")
 		end 'ending'
-		return ModelOutcome.make(how, out: kernel.stdout.clone(), err: kernel.stderr.clone(), switchPoints: switchPoints, steps: retired)
-	end 'outcome'
+	end 'takeEnding'
 
 	function finish(mutates self, consumes how ModelEnd)
 		thread.inFrame = false
@@ -142,11 +153,15 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// stepped is the start of a step of the run: the clock moves, past the deadlines it reaches, the running thread has taken
 	// a step more, and a run that has taken its limit of steps ends.
 	function stepped(mutates self)
+		if probing 'probe'
+			self.probeStepped()
+			return
+		end 'probe'
 		kernel.clock.tick()
 		self.timeReached()
 		thread.steps = try thread.steps + 1 otherwise panic("model: more steps than a word counts")
 		retired = try retired + 1 otherwise panic("model: more steps than a word counts")
-		if retired > limit then self.finish(ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than {limit} steps, the last in {self.placeName()}, block {self.placeAt()}")))
+		if retired > limit then self.found(interp.Oracle.livelock, what: "more than {limit} steps, the last in {self.placeName()}, block {self.placeAt()}")
 		if self.heldBytes() > heldBound then self.gap(GapKind.memory, what: "more than {heldBound} bytes of the host, {memory.heldBytes()} of memory's pages, {framesHeld} of the frames of the IR and {kernel.outputHeld} of the output kept")
 	end 'stepped'
 
@@ -226,6 +241,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// SEGV_MAPERR where none does, with the address.
 	function faulted(mutates self, fault Fault)
 		let address = fault.address()
+		if probing 'probe'
+			let did = "loaded from the address {address:x}, which no page lets it read" if fault.access() == Access.read else "stored to the address {address:x}, outside its stack"
+			self.probeFailed(did)
+			return
+		end 'probe'
 		let code = linuxSegvAccErr if memory.isMapped(address, length: 1) else linuxSegvMapErr
 		self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: code, address: address))
 	end 'faulted'
@@ -239,6 +259,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// raise makes a signal the running thread's step raised the one delivered once the step gives up: the first, where a step
 	// raises more than one.
 	function raise(mutates self, consumes signal Raised)
+		if probing 'probe'
+			self.probeFailed("raised the signal {signal.signal}")
+			return
+		end 'probe'
 		if thread.raised.isSome() then return
 		thread.raised = Option.some(signal)
 	end 'raise'
@@ -355,6 +379,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// kernelCall makes a system call of the running thread: what it answered, none where the thread waits in it, the call
 	// ended the thread, the call left the code it was made from for the place a signal's frame held, or the call ended the run.
 	function kernelCall(mutates self, number Count, args Words) returns Option with Count
+		if probing 'probe'
+			self.probeFailed("made the system call {callName(number)}")
+			return Option.none
+		end 'probe'
 		let outcome = match consumes self.threadsCall(number, args: args) 'threads'
 			some(made) gives made
 			none gives kernel.syscall(memory, thread: thread, number: number, args: args)

@@ -1,0 +1,58 @@
+// lossText is the oracle that finds a loss in an instant judged as owed, with what it saw, and "" where nothing is lost.
+function lossText(owed Owed, inEventQueue bool, butMonitor bool) returns String
+	return match consumes lossOf(owed, waiters: Waiters.make(inEventQueue, butMonitor: butMonitor)) 'loss'
+		some(loss) gives interp.OracleFailure.make(loss.oracle, found: loss.seen).text()
+		none gives ""
+	end 'loss'
+end 'lossText'
+
+function expectLoss(owed Owed, oracle String, seen String)
+	let text = lossText(owed, inEventQueue: true, butMonitor: true)
+	if not text.startsWith("the {oracle} oracle failed: ") or not text.contains(seen) then panic("{owed.name} is reported as \"{text}\"")
+end 'expectLoss'
+
+test 'a loss of the runtime is found by the oracle its code names, whatever the threads wait for'
+	expectLoss(Owed.globalQueue, oracle: "ready owed", seen: "global run queue")
+	expectLoss(Owed.runNext, oracle: "ready owed", seen: "next to run of a processor in a blocking call")
+	expectLoss(Owed.idleRing, oracle: "ready owed", seen: "run queue of an idle processor")
+	expectLoss(Owed.timerUnclaimed, oracle: "timer owed", seen: "no thread holds")
+	expectLoss(Owed.timerLate, oracle: "timer owed", seen: "waits past the timer")
+	expectLoss(Owed.nothingCanRun, oracle: "hang", seen: "nothing runs again")
+	Expect.equal(lossText(Owed.nothing, inEventQueue: false, butMonitor: false), expected: "")
+end 'a loss of the runtime is found by the oracle its code names, whatever the threads wait for'
+
+test 'a claim whose holder says that it waits is a loss unless a thread waits in the event queue until a deadline'
+	Expect.equal(lossText(Owed.timerIfWaiting, inEventQueue: true, butMonitor: false), expected: "")
+	Expect.isTrue(lossText(Owed.timerIfWaiting, inEventQueue: false, butMonitor: true).startsWith("the timer owed oracle failed: "))
+end 'a claim whose holder says that it waits is a loss unless a thread waits in the event queue until a deadline'
+
+test 'nothing left to run is a hang unless a thread other than the monitor waits until a deadline'
+	Expect.equal(lossText(Owed.nothingIfWaiting, inEventQueue: false, butMonitor: true), expected: "")
+	Expect.isTrue(lossText(Owed.nothingIfWaiting, inEventQueue: false, butMonitor: false).startsWith("the hang oracle failed: "))
+end 'nothing left to run is a hang unless a thread other than the monitor waits until a deadline'
+
+function tallyOf(codes Counts) returns ProbeTally
+	var tally = ProbeTally.none()
+	for code in codes 'codes'
+		tally.note(probeAnswerOf(code))
+	end 'codes'
+	return tally
+end 'tallyOf'
+
+test 'a tally counts the instants judged, those with work passed over and the skips by their reason, and adds another to itself'
+	Expect.equal(ProbeTally.none().text(), expected: "probes: 0 judged, 0 of them past work left to the monitor, 0 skipped")
+	var tally = tallyOf([owedNothing, owedNothing or owedPassedOver, owedSkippedSpinning, owedTimerIfWaiting] as Counts)
+	Expect.equal(tally.text(), expected: "probes: 3 judged, 1 of them past work left to the monitor, 1 skipped (thread spinning 1)")
+	tally.add(tallyOf([owedSkippedNoScheduler, owedSkippedSpinning, owedNothing] as Counts))
+	Expect.equal(tally.text(), expected: "probes: 4 judged, 1 of them past work left to the monitor, 3 skipped (no scheduler 1, thread spinning 2)")
+end 'a tally counts the instants judged, those with work passed over and the skips by their reason, and adds another to itself'
+
+test 'each code below the first judgement is a skip with a reason of its own'
+	var reasons = Texts.create(0)
+	for code in owedSkippedNoScheduler upto owedNothing 'skips'
+		let reason = skipReason(code)
+		if reasons.contains(reason) then panic("two skips are both called {reason}")
+		Expect.equal(tallyOf([code] as Counts).text(), expected: "probes: 0 judged, 0 of them past work left to the monitor, 1 skipped ({reason} 1)")
+		reasons.push(reason)
+	end 'skips'
+end 'each code below the first judgement is a skip with a reason of its own'
