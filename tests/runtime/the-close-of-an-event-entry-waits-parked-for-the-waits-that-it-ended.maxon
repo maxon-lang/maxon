@@ -31,7 +31,7 @@ function testCoordinator(g Count) returns Count
 	requireHeldQuietly("the close of an event entry")
 	testWrite("the close waits parked\n")
 	awaitParked(closer)
-	let late = eventWait(entry, mode: eventWrite, deadline: eventNoDeadline) == eventClosed
+	let late = waitOn(entry, mode: eventWrite) == eventClosed
 	testWrite("a wait that comes while the close waits ends closed, and the close waits on: {late and waitsInPark(closer)}\n")
 	holdGreen(scheduler, g: waiter, held: false)
 	_ = greenAwait(closer)
@@ -51,8 +51,31 @@ function testGreen(code Count, argument Count) returns Count
 end 'testGreen'
 
 function testWaits(g Count) returns Count
-	return eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline)
+	return waitOn(greenArgument(g, index: 0), mode: eventRead)
 end 'testWaits'
+
+#if os(Windows)
+	let readBytes = 1 as Count
+
+	// waitOn is a wait on the pipe's entry that follows an operation of its mode, as every wait on a handle does on Windows: one that ends
+	// otherwise than by the operation's completion cancels it and waits for that. The operation is a read in both modes, which only choose
+	// its OVERLAPPED here, since the end takes no write; it is pending, as nothing is written to the pipe.
+	function waitOn(entry Count, mode Count) returns Count
+		let buffer = allocUncounted(readBytes)
+		let error = transferStartError(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventRead, buffer: buffer, length: readBytes, overlapped: eventOverlapped(entry, mode: mode))
+		if error != errorIoPending then panic("a read of an empty pipe did not wait")
+		operationStarted(entry, mode: mode)
+		let status = eventWait(entry, mode: mode, deadline: eventNoDeadline)
+		freeUncounted(buffer)
+		return status
+	end 'waitOn'
+#endif
+
+#if os(Linux) or os(macOS)
+	function waitOn(entry Count, mode Count) returns Count
+		return eventWait(entry, mode: mode, deadline: eventNoDeadline)
+	end 'waitOn'
+#endif
 
 function testForgets(g Count) returns Count
 	eventForget(greenArgument(g, index: 0))
