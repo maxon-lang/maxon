@@ -1362,6 +1362,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 11:32:52 | 6feed421 | The brands of a type nested in both of its items are walked by the level | 377543 | 6494 | 7537 | 7477 | 17195044 | 1556.3 | 1627.6 | eric-pc x64-windows | C2 +12.8% since a255eb91, Cached +29.9% since c1b215c0, Peak MB +4.1% since 9fc50c13, Lint +9.1% since 110dad17 | 5002 | 90552 | 1.2 | 1.3 | 1.2 | 17788 | — | 187743924825 (index 99.983240, 5cdbc06d) |
 | 2026-12-23 11:41:43 | 8d95781a | A release keeps the reaper of a run that still has a process, and a reaper killed with a request unread does not panic its program | 377543 | 6457 | 7801 | 7604 | 17195044 | 1555.8 | 1626.4 | eric-pc x64-windows | C2 +14.7% since a255eb91, Cached +29.6% since c1b215c0, Peak MB +4.1% since 9fc50c13, Lint +10.7% since 110dad17 | 4991 | 90585 | 1.0 | 1.6 | 0.3 | 18048 | — | 187781351621 (index 99.977557, 6feed421) |
 | 2026-12-23 11:59:39 | d7941d06 | Keep the Windows OpenSSL probe from running itself | 378698 | 6499 | 7549 | 7500 | 17019748 | 1528.6 | 1597.7 | eric-pc x64-windows | C2 +12.8% since a255eb91, Cached +31.5% since c1b215c0, Lint +13.8%, Instructions +1.79% | 5077 | 90652 | 1.1 | 1.0 | 1.7 | 18618 | — | 190702378234 (index 101.773366, 8d95781a) |
+| 2026-12-23 12:24:22 | cc0b77ed | The tests of a fault inside a trace use an address above every stack on arm64 Linux too | 379408 | 7922 | 8153 | 7541 | 17057252 | 1558.2 | 1627.8 | eric-pc x64-windows | C2 +13.3% since a255eb91, Cached +30.2% since c1b215c0, Peak MB +3.8% since 9fc50c13, Lint +13.6% since d7941d06, Instructions +1.75% since d7941d06 | 5032 | 90652 | 8.7 | 0.8 | 1.4 | 18611 | — | 190959961923 (index 101.728535, d7941d06) |
 
 ## Accepted rises
 
@@ -1883,6 +1884,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 11:32:52 | 6feed421 | eric-pc x64-windows | 6 | 83297973 | 11239.3 | 13046 | 1206.8 | 2.021 | 2.09 | 1.83 | — | 61366099 | 2.026 |
 | 2026-12-23 11:41:43 | 8d95781a | eric-pc x64-windows | 6 | 83297973 | 11239.3 | 16640 | 1206.6 | 2.021 | 1.59 | 1.75 | — | 61366099 | 2.026 |
 | 2026-12-23 11:59:39 | d7941d06 | eric-pc x64-windows | 6 | 84306852 | 11278.0 | 13593 | 1212.5 | 2.021 | 3.13 | 1.87 | — | 61742830 | 2.026 |
+| 2026-12-23 12:24:22 | cc0b77ed | eric-pc x64-windows | 6 | 84286076 | 11277.9 | 13359 | 1212.4 | 2.021 | 2.13 | 1.83 | — | 61738320 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
