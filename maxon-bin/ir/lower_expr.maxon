@@ -1154,7 +1154,7 @@ end 'lowerOperatorCall'
 function operatorCallResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, left Reg) returns Reg
 	let op = c.info.intrinsic
 	if c.info.kind != ast.CallKind.callBound and op != ast.Intrinsic.intrNone 'builtIn'
-		if ownsOperands(op) then panic("lower: the built-in {op.name} that a comparison calls lowers its own operands")
+		if firstOperand(op) != OperandForm.value then panic("lower: the built-in {op.name} that a comparison calls takes its operand otherwise than by value")
 		let mark = l.pending.count()
 		var args = RegList.create(0)
 		args.push(lowerRead(l, p: p, ms: ms, e: c.orderedAt(0)))
@@ -1181,7 +1181,7 @@ end 'lentRead'
 // method lowers: in place, on the receiver and the arguments already lowered from base on.
 function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, target ast.FuncID, recv Reg, base Count, mark Count) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
-	if ownsOperands(op) then panic("lower: the built-in {op.name} meets a requirement but lowers its own operands")
+	if firstOperand(op) != OperandForm.value then panic("lower: the built-in {op.name} meets a requirement but takes its first argument otherwise than by value")
 	var info = c.info.clone()
 	info.fn = target
 	info.kind = ast.CallKind.callMethod
@@ -1529,31 +1529,62 @@ function pushCountAndArgs(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	pushOrderedArgs(l, p: p, ms: ms, c: c)
 end 'pushCountAndArgs'
 
-// pushOrderedArgs gives the call its arguments in the order of the parameters: by address where the parameter takes its
-// argument's place, and by value, converted to the parameter's type, where it does not.
+// OperandForm is how a built-in takes its first argument: by its value, by the address of the place it names, or as text, a
+// string literal that the lowering reads, which no code computes.
+enum OperandForm
+	value
+	place
+	text
+end 'OperandForm'
+
+// ArgumentTaker is what a call gives its arguments to: a compiled function, or a built-in that takes the first as it says,
+// where ownsWords is whether it keeps the words of a value held in place that it consumes, and so takes their address.
+union ArgumentTaker
+	function
+	builtin(first OperandForm, ownsWords bool)
+end 'ArgumentTaker'
+
+// pushOrderedArgs gives the call of a compiled function its arguments (orderedArgs).
 function pushOrderedArgs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite)
-	for i in 0 upto c.ordered.count() 'each'
-		if c.info.paramSpecAt(i).has(ast.ParamFlag.lazy) 'lazy'
-			let lazy = lazyArgument(l, p: p, ms: ms, c: c, index: i)
-			pushArg(l, v: lazy)
-			continue 'each'
-		end 'lazy'
-		if c.ordered.get(i) == 0 'defaulted'
-			let dv = lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, place: i)
-			pushArg(l, v: dv)
-			continue 'each'
-		end 'defaulted'
-		if ast.isByAddress(c.info.paramSpecAt(i).conv) 'address'
-			let addr = address(l, p: p, ms: ms, e: c.ordered.get(i))
-			// What the slot of a value held in place was given to pass its address is not the variable's value.
-			if c.info.paramSpecAt(i).conv == ast.Convention.convSets then awaitArgument(l, p: p, e: c.ordered.get(i))
-			pushArg(l, v: addr)
-		end 'address' else 'value'
-			let v = argValue(l, p: p, ms: ms, c: c, index: i)
-			pushArg(l, v: v)
-		end 'value'
-	end 'each'
+	for v in orderedArgs(l, p: p, ms: ms, c: c, taker: ArgumentTaker.function) 'push'
+		pushArg(l, v: v)
+	end 'push'
 end 'pushOrderedArgs'
+
+// orderedArgs are the arguments of a call in the order of the parameters, as the taker takes them, computed in the order the
+// source writes them (ast.evaluationOrder). No other code computes the arguments of a call that may take several.
+function orderedArgs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, taker ArgumentTaker) returns RegList
+	var computed = RegList.filled(c.ordered.count(), value: noReg)
+	for i in ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: c.ordered) 'each'
+		let v = match taker 'taker'
+			function gives functionArgument(l, p: p, ms: ms, c: c, index: i)
+			builtin(first, ownsWords) gives builtinArgument(l, p: p, ms: ms, c: c, index: i, form: first if i == 0 else OperandForm.value, ownsWords: ownsWords)
+		end 'taker'
+		table.setItemAt(computed, at: i, value: v)
+	end 'each'
+	return computed
+end 'orderedArgs'
+
+// functionArgument is the argument at index of a call of a compiled function: by address where the parameter takes its
+// argument's place, and by value, converted to the parameter's type, where it does not.
+function functionArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
+	if c.info.paramSpecAt(index).has(ast.ParamFlag.lazy) then return lazyArgument(l, p: p, ms: ms, c: c, index: index)
+	if c.orderedAt(index) == 0 then return lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, place: index)
+	if not ast.isByAddress(c.info.paramSpecAt(index).conv) then return argValue(l, p: p, ms: ms, c: c, index: index)
+	let place = address(l, p: p, ms: ms, e: c.orderedAt(index))
+	// What the slot of a value held in place was given to pass its address is not the variable's value.
+	if c.info.paramSpecAt(index).conv == ast.Convention.convSets then awaitArgument(l, p: p, e: c.orderedAt(index))
+	return place
+end 'functionArgument'
+
+// builtinArgument is the argument at index of a call of a built-in, taken in the form form (ArgumentTaker).
+function builtinArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, form OperandForm, ownsWords bool) returns Reg
+	if form == OperandForm.text then return noReg
+	if form == OperandForm.place then return address(l, p: p, ms: ms, e: c.orderedAt(index))
+	if c.orderedAt(index) == 0 then return konst(l, value: try c.info.paramSpecAt(index).defaultCase as Word otherwise panic("ir: a case index is out of range"))
+	if ownsWords then return lowerConverted(l, p: p, ms: ms, e: c.orderedAt(index), target: c.info.paramSpecAt(index).ty)
+	return argValue(l, p: p, ms: ms, c: c, index: index)
+end 'builtinArgument'
 
 // argValue is the value of the argument at index of a call, which its parameter takes by value: converted to the
 // parameter's type, and, where the parameter consumes it, a value held in place in a box of its own, since the callee owns
@@ -1640,7 +1671,8 @@ function checkedCallee(l Lowerer, p ast.Project, ms ast.ModuleState, target ast.
 end 'checkedCallee'
 
 // record is a new box of the fields of the type t, which the tag, when it has one, makes a union: values are the
-// expression of each field. The box is in flight while its fields are computed, and owns each one once it is stored.
+// expression of each field, computed in valueOrder. The box is in flight while they are, and owns each one once it is
+// stored.
 function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag Index, values ExprRefList) returns Reg
 	let tagged = tag != noTag
 	let count = values.count()
@@ -1669,18 +1701,29 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 		let ty = dropType(l, p: p, ms: ms, t: t)
 		l.pending.push(PendingDrop.ofReg(box, ty: ty))
 	end 'owned'
-	for i in 0 upto count 'each'
+	for i in valueOrder(l, p: p, values: values) 'each'
+		let value = table.itemAt(values, at: i)
 		if tagged 'payload'
-			let v = heldIn(l, p: p, ms: ms, e: values.get(i), holder: t)
+			let v = heldIn(l, p: p, ms: ms, e: value, holder: t)
 			emit(l, i: newStoreField(box, offset: payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: i), src: v, borrow: false))
 		end 'payload' else 'field'
-			storeNewField(l, p: p, ms: ms, record: box, t: applied, index: i, value: values.get(i), holder: t)
+			storeNewField(l, p: p, ms: ms, record: box, t: applied, index: i, value: value, holder: t)
 		end 'field'
 		popPending(l, n: table.successor(mark))
 	end 'each'
 	popPending(l, n: mark)
 	return box
 end 'record'
+
+// valueOrder is the places of the values of a new record or case in the order they are computed (ast.evaluationOrder): one
+// that is a field's default is one the literal leaves out.
+function valueOrder(l Lowerer, p ast.Project, values ExprRefList) returns ast.ParamIndexList
+	var parts = ast.NodeIDList.create(0)
+	for value in values 'values'
+		parts.push(0 as ast.NodeID if value.site.isSome() else value.node)
+	end 'values'
+	return ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: parts)
+end 'valueOrder'
 
 // caseBox is a new value of the case caseIndex of the union t, held in a box, whose payloads are still to be stored: the
 // copy of the case's static box (staticCase), which allocates nothing, or a new box of its case index on the heap.
@@ -1719,8 +1762,8 @@ end 'placedRecord'
 // (motion.maxon), as one of the elements' buffer.
 function placedRecordAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area Reg, t ast.TypeID, values ExprRefList)
 	var words = FieldWords.empty()
-	for i in 0 upto values.count() 'each'
-		newFieldWords(l, p: p, ms: ms, t: t, index: i, value: values.get(i), holder: t, words: words)
+	for i in valueOrder(l, p: p, values: values) 'each'
+		newFieldWords(l, p: p, ms: ms, t: t, index: i, value: table.itemAt(values, at: i), holder: t, words: words)
 	end 'each'
 	words.storeTo(l, record: area)
 end 'placedRecordAt'

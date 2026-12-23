@@ -1,0 +1,279 @@
+// A named argument, a field and a payload are computed where they are written, whatever place their declaration has, and
+// the defaults of those left out after them, in declaration order, but that of a lazy parameter where the callee reads it.
+// A failure part way drops what was made before it, each once, and computes nothing after it.
+//> function: a c b = 1 2 3
+//> defaults: c a b = 1 2 3
+//> defaults: b a c = 1 2 3
+//> method: receiver c b a = 1 2 3
+//> static: c b a = 1 2 3
+//> async: c a b = 1 2 3
+//> record: third second first = 1 2 3
+//> omitted: second first third = 1 2 3
+//> case: a c b = 1 2 3
+//> spawn: c b a = 123 then 0 0 0
+//> message: b c a = 123 then 1 2 3
+//> method default: receiver a c b = 1 2 3
+//> static default: a c b = 1 2 3
+//> async default: c a b = 1 2 3
+//> spawn default: a c b = 123 then 0 0 0
+//> message default: a c e = 123 then 1 2 3
+//> lazy default: c b inside a = 1 2 3
+//> lazy written: c b inside a = 1 2 3
+//> lazy unread: b = 2
+//> built: d threw
+//> built: d c threw
+//> built: d c b threw
+//> built: d c b a threw
+//> built: d c b a = 4
+//> cased: d c threw
+//> cased: d c b threw
+//> cased: d c b a threw
+//> cased: d c b a = 4 true
+//> called: c threw
+//> called: c b threw
+//> called: c b a threw
+//> called: c b a = 3
+//> read before it moves: 39 39
+//> proven before it is cleared: first, a word long enough to be on the heap cleared
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+typealias MaybeWord = Option with String
+
+union Fault implements Error
+	broke
+
+	public function displayReason() returns String
+		return "broke"
+	end 'displayReason'
+end 'Fault'
+
+union Held
+	word(text String)
+	none
+end 'Held'
+
+union Three
+	all(a Num, b Num, c Num)
+	bare
+end 'Three'
+
+union Four
+	all(a String, b Words, c Held, d MaybeWord)
+	bare
+end 'Four'
+
+type Box
+	export var first as Num
+	export var second as Num
+	export var third = said("third", n: 3) as Num
+
+	static function receiver() returns Box
+		print("receiver ")
+		return Box{first: 1, second: 2, third: 3}
+	end 'receiver'
+
+	static function reversed() returns Box
+		return Box{third: said("third", n: 3), second: said("second", n: 2), first: said("first", n: 1)}
+	end 'reversed'
+
+	static function defaulted() returns Box
+		return Box{second: said("second", n: 2), first: said("first", n: 1)}
+	end 'defaulted'
+
+	static function make(a Num, b Num = said("b", n: 2), c Num = said("c", n: 3)) returns Num
+		print("= {a} {b} {c}\n")
+		return a
+	end 'make'
+
+	function shown(a Num, b Num = said("b", n: 2), c Num = said("c", n: 3))
+		print("= {a} {b} {c}\n")
+	end 'shown'
+end 'Box'
+
+type Wide
+	export var a as String
+	export var b as Words
+	export var c as Held
+	export var d as MaybeWord
+
+	static function built(at Num) returns Wide throws Fault
+		return Wide{d: MaybeWord.some(try word("d", fails: at == 1)), c: Held.word(try word("c", fails: at == 2)), b: [try word("b", fails: at == 3)] as Words, a: try word("a", fails: at == 4)}
+	end 'built'
+end 'Wide'
+
+service Counter
+	var total as Num
+
+	static function create(a Num, b Num = said("b", n: 2), c Num = said("c", n: 3)) returns Counter
+		return Counter{total: try (a * 100 + b * 10 + c) as Num otherwise panic("big")}
+	end 'create'
+
+	export function take(a Num, b Num = said("e", n: 2), c Num = said("f", n: 3)) returns String
+		return "{total} then {a} {b} {c}"
+	end 'take'
+end 'Counter'
+
+function said(what String, n Num) returns Num
+	print("{what} ")
+	return n
+end 'said'
+
+function word(what String, fails bool) returns String throws Fault
+	print("{what} ")
+	if fails then throw Fault.broke
+	return "{what}, a word long enough to be on the heap"
+end 'word'
+
+function three(a Num, b Num, c Num)
+	print("= {a} {b} {c}\n")
+end 'three'
+
+function defaults(a Num = said("a", n: 1), b Num = said("b", n: 2), c Num = said("c", n: 3))
+	print("= {a} {b} {c}\n")
+end 'defaults'
+
+function late(lazy a Num = said("a", n: 1), b Num = said("b", n: 2), c Num = said("c", n: 3))
+	print("inside ")
+	let read = a
+	print("= {read} {b} {c}\n")
+end 'late'
+
+function unread(show bool, lazy a Num = said("a", n: 1), b Num = said("b", n: 2))
+	print("= {b}")
+	if show then print(" {a}")
+	print("\n")
+end 'unread'
+
+function cased(at Num) returns Four throws Fault
+	return Four.all(try word("d", fails: at == 9), d: MaybeWord.some(try word("c", fails: at == 1)), c: Held.word(try word("b", fails: at == 2)), b: [try word("a", fails: at == 3)] as Words)
+end 'cased'
+
+function count(a String, b Words, c Held) returns Num
+	let held = match c 'held'
+		word(text) gives text.byteLength() > 0
+		none gives false
+	end 'held'
+	let whole = a.byteLength() > 0 and b.count() == 1 and held
+	return 3 if whole else 0
+end 'count'
+
+function called(at Num) returns Num throws Fault
+	return count(try word("c", fails: at == 1), c: Held.word(try word("b", fails: at == 2)), b: [try word("a", fails: at == 3)] as Words)
+end 'called'
+
+function length(text String) returns Num
+	return try text.byteLength() as Num otherwise panic("long")
+end 'length'
+
+function keep(consumes text String) returns Num
+	return length(text)
+end 'keep'
+
+function both(z Num, a Num, b Num)
+	print("read before it moves: {a} {b}{"" if z == 0 else " and more"}\n")
+end 'both'
+
+function cleared(mutates texts Words) returns String
+	texts.clear()
+	return "cleared"
+end 'cleared'
+
+function shown(a Num, b String, c String)
+	print("proven before it is cleared: {b} {c}{"" if a == 0 else " and more"}\n")
+end 'shown'
+
+function main() returns ExitCode
+	print("function: ")
+	three(said("a", n: 1), c: said("c", n: 3), b: said("b", n: 2))
+	print("defaults: ")
+	defaults(c: said("c", n: 3), a: said("a", n: 1))
+	print("defaults: ")
+	defaults(b: said("b", n: 2))
+	print("method: ")
+	Box.receiver().shown(said("c", n: 1), c: said("b", n: 3), b: said("a", n: 2))
+	print("static: ")
+	_ = Box.make(said("c", n: 1), c: said("b", n: 3), b: said("a", n: 2))
+	print("async: ")
+	let later = async three(said("c", n: 1), c: said("a", n: 3), b: said("b", n: 2))
+	await later
+	print("record: ")
+	let reversed = Box.reversed()
+	print("= {reversed.first} {reversed.second} {reversed.third}\n")
+	print("omitted: ")
+	let defaulted = Box.defaulted()
+	print("= {defaulted.first} {defaulted.second} {defaulted.third}\n")
+	print("case: ")
+	match Three.all(said("a", n: 1), c: said("c", n: 3), b: said("b", n: 2)) 'three'
+		all(a, b, c) then print("= {a} {b} {c}\n")
+		bare then print("bare\n")
+	end 'three'
+	print("spawn: ")
+	let counter = spawn Counter.create(said("c", n: 1), c: said("b", n: 3), b: said("a", n: 2))
+	let made = try counter.take(0, b: 0, c: 0) otherwise panic("stopped")
+	print("= {await made}\n")
+	print("message: ")
+	let taken = try counter.take(said("b", n: 1), c: said("c", n: 3), b: said("a", n: 2)) otherwise panic("stopped")
+	print("= {await taken}\n")
+	counter.handle.shutdown()
+	counter.wait()
+	print("method default: ")
+	Box.receiver().shown(said("a", n: 1), c: said("c", n: 3))
+	print("static default: ")
+	_ = Box.make(said("a", n: 1), c: said("c", n: 3))
+	print("async default: ")
+	let defaulting = async defaults(c: said("c", n: 3), a: said("a", n: 1))
+	await defaulting
+	print("spawn default: ")
+	let other = spawn Counter.create(said("a", n: 1), c: said("c", n: 3))
+	let held = try other.take(0, b: 0, c: 0) otherwise panic("stopped")
+	print("= {await held}\n")
+	print("message default: ")
+	let answered = try other.take(said("a", n: 1), c: said("c", n: 3)) otherwise panic("stopped")
+	print("= {await answered}\n")
+	other.handle.shutdown()
+	other.wait()
+	print("lazy default: ")
+	late(c: said("c", n: 3))
+	print("lazy written: ")
+	late(c: said("c", n: 3), a: said("a", n: 1))
+	print("lazy unread: ")
+	unread(false)
+	for at in 1 to 5 'built'
+		print("built: ")
+		let made = try Wide.built(at) otherwise 'failed'
+			print("threw\n")
+			continue
+		end 'failed'
+		print("= {made.b.count() + 3}\n")
+	end 'built'
+	for at in 1 to 4 'cased'
+		print("cased: ")
+		let made = try cased(at) otherwise 'failed'
+			print("threw\n")
+			continue
+		end 'failed'
+		match made 'four'
+			all(a, b, c, d) then print("= {b.count() + 3} {a.byteLength() > 0}\n")
+			bare then print("bare\n")
+		end 'four'
+	end 'cased'
+	for at in 1 to 4 'called'
+		print("called: ")
+		let got = try called(at) otherwise 'failed'
+			print("threw\n")
+			continue
+		end 'failed'
+		print("= {got}\n")
+	end 'called'
+	let name = "{length("four")}, a word long enough to be on the heap"
+	both(0, b: length(name), a: keep(name))
+	var texts = ["first, a word long enough to be on the heap"] as Words
+	var spare = ["spare"] as Words
+	if texts.count() == 0 then return 1
+	shown(0, c: cleared(spare), b: texts.get(0))
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

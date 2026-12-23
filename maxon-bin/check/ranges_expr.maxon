@@ -168,6 +168,14 @@ function rangeOffsetOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	end 'left'
 end 'rangeOffsetOf'
 
+// rangeOffsetSince is rangeOffsetOf of an expression that was evaluated when since places had been written, where its place
+// still holds the value it had then.
+function rangeOffsetSince(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Offset
+	let offset = rangeOffsetOf(r, p: p, ms: ms, e: e)
+	if not offset.isSome() or changedIn(offset.clone().unwrap().at, written: r.written, since: since) then return Option.none
+	return offset
+end 'rangeOffsetSince'
+
 function offsetBy(consumes place Option with Place, node ast.NodeID, consumes by ast.I128, exact bool) returns Option with Offset
 	return match consumes place 'place'
 		some(at) gives Option.some(Offset.make(at, node: node, by: by, exact: exact))
@@ -522,14 +530,9 @@ function rangeLiteralConversions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 end 'rangeLiteralConversions'
 
 function rangeCollectionLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
-	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
-	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
-		_ = rangeEval(r, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID)
-		if ms.tree().listLen(valuesRef) > 0 'pair'
-			_ = rangeEval(r, p: p, ms: ms, e: ms.tree().listAt(valuesRef, index: i) as ast.NodeID)
-		end 'pair'
-	end 'each'
+	for part in ast.collectionParts(ms.tree(), e: e) 'parts'
+		_ = rangeEval(r, p: p, ms: ms, e: part)
+	end 'parts'
 	return anySpan()
 end 'rangeCollectionLit'
 
@@ -545,14 +548,17 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let sinceArgs = r.written.count()
 	if receiver != 0 then _ = rangeEval(r, p: p, ms: ms, e: receiver)
 	if call.kind == ast.CallKind.callValue then _ = rangeEval(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e))
-	let afterReceiver = r.written.count()
+	var stored = StoreSince.after(ast.selfIndex, began: sinceArgs, lent: r.written.count())
+	let runEnds = call.intrinsic == ast.Intrinsic.intrTableKeysFrom or call.intrinsic == ast.Intrinsic.intrTableKeysBetween
 	var first = anySpan()
 	var afterFirst = r.written.count()
 	var second = anySpan()
 	var afterSecond = r.written.count()
-	for i in 0 upto call.ordered.count() 'args'
-		if call.ordered.get(i) != 0 'given'
-			let span = rangeArgument(r, p: p, ms: ms, e: call.ordered.get(i))
+	for (k, i) in ast.evaluationOrder(ms.tree(), parts: call.ordered).enumerated() 'args'
+		if call.orderedAt(i) != 0 'given'
+			let span = rangeArgument(r, p: p, ms: ms, e: call.orderedAt(i))
+			if runEnds then rangeNoteValue(r, e: call.orderedAt(i))
+			if k == 0 and receiver == 0 then stored = StoreSince.after(i, began: sinceArgs, lent: r.written.count())
 			if i == 0 'first'
 				first = span
 				afterFirst = r.written.count()
@@ -562,7 +568,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 			end 'second'
 		end 'given'
 	end 'args'
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs, stored: StoreSince.make(sinceArgs, receiver: afterReceiver, first: afterFirst if receiver == 0 else sinceArgs))
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs, stored: stored)
 	var chosen = ast.Intrinsic.intrNone
 	var runs = ast.Intrinsic.intrNone
 	if receiver != 0 'receiver'
@@ -573,6 +579,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	end 'receiver'
 	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: runs)
 	rangeNoteElement(r, ms: ms, e: e)
+	if call.intrinsic == ast.Intrinsic.intrTablePush or call.intrinsic == ast.Intrinsic.intrTableCheck then rangeNoteValue(r, e: e)
 	if chosen != ast.Intrinsic.intrNone then return anySpan()
 	rangeCallFailure(r, p: p, ms: ms, e: e, info: call)
 	return rangeCountOrTyped(r, p: p, ms: ms, e: e)
@@ -717,10 +724,12 @@ function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	rangeArgumentEffects(r, p: p, ms: ms, info: call)
 end 'rangeAsyncCall'
 
-// rangeArguments walks each value given to a call or a record's fields, a value of 0 being one left out.
+// rangeArguments walks each value given to a call or a record's fields, a value of 0 being one left out, in the order the
+// program computes them.
 function rangeArguments(mutates r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList)
-	for i in 0 upto values.count() 'values'
-		if values.get(i) != 0 then _ = rangeArgument(r, p: p, ms: ms, e: values.get(i))
+	for i in ast.evaluationOrder(ms.tree(), parts: values) 'values'
+		let value = table.itemAt(values, at: i)
+		if value != 0 then _ = rangeArgument(r, p: p, ms: ms, e: value)
 	end 'values'
 end 'rangeArguments'
 
@@ -969,7 +978,7 @@ function rangeProof(r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, 
 		bound = endAt
 		bounded = rangeTightened(r, p: p, ms: ms, e: endAt, v: endSpan, since: endSince)
 		boundSince = endSince
-		between = rangeGapBetween(r, p: p, ms: ms, hi: endAt, hiSpan: bounded, lo: at, loSpan: value, since: since)
+		between = rangeGapBetween(r, p: p, ms: ms, hi: endAt, hiSpan: bounded, hiSince: endSince, lo: at, loSpan: value, loSince: since)
 	end 'run'
 	var least = count.lo.sub(bounded.hi)
 	match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'collection'
@@ -981,18 +990,17 @@ end 'rangeProof'
 
 // rangeGapBetween is the least of hi - lo, two integer expressions whose values have the spans hiSpan and loSpan: the larger
 // of what the spans give, hiSpan's lowest less loSpan's highest, and what the relations give where each is a place moved by a
-// constant, the least of the one place less the other, moved by the two constants (0 for one place). since is the count of the
-// places written when the first of the two was evaluated: a relation is not used where a place changed since, or where a sum
-// may have wrapped.
-function rangeGapBetween(r Ranges, p ast.Project, ms ast.ModuleState, hi ast.NodeID, hiSpan Span, lo ast.NodeID, loSpan Span, since Count) returns ast.I128
+// constant, the least of the one place less the other, moved by the two constants (0 for one place). hiSince and loSince are
+// the counts of the places written when each was evaluated, in whichever order: a relation is not used where the place of
+// either changed since it was, or where a sum may have wrapped.
+function rangeGapBetween(r Ranges, p ast.Project, ms ast.ModuleState, hi ast.NodeID, hiSpan Span, hiSince Count, lo ast.NodeID, loSpan Span, loSince Count) returns ast.I128
 	let bySpans = hiSpan.lo.sub(loSpan.hi)
-	let above = rangeOffsetOf(r, p: p, ms: ms, e: hi)
-	let below = rangeOffsetOf(r, p: p, ms: ms, e: lo)
+	let above = rangeOffsetSince(r, p: p, ms: ms, e: hi, since: hiSince)
+	let below = rangeOffsetSince(r, p: p, ms: ms, e: lo, since: loSince)
 	if not above.isSome() or not below.isSome() then return bySpans
 	let a = above.unwrap()
 	let b = below.unwrap()
 	if not a.exact or not b.exact then return bySpans
-	if changedIn(a.at, written: r.written, since: since) or changedIn(b.at, written: r.written, since: since) then return bySpans
 	return match consumes r.states.leastAt(r.st, hi: a.at, lo: b.at) 'gap'
 		some(g) gives ast.maxI128(bySpans, b: g.add(a.by).sub(b.by))
 		none gives bySpans.clone()
@@ -1137,6 +1145,9 @@ function rangeChangedKeeping(mutates r Ranges, p ast.Project, ms ast.ModuleState
 		let tables = tablesWithin(p, ms: ms, place: place, t: t)
 		if tables.count() > 0 'tables'
 			if not rangeTouch(r, place: place) then return
+			for table in tables 'grown'
+				rangeNoteGrown(r, table: table)
+			end 'grown'
 			let st = r.st
 			r.states.listAt(st).keepTables(place, tables: tables)
 			return

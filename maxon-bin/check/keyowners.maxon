@@ -396,11 +396,12 @@ function letValue(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 	return ast.letInit(ms.tree(), entry: entry)
 end 'letValue'
 
-// readsSameTable is whether e is read out of the owner of the store's table.
+// readsSameTable is whether e is read out of the owner of the store's table, and no part computed after it may have replaced
+// that table.
 function readsSameTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
 	if not proof.table.isSome() then return false
 	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: proof.key) 'read'
-		some(at) gives at.same(proof.table.clone().unwrap())
+		some(at) gives at.same(proof.table.clone().unwrap()) and not tableReplaced(r, table: at, since: proof.since)
 		none gives false
 	end 'read'
 end 'readsSameTable'
@@ -521,28 +522,38 @@ function fieldHoldsKey(p ast.Project, ms ast.ModuleState, t ast.TypeID, i Count,
 end 'fieldHoldsKey'
 
 // storedKeyProven is whether the key e is below the count of the store's table, or at it for a push: as a push or a check of the
-// table gave it, or as the relations and spans of the state say, of the value a cast to the key converts.
+// table gave it, or as the relations and spans of the state say, of the value a cast to the key converts. The state is that
+// after every part of the store, so it says nothing of a place that a part computed after e changed.
 function storedKeyProven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
 	if not proof.table.isSome() then return false
 	let table = proof.table.clone().unwrap()
-	let pushed = tableCalled(r, p: p, ms: ms, e: e, made: ast.Intrinsic.intrTablePush)
-	if pushed.isSome() and pushed.unwrap().same(table) then return true
-	let checked = tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: e), made: ast.Intrinsic.intrTableCheck)
-	if checked.isSome() and checked.unwrap().same(table) then return true
-	let index = rangePeek(r, p: p, ms: ms, s: r.st, e: uncast(ms.tree(), e: e))
-	let least = rangeCountAbove(r, p: p, ms: ms, count: placeCount(table), stated: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)), index: index, at: e, since: proof.since)
+	if givesKeyOf(r, p: p, ms: ms, e: e, made: ast.Intrinsic.intrTablePush, table: table) or givesKeyOf(r, p: p, ms: ms, e: ast.through(ms.tree(), e: e), made: ast.Intrinsic.intrTableCheck, table: table) then return true
 	let need = ast.I128.zero() if proof.inclusive else ast.I128.one()
-	return not least.lt(need)
+	let bare = uncast(ms.tree(), e: e)
+	let index = rangeSidePeek(r, p: p, ms: ms, s: r.st, e: bare, side: rangeOffsetOf(r, p: p, ms: ms, e: bare), since: proof.since)
+	if not countSpanAt(r, s: r.st, count: placeCount(table)).lo.sub(index.hi).lt(need) then return true
+	return match consumes rangeGapSince(r, p: p, ms: ms, hi: placeCount(table), e: e, since: proof.since) 'gap'
+		some(g) gives not g.lt(need)
+		none gives false
+	end 'gap'
 end 'storedKeyProven'
+
+// givesKeyOf is whether e is a call of the intrinsic made, a push or a check, on the table at the place table, which no part
+// computed after the call may have replaced.
+function givesKeyOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, made ast.Intrinsic, table Place) returns bool
+	let called = tableCalled(r, p: p, ms: ms, e: e, made: made)
+	return called.isSome() and called.unwrap().same(table) and not tableReplaced(r, table: table, since: valueSince(r, e: e))
+end 'givesKeyOf'
 
 // storedRunProven is whether the run of keys e ends at or below the count of the store's table.
 function storedRunProven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
 	if not proof.table.isSome() then return false
-	let count = placeCount(proof.table.clone().unwrap())
+	let table = proof.table.clone().unwrap()
+	let count = placeCount(table)
 	let run = keyRunOf(r, p: p, ms: ms, e: e)
 	if not run.endExclusive.isSome() then return false
 	let o = run.endExclusive.clone().unwrap()
-	if o.exact and o.at.same(count) and not o.by.gt(ast.I128.zero()) then return true
+	if o.exact and o.at.same(count) and not o.by.gt(ast.I128.zero()) and not tableReplaced(r, table: table, since: proof.since) then return true
 	return match consumes rangeOffsetGap(r, hi: count, o: o, since: proof.since) 'gap'
 		some(g) gives not g.isNeg()
 		none gives false
@@ -768,27 +779,26 @@ function relateKeyBelow(mutates r Ranges, from Count, out Count, key Place, tabl
 	return to
 end 'relateKeyBelow'
 
-// StoreSince is the count of the places written when the values that a call may store in a part it is given began: after the
-// part's own expression, whose lend changes what holds it before any of them is read, for a receiver and for the first
-// argument of a call that has no receiver, and when the call began for any other.
+// StoreSince is the count of the places written when the values that a call may store in a part it is given began: began,
+// when the call did, but lent, after the part's own expression, where the part is what the call computes before all else, at
+// lead: the lend of that part changes what holds it before any of the values is read.
 type StoreSince
-	var arguments as Count
-	var receiver as Count
-	var first as Count
+	var began as Count
+	var lead as Count
+	var lent as Count
 
-	static function make(arguments Count, receiver Count, first Count) returns StoreSince
-		return StoreSince{arguments: arguments, receiver: receiver, first: first}
-	end 'make'
+	// after is the StoreSince of a call that computes the part at lead, an argument or ast.selfIndex, first, by lent.
+	static function after(lead Count, began Count, lent Count) returns StoreSince
+		return StoreSince{began: began, lead: lead, lent: lent}
+	end 'after'
 
 	// all is the StoreSince of a call whose receiver and arguments are walked as one.
 	static function all(since Count) returns StoreSince
-		return StoreSince{arguments: since, receiver: since, first: since}
+		return StoreSince{began: since, lead: ast.selfIndex, lent: since}
 	end 'all'
 
 	function of(index Count) returns Count
-		if index == ast.selfIndex then return receiver
-		if index == 0 then return first
-		return arguments
+		return lent if index == lead else began
 	end 'of'
 end 'StoreSince'
 

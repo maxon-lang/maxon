@@ -1838,9 +1838,10 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		var out = s
 		let held = o.projections.count()
 		let staleMark = beginTaking(o)
-		for i in 0 upto call.ordered.count() 'args'
+		let order = ast.evaluationOrder(ms.tree(), parts: call.ordered)
+		for (k, i) in order.enumerated() 'args'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(call.unionCase).payloadAt(i).name.clone()
-			out = consumePart(o, p: p, ms: ms, parts: call.ordered, at: i, field: name, s: out)
+			out = consumePart(o, p: p, ms: ms, parts: call.ordered, at: i, more: table.successor(k as Count) < order.count(), field: name, s: out)
 		end 'args'
 		release(o, mark: held)
 		return endLiteral(o, p: p, ms: ms, mark: staleMark, parts: call.ordered, s: out)
@@ -1927,7 +1928,8 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let staleMark = beginTaking(o)
 	let outer = exchange(o.initialising, value: ast.LocalIDList.create(0))
 	var out = s
-	let n = call.ordered.count()
+	let order = ast.evaluationOrder(ms.tree(), parts: call.ordered)
+	let n = order.count()
 	if receiver != 0 'receiver'
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: "self")
 		dest.ownerShutdown = call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown
@@ -1940,8 +1942,8 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			hold(o, p: p, ms: ms, place: receiver, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(call.selfConv))
 		end 'more'
 	end 'receiver'
-	for i in 0 upto n 'args'
-		let arg = call.ordered.get(i)
+	for (k, i) in order.enumerated() 'args'
+		let arg = call.orderedAt(i)
 		if arg == 0 'omitted'
 			declareDefault(o, p: p, ms: ms, site: e, place: i)
 			continue 'args'
@@ -1963,8 +1965,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		end 'lazy' else 'eager'
 			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
 		end 'eager'
-		let next = i + 1
-		if next < n 'more'
+		if table.successor(k as Count) < n 'more'
 			hold(o, p: p, ms: ms, place: arg, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(conv))
 			holdArgument(o, p: p, ms: ms, e: arg)
 		end 'more'
@@ -2127,14 +2128,13 @@ function isCapturedReceiver(o Ownership, e ast.NodeID) returns bool
 end 'isCapturedReceiver'
 
 // consumePart moves the part at of the parts of a literal, or of a case's payload, into its field, and where more parts
-// follow holds it while they are evaluated (holdPart). A part whose move was refused is not held, since what is wrong
+// are computed after it holds it while they are (holdPart). A part whose move was refused is not held, since what is wrong
 // with it is said.
-function consumePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts ast.NodeIDList, at Count, consumes field String, consumes s OwnState) returns OwnState
-	let part = try parts.get(at) otherwise panic("ownership: a literal of {parts.count()} parts has no part {at}")
+function consumePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts ast.NodeIDList, at Count, more bool, consumes field String, consumes s OwnState) returns OwnState
+	let part = table.itemAt(parts, at: at)
 	let said = o.errs.count()
 	let out = consume(o, p: p, ms: ms, e: part, dest: OwnDest.make(OwnDestKind.destField, name: field), s: s)
-	let last = try parts.count() - 1 otherwise 0 as Count
-	if at < last and o.errs.count() == said then holdPart(o, p: p, ms: ms, part: part)
+	if more and o.errs.count() == said then holdPart(o, p: p, ms: ms, part: part)
 	return out
 end 'consumePart'
 
@@ -2474,19 +2474,21 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	var unassigned = Unassigned.none()
 	let held = o.projections.count()
 	let staleMark = beginTaking(o)
-	for i in 0 upto lit.ordered.count() 'fields'
-		if lit.ordered.get(i) == 0 'omitted'
+	let order = ast.evaluationOrder(ms.tree(), parts: lit.ordered)
+	for (k, i) in order.enumerated() 'fields'
+		let part = table.itemAt(lit.ordered, at: i)
+		if part == 0 'omitted'
 			declareDefault(o, p: p, ms: ms, site: e, place: i)
 		end 'omitted' else 'given'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(i).name.clone()
 			if factory 'deferrable'
-				let hidden = deferredLocalAt(o, node: lit.ordered.get(i))
+				let hidden = deferredLocalAt(o, node: part)
 				if hidden != ast.noLocal and out.has(hidden) 'unassigned'
 					unassigned = unassigned.with(name.clone())
 					out = without(out, l: hidden)
 				end 'unassigned'
 			end 'deferrable'
-			out = consumePart(o, p: p, ms: ms, parts: lit.ordered, at: i, field: name, s: out)
+			out = consumePart(o, p: p, ms: ms, parts: lit.ordered, at: i, more: table.successor(k as Count) < order.count(), field: name, s: out)
 		end 'given'
 	end 'fields'
 	release(o, mark: held)
@@ -2522,18 +2524,13 @@ function deferredLocalAt(o Ownership, node ast.NodeID) returns ast.LocalID
 	return ast.noLocal
 end 'deferredLocalAt'
 
-// collectionLitOwn moves each element into the collection, or every key and then every value, the order in which lowering
-// computes them (ir.lowerMapLiteralAs).
+// collectionLitOwn moves each part of the literal into the collection.
 function collectionLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
-	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
 	var out = s
 	let staleMark = beginTaking(o)
-	for column in ast.U32List from [elemsRef, valuesRef] 'columns'
-		for i in 0 upto ms.tree().listLen(column) 'each'
-			out = consume(o, p: p, ms: ms, e: ms.tree().listAt(column, index: i) as ast.NodeID, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
-		end 'each'
-	end 'columns'
+	for part in ast.collectionParts(ms.tree(), e: e) 'parts'
+		out = consume(o, p: p, ms: ms, e: part, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
+	end 'parts'
 	// No collection holds a value that borrows, so no element holds what another lent.
 	return endLiteral(o, p: p, ms: ms, mark: staleMark, parts: ast.NodeIDList.create(0), s: out)
 end 'collectionLitOwn'

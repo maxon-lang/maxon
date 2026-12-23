@@ -1,0 +1,121 @@
+// What is proven of a part of a call or a literal, or of an end of a run of keys or of a for, holds as long as what it was
+// read from does: past a part that only grows the table a key is of, past one that changes another variable, and where the
+// variable changed before the part read it.
+//> pushed 1 2 of 2
+//> read out 1 3 of 3
+//> grown after its run: 0 1 2 of 5, last 4, 7
+//> changed first: 0 1
+//> either end: 2 3
+//> for: 0 1 2 beside 5
+typealias Num = int(0 to 1000)
+
+typealias Index = int(0 to i64.max)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+type Pair
+	export var a as RowKey
+	export var b as RowKey
+	export var rows as Rows
+
+	static function make(consumes t Rows) returns Pair
+		var u = t
+		return Pair{a: u.push(1), b: u.push(2), rows: u}
+	end 'make'
+
+	static function again(consumes p Pair) returns Pair
+		var o = p
+		return Pair{a: o.a, b: o.rows.push(3), rows: o.rows}
+	end 'again'
+
+	function show(what String)
+		print("{what} {rows.get(a)} {rows.get(b)} of {rows.count()}\n")
+	end 'show'
+end 'Pair'
+
+type Walk
+	export var run as KeyRange with RowKey
+	export var last as RowKey
+	export var n as Num
+	export var rows as Rows
+
+	static function make(consumes t Rows) returns Walk
+		var u = t
+		return Walk{run: u.keys(), last: u.push(4), n: grown(u), rows: u}
+	end 'make'
+
+	function show()
+		print("grown after its run:")
+		for k in run 'each'
+			print(" {rows.get(k)}")
+		end 'each'
+		print(" of {rows.count()}, last {rows.get(last)}, {n}\n")
+	end 'show'
+end 'Walk'
+
+function grown(mutates t Rows) returns Num
+	_ = t.push(5)
+	return 7
+end 'grown'
+
+function lower(mutates b RowKey) returns bool
+	b = 0
+	return true
+end 'lower'
+
+function raise(mutates b Num) returns Num
+	b = 5
+	return 5
+end 'raise'
+
+function changedFirst(t Rows, last RowKey)
+	var b = last
+	print("changed first:")
+	for k in t.keys(from: b if lower(b) else b) 'each'
+		print(" {(k - b) as Index}")
+	end 'each'
+	print("\n")
+end 'changedFirst'
+
+function eitherEnd(t Rows, first RowKey, last RowKey)
+	if first > last then return
+	print("either end:")
+	for k in t.keys(to: last, from: first) 'each'
+		print(" {t.get(k)}")
+	end 'each'
+	print("\n")
+end 'eitherEnd'
+
+function counted(start Num)
+	let first = start
+	var other = 9 as Num
+	print("for:")
+	for i in first to raise(other) 'each'
+		print(" {(i - first) as Num}")
+	end 'each'
+	print(" beside {other}\n")
+end 'counted'
+
+function main() returns ExitCode
+	let pair = Pair.make(Rows.create())
+	pair.show("pushed")
+	let again = Pair.again(pair)
+	again.show("read out")
+	var t = Rows.create()
+	_ = t.push(0)
+	_ = t.push(1)
+	_ = t.push(2)
+	let walk = Walk.make(t)
+	walk.show()
+	var u = Rows.create()
+	_ = u.push(1)
+	let second = u.push(2)
+	changedFirst(u, last: second)
+	_ = u.push(3)
+	let last = u.push(4)
+	eitherEnd(u, first: second, last: last)
+	counted(3)
+	return 0
+end 'main'

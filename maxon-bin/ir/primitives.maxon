@@ -276,24 +276,29 @@ function visitCollectionLitExpr(mutates l Lowerer, p ast.Project, mutates ms ast
 	return lowerCollectionLit(l, p: p, ms: ms, e: e, ty: exprType(p, module: l.module, node: e), again: false)
 end 'visitCollectionLitExpr'
 
-// lowerMapLiteral builds the map of a literal as maxon's does: the keys and the values each in an array of its own, in the
-// order they are written, which the init that the check chose consumes, moving each pair into a new map of type ty.
-function lowerMapLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID) returns Reg
-	return lowerMapLiteralAs(l, p: p, ms: ms, e: e, info: callInfoAt(p, module: l.module, node: e), ty: ty, again: false)
-end 'lowerMapLiteral'
-
-// lowerMapLiteralAs is lowerMapLiteral by the call of the init that info records, which the check chose for the literal
-// itself or, with again, for a use of a constant that builds it again as another type.
+// lowerMapLiteralAs builds the map of a literal of type ty as maxon's does, by the call of the init that info records, which
+// the check chose for the literal or, with again, for a use of a constant that builds it again as another type: the keys and
+// the values each in an array of its own, which the init consumes, moving each pair into a new map. Both arrays are in flight
+// from before the first part is computed.
 function lowerMapLiteralAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, ty ast.TypeID, again bool) returns Reg
 	let site = siteOf(l, p: p, node: e)
 	let target = callee(l, p: p, ms: ms, node: e, info: info, receiver: 0 as ast.NodeID)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let columns = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: applied).typeArgs)
 	let mark = l.pending.count()
-	let keys = columnArray(l, p: p, ms: ms, site: site, ref: ast.collectionLitExprElemsRef(p.moduleAt(l.mi).tree, id: e), element: try columns.get(0) otherwise panic("columns: index out of range"), again: again)
-	let values = columnArray(l, p: p, ms: ms, site: site, ref: ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e), element: try columns.get(1) otherwise panic("columns: index out of range"), again: again)
+	let pairs = p.moduleAt(l.mi).tree.listLen(ast.collectionLitExprElemsRef(p.moduleAt(l.mi).tree, id: e))
+	let keys = emptyColumn(l, p: p, ms: ms, site: site, element: table.itemAt(columns, at: 0), count: pairs)
+	let values = emptyColumn(l, p: p, ms: ms, site: site, element: table.itemAt(columns, at: 1), count: pairs)
+	let both = l.pending.count()
+	for (k, part) in ast.collectionParts(p.moduleAt(l.mi).tree, e: e).enumerated() 'parts'
+		if k mod 2 == 0 'key'
+			pushColumnPart(l, p: p, ms: ms, column: keys, node: part, keeps: both, again: again)
+		end 'key' else 'value'
+			pushColumnPart(l, p: p, ms: ms, column: values, node: part, keeps: both, again: again)
+		end 'value'
+	end 'parts'
 	let made = newReg(l, kind: kindOfType(p, ms: ms, t: applied))
-	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(keys, b: values), err: noReg)
+	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(keys.into.arr, b: values.into.arr), err: noReg)
 	popPending(l, n: mark)
 	return made
 end 'lowerMapLiteralAs'
@@ -310,30 +315,51 @@ function visitRangeExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return made
 end 'visitRangeExpr'
 
-// columnArray is a new array of the expressions of a column of a literal, each converted to element, which is in flight
-// from here on.
-function columnArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, ref diag.U32, element ast.TypeID, again bool) returns Reg
+// LiteralArray is the array that the elements of a literal, or a column of a map literal, are pushed into.
+type LiteralArray
+	var box as ArrayBox
+	var arr as Reg
+
+	static function make(consumes box ArrayBox, arr Reg) returns LiteralArray
+		return LiteralArray{box: box, arr: arr}
+	end 'make'
+end 'LiteralArray'
+
+// LiteralColumn is one of the two arrays of a map literal: the type that each expression it takes is converted to, and the
+// array, of type t, being filled.
+type LiteralColumn
+	var element as ast.TypeID
+	var t as ast.TypeID
+	var into as LiteralArray
+
+	static function make(element ast.TypeID, t ast.TypeID, consumes into LiteralArray) returns LiteralColumn
+		return LiteralColumn{element: element, t: t, into: into}
+	end 'make'
+end 'LiteralColumn'
+
+// emptyColumn is a column of a map literal of count pairs, its array in flight from here on.
+function emptyColumn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, element ast.TypeID, count Count) returns LiteralColumn
 	let t = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: element)
-	let box = arrayOf(l, p: p, ms: ms, site: site, t: t)
-	let mark = l.pending.count()
-	let arr = literalInFlight(l, p: p, ms: ms, box: box, t: t, count: p.moduleAt(l.mi).tree.listLen(ref))
-	for i in 0 upto p.moduleAt(l.mi).tree.listLen(ref) 'each'
-		let node = p.moduleAt(l.mi).tree.listAt(ref, index: i) as ast.NodeID
-		let part = partAgain(l, p: p, node: node, t: element) if again else ExprRef.make(l.module, node: node)
-		let converted = exprIn(l, p: p, ms: ms, e: part) if part.builtAs != ast.noType else lowerConverted(l, p: p, ms: ms, e: node, target: element)
-		let v = arrayHeld(l, p: p, ms: ms, v: converted, t: element, holder: t)
-		pushLiteralElement(l, p: p, ms: ms, box: box, arr: arr, v: v, mark: mark)
-	end 'each'
-	return arr
-end 'columnArray'
+	let into = literalInFlight(l, p: p, ms: ms, site: site, t: t, count: count)
+	return LiteralColumn.make(element, t: t, into: into)
+end 'emptyColumn'
+
+// pushColumnPart computes the expression node, converted to the element of column, and moves it into its array.
+function pushColumnPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, column LiteralColumn, node ast.NodeID, keeps Count, again bool)
+	let part = partAgain(l, p: p, node: node, t: column.element) if again else ExprRef.make(l.module, node: node)
+	let converted = exprIn(l, p: p, ms: ms, e: part) if part.builtAs != ast.noType else lowerConverted(l, p: p, ms: ms, e: node, target: column.element)
+	let v = arrayHeld(l, p: p, ms: ms, v: converted, t: column.element, holder: column.t)
+	pushLiteralElement(l, p: p, ms: ms, into: column.into, v: v, keeps: keeps)
+end 'pushColumnPart'
 
 // literalInFlight is a new array of type t with room for the count elements of a literal before they are pushed, so that no
-// push grows it, and its drop pending from the position mark that the caller took before.
-function literalInFlight(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, t ast.TypeID, count Count) returns Reg
+// push grows it, and its drop pending from here on.
+function literalInFlight(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID, count Count) returns LiteralArray
+	let box = arrayOf(l, p: p, ms: ms, site: site, t: t)
 	let arr = literalArray(l, p: p, ms: ms, box: box, count: count)
 	let flight = dropType(l, p: p, ms: ms, t: t)
 	l.pending.push(PendingDrop.ofReg(arr, ty: flight))
-	return arr
+	return LiteralArray.make(box, arr: arr)
 end 'literalInFlight'
 
 function literalArray(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, count Count) returns Reg
@@ -342,30 +368,28 @@ function literalArray(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box 
 	return arrayNewWith(l, p: p, ms: ms, box: box, count: n)
 end 'literalArray'
 
-// pushLiteralElement moves v, an element of the literal that is in flight above the position mark, into arr, which owns it
-// from then on: what was pending for it is released, so that a failure of a later element drops it once, with arr.
-function pushLiteralElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, v Reg, mark Count)
-	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: v)
-	popPending(l, n: table.successor(mark))
+// pushLiteralElement moves v, an element of a literal, into the array into, which owns it from then on: what was pending for
+// it past the first keeps, the arrays of the literal and what is older, is released, so that a failure of a later element
+// drops it once, with its array.
+function pushLiteralElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, into LiteralArray, v Reg, keeps Count)
+	arrayPush(l, p: p, ms: ms, box: into.box, arr: into.arr, v: v)
+	popPending(l, n: keeps)
 end 'pushLiteralElement'
 
 // lowerCollectionLit builds the collection of type ty from the literal at e.
 function lowerCollectionLit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, again bool) returns Reg
 	let site = siteOf(l, p: p, node: e)
-	let elemsRef = ast.collectionLitExprElemsRef(p.moduleAt(l.mi).tree, id: e)
-	let valuesRef = ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e)
-	if p.moduleAt(l.mi).tree.listLen(valuesRef) > 0 then return lowerMapLiteral(l, p: p, ms: ms, e: e, ty: ty)
-	let box = arrayOf(l, p: p, ms: ms, site: site, t: ty)
+	if p.moduleAt(l.mi).tree.listLen(ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e)) > 0 then return lowerMapLiteralAs(l, p: p, ms: ms, e: e, info: callInfoAt(p, module: l.module, node: e), ty: ty, again: false)
 	let mark = l.pending.count()
-	let collection = literalInFlight(l, p: p, ms: ms, box: box, t: ty, count: p.moduleAt(l.mi).tree.listLen(elemsRef))
-	for i in 0 upto p.moduleAt(l.mi).tree.listLen(elemsRef) 'each'
-		let node = p.moduleAt(l.mi).tree.listAt(elemsRef, index: i) as ast.NodeID
+	let elements = ast.collectionParts(p.moduleAt(l.mi).tree, e: e)
+	let collection = literalInFlight(l, p: p, ms: ms, site: site, t: ty, count: elements.count())
+	for node in elements 'each'
 		let part = partAgain(l, p: p, node: node, t: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0)) if again else ExprRef.make(l.module, node: node)
 		let first = heldIn(l, p: p, ms: ms, e: part, holder: ty)
-		pushLiteralElement(l, p: p, ms: ms, box: box, arr: collection, v: first, mark: mark)
+		pushLiteralElement(l, p: p, ms: ms, into: collection, v: first, keeps: table.successor(mark))
 	end 'each'
 	popPending(l, n: mark)
-	return collection
+	return collection.arr
 end 'lowerCollectionLit'
 
 // visitFromExpr lowers `Type from value`: an array is the literal built as that type, and any other type is
@@ -385,7 +409,6 @@ end 'visitFromExpr'
 // lowerIntrinsic lowers a call of a built-in method into the runtime entries of its primitive.
 function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic
-	if ownsOperands(op) then return recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: noReg, args: RegList.create(0))
 	if op == ast.Intrinsic.intrArrayAppend 'append'
 		let slice = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArraySlice, mustTry: true)
 		var copied = 0 as ast.NodeID
@@ -408,31 +431,21 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		end 'fused'
 	end 'append'
 	let mark = l.pending.count()
+	let places = l.writeBacks.count()
 	var recv = noReg
 	if c.receiver != 0 then recv = lowerRead(l, p: p, ms: ms, e: c.receiver)
-	let base = l.args.count()
-	// An array keeps the words of a value held in place that it consumes itself, so its primitives take the words' address.
+	// An array keeps the words of a value held in place that it consumes itself, as the place of an exchange does, so their
+	// primitives take the words' address.
 	var collection = c.node
 	if c.receiver != 0 then collection = c.receiver
-	let onArray = isArray(l, p: p, ms: ms, collection: exprType(p, module: l.module, node: collection))
-	for i in 0 upto c.ordered.count() 'each'
-		if c.ordered.get(i) == 0 'defaulted'
-			let word = konst(l, value: try c.info.paramSpecAt(i).defaultCase as Word otherwise panic("ir: a case index is out of range"))
-			pushArg(l, v: word)
-			continue 'each'
-		end 'defaulted'
-		if onArray 'array'
-			let given = lowerConverted(l, p: p, ms: ms, e: c.ordered.get(i), target: c.info.paramSpecAt(i).ty)
-			pushArg(l, v: given)
-			continue 'each'
-		end 'array'
-		let v = argValue(l, p: p, ms: ms, c: c, index: i)
-		pushArg(l, v: v)
-	end 'each'
+	let first = firstOperand(op)
+	let ownsWords = first == OperandForm.place or isArray(l, p: p, ms: ms, collection: exprType(p, module: l.module, node: collection))
+	let args = orderedArgs(l, p: p, ms: ms, c: c, taker: ArgumentTaker.builtin(first, ownsWords: ownsWords))
 	// The primitive has the arguments now, and drops what it was given itself when it fails, as a callee does.
 	popPending(l, n: mark)
-	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: recv, args: argsSince(l, base: base))
-	popArgs(l, n: base)
+	fillPlaces(l, mark: places)
+	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: recv, args: args)
+	writeBack(l, p: p, ms: ms, mark: places)
 	return result
 end 'lowerIntrinsic'
 
@@ -1004,15 +1017,13 @@ function dropEmpty(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'dropEmpty'
 
 // lowerExchange moves the new value into a place and gives the value that was there to the caller, so the place is never
-// dropped and a type without Droppable can be replaced. The value is computed before the place is addressed, so that
-// computing it cannot leave the address stale.
+// dropped and a type without Droppable can be replaced. The place is addressed before the value is computed: what holds it is
+// lent until the swap, so a value that would change it, and so could leave the address stale, is refused (E3186).
 function lowerExchange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let value = lowerConverted(l, p: p, ms: ms, e: c.orderedAt(1), target: c.info.paramSpecAt(1).ty)
-	let places = l.writeBacks.count()
-	let addr = address(l, p: p, ms: ms, e: c.orderedAt(0))
-	fillPlaces(l, mark: places)
+	let addr = argAt(args, index: 0)
+	let value = argAt(args, index: 1)
 	let t = exprType(p, module: l.module, node: c.node)
-	let old = match held(l, p: p, ms: ms, t: t) 'holding'
+	return match held(l, p: p, ms: ms, t: t) 'holding'
 		heldAddress(words) gives exchangeWords(l, addr: addr, value: value, words: words)
 		heldWord gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
 		heldString gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
@@ -1021,8 +1032,6 @@ function lowerExchange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
-	writeBack(l, p: p, ms: ms, mark: places)
-	return old
 end 'lowerExchange'
 
 // exchangeWords gives the place at addr of a value held in place in words words the words of value, and the caller the

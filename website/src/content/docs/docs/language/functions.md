@@ -45,7 +45,8 @@ Maxon calls use a **first-positional, rest-named** rule:
   has no default`). For a method the first parameter is the one after the receiver; for a service
   message, the one after `self`.
 - Every later argument is written `name: value`; omitting a label is **E2053**.
-- Named arguments may appear in any order, and parameters with defaults may be omitted.
+- Named arguments may appear in any order, and parameters with defaults may be omitted. The arguments are
+  [computed in the order they are written](/docs/language/expressions/#evaluation-order), and then the defaults of those left out.
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -64,7 +65,8 @@ end 'main'
 ## Default Values
 
 A parameter may declare a default, used when the call omits that argument. The default is any expression —
-a literal, an enum case, a factory call, a byte string — and is evaluated at each call that needs it.
+a literal, an enum case, a factory call, a byte string — and is evaluated at each call that needs it, after
+the arguments that the call writes.
 
 ```maxon
 typealias Retries = int(0 to 10)

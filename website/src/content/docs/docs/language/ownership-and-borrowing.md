@@ -494,8 +494,6 @@ A handler block and its one-line form get one verdict.
 - A value moved into a temporary that nothing takes, as in `(words, 5).1`, ends with the temporary, where the branch of a
   conditional, the arm of a `match`, the right operand of an `and` or an `or`, the condition or the statement that made it
   ends. What it lent is not read past that inside an argument or a part, and anywhere else not once the value has moved.
-- The keys of a map literal are all computed before its first value, so a value may not read what any of its keys moved
-  (**E3102**).
 - A way out that drops a value while a coroutine still reads what it lent is **E3186**.
 
 **A value in flight is alive while the handler waits or loops.** A program sees that where the value holds a promise or a

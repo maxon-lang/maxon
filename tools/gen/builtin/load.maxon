@@ -13,6 +13,16 @@ let arrayName = "Array"
 
 let slotArrayName = "SlotArray"
 
+// firstByValue is how a call takes its first argument where no row of the intrinsic says otherwise, and firstPlace and firstText
+// are what a row may say (ir.OperandForm).
+let firstByValue = "value"
+
+let firstPlace = "place"
+
+let firstText = "text"
+
+let stringName = "String"
+
 let requiresNone = "none"
 
 let requiresIndexBelow = "indexBelow"
@@ -165,7 +175,7 @@ end 'Lowering'
 type Intrinsic
 	export var name as String
 	export var checked as bool
-	export var ownsOperands as bool
+	export var first as String
 	export var runtimeOnly as bool
 	export var mayOverlap as bool
 	export var needsAvx2 as bool
@@ -188,11 +198,11 @@ type Intrinsic
 		let count = try said.countEffect(f.intrinsic)
 		var width = defaultWidth
 		if said.width.isSome() then width = said.width.clone().unwrap()
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), familyFacts: sortedFacts(f)}
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, first: textOr(f.first, fallback: firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, reaches: Option.none, constant: Option.none, on: Option.none, familyFacts: StringArray.create(0)}
+		return Intrinsic{name: name, checked: false, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, reaches: Option.none, constant: Option.none, on: Option.none, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 
@@ -228,7 +238,7 @@ function sameLowering(a Fn, b Fn) returns bool
 	let f = a.row.clone()
 	let g = b.row.clone()
 	let sameEntry = tsv.sameText(f.entry, b: g.entry) and (not f.entry.isSome() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
-	return sameEntry and tsv.sameText(f.reaches, b: g.reaches) and tsv.sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.ownsOperands == g.ownsOperands and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and tsv.sameText(onText(f), b: onText(g))
+	return sameEntry and tsv.sameText(f.reaches, b: g.reaches) and tsv.sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and tsv.sameText(f.first, b: g.first) and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and tsv.sameText(onText(f), b: onText(g))
 end 'sameLowering'
 
 // Said is what the rows of an intrinsic read so far say of its columns, a column none where none of them says it, and whether
@@ -351,6 +361,7 @@ export union FnError implements Error
 	constantParam(key String, index Count)
 	constantChecked(key String)
 	onSystem(key String, system String)
+	firstParameter(key String, first String)
 	entryLowering(key String)
 	entrySpans(key String, entry String, spans String)
 	entryReceiver(key String, receiver String)
@@ -411,7 +422,8 @@ export union FnError implements Error
 			constantParam(key, index) gives "{key}: the constant operand is argument {index}, which is no Count parameter of the row"
 			constantChecked(key) gives "{key}: a row with a constant operand is not also checked, whose own check would refuse its arguments"
 			onSystem(key, system) gives "{key}: on names {system}, which is no system of the target table"
-			entryLowering(key) gives "{key}: Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands"
+			firstParameter(key, first) gives "{key}: first={first} is of a row with no receiver whose first parameter it fits, a mutates one for place and a let String for text"
+			entryLowering(key) gives "{key}: Entry is a call of the entry with each argument's value, and the row takes its first otherwise"
 			entrySpans(key, entry, spans) gives "{key}: Entry names {entry} and Spans {spans}; a row that is one call of its span entry names it in both"
 			entryReceiver(key, receiver) gives "{key}: Entry gives the entry the receiver as a word, which a row that takes it {receiver} does not have"
 			entryNoEntry(key, entry) gives "{key}: Entry names {entry}, which is no entry the IR calls"
@@ -707,11 +719,23 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 		if params != 0 or f.result.name != boolName then throw FnError.measureBool(key, measure: measure.clone())
 	end 'isEmpty'
 	if row.proven.isSome() and not row.thrown.isSome() then throw FnError.provenThrows(key)
+	try checkFirst(f, key: key)
 	try checkSpans(f, key: key, runtime: runtime)
 	try checkEntry(f, key: key, runtime: runtime)
 	try checkReaches(f, key: key, runtime: runtime)
 	try checkConstant(f, key: key)
 end 'checkColumns'
+
+// checkFirst holds how a row takes its first argument to the parameter it is of.
+function checkFirst(f Fn, key String) throws FnError
+	let row = f.row.clone()
+	if not row.first.isSome() then return
+	let first = row.first.clone().unwrap()
+	try checkColumnValue(key, column: firstFact, value: row.first, values: [firstPlace, firstText])
+	let param = try f.params.first() otherwise throw FnError.firstParameter(key.clone(), first: first)
+	let fits = param.conv == mutatesConvention if first == firstPlace else param.conv == letConvention and param.ty.name == stringName
+	if not fits or (row.owner.isSome() and not row.isStatic) then throw FnError.firstParameter(key.clone(), first: first)
+end 'checkFirst'
 
 // checkOn holds the systems a row says it lowers on to the systems of the target table.
 function checkOn(f FunctionRow, systems StringArray) throws FnError
@@ -802,7 +826,7 @@ function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	if not row.entry.isSome() then return
 	let entry = row.entry.clone().unwrap()
 	if row.lower.isSome() then throw FnError.lowerEntry(key.clone(), lower: row.lower.clone().unwrap())
-	if row.ownsOperands then throw FnError.entryLowering(key.clone())
+	if row.first.isSome() then throw FnError.entryLowering(key.clone())
 	if row.spans.isSome() and not row.spans.holds(entry) then throw FnError.entrySpans(key.clone(), entry: entry.clone(), spans: row.spans.clone().unwrap())
 	// A mutable array receiver still gives the entry the array box in one word.
 	let mutableArray = row.receiver.holds(mutatesConvention) and (row.owner.holds(arrayName) or row.owner.holds(slotArrayName))

@@ -1,0 +1,132 @@
+// An exchange finds its place before it computes the value, so what holds the place is lent until the swap: a value that
+// grows the array, replaces the record, empties the union or changes the variable would leave the place's address stale.
+typealias Num = int(0 to 1000)
+
+typealias Names = Array with String
+
+typealias Change = function() returns String mutates captures
+
+type Inner
+	export var name as String
+
+	static function make(consumes name String) returns Inner
+		return Inner{name: name}
+	end 'make'
+end 'Inner'
+
+union Held
+	word(text String)
+	none
+end 'Held'
+
+type Outer
+	export var inner as Inner
+	export var names as Names
+
+	static function make() returns Outer
+		return Outer{inner: Inner.make("an old name"), names: ["a"]}
+	end 'make'
+
+	function replaced(mutates self) returns String
+		inner = Inner.make("another name")
+		return "replaced"
+	end 'replaced'
+
+	function at(mutates self) returns borrowed String
+		return self.inner.name
+	end 'at'
+
+	function ofSelf(mutates self)
+		_ = exchange(inner.name, value: self.replaced())
+	end 'ofSelf'
+
+	function ofSelfLent(mutates self)
+		_ = exchange(at(), value: self.replaced())
+	end 'ofSelfLent'
+end 'Outer'
+
+function pushed(mutates names Names) returns String
+	names.push("grown")
+	return "pushed"
+end 'pushed'
+
+function replaced(mutates o Outer) returns String
+	o.inner = Inner.make("other")
+	return "replaced"
+end 'replaced'
+
+function given(consumes names Names) returns String
+	return "{names.count()}"
+end 'given'
+
+function changed(mutates text String) returns String
+	text = "changed"
+	return "changed"
+end 'changed'
+
+function emptied(mutates h Held) returns String
+	h = Held.none
+	return "emptied"
+end 'emptied'
+
+function run(mutates change Change) returns String
+	return change()
+end 'run'
+
+function grownArray(mutates names Names)
+	if names.count() > 0 then _ = exchange(names.get(0), value: pushed(names))
+end 'grownArray'
+
+function grownThroughTry(mutates names Names)
+	_ = exchange(try names.get(0) otherwise return, value: pushed(names))
+end 'grownThroughTry'
+
+function movedArray(consumes given2 Names)
+	var names = given2
+	if names.count() > 0 then _ = exchange(names.get(0), value: given(names))
+end 'movedArray'
+
+function replacedRecord(mutates o Outer)
+	_ = exchange(o.inner.name, value: replaced(o))
+end 'replacedRecord'
+
+function replacedLender(mutates o Outer)
+	_ = exchange(o.at(), value: replaced(o))
+end 'replacedLender'
+
+function changedVariable()
+	var text = "a text"
+	_ = exchange(text, value: changed(text))
+	print(text)
+end 'changedVariable'
+
+function changedByClosure(mutates names Names)
+	if names.count() > 0 then _ = exchange(names.get(0), value: run(function() gives pushed(names)))
+end 'changedByClosure'
+
+function emptiedUnion(mutates h Held)
+	match h 'h'
+		word(mutates text) then _ = exchange(text, value: emptied(h))
+		none then break
+	end 'h'
+end 'emptiedUnion'
+
+function inPart(mutates o Outer, n Num)
+	_ = exchange(o.inner.name, value: "{n}: {replaced(o)}")
+end 'inPart'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 40:35
+// expect-error: E3186 at 44:29
+// expect-error: E3186 at 77:69
+// expect-error: E3186 at 81:64
+// expect-error: E3186 at 86:68
+// expect-error: E3186 at 90:45
+// expect-error: E3186 at 94:39
+// expect-error: E3186 at 99:36
+// expect-error: E3186 at 104:90
+// expect-error: E3186 at 109:61
+// expect-error: E3186 at 115:52

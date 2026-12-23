@@ -1374,7 +1374,8 @@ method instead`).
 
 Every field must have a value when a record is constructed. A field is initialized when:
 
-1. **The declaration supplies a default**, evaluated each time a literal omits the field. The field's type
+1. **The declaration supplies a default**, evaluated each time a literal omits the field, after the fields that
+   the literal writes. The field's type
    comes from the default, which takes one of three shapes:
    - a `true`/`false` literal (`bool`) or a string literal (`String`): `var enabled = true`;
    - `Type.member` or `Type.member(...)` — an enum case or a static factory — typed `Type` and checked
@@ -3664,7 +3665,8 @@ Maxon calls use a **first-positional, rest-named** rule:
   has no default`). For a method the first parameter is the one after the receiver; for a service
   message, the one after `self`.
 - Every later argument is written `name: value`; omitting a label is **E2053**.
-- Named arguments may appear in any order, and parameters with defaults may be omitted.
+- Named arguments may appear in any order, and parameters with defaults may be omitted. The arguments are
+  [computed in the order they are written](#evaluation-order), and then the defaults of those left out.
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -3683,7 +3685,8 @@ end 'main'
 ### Default Values
 
 A parameter may declare a default, used when the call omits that argument. The default is any expression —
-a literal, an enum case, a factory call, a byte string — and is evaluated at each call that needs it.
+a literal, an enum case, a factory call, a byte string — and is evaluated at each call that needs it, after
+the arguments that the call writes.
 
 ```maxon
 typealias Retries = int(0 to 10)
@@ -4082,6 +4085,46 @@ From highest to lowest:
 
 Parentheses override precedence: `(2 + 3) * 5` is `25`. A cast applies to the negated value:
 `-x as Small` is `(-x) as Small`.
+
+### Evaluation Order
+
+The parts of an expression are computed in the order the source writes them: the operands of an operator, the
+receiver of a call and then its arguments, the elements of a tuple or an array, the key and then the value of each
+pair of a map literal, the fields of a record literal, the payloads of a union case and the parts of an
+interpolation. A named argument, a field or a payload is computed where it is written, whatever place its
+declaration has. The [defaults](#default-values) of the parameters and fields left out are computed after the written
+parts, in the order of their declarations. An assignment computes its target before its value, and an
+`exchange(place, value: v)` finds its place before it computes `v`, so `v` may not change what holds the place
+(**E3186**). A
+[conditional expression](#conditional-expression) computes its condition first. The argument of a lazy parameter runs
+where the callee reads it, and so does its default where the call leaves it out.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+typealias Scores = Map with String, Count
+
+function said(what String, n Count) returns Count
+	print("{what} ")
+	return n
+end 'said'
+
+function sum(z Count, a Count, b Count, c Count = said("c", n: 3))
+	print("= {z} {a} {b} {c}\n")
+end 'sum'
+
+function name(what String) returns String
+	print("{what} ")
+	return what.clone()
+end 'name'
+
+function main() returns ExitCode
+	sum(said("z", n: 0), b: said("b", n: 2), a: said("a", n: 1)) // z b a c = 0 1 2 3
+	let scores = [name("ada"): said("36", n: 36), name("alan"): said("41", n: 41)] as Scores
+	print("= {scores.count()}\n") // ada 36 alan 41 = 2
+	return 0
+end 'main'
+```
 
 ### Arithmetic Operators
 
@@ -7603,8 +7646,6 @@ A handler block and its one-line form get one verdict.
 - A value moved into a temporary that nothing takes, as in `(words, 5).1`, ends with the temporary, where the branch of a
   conditional, the arm of a `match`, the right operand of an `and` or an `or`, the condition or the statement that made it
   ends. What it lent is not read past that inside an argument or a part, and anywhere else not once the value has moved.
-- The keys of a map literal are all computed before its first value, so a value may not read what any of its keys moved
-  (**E3102**).
 - A way out that drops a value while a coroutine still reads what it lent is **E3186**.
 
 **A value in flight is alive while the handler waits or loops.** A program sees that where the value holds a promise or a

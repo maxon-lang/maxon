@@ -25,6 +25,46 @@ From highest to lowest:
 Parentheses override precedence: `(2 + 3) * 5` is `25`. A cast applies to the negated value:
 `-x as Small` is `(-x) as Small`.
 
+## Evaluation Order
+
+The parts of an expression are computed in the order the source writes them: the operands of an operator, the
+receiver of a call and then its arguments, the elements of a tuple or an array, the key and then the value of each
+pair of a map literal, the fields of a record literal, the payloads of a union case and the parts of an
+interpolation. A named argument, a field or a payload is computed where it is written, whatever place its
+declaration has. The [defaults](/docs/language/functions/#default-values) of the parameters and fields left out are computed after the written
+parts, in the order of their declarations. An assignment computes its target before its value, and an
+`exchange(place, value: v)` finds its place before it computes `v`, so `v` may not change what holds the place
+(**E3186**). A
+[conditional expression](#conditional-expression) computes its condition first. The argument of a lazy parameter runs
+where the callee reads it, and so does its default where the call leaves it out.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+typealias Scores = Map with String, Count
+
+function said(what String, n Count) returns Count
+	print("{what} ")
+	return n
+end 'said'
+
+function sum(z Count, a Count, b Count, c Count = said("c", n: 3))
+	print("= {z} {a} {b} {c}\n")
+end 'sum'
+
+function name(what String) returns String
+	print("{what} ")
+	return what.clone()
+end 'name'
+
+function main() returns ExitCode
+	sum(said("z", n: 0), b: said("b", n: 2), a: said("a", n: 1)) // z b a c = 0 1 2 3
+	let scores = [name("ada"): said("36", n: 36), name("alan"): said("41", n: 41)] as Scores
+	print("= {scores.count()}\n") // ada 36 alan 41 = 2
+	return 0
+end 'main'
+```
+
 ## Arithmetic Operators
 
 | Operator | Meaning | Operands |

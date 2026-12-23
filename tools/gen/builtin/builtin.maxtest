@@ -664,6 +664,7 @@ function changed(owner String, name String, column String, value String, field S
 	let i = t.at(owner, name: name, field: field)
 	var f = t.row(i)
 	match column 'column'
+		"first" then f.first = tsv.optionalCell(value)
 		"requires" then f.requirement = tsv.optionalCell(value)
 		"count" then f.count = tsv.optionalCell(value)
 		"measure" then f.measure = tsv.optionalCell(value)
@@ -730,7 +731,7 @@ test 'a row that is one call of its entry says how the lowering calls it'
 	if loweringText(intrinsicNamed(b, name: "PromiseIsComplete")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAsyncComplete, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)" then panic("Promise.isComplete's receiver")
 	if loweringText(intrinsicNamed(b, name: "AesGcmOpen")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAesGcmOpenSpans, recv: noReg, args: args, result: EntryResult.entryResultWord, spans: spanReads(Rt.rtAesGcmOpenSpans), fails: false)" then panic("aesGcmOpen's spans")
 	changed("String", name: "from", column: "spans", value: "AesGcmInitSpans").expectRefused("a row that is one call of its span entry names it in both")
-	changed("", name: "exchange", column: "entry", value: "ArrayLen").expectRefused("Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands")
+	changed("", name: "exchange", column: "entry", value: "ArrayLen").expectRefused("Entry is a call of the entry with each argument's value, and the row takes its first otherwise")
 	if not entryCallOf(intrinsicNamed(b, name: "ArrayAwaitAny")).receives then panic("awaitAny needs the array box")
 	changed("Promise", name: "isComplete", column: "receiver", value: "mutates").expectRefused("Entry gives the entry the receiver as a word, which a row that takes it mutates does not have")
 	changed("Clock", name: "nowNanos", column: "thrown", value: "FileAccessError").expectRefused("the rows of intrinsic ClockNowNanos disagree on how it is checked or lowered")
@@ -742,6 +743,17 @@ test 'a row that is one call of its entry says how the lowering calls it'
 	changed("Builtins", name: "fileInfo", column: "reaches", value: "Alloc").expectRefused("Reaches names Alloc, which is no entry the IR calls")
 	changed("Builtins", name: "fileDelete", column: "reaches", value: "OsDelete").expectRefused("Reaches names OsDelete, and Entry the same call, which is the row's whole lowering and so reaches it already")
 end 'a row that is one call of its entry says how the lowering calls it'
+
+test 'a row that takes its first argument by its place or as text says so, and every other by its value'
+	let dispatch = intrinsicsText(Tables.read().loaded())
+	if not dispatch.contains("\tif op == ast.Intrinsic.intrExchange 'intrExchange'\n\t\treturn OperandForm.place\n") then panic("the place of an exchange")
+	if not dispatch.contains("\tif op == ast.Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn OperandForm.text\n") then panic("the name of an import")
+	if not dispatch.contains("\tif op == ast.Intrinsic.intrArraySet 'intrArraySet'\n\t\treturn OperandForm.value\n") then panic("the index of a set")
+	changed("", name: "exchange", column: "first", value: "text").expectRefused(".exchange: first=text is of a row with no receiver whose first parameter it fits")
+	changed("Builtins", name: "ucdByteAt", column: "first", value: "place").expectRefused("first=place is of a row with no receiver whose first parameter it fits")
+	changed("Array", name: "push", column: "first", value: "place").expectRefused("first=place is of a row with no receiver whose first parameter it fits")
+	changed("", name: "exchange", column: "first", value: "address").expectRefused("address")
+end 'a row that takes its first argument by its place or as text says so, and every other by its value'
 
 test 'a row of a family is lowered by the handler of the family, given the words of its parameters'
 	let b = Tables.read().loaded()

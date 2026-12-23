@@ -22,7 +22,7 @@ end 'isKeyRun'
 
 // keyRunOf is what is known of the run the expression e gives: a call of a table's keys() on a table the analysis follows,
 // whose end is the table's count or the argument it names, or a place that holds a run, whose fields are its start and its
-// end.
+// end. An end whose place changed since the call read it is not known: a later part of the call may change what an earlier read.
 function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns KeyRun
 	var run = KeyRun.unknown()
 	if ms.tree().kindOf(e) == ast.NodeKind.callExpr 'call'
@@ -36,10 +36,10 @@ function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.Nod
 		if op == ast.Intrinsic.intrTableKeys 'whole'
 			run.startsAtZero = true
 		end 'whole' else 'from'
-			run.start = rangeOffsetOf(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 0))
+			run.start = runEndGiven(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 0))
 		end 'from'
 		if op == ast.Intrinsic.intrTableKeysBetween 'between'
-			run.endExclusive = rangeOffsetOf(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 1))
+			run.endExclusive = runEndGiven(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 1))
 			return run
 		end 'between'
 		match consumes rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap())) 'table'
@@ -58,6 +58,11 @@ function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.Nod
 	if stored.isSome() then run.endExclusive = stored
 	return run
 end 'keyRunOf'
+
+// runEndGiven is the offset of the start or the end e that a call of keys names, as it was where the call read it.
+function runEndGiven(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
+	return rangeOffsetSince(r, p: p, ms: ms, e: e, since: valueSince(r, e: e))
+end 'runEndGiven'
 
 // runField is the field of a run held at the place at, as an offset by nothing, where the place is not too deep to follow.
 function runField(at Place, field Count, node ast.NodeID) returns Option with Offset

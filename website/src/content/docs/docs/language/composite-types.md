@@ -59,7 +59,8 @@ method instead`).
 
 Every field must have a value when a record is constructed. A field is initialized when:
 
-1. **The declaration supplies a default**, evaluated each time a literal omits the field. The field's type
+1. **The declaration supplies a default**, evaluated each time a literal omits the field, after the fields that
+   the literal writes. The field's type
    comes from the default, which takes one of three shapes:
    - a `true`/`false` literal (`bool`) or a string literal (`String`): `var enabled = true`;
    - `Type.member` or `Type.member(...)` — an enum case or a static factory — typed `Type` and checked

@@ -107,6 +107,11 @@ type Ranges
 	// get lent (elementMoved).
 	export var elementReads as ElementReads
 	export var readOrder as ast.NodeIDList
+	// valueReads says by node how many places were written when the walk last evaluated an end of a run of keys that a call
+	// names, or a push or a check of a table: what judges the value later reads the state after whatever ran since.
+	export var valueReads as ElementReads
+	// grown are the writes of written that only grow a table, in order.
+	export var grown as GrownTables
 	// arguments are the arguments met in the statements being walked whose values have places of their own (rangeArgument).
 	export var arguments as ast.NodeIDList
 	export var states as States
@@ -144,7 +149,7 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
@@ -391,6 +396,10 @@ function forgetWalked(mutates r Ranges, written Count, reads Count)
 	while r.written.count() > written 'unwritten'
 		_ = r.written.pop()
 	end 'unwritten'
+	while r.grown.count() > 0 'ungrown'
+		if r.grown.get(r.grown.count() - 1).write < written then break
+		_ = r.grown.pop()
+	end 'ungrown'
 	while r.readOrder.count() > reads 'unread'
 		r.elementReads.insert(r.readOrder.pop() as Count, value: maxElementCount)
 	end 'unread'
@@ -495,9 +504,46 @@ end 'rangeWrite'
 // follows.
 function rangeAffect(mutates r Ranges, place Place, effect ast.CountEffect)
 	if not rangeTouch(r, place: place) then return
+	if effect == ast.CountEffect.countKeep or effect == ast.CountEffect.countGrow or effect == ast.CountEffect.countGrowOne then rangeNoteGrown(r, table: place)
 	let st = r.st
 	r.states.listAt(st).affectCollection(place, effect: effect)
 end 'rangeAffect'
+
+// rangeNoteGrown notes that the write rangeTouch has just noted only grows the table at the place table.
+function rangeNoteGrown(mutates r Ranges, table Place)
+	if not r.tables or r.written.count() == 0 then return
+	r.grown.push(GrownTable.make(r.written.count() - 1, table: table.clone()))
+end 'rangeNoteGrown'
+
+// tableReplaced is whether the table at the place table may be another one than it was when since places had been written: a
+// key or a run of keys read before then names elements of the one that was there, and stays the table's while it only grows.
+function tableReplaced(r Ranges, table Place, since Count) returns bool
+	for i in since upto r.written.count() 'writes'
+		if r.written.get(i).changes(table) and not onlyGrown(r, write: i, at: table) then return true
+	end 'writes'
+	return false
+end 'tableReplaced'
+
+// onlyGrown is whether the write at write of written only grows the table at the place at.
+function onlyGrown(r Ranges, write Count, at Place) returns bool
+	var last = r.grown.count()
+	while last > 0 'grown'
+		last = last - 1
+		if table.itemAt(r.grown, at: last).write < write then return false
+		if table.itemAt(r.grown, at: last).write == write and table.itemAt(r.grown, at: last).table.same(at) then return true
+	end 'grown'
+	return false
+end 'onlyGrown'
+
+// rangeNoteValue notes that the walk has just evaluated the expression e (Ranges.valueReads).
+function rangeNoteValue(mutates r Ranges, e ast.NodeID)
+	r.valueReads.insert(e as Count, value: r.written.count())
+end 'rangeNoteValue'
+
+// valueSince is how many places had been written when the walk last evaluated e, one of those rangeNoteValue notes.
+function valueSince(r Ranges, e ast.NodeID) returns Count
+	return r.valueReads.expect(e as Count, what: "a value whose evaluation the walk noted")
+end 'valueSince'
 
 // rangeTouch notes that a place changes, in a state of its own to change, and says whether a path reaches the change.
 function rangeTouch(mutates r Ranges, place Place) returns bool
@@ -1003,14 +1049,18 @@ function rangeForStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 		return
 	end 'forEach'
 	let from = rangeEval(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
+	let sinceFrom = r.written.count()
 	let upper = rangeEval(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))
-	let trips = tripBound(from, upper: upper, inclusive: ast.forStmtInclusive(ms.tree(), id: s))
+	// Asked before the top of the loop, which writes places of its own.
+	let startKept = rangeOffsetSince(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), since: sinceFrom).isSome()
+	let ends = LoopEnds.make(from, upper: upper, startKept: startKept)
+	let trips = tripBound(ends.from, upper: ends.upper, inclusive: ast.forStmtInclusive(ms.tree(), id: s))
 	let times = rangeScaleTimes(r, trips: trips)
 	let bounded = r.bounds.count()
-	rangeLoopHead(r, p: p, ms: ms, s: s, from: from, upper: upper, trips: trips)
+	rangeLoopHead(r, p: p, ms: ms, s: s, ends: ends, trips: trips)
 	let top = rangeKeep(r)
 	r.frames.push(RangeFrame.make(s))
-	let body = rangeLoopBody(r, p: p, ms: ms, s: s, top: top, from: from, upper: upper)
+	let body = rangeLoopBody(r, p: p, ms: ms, s: s, top: top, ends: ends)
 	rangeForBody(r, p: p, ms: ms, s: s, top: top, body: body)
 	while r.bounds.count() > bounded 'unbind'
 		_ = r.bounds.pop()
@@ -1093,19 +1143,33 @@ function walksDrain(r Ranges, s ast.NodeID) returns bool
 	return r.typing.drains.has(s as Count)
 end 'walksDrain'
 
+// LoopEnds are the spans of the bounds of a for loop where it evaluated them, and whether the lower bound's place still holds
+// the value it gave, which the upper bound, evaluated after it, may change.
+type LoopEnds
+	export var from as Span
+	export var upper as Span
+	export var startKept as bool
+
+	static function make(consumes from Span, consumes upper Span, startKept bool) returns LoopEnds
+		return LoopEnds{from: from, upper: upper, startKept: startKept}
+	end 'make'
+end 'LoopEnds'
+
 // rangeLoopBody is the state in the body of a for loop, whose variable lies between the bounds: the state at the top of
 // the loop when the variable has no span to know.
-function rangeLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, from Span, upper Span) returns Count
+function rangeLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, ends LoopEnds) returns Count
 	let counter = loopCounter(r, s: s, top: top)
 	if not counter.isSome() then return top
 	let local = counter.unwrap()
 	let ty = r.typing.localType(local)
 	if not ast.isIntType(ms.types, reads: p.types, t: ty) then return top
-	var hi = upper.hi.clone()
+	var hi = ends.upper.hi.clone()
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
-	let v = Span.make(from.lo.clone(), hi: hi).clamp(heldSpan(ms.types, reads: p.types, t: ty))
+	let v = Span.make(ends.from.lo.clone(), hi: hi).clamp(heldSpan(ms.types, reads: p.types, t: ty))
 	let bound = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))
-	let start = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
+	var start as Option with Offset
+	start = Option.none
+	if ends.startKept then start = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
 	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: bound, start: start)
 end 'rangeLoopBody'
 

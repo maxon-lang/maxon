@@ -1932,7 +1932,8 @@ names the type and the function. Every copy decision goes through it:
   borrows the payload from `x`, or lends it to be changed with `case(mutates p)`, a marker that a consuming match refuses
   since its arm owns the payload. Lowering moves each payload out of the box with `moveat` and drops the box alone.
 - `exchange(place, value: v)` moves `v` into a place (`mutates`) and gives back what was there, so a place that holds
-  a value that cannot be dropped can still be replaced.
+  a value that cannot be dropped can still be replaced. It finds the place first, so what holds it is lent until the swap and a
+  `v` that changes that is `E3186`.
 - **Closures.** A closure drops what it owns with its last copy, so a value it owns must be `Droppable` (`E3919`); what it
   borrows it does not drop.
 - A message that would have the reader write `.clone()` suggests it only for a type that has `Copyable`; for another it
@@ -2419,8 +2420,8 @@ interpreter, and any other array a word; the program cannot tell, except by how 
 
 **Array and map literals.** `[a, b, c]` is an `Array` and `[k: v, l: w]` the standard library's `Map`, written on one line with at least one element:
 `[]` is `E2015`, as in maxon (its element type cannot be inferred). A literal is what the explicit code
-does: an empty collection, then a `push` or an `upsert` of each element in the order written, a map's keys all computed before its
-first value (`ir.lowerMapLiteralAs`), so each element is checked against
+does: an empty collection, then a `push` or an `upsert` of each element in the order written, a map's pairs computed in that order,
+each key before its value (`ir.lowerMapLiteralAs`), so each element is checked against
 `value` (and `key`) as that call's argument is, moved in under the same rules, and a later `upsert` of a key replaces its value. The
 element type is the one the context expects when it is an `Array with T` or the library's `Map with (K, V)` (an argument, a return, a field, an
 assignment, a typealias'd `let`), else the first element's, with a later integer joined to it as the branches of a conditional are
@@ -4502,6 +4503,13 @@ reader's, and a default that is a function value is the
 argument the call passes (see "Services", stored code). A call may leave out any parameter that has a default; the first argument may be named when the
 first parameter has a default (`connect(retries: 5)`), a later argument is always named, and a missing parameter with no default
 is `E3036` as before, which counts the arguments the author writes and names the range from the parameters with no default to all of them (`'connect' expects 0 to 2 argument(s) but 3 were provided`).
+
+A call computes the arguments it writes in the order it writes them, and then the defaults it leaves out in the order of the
+parameters, but a lazy parameter's argument or default runs where the callee reads it. The fields of a record literal, the
+payloads of a case and the arguments of a built-in likewise: `ast.evaluationOrder` gives their order, and `ast.collectionParts`
+that of a map literal's keys and values, to lowering and to each check that follows what a program does. `ir.orderedArgs`
+alone computes the arguments of a call; a built-in that takes its first argument by its place or as text (`first=` in
+`builtins_functions.tsv`) says so there. The target of an assignment is computed before its value.
 
 A default that is the plain name `__line__` or `__file__` alone is the position of the call that leaves the argument out, as
 maxon's is (`specs/source-location-defaults.md`): the line of the name the call calls (`Tree.reportStartOf` of the call, so a

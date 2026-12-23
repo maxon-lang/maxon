@@ -1,0 +1,336 @@
+// exchange(place, value:) finds its place first, whatever holds it, and swaps once the value is computed: the place may read
+// what the value takes and is the one its index named before the value moved it. A value that throws, returns or
+// breaks leaves the place whole, and what was made is dropped once.
+//> read before it moves: was one, now 39 bytes, and more on the heap
+//> named before it moves: i 9, was a, now b c
+//> field: place value was old 1, now new 1
+//> self: place value was old 2, now new 2
+//> parameter: value was old 3, now new 3
+//> element: place value was old 4, now new 4
+//> byte: place value was red, now blue
+//> lent byte: place value was green, now red
+//> record: place value was 1 2, now 3 4
+//> number: place value was 5, now 6
+//> text payload: value was old 5, now new 5
+//> list payload: value was 2, now 1
+//> small payload: value was 7, now 8
+//> tried: place value was old 6, now new 6
+//> no place: place none
+//> thrown: place value threw, still old 7
+//> returned: place value returned, still old 8
+//> broken: place value value place value value = still old 9
+//> payloads: value value value value value kept 7, old 12, red, 5, 5 threw
+//> nested: place place value was old 11, then mid 11, now new 11
+typealias Num = int(0 to 1000)
+
+typealias Names = Array with String
+
+typealias Colours = Array with Colour
+
+typealias Pairs = Array with Pair
+
+typealias Nums = Array with Num
+
+enum Colour
+	red
+	green
+	blue
+end 'Colour'
+
+union Fault implements Error
+	broke
+
+	public function displayReason() returns String
+		return "broke"
+	end 'displayReason'
+end 'Fault'
+
+type Pair
+	export var a as Num
+	export var b as Num
+
+	static function make(a Num, b Num) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+union Held
+	text(value String)
+	list(names Names)
+	nothing
+end 'Held'
+
+union Small
+	port(names Names)
+	left(n Num)
+end 'Small'
+
+type Box
+	export var name as String
+	export var colours as Colours
+
+	static function make(name String) returns Box
+		return Box{name: "{name}, long enough to be on the heap", colours: [Colour.green]}
+	end 'make'
+
+	function at(mutates self) returns borrowed String
+		print("place ")
+		return self.name
+	end 'at'
+
+	function colourAt(what String) returns borrowed Colour
+		print("{what} ")
+		return try self.colours.get(0) otherwise panic("no colour")
+	end 'colourAt'
+
+	function swapped(mutates self, other String) returns String
+		return exchange(at(), value: text("value", name: other))
+	end 'swapped'
+end 'Box'
+
+function text(what String, name String) returns String
+	print("{what} ")
+	return "{name}, long enough to be on the heap"
+end 'text'
+
+function short(text String) returns String
+	return text.replace(", long enough to be on the heap", with: "")
+end 'short'
+
+function index(what String, i ElementIndex) returns ElementIndex
+	print("{what} ")
+	return i
+end 'index'
+
+function said(what String, n Num) returns Num
+	print("{what} ")
+	return n
+end 'said'
+
+function failing(fails bool) returns String throws Fault
+	print("value ")
+	if fails then throw Fault.broke
+	return "never"
+end 'failing'
+
+function length(text String) returns ElementIndex
+	return 1 if text.byteLength() == 39 else 0
+end 'length'
+
+function grown(consumes text String) returns String
+	return "{text.byteLength()} bytes, and more on the heap"
+end 'grown'
+
+function moved(mutates i ElementIndex) returns String
+	i = 9
+	return "b"
+end 'moved'
+
+function parameter(mutates name String) returns String
+	return exchange(name, value: text("value", name: "new 3"))
+end 'parameter'
+
+function colour(what String, c Colour) returns Colour
+	print("{what} ")
+	return c
+end 'colour'
+
+function name(c Colour) returns String
+	return match c 'c'
+		red gives "red"
+		green gives "green"
+		blue gives "blue"
+	end 'c'
+end 'name'
+
+function pair(what String, a Num, b Num) returns Pair
+	print("{what} ")
+	return Pair.make(a, b: b)
+end 'pair'
+
+function joined(a String, b String) returns String
+	return "{a}{b}"
+end 'joined'
+
+function returned(mutates box Box) returns Num
+	_ = exchange(box.at(), value: try failing(true) otherwise return 1)
+	return 0
+end 'returned'
+
+function broken(mutates box Box)
+	for i in 0 upto 2 'each'
+		_ = exchange(box.at(), value: joined(try failing(i > 5) otherwise panic("no"), b: try failing(true) otherwise continue 'each'))
+	end 'each'
+end 'broken'
+
+function thrown(mutates box Box) throws Fault
+	_ = exchange(box.at(), value: try failing(true))
+end 'thrown'
+
+function failingColour() returns Colour throws Fault
+	print("value ")
+	throw Fault.broke
+end 'failingColour'
+
+function failingNum() returns Num throws Fault
+	print("value ")
+	throw Fault.broke
+end 'failingNum'
+
+function failingNames() returns Names throws Fault
+	print("value ")
+	throw Fault.broke
+end 'failingNames'
+
+// payloadThrown gives a payload, an element in a byte and a number in a word a value that throws.
+function payloadThrown(mutates small Small, mutates held Held, mutates colours Colours, mutates nums Nums) returns Num
+	var threw = 0 as Num
+	for step in 0 upto 5 'steps'
+		try 'giving'
+			if step == 0 'small'
+				match small 'case'
+					port(mutates names) then _ = exchange(names, value: try failingNames())
+					left(mutates n) then _ = exchange(n, value: try failingNum())
+				end 'case'
+			end 'small'
+			if step == 1 'held'
+				match held 'case'
+					text(mutates value) then _ = exchange(value, value: try failing(true))
+					list(mutates names) then _ = exchange(names, value: try failingNames())
+					nothing then break
+				end 'case'
+			end 'held'
+			if step == 2 then _ = exchange(try colours.get(0) otherwise panic("none"), value: try failingColour())
+			if step == 3 then _ = exchange(try nums.get(0) otherwise panic("none"), value: try failingNum())
+			if step == 4 'port'
+				var port = Small.port(["a"] as Names)
+				match port 'case'
+					port(mutates names) then _ = exchange(names, value: try failingNames())
+					left(_) then break
+				end 'case'
+			end 'port'
+		end 'giving' otherwise 'threw'
+			threw = threw + 1
+		end 'threw'
+	end 'steps'
+	return threw
+end 'payloadThrown'
+
+function tried(mutates names Names, i ElementIndex) returns String
+	return exchange(try names.get(index("place", i: i)) otherwise return "none", value: text("value", name: "new 6"))
+end 'tried'
+
+function main() returns ExitCode
+	let x = "{"x"}, a word long enough to be on the heap"
+	var lengths = ["zero", "one"] as Names
+	let read = exchange(try lengths.get(length(x)) otherwise panic("none"), value: grown(x))
+	print("read before it moves: was {read}, now {try lengths.get(1) otherwise panic("none")}\n")
+	var names = ["a", "c"] as Names
+	var i = 0 as ElementIndex
+	if names.count() < 2 then return 1
+	let named = exchange(names.get(i), value: moved(i))
+	print("named before it moves: i {i}, was {named}, now {names.get(0)} {names.get(1)}\n")
+	var box = Box.make("old 1")
+	print("field: ")
+	let field = exchange(box.at(), value: text("value", name: "new 1"))
+	print("was {short(field)}, now {short(box.name)}\n")
+	box = Box.make("old 2")
+	print("self: ")
+	let own = box.swapped("new 2")
+	print("was {short(own)}, now {short(box.name)}\n")
+	var local = "old 3"
+	print("parameter: ")
+	let given = parameter(local)
+	print("was {given}, now {short(local)}\n")
+	names = ["old 4"] as Names
+	print("element: ")
+	let element = exchange(try names.get(index("place", i: 0)) otherwise panic("none"), value: text("value", name: "new 4"))
+	print("was {element}, now {short(try names.get(0) otherwise panic("none"))}\n")
+	var colours = [Colour.red] as Colours
+	print("byte: ")
+	let byte = exchange(try colours.get(index("place", i: 0)) otherwise panic("none"), value: colour("value", c: Colour.blue))
+	print("was {name(byte)}, now {name(try colours.get(0) otherwise panic("none"))}\n")
+	print("lent byte: ")
+	let lent = exchange(box.colourAt("place"), value: colour("value", c: Colour.red))
+	print("was {name(lent)}, now {name(try box.colours.get(0) otherwise panic("none"))}\n")
+	var pairs = [Pair.make(1, b: 2)] as Pairs
+	print("record: ")
+	let record = exchange(try pairs.get(index("place", i: 0)) otherwise panic("none"), value: pair("value", a: 3, b: 4))
+	let now = try pairs.get(0) otherwise panic("none")
+	print("was {record.a} {record.b}, now {now.a} {now.b}\n")
+	var nums = [5] as Nums
+	print("number: ")
+	let number = exchange(try nums.get(index("place", i: 0)) otherwise panic("none"), value: said("value", n: 6))
+	print("was {number}, now {try nums.get(0) otherwise 0}\n")
+	var held = Held.text("old 5")
+	print("text payload: ")
+	match held 'text'
+		text(mutates value) then print("was {exchange(value, value: text("value", name: "new 5"))}, ")
+		list(_) then print("a list ")
+		nothing then print("nothing ")
+	end 'text'
+	match held 'shown'
+		text(value) then print("now {short(value)}\n")
+		list(_) then print("a list ")
+		nothing then print("nothing ")
+	end 'shown'
+	held = Held.list(["a", "b"] as Names)
+	print("list payload: ")
+	match held 'list'
+		text(_) then print("a text ")
+		list(mutates those) then print("was {exchange(those, value: [text("value", name: "c")] as Names).count()}, now {those.count()}\n")
+		nothing then print("nothing ")
+	end 'list'
+	var small = Small.left(7)
+	print("small payload: ")
+	match small 'small'
+		port(_) then print("a port ")
+		left(mutates n) then print("was {exchange(n, value: said("value", n: 8))}, ")
+	end 'small'
+	match small 'now'
+		port(_) then print("a port ")
+		left(n) then print("now {n}\n")
+	end 'now'
+	names = ["old 6"] as Names
+	print("tried: ")
+	let trying = tried(names, i: 0)
+	print("was {trying}, now {short(try names.get(0) otherwise "")}\n")
+	print("no place: ")
+	print("{tried(names, i: 5)}\n")
+	box = Box.make("old 7")
+	print("thrown: ")
+	try 'throwing'
+		try thrown(box)
+	end 'throwing' otherwise 'threw'
+		print("threw, still {short(box.name)}\n")
+	end 'threw'
+	box = Box.make("old 8")
+	print("returned: ")
+	if returned(box) == 1 then print("returned, still {short(box.name)}\n")
+	box = Box.make("old 9")
+	print("broken: ")
+	broken(box)
+	print("= still {short(box.name)}\n")
+	small = Small.left(7)
+	held = Held.text("old 12")
+	colours = [Colour.red] as Colours
+	nums = [5] as Nums
+	print("payloads: ")
+	let threw = payloadThrown(small, held: held, colours: colours, nums: nums)
+	match small 'kept'
+		port(_) then print("a port ")
+		left(n) then print("kept {n}, ")
+	end 'kept'
+	match held 'kept'
+		text(value) then print("{value}, ")
+		list(_) then print("a list ")
+		nothing then print("nothing ")
+	end 'kept'
+	print("{name(try colours.get(0) otherwise panic("none"))}, {try nums.get(0) otherwise 0}, {threw} threw\n")
+	box = Box.make("old 11")
+	var other = Box.make("mid 11")
+	print("nested: ")
+	let nested = exchange(box.at(), value: exchange(other.at(), value: text("value", name: "new 11")))
+	print("was {short(nested)}, then {short(box.name)}, now {short(other.name)}\n")
+	return 0
+end 'main'

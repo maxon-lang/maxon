@@ -587,9 +587,16 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'name'
 	if k == ast.NodeKind.memberExpr 'member'
 		let field = ast.memberExprName(ms.tree(), id: target).clone()
-		let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: field.clone()), s: s)
+		let holder = ast.memberExprObj(ms.tree(), id: target)
+		let lending = projectionOf(o, ms: ms, e: target)
+		var computed = s
+		// The call of a target that is lent runs before the value (ir.assignTo), which is judged by what that call did.
+		if lending != 0 then computed = eval(o, p: p, ms: ms, e: holder, s: computed)
+		let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: field.clone()), s: computed)
 		if changesProjection(o, p: p, ms: ms, e: target, site: site, what: "assigned", change: ChangeKind.rebinding, call: ast.noType, cursor: false, s: out) 'projection'
-			return changedThroughProjection(o, p: p, ms: ms, st: st, target: target, of: ast.memberExprObj(ms.tree(), id: target), s: out)
+			// A place lent only to be read is refused, so only one lent to be changed drops what the part held.
+			if lendsWritably(o, p: p, ms: ms, call: lending) then requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: out)
+			return out
 		end 'projection'
 		let path = pathOf(o, p: p, ms: ms, e: target)
 		if not path.isPlace() 'temporary'
@@ -597,7 +604,6 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			return out
 		end 'temporary'
 		// A field written through `self` that cannot be changed is refused at the field, as maxon places it, and any other place at the statement.
-		let holder = ast.memberExprObj(ms.tree(), id: target)
 		let writeSite = offsetOfOwn(o, p: p, ms: ms, node: target) if ms.tree().kindOf(holder) == ast.NodeKind.selfExpr else site
 		return assignField(o, p: p, ms: ms, st: st, target: target, holder: holder, path: path, writeSite: writeSite, site: site, s: out)
 	end 'member'
@@ -618,16 +624,6 @@ function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	if o.closed > 0 then o.closedPart = holder
 	return eval(o, p: p, ms: ms, e: holder, s: s)
 end 'assignField'
-
-// changedThroughProjection is the rest of an assignment of a part of a borrowed result: where its function lends the place
-// to be changed, the value the part held is dropped and of, what holds the part, is evaluated, which checks the call that
-// lends it; a place lent only to be read was refused already.
-function changedThroughProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, of ast.NodeID, consumes s OwnState) returns OwnState
-	let call = projectionOf(o, ms: ms, e: target)
-	if not lendsWritably(o, p: p, ms: ms, call: call) then return s
-	requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
-	return eval(o, p: p, ms: ms, e: of, s: s)
-end 'changedThroughProjection'
 
 // requireOverwriteDroppable is the drop of the value a field or an element holds when an assignment replaces it.
 // A promise there is dropped as its holder would drop it, cancelled, or skipped when a take left the slot empty, as maxon's

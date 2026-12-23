@@ -112,9 +112,31 @@ release's version as its heading when the release is cut.
   as one written as the argument does (`E3186`): `replace(rows, by: (function() gives rows.count()) if long else other)`,
   where `replace` takes `mutates rows`. 0.6.0 compiled it, and the closure read freed memory.
   Fix: pass a copy made before the call, or capture one.
-- The keys of a map literal are computed before its values, so a value that names what a later key moves is `E3102`:
-  `["a": size(name), name: 3]`. 0.6.0 compiled it, and the value read `name` after its move.
-  Fix: write `name.clone()` as the key, or compute the value into a variable first.
+- The parts of a call and of a literal are computed in the order the source writes them. 0.7.0 computed every key of a map
+  literal before its first value, the arguments of a call in the order of the parameters, the fields of a record literal and
+  the payloads of a union case in the order of their declarations, the value of an `exchange` before its place, and each
+  default in its parameter's or field's place.
+  So `[f(): g(), h(): i()]` called `f`, `h`, `g`, `i` and now calls `f`, `g`, `h`, `i`; `draw(0, y: next(), x: next())` now
+  calls `next` for `y` first; `exchange(slots.get(pick()), value: make())` now calls `pick` and then `make`; and the default
+  of a parameter or field that is left out runs after the written parts, unless the parameter is lazy.
+  Fix: write first the part whose effect must come first, or compute it into a variable before the statement; where a
+  default must run first, write it out in that place.
+- A part of a call, a record literal or a union case is judged against what the parts written before it moved, borrowed and
+  changed, so these, which 0.7.0 compiled, are refused: `two(0, b: keep(name), a: length(name))`, where `keep` takes what it
+  is given, is `E3102`; `look(0, b: try texts.get(0) otherwise panic("none"), a: cleared(texts))` is `E3186`; and in
+  `look(true, b: cleared(nums), a: nums.get(0))`, under an `if` that proves `nums` holds an element, the `get` is `E3057`.
+  Fix: write the part that reads before the one that takes or changes, or compute it into a variable first.
+- A key, a run of keys and the first bound of a `for` are judged by what the parts computed after them changed, so these,
+  which 0.7.0 compiled, are `E3057`: `Graph{key: rows.push(row), n: emptied(rows), rows: rows}`, where `emptied` may replace
+  the table, and so with `rows.check(k)`, `rows.keys()` or a key read out of the owner in place of the push; and the cast in
+  `for i in b to raised(b)` with `(i - b) as Count` in the body, where `raised` changes `b`. 0.7.0 then read past the end of
+  the table, and gave a `Count` below 0.
+  Fix: compute the part that changes the table or the variable into a variable before the literal or the loop.
+- The value of an assignment is judged after the call in its target, which runs first: in
+  `board.at(keep(name)).n = length(name)`, where `at` lends the place it gives and `keep` takes `name`, the value's `name` is
+  `E3102`; and after `let seen = board.first()`, `board.emptied().name = seen.name.clone()`, where `emptied` takes
+  `mutates self` and lends a place, is `E3186`. 0.7.0 compiled both, and the value read what had been moved or freed.
+  Fix: compute the value into a variable before the assignment.
 - A `break` that would leave a match expression (`let w = match k 'which'`, whose arms `gives` a value) is `E2001`, bare or
   naming the match's label: the match had no value then, and the program read one that was never written.
   Fix: give a value in its place (`otherwise words("none")`), name the loop to leave (`break 'each'`), or write the match as
@@ -215,6 +237,12 @@ release's version as its heading when the release is cut.
   error gets the failure (`EPIPE`), where it died of `SIGPIPE`.
 - A `var` of an enum or a union that was given another case read the raw value of the case it was declared with, where the
   raw values are records with a field that has to be computed (`Info{n: 3 if base > 2 else 4}`).
+- A read proven inside its collection and written in a map literal before a key that empties the collection
+  (`["a": texts.get(0).clone(), cleared(texts): "second"]`) ran after that key, unchecked, and could panic or read past
+  the end.
+- An `exchange` whose value takes what its place reads, or changes the index that names its place
+  (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
+- An assignment whose value takes what the call in its target reads, `board.at(length(name)).n = keep(name)`, was `E3102`.
 
 ## 0.7.0 — 2026-12-23
 

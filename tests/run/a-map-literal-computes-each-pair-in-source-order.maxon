@@ -1,0 +1,225 @@
+// A map literal computes each key and then its value, pair by pair, in the order of the source. A failure at any place
+// drops what was made before it, each once, and computes nothing after it, however the handler leaves; a value reads what
+// a later key then moves, and what it proved of a collection holds where it runs.
+//> k1 v1 k2 v2 = 2
+//> passed on: k1 | k1 v1 | k1 v1 k2 | k1 v1 k2 v2 | k1 v1 k2 v2 = 2
+//> returned: k1 1 | k1 v1 2 | k1 v1 k2 3 | k1 v1 k2 v2 4 | k1 v1 k2 v2 = 2
+//> left the loop: k1 | k1 v1 | k1 v1 k2 | k1 v1 k2 v2 | k1 v1 k2 v2 = 2
+//> the same key: same v1 same v2 = 1 v2, a word long enough to be on the heap
+//> nested: k1 k2 v2 k3 v3 = 2
+//> nested: k1 k2 v2 threw
+//> items: k1 v1 k2 v2 = 2
+//> items: k1 v1 k2 threw
+//> spans: k1 v1 k2 v2 = 2 7
+//> shapes: k1 v1 k2 v2 = 2
+//> shapes: k1 v1 k2 threw
+//> maybes: k1 v1 k2 v2 = 2
+//> maybes: k1 v1 k2 threw
+//> constant: 2 one
+//> moved by a later key: 2 39
+//> read from the map it moved into: 41 one, a word long enough to be on the heap
+//> read before a later key clears: k 2 first, a word long enough to be on the heap
+typealias Num = int(0 to 1000)
+
+typealias Texts = Map with String, String
+
+typealias TextList = Array with String
+
+typealias Lengths = Map with String, Num
+
+typealias Nested = Map with String, Texts
+
+typealias Items = Map with String, Item
+
+typealias Spans = Map with String, Span
+
+typealias Shapes = Map with String, Shape
+
+typealias MaybeText = Option with String
+
+typealias Maybes = Map with String, MaybeText
+
+let Names = ["one": 1, "two": 2]
+
+union Fault implements Error
+	broke
+
+	public function displayReason() returns String
+		return "broke"
+	end 'displayReason'
+end 'Fault'
+
+type Item
+	export var name as String
+
+	static function create(consumes name String) returns Item
+		return Item{name: name}
+	end 'create'
+end 'Item'
+
+type Span
+	export let low as Num
+	export let high as Num
+
+	static function create(low Num, high Num) returns Span
+		return Span{low: low, high: high}
+	end 'create'
+end 'Span'
+
+union Shape
+	named(name String)
+	bare
+end 'Shape'
+
+function said(what String, fails bool) returns String throws Fault
+	print("{what} ")
+	if fails then throw Fault.broke
+	return "{what}, a word long enough to be on the heap"
+end 'said'
+
+function sure(what String) returns String
+	print("{what} ")
+	return "{what}, a word long enough to be on the heap"
+end 'sure'
+
+function passedOn(at Num) returns Texts throws Fault
+	return [try said("k1", fails: at == 1): try said("v1", fails: at == 2), try said("k2", fails: at == 3): try said("v2", fails: at == 4)] as Texts
+end 'passedOn'
+
+function returned(at Num) returns Num
+	let made = [(try said("k1", fails: at == 1) otherwise return 1): (try said("v1", fails: at == 2) otherwise return 2), (try said("k2", fails: at == 3) otherwise return 3): (try said("v2", fails: at == 4) otherwise return 4)] as Texts
+	print("= ")
+	return try made.count() as Num otherwise panic("big")
+end 'returned'
+
+function leftTheLoop(at Num)
+	while at < 1000 'once'
+		let made = [(try said("k1", fails: at == 1) otherwise break 'once'): (try said("v1", fails: at == 2) otherwise break 'once'), (try said("k2", fails: at == 3) otherwise break 'once'): (try said("v2", fails: at == 4) otherwise break 'once')] as Texts
+		print("= {made.count()}")
+		break
+	end 'once'
+end 'leftTheLoop'
+
+function nested(fails bool) throws Fault
+	let made = [sure("k1"): [sure("k2"): try said("v2", fails: fails)] as Texts, sure("k3"): [sure("v3"): "w"] as Texts] as Nested
+	print("= {made.count()}")
+end 'nested'
+
+function items(fails bool) throws Fault
+	let made = [sure("k1"): Item.create(sure("v1")), try said("k2", fails: fails): Item.create(sure("v2"))] as Items
+	print("= {made.count()}")
+end 'items'
+
+function span(what String, high Num) returns Span
+	print("{what} ")
+	return Span.create(1, high: high)
+end 'span'
+
+function spans() returns Num
+	let made = [sure("k1"): span("v1", high: 3), sure("k2"): span("v2", high: 4)] as Spans
+	var sum = 0 as Num
+	for (_, value) in made 'each'
+		sum = try (sum + value.high) as Num otherwise panic("big")
+	end 'each'
+	print("= {made.count()} ")
+	return sum
+end 'spans'
+
+function shapes(fails bool) throws Fault
+	let made = [sure("k1"): Shape.named(sure("v1")), try said("k2", fails: fails): Shape.named(sure("v2"))] as Shapes
+	print("= {made.count()}")
+end 'shapes'
+
+function maybes(fails bool) throws Fault
+	let made = [sure("k1"): MaybeText.some(sure("v1")), try said("k2", fails: fails): MaybeText.some(sure("v2"))] as Maybes
+	print("= {made.count()}")
+end 'maybes'
+
+function size(text String) returns Num
+	return try text.byteLength() as Num otherwise panic("long")
+end 'size'
+
+function cleared(mutates texts TextList) returns String
+	texts.clear()
+	print("k ")
+	return "cleared"
+end 'cleared'
+
+function main() returns ExitCode
+	let whole = [sure("k1"): sure("v1"), sure("k2"): sure("v2")] as Texts
+	print("= {whole.count()}\n")
+	print("passed on:")
+	for at in 1 to 5 'passed'
+		print(" ")
+		let made = try passedOn(at) otherwise 'failed'
+			print("|")
+			continue
+		end 'failed'
+		print("= {made.count()}")
+	end 'passed'
+	print("\n")
+	print("returned:")
+	for at in 1 to 5 'returns'
+		print(" ")
+		let got = returned(at)
+		print("{got}")
+		if at < 5 then print(" |")
+	end 'returns'
+	print("\n")
+	print("left the loop:")
+	for at in 1 to 5 'leaves'
+		print(" ")
+		leftTheLoop(at)
+		if at < 5 then print("|")
+	end 'leaves'
+	print("\n")
+	print("the same key: ")
+	let same = [sure("same"): sure("v1"), sure("same"): sure("v2")] as Texts
+	let kept = try same.get("same, a word long enough to be on the heap") otherwise panic("none")
+	print("= {same.count()} {kept}")
+	print("\n")
+	print("nested: ")
+	try nested(false) otherwise panic("broke")
+	print("\nnested: ")
+	try nested(true) otherwise 'threw'
+		print("threw")
+	end 'threw'
+	print("\nitems: ")
+	try items(false) otherwise panic("broke")
+	print("\nitems: ")
+	try items(true) otherwise 'threw'
+		print("threw")
+	end 'threw'
+	print("\nspans: ")
+	let sum = spans()
+	print("{sum}")
+	print("\nshapes: ")
+	try shapes(false) otherwise panic("broke")
+	print("\nshapes: ")
+	try shapes(true) otherwise 'threw'
+		print("threw")
+	end 'threw'
+	print("\nmaybes: ")
+	try maybes(false) otherwise panic("broke")
+	print("\nmaybes: ")
+	try maybes(true) otherwise 'threw'
+		print("threw")
+	end 'threw'
+	let one = try Names.get("one") otherwise panic("none")
+	print("\nconstant: {Names.count()} {"one" if one == 1 else "other"}\n")
+	let name = "{size("four")}, a word long enough to be on the heap"
+	let lengths = ["a": size(name), name: 3] as Lengths
+	let length = try lengths.get("a") otherwise panic("none")
+	print("moved by a later key: {lengths.count()} {length}\n")
+	let text = "{"one"}, a word long enough to be on the heap"
+	let taken = ["size {text.byteLength()}": "nothing", "whole": text] as Texts
+	let held = try taken.get("whole") otherwise panic("none")
+	print("read from the map it moved into: {held.byteLength()} {held}\n")
+	var texts = ["first, a word long enough to be on the heap"] as TextList
+	if texts.count() == 0 then return 1
+	print("read before a later key clears: ")
+	let read = ["a": texts.get(0).clone(), cleared(texts): "second"] as Texts
+	let first = try read.get("a") otherwise panic("none")
+	print("{read.count()} {first}\n")
+	return 0
+end 'main'
