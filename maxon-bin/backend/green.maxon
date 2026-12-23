@@ -292,12 +292,9 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	if vectorFile != vectorRegisters then panic("backend: rt.asyncPreempt does not save every xmm register")
 	let rsp = target.X64Register.rsp
 	let rbp = target.X64Register.rbp
-	let lowered = try target.asyncPreemptX64FrameBytes - target.preemptResumeMoved(system) otherwise panic("backend: a frame below zero")
+	let lowered = belowResume(target.asyncPreemptX64FrameBytes, system: system)
 	let record = target.asyncPreemptX64FrameBytes - 2 * wordBytes
-	u.beginSection(SectionKind.intrinsic)
-	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
-	let start = u.asm.pos()
-	u.asm.lea(rsp, base: rsp, disp: try 0 - imm32Of(lowered) otherwise panic("backend: a frame past 2 GiB"))
+	let start = beginLowered(u, entry: ir.Rt.rtAsyncPreempt, bytes: lowered)
 	u.asm.store(rsp, disp: imm32Of(record), src: rbp)
 	u.asm.lea(rbp, base: rsp, disp: imm32Of(record))
 	// A walk of a program finds the stopped code inside this prologue by the two rows its sidecar carries, so the code must
@@ -323,6 +320,22 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(target.asyncPreemptX64FrameBytes + wordBytes)
 end 'emitAsyncPreempt'
+
+// belowResume is how much of a frame of bytes, whose top word is the address a stop goes on at, lies below the stack pointer that
+// rt.asyncPreempt starts with.
+function belowResume(bytes Count, system ast.TargetSystem) returns Count
+	return try bytes - target.preemptResumeMoved(system) otherwise panic("backend: a frame below zero")
+end 'belowResume'
+
+// beginLowered begins the section of an entry of the stub that lowers the stack pointer by bytes with its first instruction, which
+// changes no flag, and gives where its code starts.
+function beginLowered(mutates u CodeUnit, entry ir.Rt, bytes Count) returns Count
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(entry))
+	let start = u.asm.pos()
+	u.asm.lea(target.X64Register.rsp, base: target.X64Register.rsp, disp: try 0 - imm32Of(bytes) otherwise panic("backend: a frame past 2 GiB"))
+	return start
+end 'beginLowered'
 
 // emitPreemptGenerals stores the general registers of rt.asyncPreempt's frame above the flags' word, or loads them back, and
 // gives the offset past the last.
@@ -353,8 +366,46 @@ export function isFrameKept(r target.X64Register) returns bool
 	return r != target.X64Register.rsp and r != target.X64Register.rbp
 end 'isFrameKept'
 
+// The registers rt.returnPreempt works in on x64, which it saves and gives back: the thread's context and then its green thread, and
+// the words it moves.
+let returnGreen = target.X64Register.rax
+
+let returnWord = target.X64Register.rcx
+
+// emitReturnPreempt writes rt.returnPreempt, which a return into the program's code that the runtime changed goes to, by the ret of the
+// code that returned: Go stops a thread that an ask found in the runtime's code at the next function prologue, and no prologue asks here.
+// It has to leave every register and flag as the call left them, the stack pointer at the caller's and the address the return had in
+// the word below it, which is what a stop leaves rt.asyncPreempt (runtime's resumeAt), and go on there.
+//
+// It lowers the stack pointer over that word and its own saves before it writes them, and takes the address from the green thread's
+// record and never from the word the ret popped, since the frame of a special user APC on Windows may lie right below the stack
+// pointer at any instruction. Every move and lea leaves the flags alone. It clears the slot alone: the address stays in the record,
+// where a walk of a thread stopped at any instruction here reads it.
+function emitReturnPreempt(mutates u CodeUnit, system ast.TargetSystem)
+	let rsp = target.X64Register.rsp
+	let resume = target.returnPreemptX64FrameBytes - wordBytes
+	let raised = belowResume(target.returnPreemptX64FrameBytes, system: system)
+	let start = beginLowered(u, entry: ir.Rt.rtReturnPreempt, bytes: target.returnPreemptX64FrameBytes)
+	_ = describeWrittenFrame(u, start: start, size: target.returnPreemptX64FrameBytes)
+	u.asm.store(rsp, disp: 0, src: returnGreen)
+	u.asm.store(rsp, disp: imm32Of(wordBytes), src: returnWord)
+	emitLoadContext(u, system: system, dst: returnGreen)
+	u.asm.load(returnGreen, base: returnGreen, disp: imm32Of(contextGreenOffset))
+	u.asm.load(returnWord, base: returnGreen, disp: imm32Of(greenReturnToOffset))
+	u.asm.store(rsp, disp: imm32Of(resume), src: returnWord)
+	u.asm.movImm(returnWord, imm: noReturnSlot)
+	u.asm.store(returnGreen, disp: imm32Of(greenReturnSlotOffset), src: returnWord)
+	u.asm.load(returnWord, base: rsp, disp: imm32Of(wordBytes))
+	u.asm.load(returnGreen, base: rsp, disp: 0)
+	u.asm.lea(rsp, base: rsp, disp: imm32Of(raised))
+	let ending = u.asm.pos()
+	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
+	if u.asm.pos() != target.sum(ending, b: target.returnPreemptX64EndingBytes) then panic("backend: rt.returnPreempt's last jump is not the {target.returnPreemptX64EndingBytes} bytes that returnPreemptX64EndingBytes says")
+	u.setSectionStack(target.returnPreemptX64FrameBytes)
+end 'emitReturnPreempt'
+
 // emitLoadContext reads the running thread's context into a register, as a read of __Raw.threadContext does
-// (x64.rules).
+// (x64.rules). It changes no flag, which rt.returnPreempt must not.
 function emitLoadContext(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
 	match x64ThreadContext(system) 'context'
 		tlsSlot then u.asm.loadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))

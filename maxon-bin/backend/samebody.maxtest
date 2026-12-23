@@ -111,6 +111,23 @@ test 'a routine, which has no digest, is compared by its code'
 	expectFault(first.unit(left), second: SharedMade.make(1, calls: "app::two", lowered: ir.LoweredForm.sole).unit(right), symbol: sharedSymbol, difference: "one refers to 'app::one' where the other refers to 'app::two'")
 end 'a routine, which has no digest, is compared by its code'
 
+test 'a routine whose return lies in another place in each unit is a fault'
+	var made = SharedMade.make(1, calls: "app::one", lowered: ir.LoweredForm.sole)
+	made.preemptible = false
+	let framed = made.unit(left)
+	var leaf = made.unit(right)
+	leaf.setSectionLeaf(0, prologue: 0)
+	expectFault(framed, second: leaf, symbol: sharedSymbol, difference: walkDifference)
+	var pushes = made.unit(left)
+	pushes.setSectionLeaf(1, prologue: 1)
+	expectFault(pushes, second: leaf, symbol: sharedSymbol, difference: walkDifference)
+	// What a pass made of an instance says whether it has a frame, and it differs between modules as its code does.
+	made.lowered = loweredAs("one")
+	var instance = made.unit(right)
+	instance.setSectionLeaf(1, prologue: 1)
+	expectFault(made.unit(left), second: instance, symbol: sharedSymbol, difference: "")
+end 'a routine whose return lies in another place in each unit is a fault'
+
 test 'a constant is compared by its data, and the name of a type by the type'
 	let first = dataUnit(left, value: 1, identity: "")
 	expectFault(first, second: dataUnit(right, value: 1, identity: ""), symbol: datumSymbol, difference: "")
@@ -174,7 +191,7 @@ test 'a routine that a module carries is not preemptible, though the function be
 		if not u.preemptible or compiled == 0 or u.sections.count() == compiled then panic("{target.arch.name}: the unit holds no preemptible function and routines after it")
 		for i in 0 upto u.sections.count() 'sections'
 			let section = u.sections.get(i)
-			if section.preemptible != (section.kind == SectionKind.compiled) then panic("{target.arch.name}: the section {i}, of the kind {section.kind.name}, says {section.preemptible}")
+			if section.walk.isProgram() != (section.kind == SectionKind.compiled) then panic("{target.arch.name}: the section {i}, of the kind {section.kind.name}, is {walkText(section.walk)}")
 		end 'sections'
 	end 'targets'
 end 'a routine that a module carries is not preemptible, though the function before it is'

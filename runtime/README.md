@@ -274,7 +274,7 @@ on Linux and macOS what Go does on Windows:
   prologue makes of `g.preempt` (`preemptionPoint`, `honourAsk`), which a program without the scheduler links as
   a routine that does nothing. The runtime's own reads, which never stop the thread, are `monotonicNanos`, `wallNanos` and
   the thread block's clock.
-- **Runtime code is never stopped by the monitor** (the link's table of preemptible code leaves it out), so an allocation,
+- **Runtime code is never stopped by the monitor** (the link's map of the code gives it another kind than the program's), so an allocation,
   a queue operation or a lock's hold always ends on the thread it began on. The monitor allocates nothing and holds no
   processor.
 

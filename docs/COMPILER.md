@@ -7474,8 +7474,8 @@ at level avx2 has a legacy SSE instruction in its code but the SHA-NI ones, whic
 has them, the same answer from both when they run), `'the code of a function at level avx2 that no machine instruction stands for is VEX'` holds the encodings of
 the copy, the spill and the reload to, and `'the prologue of a function at level avx2 saves its xmm registers in VEX'` those of the prologue and the epilogue.
 
-*vzeroupper.* A function that holds a 256-bit vector (`MirFunction.holdsWide`, which only a function at level avx2 can) writes `vzeroupper` before each call, kernel call and return
-(`encodeTargetInstr`, one test of `writesVzeroupper` on a call or a return), so that the upper halves of the ymm registers are clear when legacy SSE code runs in a callee and in a caller, whose
+*vzeroupper.* A function that holds a 256-bit vector (`MirFunction.holdsWide`, which only a function at level avx2 can) writes `vzeroupper` before each call and kernel call
+(`encodeTargetInstr`) and at the start of each epilogue (`encodeFrameTeardown`), before the pops, since a stop of a green thread takes a leaf's first pop for the start of its way out, so that the upper halves of the ymm registers are clear when legacy SSE code runs in a callee and in a caller, whose
 instructions would otherwise wait on the dirty halves. The VEX forms of 128 bits clear the upper half of what they write, so only a 256-bit value dirties it: a function at level avx2 that
 holds none (the first step's) writes none, and a loop of 256-bit vectors that makes no call has none inside it and one before its return. No 256-bit value lives across a call (`E5900`), so the
 instruction loses nothing. A function at the baseline writes none, and its code is what it was.
@@ -7606,9 +7606,9 @@ are a `Count`:
 | `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryA`, `GetProcAddress`), and on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), the systems whose programs reach the system by imports, so a call built for Linux is E3104; words only, no float argument |
 | `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
 | `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run` |
-| `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart` and `rt.asyncPreempt` (see "Green threads") |
+| `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()`, `returnPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart`, `rt.asyncPreempt` and `rt.returnPreempt` (see "Green threads") |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
-| `__Raw.preemptibleCodeAddress()` | the address of the link's table of the code a green thread may be stopped in, `g.preemptibleCode` (see "Green threads") |
+| `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most of the stack that the calls of the function it is written in may have taken below its stack pointer once they have come back: a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a stub's own) through the sections its symbol fixups name, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it |
 | `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
@@ -7737,7 +7737,7 @@ preemption signal call, the processor it is handed, the idle list's link, and th
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
 system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write).
 `contextBytes` is 30 words, which the entry reserves for the main thread, so the stub of the compiler that built a
-program fixes it and the offsets the stub reads. The entry stub of either system has three routines for them, each a section that the
+program fixes it and the offsets the stub reads. The entry stub of either system has four routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
@@ -7775,17 +7775,25 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
   runtime to install.
+- `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
+  the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
+  return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
+  would leave it. The link holds what it takes of the stack to `asyncPreemptStackBytes` too.
 
 The monitor may stop a green thread only in code that holds nothing of the OS thread it runs on, which is maxon's and
 Go's rule that the runtime's own functions are not asynchronously preemptible: a section of code is preemptible when it
 is a function of a program's module, or of a test of the runtime, and not when it is of the runtime's own source, a
-drop or copy routine, whichever module's unit carries it, or the stub (`CodeSection.preemptible`, set by
+drop or copy routine, whichever module's unit carries it, or the stub (`CodeWalk.program` of `CodeSection.walk`, set by
 `ast.preemptibleFunction` for a function, and kept in the build cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
 (`opt.Preemptible`), whose copy would make that code preemptible.
-Code outside the image, a DLL's, never is. When live code names `g.preemptibleCode`, the link writes after the data of
-every unit the table of the preemptible code: the count of ranges, then each range's start and end as how far below the
-table they are, sections next to each other in the layout as one range, which the monitor searches with the address it
-stopped a thread at. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the table, and stops
+Code outside the image, a DLL's, never is. When live code names `g.codeMap`, the link writes after the data of
+every unit the map of the code (`maxon-bin/backend/codemap.maxon`): the count of rows, how far below the map the code starts,
+then a word for each run of the code of one kind, in the order of the code, and a last one where the code ends. A row's kind says
+that the monitor may stop a green thread there (`codeProgram`), or where the function returns: through its frame record
+(`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64 (`codeLeaf`, whose row holds the count of the pushes and
+their bytes, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder gives a
+function its kind as it writes the prologue. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
+address outside the image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map, and stops
 on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
 
 A green thread has a name, the function a reader of a report knows, which is a property of the program: `ir.waitName`

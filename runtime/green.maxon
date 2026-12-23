@@ -1321,18 +1321,42 @@ function pooledStackFloor(stack Count) returns Count
 	#endif
 end 'pooledStackFloor'
 
-// preemptibleAt is whether an address is in a range of the link's table of preemptible code, whose words say how far
-// below the table each range starts and ends.
+// codeRowAt is the row of the link's map of the code (abi.tsv, codeMap...) that an address is in: the last that starts at or before it,
+// Go's findfunc. An address below the code is past every row's start once the code's is taken from it, so it finds the last row, as one
+// past the code does, which is of codeOutside. It takes no lock and allocates nothing: a signal's handler asks.
+function codeRowAt(address Count) returns Count
+	let map = __Raw.codeMapAddress()
+	let at = __Raw.wrappingSub(address, right: __Raw.wrappingSub(map, right: __Raw.loadWord(map, offset: codeMapCodeBelowOffset)))
+	var low = 0 as Count
+	var high = __Raw.loadWord(map, offset: codeMapRowsOffset)
+	// The first row starts at 0, so low is always a row that starts at or before the address.
+	while __Raw.wrappingAdd(low, right: 1) < high 'search'
+		let middle = __Raw.wrappingAdd(low, right: high) shr 1
+		if codeMapRow(map, index: middle) shr codeRowStartShift <= at 'after'
+			low = middle
+		end 'after' else 'before'
+			high = middle
+		end 'before'
+	end 'search'
+	return codeMapRow(map, index: low)
+end 'codeRowAt'
+
+// codeMapRowShift is what an index of the map's rows is shifted up by: a row is a word.
+let codeMapRowShift = 3 as Count
+
+function codeMapRow(map Count, index Count) returns Count
+	return __Raw.loadWord(__Raw.wrappingAdd(map, right: shiftedUp(index, bits: codeMapRowShift)), offset: codeMapFirstRowOffset)
+end 'codeMapRow'
+
+// codeKindAt is what the code at an address is to a stop: one of codeProgram, codeFramed, codeLeaf and codeOpaque, or codeOutside where
+// the image has no code there.
+function codeKindAt(address Count) returns Count
+	return codeRowAt(address) and codeRowKindMask
+end 'codeKindAt'
+
+// preemptibleAt is whether the monitor may stop a green thread at an address: at any instruction of the program's code.
 function preemptibleAt(address Count) returns bool
-	let table = __Raw.codeMapAddress()
-	let below = __Raw.wrappingSub(table, right: address)
-	let ranges = __Raw.loadWord(table, offset: 0)
-	var slot = __Raw.wrappingAdd(table, right: wordBytes)
-	for i in 0 upto ranges 'ranges'
-		if below <= __Raw.loadWord(slot, offset: 0) and below > __Raw.loadWord(slot, offset: wordBytes) then return true
-		slot = __Raw.wrappingAdd(slot, right: wordBytes + wordBytes)
-	end 'ranges'
-	return false
+	return codeKindAt(address) == codeProgram
 end 'preemptibleAt'
 
 // resumeSlot is the word rt.asyncPreempt resumes through for a green thread stopped with a stack pointer: the word below

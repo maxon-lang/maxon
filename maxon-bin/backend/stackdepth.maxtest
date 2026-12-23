@@ -107,24 +107,42 @@ end 'a stack depth through a call that recurses is refused, naming the cycle and
 // its room to the link's bound, which ends that process.
 let stopsPastRoomOption = "stops-at-stop-room"
 
-function linkStopPastRoom()
+// linkStopPastRoom holds a stop to its room in which what a stop at a changed return takes first is atReturn, and what the deepest chain
+// under rt.asyncPreempted takes is under.
+function linkStopPastRoom(atReturn Count, under Count)
 	let stub = ir.rtSymbol(ir.Rt.rtAsyncPreempt)
+	let changed = ir.rtSymbol(ir.Rt.rtReturnPreempt)
 	let parked = ir.rtSymbol(ir.Rt.rtAsyncPreempted)
 	var u = CodeUnit.new()
-	addSection(u, symbol: depthRoot, stack: 0, returns: true, calls: [stub.clone(), parked.clone()])
+	addSection(u, symbol: depthRoot, stack: 0, returns: true, calls: [changed.clone(), parked.clone()])
+	addSection(u, symbol: changed, stack: atReturn, returns: true, calls: [stub.clone()])
 	addSection(u, symbol: stub, stack: 0, returns: true, calls: StringArray.create(0))
 	addSection(u, symbol: parked, stack: 0, returns: true, calls: [depthDies])
-	addSection(u, symbol: depthDies, stack: table.successor(asyncPreemptStackBytes as Count), returns: false, calls: StringArray.create(0))
+	addSection(u, symbol: depthDies, stack: under, returns: false, calls: StringArray.create(0))
 	DepthLink.of(u).requireRoomOfAStop()
 end 'linkStopPastRoom'
 
+let pastStopRoom = asyncPreemptStackBytes + 1
+
 test 'the room of a stop of a green thread counts the chains that never come back'
 	if startedWith(stopsPastRoomOption) 'child'
-		linkStopPastRoom()
+		linkStopPastRoom(0, under: pastStopRoom)
 		return
 	end 'child'
-	expectPanicOfSecondRun(stopsPastRoomOption, expected: "a stop of a green thread takes {table.successor(asyncPreemptStackBytes as Count)} bytes of its stack")
+	expectPanicOfSecondRun(stopsPastRoomOption, expected: "a stop of a green thread takes {pastStopRoom} bytes of its stack")
 end 'the room of a stop of a green thread counts the chains that never come back'
+
+// stopsPastReturnOption has the test below, in a second process of this executable, hold a stop at a changed return whose stub
+// takes more than its room to the link's bound, which ends that process.
+let stopsPastReturnOption = "stops-at-return-room"
+
+test 'the room of a stop of a green thread holds what a stop at a changed return takes first'
+	if startedWith(stopsPastReturnOption) 'child'
+		linkStopPastRoom(pastStopRoom, under: 0)
+		return
+	end 'child'
+	expectPanicOfSecondRun(stopsPastReturnOption, expected: "a stop of a green thread takes {pastStopRoom} bytes of its stack")
+end 'the room of a stop of a green thread holds what a stop at a changed return takes first'
 
 // clearedReturn is every general register that a call of the internal convention may change zeroed, and the return.
 function clearedReturn(arch ast.TargetArch) returns ByteArray
