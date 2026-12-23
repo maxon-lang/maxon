@@ -1,0 +1,123 @@
+// The strongly connected components of a graph whose nodes are numbered from 0: two nodes are of one where each leads to the
+// other, so a cycle lies inside one component.
+
+// NodeEdges are the nodes that each node leads to, by node.
+export typealias NodeEdges = Array with Places
+
+let unreached = 0 as Count
+
+// ComponentWalk is Tarjan's walk of a graph. reached is the place of each node in the order that the walk came to it, from 1,
+// lowest the first place that the node leads back to, taken how many of its edges are followed, and open the nodes that are of
+// no component yet. path is the way from the root to where the walk is: a list, so that a long chain takes no stack.
+type ComponentWalk
+	var reached as Places
+	var lowest as Places
+	var taken as Places
+	var isOpen as ByteArray
+	var open as Places
+	var path as Places
+	var last as Count
+
+	static function make(count Count) returns Self
+		return Self{reached: zeroed(count), lowest: zeroed(count), taken: zeroed(count), isOpen: ByteArray.create(count), open: Places.create(0), path: Places.create(0), last: unreached}
+	end 'make'
+
+	function enter(mutates self, node Count)
+		last = successor(last)
+		setItemAt(reached, at: node, value: last)
+		setItemAt(lowest, at: node, value: last)
+		setItemAt(isOpen, at: node, value: 1)
+		open.push(node)
+		path.push(node)
+	end 'enter'
+
+	function leadsBackTo(mutates self, node Count, place Count)
+		if place < itemAt(lowest, at: node) then setItemAt(lowest, at: node, value: place)
+	end 'leadsBackTo'
+
+	// follow follows the next edge of node, of those in targets, and is false where none is left.
+	function follow(mutates self, node Count, targets Places) returns bool
+		let next = itemAt(taken, at: node)
+		if next >= targets.count() then return false
+		setItemAt(taken, at: node, value: successor(next))
+		let target = targets.get(next)
+		if itemAt(reached, at: target) == unreached 'deeper'
+			enter(target)
+		end 'deeper' else if itemAt(isOpen, at: target) == 1 'back'
+			leadsBackTo(node, place: itemAt(reached, at: target))
+		end 'back'
+		return true
+	end 'follow'
+
+	// leave takes node, whose edges are followed, off the path, and is whether it and the nodes open after it are a component.
+	function leave(mutates self, node Count) returns bool
+		_ = try path.pop() otherwise panic("table: the walk left a node it had not entered")
+		if path.count() > 0 then leadsBackTo(path.get(path.count() - 1), place: itemAt(lowest, at: node))
+		return itemAt(lowest, at: node) == itemAt(reached, at: node)
+	end 'leave'
+end 'ComponentWalk'
+
+function zeroed(count Count) returns Places
+	var places = Places.create(0)
+	resetCounts(places, n: count)
+	return places
+end 'zeroed'
+
+// componentsOf is the number of the component of each node of edges. One is numbered before every other that leads to it.
+export function componentsOf(edges NodeEdges) returns Places
+	var walk = ComponentWalk.make(edges.count())
+	var component = zeroed(edges.count())
+	var components = 0 as Count
+	for root in 0 upto edges.count() 'roots'
+		if itemAt(walk.reached, at: root) != unreached then continue 'roots'
+		walk.enter(root)
+		while walk.path.count() > 0 'walk'
+			let node = walk.path.get(walk.path.count() - 1)
+			if walk.follow(node, targets: itemAt(edges, at: node)) or not walk.leave(node) then continue 'walk'
+			var closed = false
+			while not closed 'members'
+				let member = try walk.open.pop() otherwise panic("table: a component without the node it is closed at")
+				setItemAt(walk.isOpen, at: member, value: 0)
+				setItemAt(component, at: member, value: components)
+				closed = member == node
+			end 'members'
+			components = successor(components)
+		end 'walk'
+	end 'roots'
+	return component
+end 'componentsOf'
+
+// cycleThrough are the nodes of a shortest cycle through node, from it on, each leading to the next and the last to it, or none
+// where it is on none. component are the components of edges.
+export function cycleThrough(edges NodeEdges, component Places, node Count) returns Places
+	// from is the node that the search came to each node from.
+	var from = NodeSources.new()
+	var next = Places.create(0)
+	next.push(node)
+	var at = 0 as Count
+	while at < next.count() 'search'
+		let current = next.get(at)
+		for target in itemAt(edges, at: current) 'edges'
+			if target == node then return pathTo(current, start: node, from: from)
+			if itemAt(component, at: target) != itemAt(component, at: node) or from.has(target) then continue 'edges'
+			from.insert(target, value: current)
+			next.push(target)
+		end 'edges'
+		at = successor(at)
+	end 'search'
+	return Places.create(0)
+end 'cycleThrough'
+
+typealias NodeSources = IntMap with Count
+
+function pathTo(node Count, start Count, from NodeSources) returns Places
+	var path = Places.create(0)
+	var at = node
+	while at != start 'back'
+		path.push(at)
+		at = from.expect(at, what: "source of a node on a cycle")
+	end 'back'
+	path.push(start)
+	reverse(path)
+	return path
+end 'pathTo'

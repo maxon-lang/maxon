@@ -43,6 +43,28 @@ release's version as its heading when the release is cut.
   Fix: declare a `service` where the value is the state of one. Else remove `Ends` from `implements`; where the value has
   something to end, make the method that ends it a destructor (`destructs self`, on a `type` or a `union`) and call it on
   each value.
+- A closure that a `let`, a `static let`, a default or a raw value holds is held to two rules of a function's body:
+  an integer literal above `i64.max` bound to a `let` that no use admits is `E2011`, and a value of another brand stored
+  into a `var` that took its brand from another `var` is `E3005`. 0.6.0 compiled some of these programs.
+  Fix: give the literal its type, `let big = 18446744073709551615 as <alias>`; re-brand the value with `as`.
+- A type written `Owner.member` in the surface of an `export` or `public` declaration, such as
+  `export function draw(rows Holder.Rows)`, is `E3167` where the owner, the typealias it names or a type in that typealias's
+  target is less visible than the declaration, as a plain name there is. So is the `handle` of a less visible service of
+  another module, and so is an `export` or `public` field that only its default types, `export var items = Plain.create(0)`,
+  where the default's type or the typealias it is spelled through is less visible than the field, as the same `let` and the
+  same field written `as Plain` were already. So are an `export` or `public` typealias that an extension declares over a less
+  visible type, `extension Shown` with `export typealias Rows = Array with Plain`, as one in the body of `Shown` was already,
+  and a constant whose closure writes such an `Owner.member` or a less visible typealias,
+  `export let count = function(p Holder.Rows) gives p.count()`. 0.6.0 compiled these programs. The result of a function stays free.
+  Fix: raise the type that the message names to the declaration's visibility, or narrow the declaration.
+- A constant or a raw value that depends on itself through code that its value runs is `E2012`: through the literal of a
+  literal factory (`static function create(n Integer) returns Self` with `return Self{c: n if n > 0 else m.c}`, called by
+  `let m = Meta.create(1)`), an operator or an `init` that a type defines, a function that one of these calls, or a default that
+  is left out. Every read in that code counts, one in an arm that no run takes or in the body of a closure too, and so does a
+  cycle that nothing reads. In the body of an operator, an `init` and a function they call, every function that is named
+  counts, called or not, what a closure calls among them, and a method that generic code calls through a bound. 0.6.0 compiled these programs: they ran where no run met the cycle, and overflowed the stack where
+  one did.
+  Fix: pass the value as an argument, or write it in a constant that the cycle does not read.
 - `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Each promise has room for one waiter. Two coroutines
   waiting on the same collection could panic in 0.6.0.
   Fix: declare the collection with `var` or mark the parameter or receiver `mutates`. Wait from one coroutine at a time.

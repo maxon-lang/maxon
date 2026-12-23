@@ -18,18 +18,16 @@ typealias WalkedDefaults = Array with Count
 // FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and the forms other
 // constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
 // typing and body, with the parameters of the literal factory being read bound to the forms of its arguments. open are the
-// assumed constants it is inside the values of, outermost first, and loop the first of them met again, from that one on;
-// defaults are the field's defaults it is inside of, each by its module and node.
+// assumed constants it is inside the values of, and defaults the field's defaults, each by its module and node.
 type FormWalk
 	var whole as bool
 	var params as LocalIDList
 	var args as ConstFormList
 	var open as DeclRefList
-	var loop as DeclRefList
 	var defaults as WalkedDefaults
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0), open: DeclRefList.create(0), loop: DeclRefList.create(0), defaults: WalkedDefaults.create(0)}
+		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0), open: DeclRefList.create(0), defaults: WalkedDefaults.create(0)}
 	end 'make'
 end 'FormWalk'
 
@@ -53,28 +51,13 @@ export function constantFormIn(p Project, ms ModuleState, typing Typing, tree Tr
 	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
 end 'constantFormIn'
 
-// constantLoop are the constants through which the value of ref reaches one of them again, each read in the one before it and
-// the first in the last, and none where no value holds itself. The order of a module's constants follows the names their
-// values write, and this walk a literal factory's body and a field's default too.
-export function constantLoop(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns DeclRefList
-	var w = FormWalk.make(true)
-	_ = resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
-	return w.loop.clone()
-end 'constantLoop'
-
 // resolvedForm is constantFormIn as the walk w meets ref. A constant met inside its own value is taken to be in the data,
-// which ends the walk there and refuses nothing that follows: the check of its module refuses it (constantLoop).
+// which ends the walk there: the build of its module refuses it (ir.refuseEndlessConstants).
 function resolvedForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
 	let form = storedForm(p, ms: ms, ref: ref)
 	if form != ConstForm.assumed then return form
-	for (i, outer) in w.open.enumerated() 'open'
-		if outer.module != ref.module or outer.ordinal != ref.ordinal then continue 'open'
-		if w.loop.count() == 0 'first'
-			for k in i as Count upto w.open.count() 'inner'
-				w.loop.push(w.open.get(k).clone())
-			end 'inner'
-		end 'first'
-		return ConstForm.box
+	for outer in w.open 'open'
+		if outer.module == ref.module and outer.ordinal == ref.ordinal then return ConstForm.box
 	end 'open'
 	let node = constantValueNode(p, ref: ref)
 	if ref.module != typing.module then enterExpr(p, module: ref.module, node: node)

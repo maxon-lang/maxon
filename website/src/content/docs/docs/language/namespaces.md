@@ -103,28 +103,33 @@ held at an interface type that is visible answers that interface's requirements.
 the same rule: a library type or interface without `public` is hidden from a program, which can name neither it nor,
 on a value of a library type, a member that is not `public`.
 
-**A signature may not name a type less visible than the function itself.** Whoever may call a function has to
-be able to name what the call takes and gives back, so every type its parameters, its return type and its
-`throws` clause name must carry at least the function's own modifier. For this rule the three tiers are ordered
-*(none)* < `export` < `public`: `public` outranks `export`, so a `public` function may not name an `export` type.
-The check is structural — a generic instance's base type and each of its type arguments, a tuple's elements, and
-a function typealias's parameter and return types are all asked; a type parameter and a primitive name no
-declaration and are asked nothing. A typealias the signature names is walked through, each name on its
-right-hand side read as the alias's own file means it, and a type body's inner typealias is held to its own
-modifier before its right-hand side is walked. A member is held to its own modifier, whatever its type's, and an
-interface's members — its requirements' types included — are held to the interface's. A
-[service](/docs/language/async/#services--spawn)'s message is held to the narrower of its own modifier and its service type's. An
-`export` or `public` binding — a top-level `let` or a `static let` member — is held to the same rule for its
-type, which is the type its initializer gives it, written or inferred, together with any alias the initializer
-was spelled through (`50 as Small`, `Tallies.create()`), each name of it where the call is made on `Owner.member`
-(`Owner.Items.create(0)` is spelled through `Owner` and its `Items`). Every other surface a declaration exposes
-is held to the same rule: an instance field at the narrower of its own modifier and its type's (an unmarked field is asked
-nothing), a union case's payloads at the union's tier, a typealias's target, an `implements` clause and its
-`with` arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause,
-and a [struct-backed](/docs/language/enums-unions/#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier.
-Naming a narrower type is **E3167** (`exported field
-'feature.Shelf.box' names unexported type 'Box' in its type`); the fix is to raise the type to the surface's
-tier, or to narrow the surface.
+**A signature may not name a type less visible than the function itself.** Whoever may call a function has to be
+able to name what the call takes, so every type its parameters and its `throws` clause name must carry at least
+the function's own modifier. Its result is free: a caller holds a value whose type it cannot name. For this rule
+the three tiers are ordered *(none)* < `export` < `public`: `public` outranks `export`, so a `public` function
+may not name an `export` type. The check is structural — a generic instance's base type and each of its type
+arguments, a tuple's elements, and a function typealias's parameter and return types are all asked; a type
+parameter and a primitive name no declaration and are asked nothing. A type written `Owner.member` names both
+its owner and the typealias, whether the owner's body or an extension declares it, and an owner that is refused
+is the one refusal of the type. A typealias the signature names is walked through, each name on its right-hand
+side read as the alias's own file means it, and a type body's inner typealias is held to its own modifier before
+its right-hand side is walked. An extension's typealias is not held to its modifier where it is declared: each
+surface that names it, in any module, is held to what its right-hand side names. A member is held to its own modifier, whatever its type's, and an interface's
+members — its requirements' types included — are held to the interface's. A [service](/docs/language/async/#services--spawn)'s
+message is held to the narrower of its own modifier and its service type's. An `export` or `public` binding — a
+top-level `let` or a `static let` member — is held to the same rule for its type, which is the type its
+initializer gives it, written or inferred, together with any alias the initializer was spelled through (`50 as
+Small`, `Tallies.create()`), each name of it where the call is made on `Owner.member` (`Owner.Items.create(0)`
+is spelled through `Owner` and its `Items`), and so are a cast to it (`5 as Owner.Idx`) and a closure whose
+parameters or result write it (`function(p Owner.Items) gives p.count()`). Every other surface a
+declaration exposes is held to the same rule: an instance field at the narrower of its own modifier and its type's
+(an unmarked field is asked nothing), whose type is the one it writes or, as a binding's, the one its default gives
+it (`export var items = Tallies.create(0)`), a union case's payloads at the union's tier, a typealias's target (one that the body or an
+extension of a type declares at the narrower of its own modifier and the type's), an `implements` clause and its `with`
+arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause, and a
+[struct-backed](/docs/language/enums-unions/#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier. Naming
+a narrower type is **E3167** (`exported field 'feature.Shelf.box' names unexported type 'Box' in its type`); the
+fix is to raise the type to the surface's tier, or to narrow the surface.
 
 ## `export`
 

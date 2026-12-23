@@ -1,3 +1,5 @@
+let constUnvisited = 0 as Byte
+
 let constVisiting = 1 as Byte
 
 let constDone = 2 as Byte
@@ -7,31 +9,37 @@ let constPlaced = 3 as Byte
 typealias ReadLists = Array with ast.OrdinalList
 
 // ConstOrder is where the ordering of a module's constants is: what each reads of the module, the ones visited in the order
-// their visits finished, and the ones being visited.
+// their visits finished, and the ones being visited, of which those from cases on are visited for a case that one before them
+// names.
 type ConstOrder
 	// state and reads are by the declaration's place in the module.
 	export var state as ByteArray
 	export var reads as ReadLists
 	export var finished as ast.OrdinalList
 	export var path as ast.OrdinalList
-	export var members as ast.DeclMembersByDecl
+	export var cases as Count
+	export var texts as WrittenTexts
 
 	static function make(declCount Count) returns ConstOrder
 		var reads = ReadLists.create(0)
 		for _ in 0 upto declCount 'declarations'
 			reads.push(ast.OrdinalList.create(0))
 		end 'declarations'
-		return ConstOrder{state: ByteArray.create(declCount), reads: reads, finished: ast.OrdinalList.create(0), path: ast.OrdinalList.create(0), members: ast.DeclMembersByDecl.new()}
+		return ConstOrder{state: ByteArray.create(declCount), reads: reads, finished: ast.OrdinalList.create(0), path: ast.OrdinalList.create(0), cases: 0, texts: WrittenTexts.new()}
 	end 'make'
 
 	function stateAt(at Count) returns borrowed Byte
 		return try state.get(at) otherwise panic("ConstOrder.state: an index past the end")
 	end 'stateAt'
 
+	function setState(mutates self, ord ast.DeclOrdinal, to Byte)
+		try state.set(ord as Count, value: to) otherwise panic("check: no element {ord} in state")
+	end 'setState'
+
 	// place puts the declaration at ord in order after what it reads, unless it is in it.
 	function place(mutates self, ord ast.DeclOrdinal, mutates order ast.OrdinalList)
 		if stateAt(ord as Count) == constPlaced then return
-		try state.set(ord as Count, value: constPlaced) otherwise panic("check: no element {ord} in state")
+		setState(ord, to: constPlaced)
 		let read = (try reads.get(ord as Count) otherwise panic("check: no element {ord} in reads")).clone()
 		for other in read 'reads'
 			place(other, order: order)
@@ -40,20 +48,29 @@ type ConstOrder
 	end 'place'
 end 'ConstOrder'
 
+// ConstVisit is what a visit of a constant came to: ordered, refused, for a constant that reads itself through others, or put
+// off, for one visited for a case that names no raw value and that reads a constant which is itself being visited.
+enum ConstVisit
+	ordered
+	refused
+	putOff
+end 'ConstVisit'
+
 // ConstReads is what the expressions of a constant read: the declarations of the module that the constants stage types, so
-// that they are typed first, and whether any of them runs code (a call or a panic), which a value known before the program
-// runs does not, and whether any names a local or a parameter, which no declaration binds. closures are the closures they
-// hold, whose bodies run later and so count for none of that.
+// that they are typed first, and whether any names a local or a parameter, which no declaration binds. closures are the
+// closures they hold, whose bodies run later and so count for none of that. cases are the enums and unions of which a case
+// alone is named, whose raw values are records or functions: naming one reads no raw value, but the value named may be read
+// for its own later.
 type ConstReads
 	export var refs as DeclRefList
-	export var runs as bool
+	export var cases as DeclRefList
 	export var locals as bool
 	export var closures as ast.NodeIDList
 	// selfTy is the type that 'Self' names in what is read, noType outside a static let.
 	export var selfTy as ast.TypeID
 
 	static function create() returns ConstReads
-		return ConstReads{refs: DeclRefList.create(0), runs: false, locals: false, closures: ast.NodeIDList.create(0), selfTy: ast.noType}
+		return ConstReads{refs: DeclRefList.create(0), cases: DeclRefList.create(0), locals: false, closures: ast.NodeIDList.create(0), selfTy: ast.noType}
 	end 'create'
 end 'ConstReads'
 
@@ -74,7 +91,7 @@ end 'pushIfConstant'
 // runs code. It walks every
 // expression a constant could hold, including ones the checker then refuses, because a missed reference would type a
 // constant before one it reads.
-function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
 	if e == 0 then return
 	let k = tree.kindOf(e)
 	if k == ast.NodeKind.nameExpr 'name'
@@ -91,18 +108,18 @@ function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Res
 		return
 	end 'name'
 	if k == ast.NodeKind.strLit 'str'
-		constRefsOfString(p, ms: ms, tree: tree, res: res, e: e, members: members, out: out)
+		constRefsOfString(p, ms: ms, tree: tree, res: res, e: e, texts: texts, out: out)
 		return
 	end 'str'
 	if k == ast.NodeKind.matchExpr 'match'
-		constRefsOfMatch(p, ms: ms, tree: tree, res: res, core: ast.matchExprMatch(tree, id: e), members: members, out: out)
+		constRefsOfMatch(p, ms: ms, tree: tree, res: res, core: ast.matchExprMatch(tree, id: e), texts: texts, out: out)
 		return
 	end 'match'
 	if k == ast.NodeKind.callExpr or k == ast.NodeKind.structLitExpr or k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.tupleExpr 'lists'
-		constRefsOfLists(p, ms: ms, tree: tree, res: res, e: e, k: k, members: members, out: out)
+		constRefsOfLists(p, ms: ms, tree: tree, res: res, e: e, k: k, texts: texts, out: out)
 		return
 	end 'lists'
-	constRefsOfOperands(p, ms: ms, tree: tree, res: res, e: e, k: k, members: members, out: out)
+	constRefsOfOperands(p, ms: ms, tree: tree, res: res, e: e, k: k, texts: texts, out: out)
 end 'constRefs'
 
 // staticReadBy is the static let that the member read e names, Type.member, where the resolve has not made it a name: one
@@ -125,16 +142,19 @@ function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.
 	end 'lookup'
 end 'staticReadBy'
 
-// callsTypeFunction is whether a call of the member callee, `Type.name(...)`, is of a method or a function of the type, so it
-// reads no static: an instance method, named with its receiver first, outranks a static let of its name. One that the module
-// may not name outranks nothing.
-function callsTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns bool
-	if tree.kindOf(callee) != ast.NodeKind.memberExpr then return false
-	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy)
-	if nt == ast.noType then return false
-	let found = onlyFound(ast.methodLookup(p, ms: ms, from: ms.module, t: memberHolder(p, ms: ms, t: nt), name: ast.memberExprName(tree, id: callee)))
-	return found != ast.noFunc and ast.funcVisibleFrom(p, ms: ms, f: found, from: ms.module)
-end 'callsTypeFunction'
+// typeFunctionNamed is the method or the function that callee names off a type, `Type.name`, or none: in a call, an instance
+// method, named with its receiver first, outranks a static let of its name. One that the module may not name outranks nothing.
+function typeFunctionNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns ast.FuncID
+	if tree.kindOf(callee) != ast.NodeKind.memberExpr then return ast.noFunc
+	return visibleFunctionOf(p, ms: ms, t: namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy), name: ast.memberExprName(tree, id: callee))
+end 'typeFunctionNamed'
+
+// visibleFunctionOf is the method or the function of the type t of that name that the module may name, or none.
+function visibleFunctionOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+	if t == ast.noType then return ast.noFunc
+	let found = onlyFound(ast.methodLookup(p, ms: ms, from: ms.module, t: memberHolder(p, ms: ms, t: t), name: name))
+	return found if found != ast.noFunc and ast.funcVisibleFrom(p, ms: ms, f: found, from: ms.module) else ast.noFunc
+end 'visibleFunctionOf'
 
 // namedHeadType is the type that head, the object of a member, stands for: selfTy for 'Self', a primitive family's, the one
 // the declaration a name names declares, or the one that a typealias written Owner.member names, or noType where head names
@@ -156,51 +176,49 @@ function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast
 	return declTypeOrNone(p, ms: ms, ref: ref)
 end 'namedHeadType'
 
-function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
 	let partsRef = ast.strLitPartsRef(tree, id: e)
 	for i in 0 upto tree.strPartCount(partsRef) 'parts'
 		if tree.strPartIsExpr(partsRef, index: i) 'expr'
-			constRefs(p, ms: ms, tree: tree, res: res, e: tree.strPartExpr(partsRef, index: i), members: members, out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: tree.strPartExpr(partsRef, index: i), texts: texts, out: out)
 		end 'expr'
 	end 'parts'
 end 'constRefsOfString'
 
 // constRefsOfOperands covers the expressions that hold a fixed number of operands, and the ones that hold none.
-function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates texts WrittenTexts, mutates out ConstReads)
 	if k == ast.NodeKind.binaryExpr 'binary'
-		constRefsOfChain(p, ms: ms, tree: tree, res: res, e: e, members: members, out: out)
+		constRefsOfChain(p, ms: ms, tree: tree, res: res, e: e, texts: texts, out: out)
 	end 'binary' else if k == ast.NodeKind.unaryExpr 'unary'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.unaryExprE(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.unaryExprE(tree, id: e), texts: texts, out: out)
 	end 'unary' else if k == ast.NodeKind.asyncExpr 'async'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.asyncExprCall(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.asyncExprCall(tree, id: e), texts: texts, out: out)
 	end 'async' else if k == ast.NodeKind.spawnExpr 'spawn'
-		out.runs = true
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.spawnExprCall(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.spawnExprCall(tree, id: e), texts: texts, out: out)
 	end 'spawn' else if k == ast.NodeKind.awaitExpr 'await'
-		out.runs = true
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.awaitExprE(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.awaitExprE(tree, id: e), texts: texts, out: out)
 	end 'await' else if k == ast.NodeKind.tryExpr 'try'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryExprE(tree, id: e), members: members, out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryFallback(tree, e: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryExprE(tree, id: e), texts: texts, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryFallback(tree, e: e), texts: texts, out: out)
 	end 'try' else if k == ast.NodeKind.condExpr 'cond'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprCond(tree, id: e), members: members, out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprThen(tree, id: e), members: members, out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprElse(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprCond(tree, id: e), texts: texts, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprThen(tree, id: e), texts: texts, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprElse(tree, id: e), texts: texts, out: out)
 	end 'cond' else if k == ast.NodeKind.castExpr 'cast'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.castExprE(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.castExprE(tree, id: e), texts: texts, out: out)
 	end 'cast' else if k == ast.NodeKind.fromExpr 'from'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.fromExprValue(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.fromExprHead(tree, id: e), texts: texts, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.fromExprValue(tree, id: e), texts: texts, out: out)
 	end 'from' else if k == ast.NodeKind.rangeExpr 'range'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprLow(tree, id: e), members: members, out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprHigh(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprLow(tree, id: e), texts: texts, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprHigh(tree, id: e), texts: texts, out: out)
 	end 'range' else if k == ast.NodeKind.memberExpr 'member'
-		match consumes staticReadBy(p, ms: ms, tree: tree, res: res, e: e, selfTy: out.selfTy, members: members) 'static'
+		match consumes staticReadBy(p, ms: ms, tree: tree, res: res, e: e, selfTy: out.selfTy, members: texts.members) 'static'
 			some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
-			none then constRefs(p, ms: ms, tree: tree, res: res, e: ast.memberExprObj(tree, id: e), members: members, out: out)
+			none then constRefsOfMember(p, ms: ms, tree: tree, res: res, e: e, texts: texts, out: out)
 		end 'static'
 	end 'member' else if k == ast.NodeKind.panicExpr 'panic'
-		out.runs = true
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.panicExprMessage(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.panicExprMessage(tree, id: e), texts: texts, out: out)
 	end 'panic' else if k == ast.NodeKind.closureExpr 'closure'
 		out.closures.push(e)
 	end 'closure' else if not (k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.typeQueryExpr) 'unknown'
@@ -208,74 +226,83 @@ function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, r
 	end 'unknown'
 end 'constRefsOfOperands'
 
+// constRefsOfMember covers the member e that names no static let: a case that is named and read for no raw value, or whatever
+// its object reads.
+function constRefsOfMember(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
+	let raw = rawCaseRead(p, ms: ms, member: e, selfTy: out.selfTy, texts: texts)
+	if raw.isSome() then pushIfConstant(p, ms: ms, ref: raw.unwrap(), out: out)
+	let named = caseNamed(p, ms: ms, tree: tree, res: res, member: e, selfTy: out.selfTy)
+	if named.isSome() 'case'
+		let ref = named.unwrap()
+		if typedByConstants(p, ms: ms, ref: ref) and hasBuiltRaws(p, ms: ms, ref: ref, texts: texts) 'built'
+			out.cases.push(ref)
+			return
+		end 'built'
+	end 'case'
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.memberExprObj(tree, id: e), texts: texts, out: out)
+end 'constRefsOfMember'
+
 // constRefsOfChain covers an operator and the operators nested in its left operand, innermost first, so that a long chain
 // takes no stack.
-function constRefsOfChain(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsOfChain(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
 	var chain = ast.leftChain(tree, e: e)
 	var node = ast.nextOperator(chain, e: e)
-	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprL(tree, id: node), members: members, out: out)
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprL(tree, id: node), texts: texts, out: out)
 	while node != e 'inner'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: node), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: node), texts: texts, out: out)
 		node = ast.nextOperator(chain, e: e)
 	end 'inner'
-	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: e), members: members, out: out)
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: e), texts: texts, out: out)
 end 'constRefsOfChain'
 
 // constRefsOfLists covers the expressions that hold a list of operands.
-function constRefsOfLists(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsOfLists(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates texts WrittenTexts, mutates out ConstReads)
 	if k == ast.NodeKind.callExpr 'call'
-		out.runs = out.runs or not isCopyCall(p, tree: tree, call: e)
 		let callee = ast.callExprCallee(tree, id: e)
-		let read = ast.memberExprObj(tree, id: callee) if callsTypeFunction(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: out.selfTy) else callee
-		constRefs(p, ms: ms, tree: tree, res: res, e: read, members: members, out: out)
+		let read = ast.memberExprObj(tree, id: callee) if typeFunctionNamed(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: out.selfTy) != ast.noFunc else callee
+		constRefs(p, ms: ms, tree: tree, res: res, e: read, texts: texts, out: out)
 		let argsRef = ast.callExprArgsRef(tree, id: e)
 		for i in 0 upto tree.listLen(argsRef) 'args'
 			let arg = tree.listAt(argsRef, index: i) as ast.NodeID
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.argValue(tree, id: arg), members: members, out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.argValue(tree, id: arg), texts: texts, out: out)
 		end 'args'
 	end 'call' else if k == ast.NodeKind.structLitExpr 'literal'
 		let fieldsRef = ast.structLitExprFieldsRef(tree, id: e)
 		for i in 0 upto tree.listLen(fieldsRef) 'fields'
 			let field = tree.listAt(fieldsRef, index: i) as ast.NodeID
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.structFieldValue(tree, id: field), members: members, out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.structFieldValue(tree, id: field), texts: texts, out: out)
 		end 'fields'
 	end 'literal' else if k == ast.NodeKind.tupleExpr 'tuple'
-		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.tupleExprElemsRef(tree, id: e), members: members, out: out)
+		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.tupleExprElemsRef(tree, id: e), texts: texts, out: out)
 	end 'tuple' else if k == ast.NodeKind.collectionLitExpr 'collection'
-		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprElemsRef(tree, id: e), members: members, out: out)
-		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprValuesRef(tree, id: e), members: members, out: out)
+		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprElemsRef(tree, id: e), texts: texts, out: out)
+		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprValuesRef(tree, id: e), texts: texts, out: out)
 	end 'collection' else 'unknown'
 		panic("the node {e} of kind {k.name} holds no list of operands")
 	end 'unknown'
 end 'constRefsOfLists'
 
 // constRefsOfList covers each expression of the list ref.
-function constRefsOfList(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, ref diag.U32, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsOfList(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, ref diag.U32, mutates texts WrittenTexts, mutates out ConstReads)
 	for i in 0 upto tree.listLen(ref) 'each'
-		constRefs(p, ms: ms, tree: tree, res: res, e: tree.listAt(ref, index: i) as ast.NodeID, members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: tree.listAt(ref, index: i) as ast.NodeID, texts: texts, out: out)
 	end 'each'
 end 'constRefsOfList'
 
-// isCopyCall is whether a call is `x.clone()`, which copies a value and runs no code of the program.
-function isCopyCall(p ast.Project, tree ast.Tree, call ast.NodeID) returns bool
-	let callee = ast.memberCallee(tree, call: call)
-	return callee.isSome() and ast.memberExprName(tree, id: callee.unwrap()) == cloneMethod and tree.listLen(ast.callExprArgsRef(tree, id: call)) == 0
-end 'isCopyCall'
-
 // constRefsOfMatch covers a match expression: its subject and, in each arm, its patterns' values and the arm's value. A
 // 'then' arm, the only one holding a statement, is refused in one.
-function constRefsOfMatch(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, core ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
-	constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchCoreSubject(tree, id: core), members: members, out: out)
+function constRefsOfMatch(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, core ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchCoreSubject(tree, id: core), texts: texts, out: out)
 	let armsRef = ast.matchCoreArmsRef(tree, id: core)
 	for i in 0 upto tree.listLen(armsRef) 'arms'
 		let arm = tree.listAt(armsRef, index: i) as ast.NodeID
 		let patternsRef = ast.matchArmPatternsRef(tree, id: arm)
 		for j in 0 upto tree.listLen(patternsRef) 'patterns'
 			let pattern = tree.listAt(patternsRef, index: j) as ast.NodeID
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternValue(tree, id: pattern), members: members, out: out)
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternHigh(tree, id: pattern), members: members, out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternValue(tree, id: pattern), texts: texts, out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternHigh(tree, id: pattern), texts: texts, out: out)
 		end 'patterns'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchArmValue(tree, id: arm), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchArmValue(tree, id: arm), texts: texts, out: out)
 	end 'arms'
 end 'constRefsOfMatch'
 
@@ -306,28 +333,28 @@ end 'readConst'
 
 // constReadsOf is what the value of a declaration of its module that the constants stage types reads: a constant's value,
 // or every raw value that the cases of an enum or a union write.
-function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates members ast.DeclMembersByDecl) returns ConstReads
+function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates texts WrittenTexts) returns ConstReads
 	var out = ConstReads.create()
 	let modIdx = ast.modIndex(ref.module)
 	if ref.module != ms.module 'other'
 		panic("the constants stage of module {ms.module} orders a constant of module {ref.module}")
 	end 'other'
 	if ast.declIsConst(p, ref: ref) 'constant'
-		constRefsUnlessAbandoned(p, ms: ms, ref: ref, cd: constDeclAt(p, modIdx: modIdx, ord: ref.ordinal), members: members, out: out)
+		constRefsUnlessAbandoned(p, ms: ms, ref: ref, cd: constDeclAt(p, modIdx: modIdx, ord: ref.ordinal), texts: texts, out: out)
 	end 'constant' else 'raw'
 		let tid = declTypeOf(p, ms: ms, ref: ref)
 		for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'cases'
-			constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: case.rawExpr, members: members, out: out)
+			constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: case.rawExpr, texts: texts, out: out)
 		end 'cases'
 	end 'raw'
-	closureReads(p, ms: ms, members: members, out: out)
+	closureReads(p, ms: ms, texts: texts, out: out)
 	return out
 end 'constReadsOf'
 
 // closureReads adds to out what the bodies of its closures read that the constants stage types: the constants they name,
 // which their bodies are checked against, and the enum or union whose raw value they read off a case they name. Naming the
 // enum alone is no read of its raw values: the closure of one case may name another.
-function closureReads(p ast.Project, ms ast.ModuleState, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function closureReads(p ast.Project, ms ast.ModuleState, mutates texts WrittenTexts, mutates out ConstReads)
 	var nodes = ast.NodeIDList.create(0)
 	for i in 0 upto out.closures.count() 'closures'
 		ast.subtreeNodes(ms.tree(), root: out.closures.get(i), out: nodes)
@@ -341,14 +368,14 @@ function closureReads(p ast.Project, ms ast.ModuleState, mutates members ast.Dec
 			let ref = try ast.resolutionOf(p, ms: ms).decls.get(node as Count) otherwise continue 'nodes'
 			if ast.declIsConst(p, ref: ref) then out.refs.push(ref.clone())
 		end 'name' else if k == ast.NodeKind.memberExpr 'member'
-			if called.has(node as Count) and callsTypeFunction(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: node, selfTy: out.selfTy) then continue 'nodes'
-			match consumes staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: node, selfTy: out.selfTy, members: members) 'static'
+			if called.has(node as Count) and typeFunctionNamed(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: node, selfTy: out.selfTy) != ast.noFunc then continue 'nodes'
+			match consumes staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: node, selfTy: out.selfTy, members: texts.members) 'static'
 				some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
 				none then break
 			end 'static'
 			// A call of a member is a method's, which reads no raw value.
 			if called.has(node as Count) then continue 'nodes'
-			match consumes rawCaseRead(p, ms: ms, member: node, selfTy: out.selfTy) 'raw'
+			match consumes rawCaseRead(p, ms: ms, member: node, selfTy: out.selfTy, texts: texts) 'raw'
 				some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
 				none then break
 			end 'raw'
@@ -356,20 +383,23 @@ function closureReads(p ast.Project, ms ast.ModuleState, mutates members ast.Dec
 	end 'nodes'
 end 'closureReads'
 
-// rawCaseRead is the enum or union whose raw value the member read takes off a case it names, `Type.case.rawValue` or a
-// field of the raw value, or none for any other read.
-function rawCaseRead(p ast.Project, ms ast.ModuleState, member ast.NodeID, selfTy ast.TypeID) returns Option with ast.DeclRef
-	let field = ast.memberExprName(ms.tree(), id: member)
-	if field == "name" or field == "ordinal" then return Option.none
-	let named = ast.memberExprObj(ms.tree(), id: member)
-	if ms.tree().kindOf(named) != ast.NodeKind.memberExpr then return Option.none
-	let t = namedHeadType(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), head: ast.memberExprObj(ms.tree(), id: named), selfTy: selfTy)
-	let nominal = nominalOrigin(p, ms: ms, t: t)
+// declarationRead is the declaration that e, a name or `Type.member`, reads: a constant, a static let or a function named
+// without a call among them.
+function declarationRead(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy ast.TypeID, mutates members ast.DeclMembersByDecl) returns Option with ast.DeclRef
+	if tree.kindOf(e) == ast.NodeKind.memberExpr then return staticReadBy(p, ms: ms, tree: tree, res: res, e: e, selfTy: selfTy, members: members)
+	if tree.kindOf(e) != ast.NodeKind.nameExpr then return Option.none
+	let ref = try res.decls.get(e as Count) otherwise return Option.none
+	return Option.some(ref.clone())
+end 'declarationRead'
+
+// caseNamed is the enum or union of which the member names a case, `Type.case`, or none for any other member.
+function caseNamed(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, member ast.NodeID, selfTy ast.TypeID) returns Option with ast.DeclRef
+	let nominal = nominalOrigin(p, ms: ms, t: namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: member), selfTy: selfTy))
 	if not nominal.isSome() then return Option.none
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: nominal.unwrap())
-	if not entry.findCase(ast.memberExprName(ms.tree(), id: named)).isSome() then return Option.none
+	if not entry.findCase(ast.memberExprName(tree, id: member)).isSome() then return Option.none
 	return Option.some(entry.decl.clone())
-end 'rawCaseRead'
+end 'caseNamed'
 
 // staticSelf is the type whose statics 'Self' names in the value of the static let ref, or noType for a constant of the module.
 function staticSelf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String) returns ast.TypeID
@@ -391,58 +421,45 @@ function constCycle(m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) ret
 	return String.from(buf)
 end 'constCycle'
 
-// refuseCircularData refuses each loop of the module's constants whose values reach one another through a literal factory's
-// body or a field's default (ast.constantLoop): such a value would hold itself, which no datum does. It reads the typed
-// bodies and defaults, so it runs where the module's check found no error so far.
-function refuseCircularData(c Checker, p ast.Project, ms ast.ModuleState, constants ast.OrdinalList, mutates errs diag.ErrorList)
-	var said = BoolIntMap.new()
-	for ord in constants 'constants'
-		let ref = ast.DeclRef.make(c.modID, ordinal: ord)
-		if said.has(ord as Count) or not ast.declIsConst(p, ref: ref) then continue 'constants'
-		let found = ast.constantLoop(p, ms: ms, typing: c.typing, tree: ms.tree(), ref: ref)
-		if found.count() == 0 then continue 'constants'
-		var path = ast.OrdinalList.create(0)
-		for member in found 'members'
-			path.push(member.ordinal)
-			said.insert(member.ordinal as Count, value: true)
-		end 'members'
-		let first = try path.get(0) otherwise panic("check: a loop of constants with no member")
-		failConstLoop(c, p: p, ms: ms, path: path, again: first, errs: errs)
-	end 'constants'
-end 'refuseCircularData'
-
-// failConstLoop refuses the loop of constants that path closes by reading again, at the last constant of the path, the one
-// whose value reads it, as maxon reports one.
-function failConstLoop(c Checker, p ast.Project, ms ast.ModuleState, path ast.OrdinalList, again ast.DeclOrdinal, mutates errs diag.ErrorList)
-	let namer = try path.get(table.predecessor(path.count())) otherwise panic("check: a loop of constants with no member")
-	let off = p.moduleAt(c.modIdx).declAt(namer as Count).offset(ms.tree())
-	checkFail(c.modID, off: off, code: diag.errDependsOnItself, msg: diag.circularConstants(constCycle(p.moduleAt(c.modIdx), path: path, ord: again)), errs: errs)
-end 'failConstLoop'
-
-// visitConst puts the constant at ord in the order after the constants of the module that it reads (constReadsOf), and gives
-// whether it could: a constant that reads itself through others is refused.
-function visitConst(mutates w ConstOrder, c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns bool
+// visitConst puts the constant at ord in the order after the constants of the module that it reads (constReadsOf), and says
+// what that came to. The enums and unions of which it names a case alone come after it where nothing being visited is in the
+// way, so that a reader of the named case's raw value finds it typed.
+function visitConst(mutates w ConstOrder, c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns ConstVisit
 	let st = w.stateAt(ord as Count)
-	if st == constDone then return true
+	if st == constDone then return ConstVisit.ordered
 	if st == constVisiting 'cycle'
-		failConstLoop(c, p: p, ms: ms, path: w.path, again: ord, errs: errs)
-		return false
+		if positionIn(w.path, ord: ord) < w.cases then return ConstVisit.putOff
+		// maxon reports the cycle at the last constant of the path, the one whose value names the constant found again.
+		let lastAt = table.predecessor(w.path.count())
+		let namer = try w.path.get(lastAt) otherwise panic("a constant is visited with no path")
+		let off = p.moduleAt(c.modIdx).declAt(namer as Count).offset(ms.tree())
+		checkFail(c.modID, off: off, code: diag.errDependsOnItself, msg: diag.circularConstants(constCycle(p.moduleAt(c.modIdx), path: w.path, ord: ord)), errs: errs)
+		return ConstVisit.refused
 	end 'cycle'
-	try w.state.set(ord as Count, value: constVisiting) otherwise panic("check: no element {ord} in state")
+	w.setState(ord, to: constVisiting)
 	w.path.push(ord)
-	let reads = constReadsOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), members: w.members)
+	let reads = constReadsOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), texts: w.texts)
 	var own = ast.OrdinalList.create(0)
-	for i in 0 upto reads.refs.count() 'refs'
-		if reads.refs.get(i).module == c.modID 'own'
-			if not visitConst(w, c: c, p: p, ms: ms, ord: reads.refs.get(i).ordinal, errs: errs) then return false
-			own.push(reads.refs.get(i).ordinal)
-		end 'own'
+	for ref in reads.refs 'refs'
+		if ref.module != c.modID then continue 'refs'
+		let visit = visitConst(w, c: c, p: p, ms: ms, ord: ref.ordinal, errs: errs)
+		if visit == ConstVisit.putOff 'putOff'
+			w.setState(ord, to: constUnvisited)
+			_ = try w.path.pop() otherwise panic("check: a constant left a path it was not on")
+		end 'putOff'
+		if visit != ConstVisit.ordered then return visit
+		own.push(ref.ordinal)
 	end 'refs'
-	try w.path.pop() otherwise ignore
-	try w.state.set(ord as Count, value: constDone) otherwise panic("check: no element {ord} in state")
+	_ = try w.path.pop() otherwise panic("check: a constant left a path it was not on")
+	w.setState(ord, to: constDone)
 	try w.reads.set(ord as Count, value: own) otherwise panic("check: no element {ord} in reads")
 	w.finished.push(ord)
-	return true
+	let outer = exchange(w.cases, value: w.path.count())
+	for ref in reads.cases 'cases'
+		if visitConst(w, c: c, p: p, ms: ms, ord: ref.ordinal, errs: errs) == ConstVisit.refused then return ConstVisit.refused
+	end 'cases'
+	w.cases = outer
+	return ConstVisit.ordered
 end 'visitConst'
 
 // constantOrder is the module's constants and its enums and unions whose raw values are constants, each after those of the
@@ -456,7 +473,7 @@ function constantOrder(c Checker, p ast.Project, mutates ms ast.ModuleState, mut
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'each'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		if typedByConstants(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)) 'constant'
-			if not visitConst(w, c: c, p: p, ms: ms, ord: ord, errs: errs) 'cycle'
+			if visitConst(w, c: c, p: p, ms: ms, ord: ord, errs: errs) == ConstVisit.refused 'cycle'
 				refuseConstants(c, p: p, ms: ms)
 				return ast.OrdinalList.create(0)
 			end 'cycle'
@@ -562,10 +579,10 @@ end 'constOwner'
 
 // constRefsUnlessAbandoned adds to out the constants that the value of cd reads, which has none where a syntax error abandoned
 // the declaration.
-function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, cd ast.ConstDecl, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, cd ast.ConstDecl, mutates texts WrittenTexts, mutates out ConstReads)
 	if not ms.tree().isAbandoned(cd.id) 'read'
 		out.selfTy = staticSelf(p, ms: ms, ref: ref, name: cd.name)
-		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: cd.value, members: members, out: out)
+		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: cd.value, texts: texts, out: out)
 	end 'read'
 end 'constRefsUnlessAbandoned'
 
@@ -574,7 +591,7 @@ end 'constRefsUnlessAbandoned'
 function startStoredValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, owner ast.TypeID, node ast.NodeID)
 	enterContext(c, p: p, ms: ms, code: CheckedCode.value(name.clone()), owner: owner, calls: false)
 	c.constName = name.clone()
-	startStoredCode(c, code: ast.StoredCode.make(c.modID, node: node, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
+	beginStoredBody(c, code: ast.StoredCode.make(c.modID, node: node, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
 end 'startStoredValue'
 
 // checkConst types a constant's value, which gives the constant its type: arithmetic of an unnamed range over operands of
@@ -586,6 +603,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if refusesStaticLet(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner, errs: errs) then return
 	c.constNamesParams = false
 	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: owner, node: cd.value)
+	let mark = errs.count()
 	var t = checkExpr(c, p: p, ms: ms, e: cd.value, errs: errs)
 	noteConstantType(c, p: p, ms: ms, t: t)
 	// The calls the value makes are made where it is read (typeOfConstant), with the type's parameters bound there when it is
@@ -596,18 +614,21 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams)
 		c.storedNow = Option.some(ast.StoredCode.make(c.modID, node: cd.value, params: params.clone(), args: params, declaredBy: ast.noFunc))
 	end 'perInstance'
-	let runsCode = finishStoredWaits(c) or c.typing.fieldUses.has(cd.value as Count)
-	// A closure gives its value a type whatever its body reaches, which holds expressions with no type or record.
-	if t == ast.noType or c.typing.unsoundValues.has(cd.value as Count) then return
+	let runsCode = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs) or c.typing.fieldUses.has(cd.value as Count)
+	// A closure gives its value a type whatever its body reaches, which holds expressions with no type or record: no range
+	// analysis reads a value that failed, as none reads the body of a function that did.
+	let failed = failedSince(errs, mark: mark)
+	if t == ast.noType or (not failed and c.typing.unsoundValues.has(cd.value as Count)) then return
 	var s = anySpan()
 	var ranged = false
-	var refused = false
+	var refused = failed
+	if failed and typeIsAnonInt(ms.types, reads: p.types, t: t) then return
 	if typeIsAnonInt(ms.types, reads: p.types, t: t) 'unnamed'
 		let alias = agreedAlias(c, p: p, ms: ms, e: cd.value)
 		if alias != ast.noType 'arithmetic'
-			let mark = errs.count()
+			let unrangedMark = errs.count()
 			s = rangeConstant(c, p: p, ms: ms, value: cd.value, errs: errs)
-			refused = errs.count() > mark
+			refused = errs.count() > unrangedMark
 			ranged = true
 			if ast.intRangeHolds(ms.types, reads: p.types, dst: alias, v: s.lo, targetReads: c.reads) and ast.intRangeHolds(ms.types, reads: p.types, dst: alias, v: s.hi, targetReads: c.reads) 'holds'
 				t = alias
@@ -619,17 +640,21 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		end 'arithmetic'
 	end 'unnamed'
 	if checkConstantType(c, p: p, ms: ms, name: cd.name, node: cd.id, value: cd.value, t: t, errs: errs) 'typed'
-		refuseHiddenConstantType(c, p: p, ms: ms, cd: cd, t: t, errs: errs)
-		if not ranged 'unranged'
-			let mark = errs.count()
+		let surface = ast.DeclSurface.make(ast.visibilityOf(cd.visibility), noun: "constant", name: cd.name.clone(), at: ms.tree().reportStartOf(cd.id))
+		refuseHiddenValueType(c, p: p, ms: ms, s: surface, value: cd.value, t: t, errs: errs)
+		if not ranged and not refused 'unranged'
+			let unrangedMark = errs.count()
 			s = rangeConstant(c, p: p, ms: ms, value: cd.value, errs: errs)
-			refused = errs.count() > mark
+			refused = errs.count() > unrangedMark
 		end 'unranged'
 		// A value that may fail is none, so that no body that reads the constant is lowered past the error (ir.hasSoundBody).
 		if refused then return
 		var value = ast.ConstValue.make(t, number: constantNumber(c, p: p, ms: ms, e: cd.value, t: t, s: s))
 		if c.constNamesParams then value.instanceOf = ast.originOf(ms.types, reads: p.types, t: owner)
 		value.runsCode = runsCode
+		let named = ast.namedCase(p, ms: ms, tree: ms.tree(), typing: c.typing, e: cd.value)
+		value.namesCase = named.isSome()
+		if value.namesCase then value.caseIndex = named.unwrap()
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
 		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
 		ast.setDeclConst(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), value: value)
@@ -656,18 +681,17 @@ function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	return false
 end 'refusesStaticLet'
 
-// refuseHiddenConstantType refuses an exported or public constant whose type, written or inferred from its value, names a
-// declaration less visible than the constant: a reader of the constant would hold a value of a type it cannot name.
-function refuseHiddenConstantType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cd ast.ConstDecl, t ast.TypeID, mutates errs diag.ErrorList)
-	let tier = ast.visibilityOf(cd.visibility)
-	if tier == ast.Visibility.unexported then return
-	var hidden = hiddenDeclIn(p, ms: ms, t: t, tier: tier)
-	if not hidden.isSome() then hidden = hiddenSpelling(c, p: p, ms: ms, value: cd.value, t: t, tier: tier)
+// refuseHiddenValueType refuses the surface s, of a declaration that value alone gives its type t, where t names a declaration
+// less visible than s: its reader would hold a value of a type it cannot name.
+function refuseHiddenValueType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.DeclSurface, value ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList)
+	if s.tier == ast.Visibility.unexported or ast.declaredByTheCorpus(p, modID: c.modID) then return
+	var hidden = hiddenDeclIn(p, ms: ms, t: t, tier: s.tier)
+	if not hidden.isSome() then hidden = hiddenSpelling(c, p: p, ms: ms, value: value, t: t, tier: s.tier)
 	match hidden 'hidden'
-		some(ref) then checkFail(c.modID, off: ms.tree().reportStartOf(cd.id), code: diag.errExposesHiddenType, msg: diag.exposesLessVisibleType(ast.visibilityWord(tier), noun: "constant", name: ast.inModule(p, modID: c.modID, name: cd.name), typeTier: ast.visibilityWord(ast.declLevel(p, ref: ref)), typeNoun: declNoun(p, ref: ref), typeName: ast.declName(p, ref: ref), position: "in its type"), errs: errs)
+		some(ref) then ast.refuseExposed(p, modID: c.modID, s: s, position: "in its type", ref: ref, errs: errs)
 		none then break
 	end 'hidden'
-end 'refuseHiddenConstantType'
+end 'refuseHiddenValueType'
 
 // hiddenDeclIn is the first declaration less visible than tier that the type t names, itself or through its type arguments,
 // or none.
@@ -692,16 +716,15 @@ end 'hiddenDeclIn'
 
 function hiddenDeclOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
 	let e = ast.typeEntry(ms.types, reads: p.types, t: t)
-	if e.hasDecl and e.decl.module != diag.stdlibID and ast.declLevel(p, ref: e.decl).ordinal < tier.ordinal 'hidden'
-		return Option.some(e.decl.clone())
-	end 'hidden'
+	if e.hasDecl and ast.isLessVisible(p, ref: e.decl, tier: tier) then return Option.some(e.decl.clone())
 	return Option.none
 end 'hiddenDeclOf'
 
-// hiddenSpelling is the declaration less visible than tier that a constant's value is built through, `Tallies.create(0)` or
-// `Owner.member.create(0)`, where the value is of the type the head names: the head is the constant's spelling of its type,
-// as maxon reads it. It is none otherwise.
+// hiddenSpelling is the declaration less visible than tier that value spells its type t with: the target of a cast, or what it
+// is built through, `Tallies.create(0)` or `Owner.member.create(0)`, where the head names t, as maxon reads it. It is none
+// otherwise.
 function hiddenSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
+	if ms.tree().kindOf(value) == ast.NodeKind.castExpr then return hiddenOwnerIn(p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: value), tier: tier)
 	let callee = ast.memberCallee(ms.tree(), call: value)
 	if not callee.isSome() then return Option.none
 	let head = ast.memberExprObj(ms.tree(), id: callee.unwrap())
@@ -710,6 +733,23 @@ function hiddenSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if named != t then return Option.none
 	return hiddenName(p, ms: ms, head: head, tier: tier)
 end 'hiddenSpelling'
+
+// hiddenOwnerIn is the first owner less visible than tier that the type tr names in an Owner.member, itself or in a type it
+// writes inside, or none.
+function hiddenOwnerIn(p ast.Project, ms ast.ModuleState, tr ast.NodeID, tier ast.Visibility) returns Option with ast.DeclRef
+	let resolution = ast.resolutionOf(p, ms: ms)
+	let slot = resolution.memberSlotOf(tr)
+	if slot.isSome() 'member'
+		let owner = resolution.memberRefAt(slot.unwrap()).owner.clone()
+		if ast.isLessVisible(p, ref: owner, tier: tier) then return Option.some(owner)
+	end 'member'
+	let inner = ast.innerTypesRef(ms.tree(), tr: tr)
+	for i in 0 upto ms.tree().listLen(inner) 'inner'
+		let hidden = hiddenOwnerIn(p, ms: ms, tr: ms.tree().listAt(inner, index: i) as ast.NodeID, tier: tier)
+		if hidden.isSome() then return hidden
+	end 'inner'
+	return Option.none
+end 'hiddenOwnerIn'
 
 // hiddenName is the first declaration less visible than tier that the head of a member writes, a name or each name of
 // Owner.member from the owner on, or none. 'Self' writes no name.
@@ -723,23 +763,8 @@ function hiddenName(p ast.Project, ms ast.ModuleState, head ast.NodeID, tier ast
 	let bound = ast.nodeDecl(p, ms: ms, node: head as Count)
 	if not bound.isSome() then return Option.none
 	let ref = bound.unwrap()
-	if ref.module == diag.stdlibID or ast.declLevel(p, ref: ref).ordinal >= tier.ordinal then return Option.none
-	return Option.some(ref)
+	return Option.some(ref) if ast.isLessVisible(p, ref: ref, tier: tier) else Option.none
 end 'hiddenName'
-
-// declNoun names the kind of the type declaration ref in a message.
-function declNoun(p ast.Project, ref ast.DeclRef) returns String
-	return match ast.moduleDecl(p, ref: ref) 'k'
-		typeDecl(_) gives "type"
-		enumDecl(_) gives "enum"
-		unionDecl(_) gives "union"
-		aliasDecl(_) gives "typealias"
-		interfaceDecl(_) gives "interface"
-		extensionDecl(_) gives "extension"
-		funcDecl(_) gives "function"
-		constDecl(_) gives "constant"
-	end 'k'
-end 'declNoun'
 
 // checkConstOrRefuse types the constant ref, or marks it refused where checkConst gave it no value, which reported why.
 function checkConstOrRefuse(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.DeclRef, mutates errs diag.ErrorList)
@@ -770,7 +795,7 @@ end 'checkConstants'
 function isLiteralFactoryCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
 	if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr 'bare'
 		let sibling = staticSibling(c, p: p, ms: ms, callee: callee)
-		return sibling != ast.noFunc and isLiteralFactory(p, ms: ms, fn: sibling, members: c.declMembers)
+		return sibling != ast.noFunc and ast.isLiteralFactory(p, ms: ms, fn: sibling)
 	end 'bare'
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
@@ -778,7 +803,7 @@ function isLiteralFactoryCall(mutates c Checker, p ast.Project, mutates ms ast.M
 	_ = headNamedQuietly(c, p: p, ms: ms, obj: obj, named: t)
 	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return false
 	let fn = probedMethod(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee)
-	return fn != ast.noFunc and isLiteralFactory(p, ms: ms, fn: fn, members: c.declMembers)
+	return fn != ast.noFunc and ast.isLiteralFactory(p, ms: ms, fn: fn)
 end 'isLiteralFactoryCall'
 
 // isBuildingCall is whether the callee of a call in the value of a module-level or static let is one that the compiler
@@ -808,33 +833,3 @@ end 'isBuildingCall'
 function isUnboundHead(c Checker, p ast.Project, ms ast.ModuleState, obj ast.NodeID) returns bool
 	return lookupLocal(c, name: ast.nameExprName(ms.tree(), id: obj)) == ast.noLocal and not ast.nodeDecl(p, ms: ms, node: obj as Count).isSome() and primitiveNamed(c, p: p, ms: ms, e: obj) == ast.noType and typeParamNamed(c, p: p, ms: ms, e: obj) == ast.noType
 end 'isUnboundHead'
-
-// isLiteralFactory is whether a function is a literal factory: a static function that the program declares, of a type that
-// is not generic, that is not generic and throws nothing, and whose body is one `return` of a record literal whose fields run
-// no code, so they are its parameters and constants. A call of it is the literal with the arguments written in.
-function isLiteralFactory(p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates members ast.DeclMembersByDecl) returns bool
-	if not factorySignature(p, ms: ms, fn: fn) or not ast.bodyReadable(p, ms: ms, f: fn) then return false
-	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
-	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bodyRef
-	return returnsLiteral(p, ms: ms, tree: ast.treeOf(p, ms: ms, module: module), res: ast.resolutionIn(p, ms: ms, module: module), body: body, members: members)
-end 'isLiteralFactory'
-
-function factorySignature(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module == diag.stdlibID or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).errTy != ast.noType or owner == ast.noType 'notStatic'
-		return false
-	end 'notStatic'
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams.count() == 0
-end 'factorySignature'
-
-// returnsLiteral is whether the body, in tree, is one `return` of a record literal whose fields run no code.
-function returnsLiteral(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, body diag.U32, mutates members ast.DeclMembersByDecl) returns bool
-	var value = 0 as ast.NodeID
-	match ast.returnedLiteral(tree, body: body) 'literal'
-		some(literal) then value = literal
-		none then return false
-	end 'literal'
-	var reads = ConstReads.create()
-	constRefs(p, ms: ms, tree: tree, res: res, e: value, members: members, out: reads)
-	return not reads.runs
-end 'returnsLiteral'

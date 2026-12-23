@@ -1,0 +1,403 @@
+// A constant depends on every constant and raw value that the code of its value reads, by the names the code writes and
+// whether or not a run would meet them, and refuseEndlessConstants refuses one that depends on itself. The code is of two kinds:
+//
+// - stored code (the constant's own expression, a raw value, a default that is left out) and the body of a literal factory, which
+//   build function values without calling them. What they read counts, in the body of a closure too, and so do the functions
+//   that they call; a function named as a value and the calls in a closure do not, so a table of handlers may be read by its
+//   handlers.
+// - the body of any other function that one of these calls, at the instance it is called at. Every function that it names
+//   counts, called or not, and so does what its closures call.
+//
+// A call through an interface value is not followed, nor is a send to a service, whose message runs in another strand. A cycle
+// through any of these exceptions overflows the stack where a run meets it. The check's order of the constants
+// (check.constantOrder) follows the names a value writes, before the bodies are typed; the search for instances follows the
+// stored code alone (visitStored).
+
+// EvalStep is code that the value of a constant depends on: stored code, its type parameters bound, or the body of fn, a function
+// or an instance of one. witnesses are the conformances that it is given.
+type EvalStep
+	var code as Option with ast.StoredCode
+	var fn as ast.FuncID
+	var witnesses as ast.WitnessList
+
+	static function stored(consumes code ast.StoredCode, consumes witnesses ast.WitnessList) returns Self
+		return Self{code: Option.some(code), fn: ast.noFunc, witnesses: witnesses}
+	end 'stored'
+
+	static function body(fn ast.FuncID) returns Self
+		return Self{code: Option.none, fn: fn, witnesses: ast.WitnessList.create(0)}
+	end 'body'
+end 'EvalStep'
+
+typealias EvalSteps = Array with EvalStep
+
+// EvalGraph is the code that the constants of a module depend on, each step once, with the steps that each reads or calls.
+type EvalGraph
+	var steps as EvalSteps
+	var reads as table.NodeEdges
+	// held are the nodes of the values of the module's constants and of its raw values.
+	var held as ast.NodeBoolMap
+	var bodies as table.IntMap with Count
+	// stored are the steps of stored code by the module and the node of the code (storedKey).
+	var stored as table.IntMap with table.Places
+
+	static function new() returns Self
+		return Self{steps: EvalSteps.create(0), reads: table.NodeEdges.create(0), held: ast.NodeBoolMap.new(), bodies: table.IntMap.new(), stored: table.IntMap.new()}
+	end 'new'
+
+	// bodyStep is the step of the body of fn, which it adds where the graph has none.
+	function bodyStep(mutates self, fn ast.FuncID) returns Count
+		var known as Count
+		if bodies.find(fn as Count, slot: known) then return bodies.valueAt(known)
+		let at = steps.count()
+		bodies.insert(fn as Count, value: at)
+		steps.push(EvalStep.body(fn))
+		return at
+	end 'bodyStep'
+
+	// storedStep is the step of code given witnesses, which it adds where the graph has none.
+	function storedStep(mutates self, consumes code ast.StoredCode, consumes witnesses ast.WitnessList) returns Count
+		let key = table.pairKey(ast.modIndex(code.module), value: code.node as Count)
+		var known as Count
+		if stored.find(key, slot: known) 'read'
+			for at in stored.valueAt(known) 'steps'
+				let step = table.itemAt(steps, at: at)
+				if step.code.clone().unwrap().args == code.args and ast.sameWitnesses(step.witnesses, b: witnesses) then return at
+			end 'steps'
+		end 'read'
+		let at = steps.count()
+		table.pushPlace(stored, key: key, place: at)
+		steps.push(EvalStep.stored(code, witnesses: witnesses))
+		return at
+	end 'storedStep'
+end 'EvalGraph'
+
+// refuseEndlessConstants refuses, in the order they are declared, each constant or raw value of the module of ms that depends on
+// itself, but one of those that depend on each other, or else each default that one depends on and that is read again inside
+// itself.
+function refuseEndlessConstants(p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var g = EvalGraph.new()
+	enterConstants(g, p: p, ms: ms)
+	var next = 0 as Count
+	while next < g.steps.count() 'steps'
+		let reads = stepReads(g, p: p, ms: ms, at: next)
+		g.reads.push(reads)
+		next = table.successor(next)
+	end 'steps'
+	if not refusesCycles(g, p: p, ms: ms, edges: g.reads, throughConstants: true, errs: errs) then _ = refusesCycles(g, p: p, ms: ms, edges: storedEdges(g), throughConstants: false, errs: errs)
+end 'refuseEndlessConstants'
+
+// refusesCycles refuses, in each component of edges, which are of the steps of g, a shortest cycle through its first step, where
+// throughConstants the first that holds a constant or a raw value of the module, and says whether there is one.
+function refusesCycles(g EvalGraph, p ast.Project, ms ast.ModuleState, edges table.NodeEdges, throughConstants bool, mutates errs diag.ErrorList) returns bool
+	let component = table.componentsOf(edges)
+	var refused = ast.NodeBoolMap.new()
+	for at in 0 upto g.steps.count() 'steps'
+		if throughConstants and not holdsConstant(g, module: ms.module, at: at) then continue 'steps'
+		if refused.has(table.itemAt(component, at: at)) then continue 'steps'
+		let cycle = table.cycleThrough(edges, component: component, node: at)
+		if cycle.isEmpty() then continue 'steps'
+		var steps = EvalSteps.create(0)
+		for place in cycle 'cycle'
+			steps.push(table.itemAt(g.steps, at: place).clone())
+		end 'cycle'
+		refuseCycle(p, ms: ms, cycle: steps, errs: errs)
+		refused.insert(table.itemAt(component, at: at), value: true)
+	end 'steps'
+	return refused.count() > 0
+end 'refusesCycles'
+
+// enterConstants enters the value of each constant of the module that runs code and each raw value.
+function enterConstants(mutates g EvalGraph, p ast.Project, ms ast.ModuleState)
+	let m = p.moduleAt(ast.modIndex(ms.module))
+	for i in 0 upto m.decls.count() 'decls'
+		let ref = ast.DeclRef.make(ms.module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		let isConst = ast.declIsConst(p, ref: ref)
+		let runs = not isConst or constantRunsCode(p, ms: ms, ref: ref)
+		for node in heldValues(m.declAt(i)) 'values'
+			g.held.insert(node as Count, value: true)
+			if not runs then continue 'values'
+			let params = ast.storedConstantParams(p, ms: ms, ref: ref) if isConst else ast.TypeIDList.create(0)
+			_ = g.storedStep(ast.StoredCode.make(ms.module, node: node, params: params.clone(), args: params, declaredBy: ast.noFunc), witnesses: ast.WitnessList.create(0))
+		end 'values'
+	end 'decls'
+end 'enterConstants'
+
+// holdsConstant is whether the step at is the value of a constant or a raw value of module, whose constants are entered.
+function holdsConstant(g EvalGraph, module diag.ModuleID, at Count) returns bool
+	if not table.itemAt(g.steps, at: at).code.isSome() then return false
+	let code = table.itemAt(g.steps, at: at).code.clone().unwrap()
+	return code.module == module and g.held.has(code.node as Count)
+end 'holdsConstant'
+
+// storedEdges are the edges of g between steps of stored code: a cycle of these alone is built without end.
+function storedEdges(g EvalGraph) returns table.NodeEdges
+	var edges = table.NodeEdges.create(0)
+	for at in 0 upto g.steps.count() 'steps'
+		var targets = table.Places.create(0)
+		if table.itemAt(g.steps, at: at).code.isSome() 'stored'
+			for target in table.itemAt(g.reads, at: at) 'reads'
+				if table.itemAt(g.steps, at: target).code.isSome() then targets.push(target)
+			end 'reads'
+		end 'stored'
+		edges.push(targets)
+	end 'steps'
+	return edges
+end 'storedEdges'
+
+function constantRunsCode(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
+	return match consumes ast.declConst(p, ms: ms, ref: ref) 'value'
+		some(value) gives value.runsCode
+		none gives false
+	end 'value'
+end 'constantRunsCode'
+
+// heldValues are the value of the constant decl, or the raw values of the enum or union decl.
+function heldValues(decl ast.Decl) returns ast.NodeIDList
+	var nodes = ast.NodeIDList.create(0)
+	match decl 'decl'
+		constDecl(cd) then nodes.push(cd.value)
+		enumDecl or
+		unionDecl then nodes = rawNodes(decl)
+		typeDecl or
+		funcDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl then break
+	end 'decl'
+	return nodes
+end 'heldValues'
+
+function rawNodes(decl ast.Decl) returns ast.NodeIDList
+	var nodes = ast.NodeIDList.create(0)
+	for held in ast.memberCodeOf(decl) 'cases'
+		nodes.push(held.node)
+	end 'cases'
+	return nodes
+end 'rawNodes'
+
+// refuseCycle refuses the code of cycle, each read by the one before it and the first by the last. One of stored code alone is
+// the one that the search for instances refuses where code reads it.
+function refuseCycle(p ast.Project, ms ast.ModuleState, cycle EvalSteps, mutates errs diag.ErrorList)
+	if isStored(cycle) 'stored'
+		var stored = ast.StoredCodeList.create(0)
+		for step in cycle 'steps'
+			stored.push(step.code.clone().unwrap())
+		end 'steps'
+		refuseEndless(p, ms: ms, inside: stored, from: 0, errs: errs)
+		return
+	end 'stored'
+	let mi = ast.modIndex(ms.module)
+	var names = ast.StringList.create(0)
+	var last = 0 as Count
+	for i in heldBy(p.moduleAt(mi), cycle: cycle) 'decls'
+		names.push(p.moduleAt(mi).declAt(i).name().clone())
+		last = i
+	end 'decls'
+	let offset = p.moduleAt(mi).declAt(last).offset(p.moduleAt(mi).tree)
+	diag.pushSiteError(errs, code: diag.errDependsOnItself, message: diag.circularConstants(names.joined(separator: ", ")), module: ms.module, offset: offset)
+end 'refuseCycle'
+
+function isStored(cycle EvalSteps) returns bool
+	for step in cycle 'steps'
+		if not step.code.isSome() then return false
+	end 'steps'
+	return true
+end 'isStored'
+
+typealias DeclIndexes = Array with Count
+
+// heldBy are the declarations of the module, by their places in it, whose constant or raw value the steps of cycle are, in the
+// order of the steps.
+function heldBy(m ast.Module, cycle EvalSteps) returns DeclIndexes
+	var held = DeclIndexes.create(0)
+	for step in cycle 'steps'
+		if not step.code.isSome() then continue 'steps'
+		let code = step.code.clone().unwrap()
+		if code.module != m.id then continue 'steps'
+		for i in 0 upto m.decls.count() 'decls'
+			if holdsValue(m.declAt(i), node: code.node) then held.push(i)
+		end 'decls'
+	end 'steps'
+	return held
+end 'heldBy'
+
+// holdsValue is whether decl is the constant whose value is the node, or the enum or union with it as a raw value.
+function holdsValue(decl ast.Decl, node ast.NodeID) returns bool
+	return match decl 'decl'
+		constDecl(cd) gives cd.value == node
+		enumDecl or
+		unionDecl gives memberNameAt(decl, node: node).isSome()
+		typeDecl or
+		funcDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl gives false
+	end 'decl'
+end 'holdsValue'
+
+// EvalScope is the code of a step as it is read: its nodes, in the trees of module, with the type parameters params bound to args
+// and the conformances it is given. calling are the nodes whose calls count, and namesCount whether the functions it names do.
+type EvalScope
+	var module as diag.ModuleID
+	var params as ast.TypeIDList
+	var args as ast.TypeIDList
+	var witnesses as ast.WitnessList
+	var nodes as ast.NodeIDList
+	var calling as ast.NodeIDList
+	var namesCount as bool
+
+	// make reads the code at roots. Code that only builds function values calls nothing in a closure and nothing that it names.
+	static function make(tree ast.Tree, module diag.ModuleID, consumes params ast.TypeIDList, consumes args ast.TypeIDList, witnesses ast.WitnessList, roots ast.NodeIDList, onlyBuilds bool) returns Self
+		var nodes = ast.NodeIDList.create(0)
+		var calling = ast.NodeIDList.create(0)
+		for root in roots 'roots'
+			ast.subtreeNodes(tree, root: root, out: nodes)
+			if onlyBuilds then ast.nodesOutsideClosures(tree, root: root, out: calling)
+		end 'roots'
+		if not onlyBuilds then calling = nodes.clone()
+		return Self{module: module, params: params, args: args, witnesses: witnesses.clone(), nodes: nodes, calling: calling, namesCount: not onlyBuilds}
+	end 'make'
+end 'EvalScope'
+
+function scopeOf(p ast.Project, ms ast.ModuleState, step EvalStep) returns EvalScope
+	if step.code.isSome() 'stored'
+		let code = step.code.clone().unwrap()
+		ast.enterExpr(p, module: code.module, node: code.node)
+		return EvalScope.make(p.moduleAt(ast.modIndex(code.module)).tree, module: code.module, params: code.params.clone(), args: code.args.clone(), witnesses: step.witnesses, roots: ast.NodeIDList from [code.node], onlyBuilds: true)
+	end 'stored'
+	let origin = checkedBody(p, ms: ms, f: step.fn)
+	ast.enterBody(p, ms: ms, f: origin)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
+	let instance = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: step.fn)
+	var roots = ast.NodeIDList.create(0)
+	for i in 0 upto p.moduleAt(ast.modIndex(entry.module)).tree.listLen(entry.bodyRef) 'statements'
+		roots.push(p.moduleAt(ast.modIndex(entry.module)).tree.listAt(entry.bodyRef, index: i) as ast.NodeID)
+	end 'statements'
+	let params = ast.TypeIDList.create(0) if step.fn == origin else ast.cloneTypeArgs(entry.generics)
+	return EvalScope.make(p.moduleAt(ast.modIndex(entry.module)).tree, module: entry.module, params: params, args: ast.cloneTypeArgs(instance.typeArgs), witnesses: instance.witnesses, roots: roots, onlyBuilds: ast.hasFactorySignature(p, ms: ms, fn: origin) and ast.isFactoryBody(p.moduleAt(ast.modIndex(entry.module)).tree, body: entry.bodyRef))
+end 'scopeOf'
+
+// stepReads are the steps that the code of the step at reads or calls, which it adds to g where they are new.
+function stepReads(mutates g EvalGraph, p ast.Project, mutates ms ast.ModuleState, at Count) returns table.Places
+	let scope = scopeOf(p, ms: ms, step: table.itemAt(g.steps, at: at))
+	let typing = p.typingAt(ast.modIndex(scope.module))
+	var reads = table.Places.create(0)
+	for node in scope.nodes 'read'
+		readStored(g, p: p, ms: ms, scope: scope, site: node, reads: reads)
+		if not scope.namesCount or not typing.names.has(node as Count) then continue 'read'
+		let name = nameInfoAt(p, module: scope.module, node: node)
+		if name.kind == ast.NameKind.nameFunc then readBody(g, p: p, ms: ms, fn: name.func, reads: reads)
+	end 'read'
+	for node in scope.calling 'called'
+		if typing.calls.has(node as Count) 'call'
+			let info = callInfoAt(p, module: scope.module, node: node)
+			let receiver = ast.callReceiver(p.moduleAt(ast.modIndex(scope.module)).tree, e: node, kind: info.kind)
+			readCalled(g, p: p, ms: ms, scope: scope, site: node, receiver: receiver, info: info, reads: reads)
+		end 'call'
+		if typing.hooks.has(node as Count) then readCalled(g, p: p, ms: ms, scope: scope, site: node, receiver: 0 as ast.NodeID, info: hookInfoAt(p, module: scope.module, node: node), reads: reads)
+		// A parallel loop walks no iteration protocol.
+		if not typing.iterations.has(node as Count) or typing.parallelCrossings.has(node as Count) then continue 'called'
+		for info in iterationInfoAt(p, module: scope.module, node: node).calls() 'loop'
+			readCalled(g, p: p, ms: ms, scope: scope, site: node, receiver: 0 as ast.NodeID, info: info, reads: reads)
+		end 'loop'
+	end 'called'
+	return reads
+end 'stepReads'
+
+// readStored adds to reads the stored code that the node site runs (ast.storedCodeAt), at the types that scope binds.
+function readStored(mutates g EvalGraph, p ast.Project, mutates ms ast.ModuleState, scope EvalScope, site ast.NodeID, mutates reads table.Places)
+	let mi = ast.modIndex(scope.module)
+	var codes = ast.StoredCodeList.create(0)
+	ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(mi).tree, typing: p.typingAt(mi), site: site, out: codes)
+	for found in codes 'codes'
+		var code = found.clone()
+		if code.module != ms.module and code.params.count() == 0 then continue 'codes'
+		let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: scope.params, args: scope.args)
+		if ast.argsNestTooDeep(ms.types, reads: p.types, args: args) then continue 'codes'
+		let given = conformancesOf(p, ms: ms, scope: scope, site: site, code: code, args: args)
+		if not given.isSome() then continue 'codes'
+		let witnesses = given.unwrap()
+		if code.module != ms.module and not leadsBack(witnesses, module: ms.module) then continue 'codes'
+		code.args = args
+		reads.push(g.storedStep(code, witnesses: witnesses))
+	end 'codes'
+end 'readStored'
+
+// conformancesOf are the conformances that code, which the node site runs at args, is given (storedWitnesses), or none after one was
+// refused. Code with no type parameters, or whose arguments are open (isOpen), is given none of them.
+function conformancesOf(p ast.Project, mutates ms ast.ModuleState, scope EvalScope, site ast.NodeID, code ast.StoredCode, args ast.TypeIDList) returns Option with ast.WitnessList
+	if args.isEmpty() or isOpen(p, ms: ms, types: args) then return Option.some(ast.WitnessList.create(0))
+	var refused = diag.ErrorList.create(0)
+	return storedWitnesses(p, ms: ms, module: scope.module, site: site, code: code, args: args, enclosing: scope.witnesses, errs: refused)
+end 'conformancesOf'
+
+// readCalled adds to reads the body of the function that a call runs (functionRun).
+function readCalled(mutates g EvalGraph, p ast.Project, mutates ms ast.ModuleState, scope EvalScope, site ast.NodeID, receiver ast.NodeID, info ast.CallInfo, mutates reads table.Places)
+	let fn = functionRun(p, ms: ms, scope: scope, site: site, receiver: receiver, info: info)
+	readBody(g, p: p, ms: ms, fn: fn, reads: reads)
+end 'readCalled'
+
+// readBody adds to reads the body of fn, where it may lead back to the module: one of its own, or an instance that is given a
+// conformance of it. Another module names no constant of this one. An instance whose type arguments nest without end is the
+// search for instances' to refuse.
+function readBody(mutates g EvalGraph, p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates reads table.Places)
+	if fn == ast.noFunc then return
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checkedBody(p, ms: ms, f: fn))
+	if origin.module == diag.stdlibID or origin.intrinsic != ast.Intrinsic.intrNone or origin.bodyRef == 0 or origin.nodeID == 0 then return
+	let instance = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+	if origin.module != ms.module and not leadsBack(instance.witnesses, module: ms.module) then return
+	if ast.argsNestTooDeep(ms.types, reads: p.types, args: instance.typeArgs) then return
+	reads.push(g.bodyStep(fn))
+end 'readBody'
+
+// leadsBack is whether one of the conformances, by which generic code calls the methods of its type arguments, is of module.
+function leadsBack(witnesses ast.WitnessList, module diag.ModuleID) returns bool
+	for given in witnesses 'given'
+		if given.module == module and given.argTy != ast.noType then return true
+	end 'given'
+	return false
+end 'leadsBack'
+
+// isOpen is whether one of types names a type parameter: a static let of a generic type, one for each instance, is read for all
+// of them at once, so what a type parameter stands for is not known there.
+function isOpen(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns bool
+	for t in types 'types'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return true
+	end 'types'
+	return false
+end 'isOpen'
+
+// functionRun is the function that the call info at site runs, whose receiver is written at receiver, or 0 for a call that no node
+// writes: the one place that says which calls the walk follows. It is none for a call of a built-in, of a function value, of a
+// union's case, through an interface value and through a type parameter that stands for no known type, and for a send.
+function functionRun(p ast.Project, mutates ms ast.ModuleState, scope EvalScope, site ast.NodeID, receiver ast.NodeID, info ast.CallInfo) returns ast.FuncID
+	let throughBound = info.kind == ast.CallKind.callBound
+	if not throughBound and not info.kind.runsItsFunction() then return ast.noFunc
+	var refused = diag.ErrorList.create(0)
+	if info.intrinsic == ast.Intrinsic.intrLogSinkWrite 'logSink'
+		if givesOpen(p, ms: ms, scope: scope, info: info) then return ast.noFunc
+		return functionOr(logSinkWriter(p, ms: ms, module: scope.module, site: site, info: info, bindParams: scope.params, bindArgs: scope.args, bindWitnesses: scope.witnesses, errs: refused))
+	end 'logSink'
+	if info.intrinsic != ast.Intrinsic.intrNone or (not throughBound and info.fn == ast.noFunc) then return ast.noFunc
+	if throughBound 'bound'
+		let written = info.receiverTy if receiver == 0 else exprType(p, module: scope.module, node: receiver)
+		let held = boundContent(p, ms: ms, t: written, params: scope.params, args: scope.args)
+		if standsForInterface(p, ms: ms, t: held) or ast.mentionsTypeParam(ms.types, reads: p.types, t: held) then return ast.noFunc
+	end 'bound' else 'direct'
+		let origin = checkedBody(p, ms: ms, f: info.fn)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module != ms.module and ast.boundSlots(p, ms: ms, fn: origin).count() == 0 then return ast.noFunc
+		if givesOpen(p, ms: ms, scope: scope, info: info) then return origin
+	end 'direct'
+	return functionOr(resolveTarget(p, ms: ms, module: scope.module, site: site, receiver: receiver, info: info, bindParams: scope.params, bindArgs: scope.args, bindWitnesses: scope.witnesses, errs: refused))
+end 'functionRun'
+
+// givesOpen is whether the call info of the code of scope gives a type argument that is open there (isOpen).
+function givesOpen(p ast.Project, mutates ms ast.ModuleState, scope EvalScope, info ast.CallInfo) returns bool
+	let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: scope.params, args: scope.args)
+	return isOpen(p, ms: ms, types: args)
+end 'givesOpen'
+
+function functionOr(consumes found Option with ast.FuncID) returns ast.FuncID
+	return found.unwrap() if found.isSome() else ast.noFunc
+end 'functionOr'

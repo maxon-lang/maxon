@@ -81,6 +81,9 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	foldRawValues(c, p: p, ms: ms, tid: tid, cases: cases, types: types, kind: settledKind, errs: errs)
 end 'checkTypeRawValues'
 
+// rawValueMember is the member of a value of an enum or a union that is the raw value of its case.
+let rawValueMember = "rawValue"
+
 // literalKindOf is the kind of raw value that a value of the type t is, which every case of a type writes whether it writes a
 // literal or a constant: an integer, a float, a String or a Character, and a value for any other type.
 function literalKindOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.RawKind
@@ -199,11 +202,12 @@ function checkRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	c.inRawValue = true
 	c.rawCase = node
 	c.rawOwner = tid
+	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: raw, errs: errs)
 	// The calls the value makes are made where it is read (ast.storedCodeAt).
 	finishUses(c)
 	keepValueLocals(c, node: raw)
-	_ = finishStoredWaits(c)
+	_ = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs)
 	c.inRawValue = false
 	c.rawCase = 0 as ast.NodeID
 	c.rawOwner = ast.noType
@@ -301,7 +305,7 @@ end 'failRawUntyped'
 // it: `.name`, `.ordinal` and `.rawValue` are the value's own and are never read from it.
 function rawBackingField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns NamedField
 	let nominal = nominalOrigin(p, ms: ms, t: t)
-	if member == "name" or member == "ordinal" or member == "rawValue" or not nominal.isSome() then return NamedField.absent
+	if member == "name" or member == "ordinal" or member == rawValueMember or not nominal.isSome() then return NamedField.absent
 	let orig = nominal.unwrap()
 	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value or not typeHasKind(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: orig), kind: ast.TypeKind.record) 'noRecord'
 		return NamedField.absent
@@ -376,7 +380,7 @@ function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'name' else if member == "ordinal" 'ordinal'
 		kind = ast.MemberKind.memberCaseOrdinal
 		result = p.builtins.countTy
-	end 'ordinal' else if member == "rawValue" 'raw'
+	end 'ordinal' else if member == rawValueMember 'raw'
 		kind = ast.MemberKind.memberCaseRaw
 		match consumes readRawType(c, p: p, ms: ms, e: e, t: read.owner, errs: errs) 'read'
 			some(raw) then result = raw

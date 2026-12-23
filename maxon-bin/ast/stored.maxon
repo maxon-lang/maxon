@@ -71,20 +71,38 @@ function readsRawValues(kind MemberKind) returns bool
 	return kind == MemberKind.memberEnumRaw or kind == MemberKind.memberUnionRaw or kind == MemberKind.memberRawField or kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField
 end 'readsRawValues'
 
-// namedRawCase is the case whose raw value the member read at site of tree answers with, where the read names it:
-// `Type.case.rawValue`, or a field read so. A read through any other value answers with whichever case that value holds, and
-// any other member names none.
-export function namedRawCase(tree Tree, typing Typing, site NodeID) returns Option with Count
+// namedCase is the case of an enum or a union that the expression e of tree names: `Type.case`, or the name of a constant or of
+// a `let` whose value names one. Any other expression may hold any case of its type.
+export function namedCase(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns Option with Count
+	let read = through(tree, e: e)
+	var member as Count
+	if typing.members.find(read as Count, slot: member) 'member'
+		let kind = typing.members.valueAt(member).kind
+		if kind == MemberKind.memberEnumCase or kind == MemberKind.memberUnionCase then return Option.some(typing.members.valueAt(member).enumCase)
+	end 'member'
+	var name as Count
+	if not typing.names.find(read as Count, slot: name) then return Option.none
+	if typing.names.valueAt(name).kind == NameKind.nameConst 'constant'
+		return match consumes declConst(p, ms: ms, ref: typing.names.valueAt(name).decl) 'value'
+			some(value) gives Option.some(value.caseIndex) if value.namesCase else Option.none
+			none gives Option.none
+		end 'value'
+	end 'constant'
+	if typing.names.valueAt(name).kind != NameKind.nameLocal then return Option.none
+	let written = try typing.locals.get(typing.names.valueAt(name).local as Count) otherwise panic("ast: a name reads a local that is not declared")
+	if written.isCapture or written.definedAt == 0 or tree.kindOf(written.definedAt) != NodeKind.letStmt or letStmtInit(tree, id: written.definedAt) == 0 then return Option.none
+	return namedCase(p, ms: ms, tree: tree, typing: typing, e: letStmtInit(tree, id: written.definedAt))
+end 'namedCase'
+
+// namedRawCase is the case whose raw value the member read at site of tree answers with, where the read names it
+// (namedCase), or none: a read through any other value answers with whichever case that value holds.
+export function namedRawCase(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Option with Count
 	var slot as Count
 	if not typing.members.find(site as Count, slot: slot) then return Option.none
 	let kind = typing.members.valueAt(slot).kind
 	if not readsRawValues(kind) then return Option.none
 	if kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField then return Option.some(typing.members.valueAt(slot).enumCase)
-	var object as Count
-	if not typing.members.find(through(tree, e: memberExprObj(tree, id: site)) as Count, slot: object) then return Option.none
-	let of = typing.members.valueAt(object).kind
-	if of != MemberKind.memberEnumCase and of != MemberKind.memberUnionCase then return Option.none
-	return Option.some(typing.members.valueAt(object).enumCase)
+	return namedCase(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: site))
 end 'namedRawCase'
 
 export typealias CaseIndexList = Array with Count
@@ -112,7 +130,7 @@ function rawValuesRead(p Project, ms ModuleState, tree Tree, typing Typing, site
 	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return
 	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	if declaring == diag.stdlibID then return
-	let named = namedRawCase(tree, typing: typing, site: site)
+	let named = namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)
 	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: named) 'cases'
 		let node = typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr
 		out.push(StoredCode.make(declaring, node: node, params: TypeIDList.create(0), args: TypeIDList.create(0), declaredBy: noFunc))

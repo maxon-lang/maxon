@@ -141,7 +141,8 @@ function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		field gives ast.noFunc
 		param(fn, _) gives fn
 	end 'of'
-	startStoredCode(c, code: ast.StoredCode.make(c.modID, node: defaultExpr, params: params.clone(), args: params, declaredBy: declaredBy))
+	beginStoredBody(c, code: ast.StoredCode.make(c.modID, node: defaultExpr, params: params.clone(), args: params, declaredBy: declaredBy))
+	let mark = errs.count()
 	let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: ty, errs: errs)
 	if t != ast.noType then _ = coerceExpected(c, p: p, ms: ms, node: defaultExpr, src: t, target: ty, errs: errs)
 	finishUses(c)
@@ -152,7 +153,7 @@ function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			param(fn, place) then notePassedValue(c, p: p, ms: ms, at: PassedAt.omitted(place), callee: fn, value: defaultExpr)
 		end 'passed'
 	end 'function'
-	_ = finishStoredWaits(c)
+	_ = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs)
 end 'checkDefaultAs'
 
 // takePendingDefault reports the refusal of the default of field of owner at the record literal that leaves the field to it, the
@@ -262,19 +263,10 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		return
 	end 'badParams'
 	c.functionBody = f.body
-	markPending(c)
-	c.wideLets.truncate(0)
+	markBody(c)
 	checkBlock(c, p: p, ms: ms, body: f.body, errs: errs)
-	refuseUnadmittedLets(c, p: p, ms: ms, errs: errs)
-	resolveBrandLinks(c, p: p, ms: ms, errs: errs)
-	let failed = failedSince(errs, mark: mark) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused or holdsErrorSite(c, tree: ms.tree(), f: f)
-	if failed 'failed'
-		// The verify checks a body that the check found sound, of a declaration no error of an earlier stage stands in: what it
-		// left for the verify of another would be judged against what the error refused.
-		dropPendingSince(c)
-		// Nor is what it may wait for known: it is taken to wait for nothing, as a function whose body the check never saw.
-		startWaits(c)
-	end 'failed'
+	let refused = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused or holdsErrorSite(c, tree: ms.tree(), f: f)
+	let failed = judgeBody(c, p: p, ms: ms, mark: mark, refused: refused, errs: errs)
 	// A body that reaches what an error refused is unsound with no error of its own.
 	if failed or c.typing.unsoundBodies.has(fid as Count) 'unproven'
 		assumeLender(c, p: p, ms: ms, fid: fid)
@@ -285,7 +277,6 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		end 'lender'
 	end 'proven'
 	if c.halted 'halted'
-		diag.dropProvisionalSince(errs, mark: mark)
 		finishFunction(c, node: f.id)
 		return
 	end 'halted'
@@ -295,6 +286,45 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'missingReturn'
 	finishFunction(c, node: f.id)
 end 'checkFunction'
+
+// markBody starts what is judged of a body as a whole once its statements are checked (judgeBody): a function's body, or
+// stored code, whose closures hold statements too.
+function markBody(mutates c Checker)
+	markPending(c)
+	c.wideLets.truncate(0)
+	c.brandLinks.truncate(0)
+	c.brandStores.truncate(0)
+end 'markBody'
+
+// judgeBody judges what only the whole of the body begun at mark says, and is whether it failed: with an error of its own, or
+// refused by one of another stage.
+function judgeBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mark Count, refused bool, mutates errs diag.ErrorList) returns bool
+	refuseUnadmittedLets(c, p: p, ms: ms, errs: errs)
+	resolveBrandLinks(c, p: p, ms: ms, errs: errs)
+	let failed = refused or failedSince(errs, mark: mark)
+	if failed 'failed'
+		// The verify checks a body that the check found sound, of a declaration no error of an earlier stage stands in: what it
+		// left for the verify of another would be judged against what the error refused.
+		dropPendingSince(c)
+		// Nor is what it may wait for known: it is taken to wait for nothing, as a function whose body the check never saw.
+		startWaits(c)
+	end 'failed'
+	if c.halted then diag.dropProvisionalSince(errs, mark: mark)
+	return failed
+end 'judgeBody'
+
+// beginStoredBody begins the check of stored code, which endStoredBody ends.
+function beginStoredBody(mutates c Checker, consumes code ast.StoredCode)
+	startStoredCode(c, code: code)
+	markBody(c)
+end 'beginStoredBody'
+
+// endStoredBody judges the stored code begun at mark as the body of a function is judged, and is whether it may wait or send
+// (finishStoredWaits). Code that failed is read by no pass after the check.
+function endStoredBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mark Count, mutates errs diag.ErrorList) returns bool
+	if judgeBody(c, p: p, ms: ms, mark: mark, refused: false, errs: errs) then noteUnsoundCode(c, fn: ast.noFunc, stored: c.storedNow.clone())
+	return finishStoredWaits(c)
+end 'endStoredBody'
 
 // holdsErrorSite is whether an error of an earlier stage of the module's check stands in the text of the function f
 // (Checker.errorSites).

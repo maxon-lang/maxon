@@ -1,6 +1,3 @@
-// cloneMethod is the name of the deep copy that every type has.
-let cloneMethod = "clone"
-
 // A SuppliedMember is a member that the compiler gives a type, which no declaration of the type or extension of it may
 // give it again: a name written after the type's reaches the supplied one before any declared one.
 export enum SuppliedMember
@@ -14,7 +11,7 @@ end 'SuppliedMember'
 // suppliedMember is the member that the compiler gives a type of the kind under the name, or none: clone for every type,
 // fromName and allCaseNames for every enum and union, and fromRawValue and allCases for every enum.
 export function suppliedMember(kind ast.TypeKind, name String) returns Option with SuppliedMember
-	if name == cloneMethod then return Option.some(SuppliedMember.deepCopy)
+	if name == ast.cloneMethod then return Option.some(SuppliedMember.deepCopy)
 	let isEnum = kind == ast.TypeKind.enumTy
 	let hasCases = isEnum or kind == ast.TypeKind.unionTy
 	if name == fromNameMethod and hasCases then return Option.some(SuppliedMember.caseByName)
@@ -105,7 +102,7 @@ end 'refuseSupplied'
 
 function suppliedName(member SuppliedMember) returns String
 	return match member 'm'
-		deepCopy gives cloneMethod
+		deepCopy gives ast.cloneMethod
 		caseByName gives fromNameMethod
 		caseByRawValue gives fromRawValueMethod
 		caseList gives allCasesMember
@@ -895,7 +892,7 @@ end 'errorOf'
 // declareSignature records a method of an interface as the function entry its signature describes.
 function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, it ast.TypeID, m ast.FuncSig, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
-	if m.name == cloneMethod 'clone'
+	if m.name == ast.cloneMethod 'clone'
 		if not requiresBuiltinClone(c, p: p, ms: ms, it: it, m: m) 'other'
 			refuseSupplied(c, member: SuppliedMember.deepCopy, declared: DeclaredMember.method, off: off, errs: errs)
 			return
@@ -1031,6 +1028,9 @@ function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let t = staticValueType(c, p: p, ms: ms, ref: named.unwrap(), calls: not byHead)
 	if t != ast.noType then return t
 	if byHead then return shapeType(c, p: p, ms: ms, e: e, selfTy: selfTy, errs: errs)
+	let headNode = defaultHead(ms.tree(), e: e)
+	var refused as ast.TypeID
+	if headNode != 0 and not defaultHeadType(c, p: p, ms: ms, head: headNode, named: refused, errs: errs) then return ast.noType
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
 	return ast.noType
 end 'defaultType'
@@ -1158,16 +1158,24 @@ end 'fieldNameOffset'
 // an await error are decided by, so a default that names such an error gets the type its pass completes (PendingMember).
 function declareDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
-		if p.moduleAt(c.modIdx).declAt(i as Count).kind() != ast.DeclKind.typeDecl then continue 'decls'
 		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
-		declareFieldDefaults(c, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+		match p.moduleAt(c.modIdx).declAt(i as Count) 'k'
+			typeDecl(td) then declareFieldDefaults(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+			funcDecl(_) then break
+			constDecl(_) then break
+			enumDecl(_) then break
+			unionDecl(_) then break
+			aliasDecl(_) then break
+			interfaceDecl(_) then break
+			extensionDecl(_) then break
+		end 'k'
 	end 'decls'
 	// What was learnt of a type before one of its fields had a type is forgotten.
 	c.caps.forget()
 end 'declareDefaults'
 
 // declareFieldDefaults gives each field that has a default the type its default has.
-function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, mutates errs diag.ErrorList)
+function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'each'
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault 'hasDefault'
@@ -1186,9 +1194,17 @@ function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.M
 			// refused.
 			let fieldTy = ast.noType if failedSince(errs, mark: mark) else t
 			ms.types.openEntry(tid).fieldAt(i).ty = fieldTy
+			let field = try td.fields.get(i) otherwise panic("a type holds a field that it does not declare")
+			refuseHiddenValueType(c, p: p, ms: ms, s: defaultedFieldSurface(ms.tree(), td: td, f: field), value: defaultExpr, t: fieldTy, errs: errs)
 		end 'hasDefault'
 	end 'each'
 end 'declareFieldDefaults'
+
+// defaultedFieldSurface is the surface of the field f of td, which writes no type, so it is reported at its name.
+function defaultedFieldSurface(tree ast.Tree, td ast.TypeDecl, f ast.FieldDecl) returns ast.DeclSurface
+	let tier = ast.narrower(ast.visibilityOf(td.visibility), b: ast.visibilityOf(f.visibility))
+	return ast.DeclSurface.make(tier, noun: "field", name: "{td.name}.{f.name}", at: tree.reportStartOf(f.id))
+end 'defaultedFieldSurface'
 
 // declareDeclTypeParams registers the type parameters of a type, a union or an interface as what their nodes declare, and gives
 // them the bounds of its 'where', and tells whether it did so without an error. Where they wait for the module's typealiases

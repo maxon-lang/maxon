@@ -1,0 +1,256 @@
+// The one judge of what the surface of an exported or public declaration names (E3167). The resolve gives it every type that a
+// surface writes, and the aliases stage the typealiases that types written Owner.member name, which it alone finds.
+
+// DeclSurface is a declaration that other modules read the signature of, as far as its visibility reaches: whoever may
+// name it must be able to name every type its signature names, so each must be at least as visible (E3167). at is
+// where a violation is reported.
+export type DeclSurface
+	export var tier as Visibility
+	export var noun as String
+	export var name as String
+	export var at as diag.U32
+
+	export static function make(tier Visibility, consumes noun String, consumes name String, at diag.U32) returns DeclSurface
+		return DeclSurface{tier: tier, noun: noun, name: name, at: at}
+	end 'make'
+end 'DeclSurface'
+
+// SurfaceMember is a type at node of the module's tree, which the surface s names at position and whose typealias only the
+// aliases stage can hold to s: one written Owner.member, which that stage finds, or one that an extension in another module may
+// declare, whose target that stage reads.
+export type SurfaceMember
+	export var s as DeclSurface
+	export var position as String
+	export var module as diag.ModuleID
+	export var node as NodeID
+
+	static function make(s DeclSurface, position String, module diag.ModuleID, node NodeID) returns SurfaceMember
+		return SurfaceMember{s: s.clone(), position: position.clone(), module: module, node: node}
+	end 'make'
+end 'SurfaceMember'
+
+export typealias SurfaceMemberList = Array with SurfaceMember
+
+// AliasWalk is a typealias that the signature of a surface names at position: what its target names is what the signature
+// names.
+type AliasWalk
+	export var s as DeclSurface
+	export var position as String
+	export var alias as AliasDecl
+
+	static function make(s DeclSurface, position String, alias AliasDecl) returns AliasWalk
+		return AliasWalk{s: s.clone(), position: position.clone(), alias: alias.clone()}
+	end 'make'
+end 'AliasWalk'
+
+typealias AliasWalkList = Array with AliasWalk
+
+// SurfaceWalk holds what the surfaces of a module name to them, in its resolve and again in its aliases stage.
+export type SurfaceWalk
+	let modID as diag.ModuleID
+	// isHeld is whether the module's surfaces are held to the rule at all.
+	let isHeld as bool
+	// aliases are the typealiases that a signature names and whose targets are held to that signature's surface: the module's
+	// own once it is resolved, when every typealias's target is, and another module's in the aliases stage.
+	var aliases as AliasWalkList
+	// walked are the typealiases that each surface names at each position: one that it reaches again, by another way or through
+	// itself, names nothing more.
+	var walked as NameSet
+	// members are the types that the surfaces leave to the aliases stage.
+	var members as SurfaceMemberList
+
+	export static function of(p Project, modID diag.ModuleID) returns SurfaceWalk
+		return SurfaceWalk{modID: modID, isHeld: not declaredByTheCorpus(p, modID: modID), aliases: AliasWalkList.create(0), walked: NameSet.new(), members: SurfaceMemberList.create(0)}
+	end 'of'
+
+	// holdType refuses what the resolved type tr names and is less visible than the surface. expandsMembers is whether a nested
+	// typealias of the module that it names bare stands for its target, which the typealias's own declaration checks.
+	export function holdType(mutates self, p Project, tree Tree, resolution Resolution, s DeclSurface, position String, tr NodeID, expandsMembers bool, mutates errs diag.ErrorList)
+		if tr != 0 and isHeld and s.tier != Visibility.unexported 'exposed'
+			holdTypeAt(p, tree: tree, resolution: resolution, s: s, position: position, tr: tr, expandsMembers: expandsMembers, errs: errs)
+		end 'exposed'
+	end 'holdType'
+
+	// holdRef refuses the declaration ref where it is less visible than the surface, as holdType does a type's.
+	export function holdRef(mutates self, p Project, s DeclSurface, position String, ref DeclRef, mutates errs diag.ErrorList)
+		if isHeld and s.tier != Visibility.unexported 'exposed'
+			_ = holdDecl(p, s: s, position: position, ref: ref, expandsMembers: false, errs: errs)
+		end 'exposed'
+	end 'holdRef'
+
+	function holdTypeAt(mutates self, p Project, tree Tree, resolution Resolution, s DeclSurface, position String, tr NodeID, expandsMembers bool, mutates errs diag.ErrorList)
+		var boundSlot as Count
+		if resolution.decls.find(tr as Count, slot: boundSlot) 'bound'
+			let ref = resolution.decls.valueAt(boundSlot).clone()
+			let refused = holdDecl(p, s: s, position: position, ref: ref, expandsMembers: expandsMembers, errs: errs)
+			if not refused and ref.module != modID and isNestedAlias(declName(p, ref: ref)) 'foreign'
+				members.push(SurfaceMember.make(s, position: position, module: resolution.module, node: tr))
+			end 'foreign'
+		end 'bound' else 'noBound'
+			holdOwner(p, resolution: resolution, s: s, position: position, tr: tr, expandsMembers: expandsMembers, errs: errs)
+		end 'noBound'
+		let inner = innerTypesRef(tree, tr: tr)
+		for i in 0 upto tree.listLen(inner) 'inner'
+			holdTypeAt(p, tree: tree, resolution: resolution, s: s, position: position, tr: tree.listAt(inner, index: i) as NodeID, expandsMembers: expandsMembers, errs: errs)
+		end 'inner'
+	end 'holdTypeAt'
+
+	// holdOwner holds the owner of a type written Owner.member or Owner.message.member, and leaves the typealias that the member
+	// names to holdMembers. A type that the compiler makes for a service, Service.handle or Service.take.sendError, is its
+	// service's tier.
+	function holdOwner(mutates self, p Project, resolution Resolution, s DeclSurface, position String, tr NodeID, expandsMembers bool, mutates errs diag.ErrorList)
+		let slot = resolution.memberSlotOf(tr)
+		if not slot.isSome() then return
+		let ref = resolution.memberRefAt(slot.unwrap())
+		if holdDecl(p, s: s, position: position, ref: ref.owner, expandsMembers: expandsMembers, errs: errs) then return
+		match ref.named 'named'
+			alias(_) then members.push(SurfaceMember.make(s, position: position, module: resolution.module, node: tr))
+			service(_, _) then break
+		end 'named'
+	end 'holdOwner'
+
+	// holdDecl refuses the declaration ref where it is less visible than the surface, and is whether it did. The target of a
+	// typealias of the module is walked where it did not.
+	function holdDecl(mutates self, p Project, s DeclSurface, position String, ref DeclRef, expandsMembers bool, mutates errs diag.ErrorList) returns bool
+		let expanded = expandsMembers and ref.module == modID and isNestedAlias(declName(p, ref: ref))
+		if not expanded and isLessVisible(p, ref: ref, tier: s.tier) 'hidden'
+			refuseExposed(p, modID: modID, s: s, position: position, ref: ref, errs: errs)
+			return true
+		end 'hidden'
+		if ref.module == modID then walkAlias(p, s: s, position: position, ref: ref)
+		return false
+	end 'holdDecl'
+
+	// walkAlias leaves the target of the declaration ref, where it is a typealias, to holdTargets.
+	function walkAlias(mutates self, p Project, s DeclSurface, position String, ref DeclRef)
+		match moduleDecl(p, ref: ref) 'alias'
+			aliasDecl(ad) then walkOnce(s, position: position, alias: ad, ref: ref)
+			typeDecl(_) then break
+			enumDecl(_) then break
+			unionDecl(_) then break
+			interfaceDecl(_) then break
+			funcDecl(_) then break
+			constDecl(_) then break
+			extensionDecl(_) then break
+		end 'alias'
+	end 'walkAlias'
+
+	function walkOnce(mutates self, s DeclSurface, position String, alias AliasDecl, ref DeclRef)
+		let key = "{ref.module}:{ref.ordinal} {s.at} {s.name} {position}"
+		if walked.has(key) then return
+		walked.insert(key, value: true)
+		aliases.push(AliasWalk.make(s, position: position, alias: alias))
+	end 'walkOnce'
+
+	// holdTargets holds the targets of the typealiases left to it, all of the one module whose tree and resolution it is given, to
+	// the surfaces that name them, and those of the typealiases the targets name in turn.
+	export function holdTargets(mutates self, p Project, tree Tree, resolution Resolution, mutates errs diag.ErrorList)
+		while not aliases.isEmpty() 'each'
+			let walk = aliases.pop()
+			holdTarget(p, tree: tree, resolution: resolution, walk: walk, errs: errs)
+		end 'each'
+	end 'holdTargets'
+
+	function holdTarget(mutates self, p Project, tree Tree, resolution Resolution, walk AliasWalk, mutates errs diag.ErrorList)
+		if walk.alias.instance != 0 'inst'
+			holdTypeAt(p, tree: tree, resolution: resolution, s: walk.s, position: walk.position, tr: walk.alias.instance, expandsMembers: false, errs: errs)
+		end 'inst'
+		if walk.alias.fn != 0 'fn'
+			let paramsRef = funcTypeParamsRef(tree, id: walk.alias.fn)
+			for i in 0 upto tree.listLen(paramsRef) 'params'
+				holdTypeAt(p, tree: tree, resolution: resolution, s: walk.s, position: walk.position, tr: funcTypeParamType(tree, id: tree.listAt(paramsRef, index: i) as NodeID), expandsMembers: false, errs: errs)
+			end 'params'
+			let ret = funcTypeReturns(tree, id: walk.alias.fn)
+			if ret != 0 'returns'
+				holdTypeAt(p, tree: tree, resolution: resolution, s: walk.s, position: walk.position, tr: ret, expandsMembers: false, errs: errs)
+			end 'returns'
+		end 'fn'
+	end 'holdTarget'
+
+	// takeMembers takes the types that the resolve leaves to the aliases stage, for the resolution.
+	export function takeMembers(mutates self) returns SurfaceMemberList
+		return exchange(members, value: SurfaceMemberList.create(0))
+	end 'takeMembers'
+
+	// holdMembers holds the typealias that each type left to the aliases stage names to the surface that writes it, and what its
+	// target names in turn. One that names none was refused where it was looked up.
+	export function holdMembers(mutates self, p Project, ms ModuleState, mutates errs diag.ErrorList)
+		members = resolutionOf(p, ms: ms).surfaceMembers.clone()
+		var i = 0 as Count
+		while i < members.count() 'each'
+			let member = members.get(i).clone()
+			i = i + 1
+			let decl = typeDeclAt(p, ms: ms, module: member.module, node: member.node)
+			if not decl.isSome() then continue 'each'
+			let ref = decl.unwrap()
+			if holdDecl(p, s: member.s, position: member.position, ref: ref, expandsMembers: false, errs: errs) then continue 'each'
+			if ref.module != modID 'foreign'
+				if not isHeldAtItsUses(p, ms: ms, ref: ref) then continue 'each'
+				walkAlias(p, s: member.s, position: member.position, ref: ref)
+			end 'foreign'
+			holdTargets(p, tree: treeOf(p, ms: ms, module: ref.module), resolution: resolutionIn(p, ms: ms, module: ref.module), errs: errs)
+		end 'each'
+	end 'holdMembers'
+end 'SurfaceWalk'
+
+// typeDeclAt is the declaration that the type written at node of the module's tree names, or none where it names none.
+function typeDeclAt(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with DeclRef
+	let bound = resolutionIn(p, ms: ms, module: module).decls.copied(node as Count)
+	if bound.isSome() then return bound
+	return tablesOf(p, ms: ms, module: module).memberDecl(node as Count)
+end 'typeDeclAt'
+
+// isHeldAtItsUses is whether the target of the typealias ref is held to the surfaces that name the typealias in other modules:
+// one that an extension of a less visible interface declares is held at its declaration as a member of that interface alone,
+// and a conformer that is more visible gives it to them.
+function isHeldAtItsUses(p Project, ms ModuleState, ref DeclRef) returns bool
+	if ref.module == diag.stdlibID or declaredByTheCorpus(p, modID: ref.module) then return false
+	if not isExtensionAlias(tablesOf(p, ms: ms, module: ref.module), ordinal: ref.ordinal) then return false
+	let extended = extendedBy(p, ms: ms, ref: ref)
+	if extended == noType then return false
+	let entry = typeEntry(ms.types, reads: p.types, t: extended)
+	return entry.hasDecl and isLessVisible(p, ref: entry.decl, tier: declLevel(p, ref: ref))
+end 'isHeldAtItsUses'
+
+// declaredByTheCorpus is whether the module is the standard library's, or a program's compiled in the library tier as a file of
+// it, maxon's predicate of its signature visibility check (SignatureVisibilityCheck.maxon): maxon holds no signature of its
+// library to the rule that it names no less visible type (E3167), since the library's visibility is the library's design and
+// no author's, and neither does minimaxon.
+export function declaredByTheCorpus(p Project, modID diag.ModuleID) returns bool
+	return isLibraryModule(p, modID: modID) or (modID != diag.stdlibID and p.moduleAt(modIndex(modID)).tier.stagedInLibrary)
+end 'declaredByTheCorpus'
+
+// innerTypesRef is the list of the types that the type tr writes inside it: a tuple's items, else its type arguments, as the
+// grammar gives a type one or the other.
+export function innerTypesRef(tree Tree, tr NodeID) returns diag.U32
+	if typeRefIsTuple(tree, id: tr) then return typeRefElemsRef(tree, id: tr)
+	return typeRefTypeArgsRef(tree, id: tr)
+end 'innerTypesRef'
+
+// isLessVisible is whether the declaration ref is less visible than tier. One of the standard library that a program names is
+// public.
+export function isLessVisible(p Project, ref DeclRef, tier Visibility) returns bool
+	return ref.module != diag.stdlibID and declLevel(p, ref: ref).ordinal < tier.ordinal
+end 'isLessVisible'
+
+// refuseExposed refuses the declaration ref, which is less visible than the surface s of the module modID that names it at
+// position. A signature that names it twice in one position, as a tuple of two of it does, is refused once, as maxon does.
+export function refuseExposed(p Project, modID diag.ModuleID, s DeclSurface, position String, ref DeclRef, mutates errs diag.ErrorList)
+	let msg = diag.exposesLessVisibleType(visibilityWord(s.tier), noun: s.noun, name: inModule(p, modID: modID, name: s.name), typeTier: visibilityWord(declLevel(p, ref: ref)), typeNoun: typeNoun(moduleDecl(p, ref: ref)), typeName: declName(p, ref: ref), position: position)
+	if diag.holdsSiteError(errs, code: diag.errExposesHiddenType, message: msg, module: modID, offset: s.at) then return
+	diag.pushSiteError(errs, code: diag.errExposesHiddenType, message: msg, module: modID, offset: s.at)
+end 'refuseExposed'
+
+// typeNoun names the kind of a type declaration in a message.
+function typeNoun(d Decl) returns String
+	return match d 'k'
+		typeDecl(td) gives typeDeclKeyword(td.isService)
+		enumDecl(_) gives "enum"
+		unionDecl(_) gives "union"
+		aliasDecl(_) gives "typealias"
+		interfaceDecl(_) gives "interface"
+		extensionDecl(_) gives panic("a type reference names an extension")
+		funcDecl(_) gives panic("a type reference names a function")
+		constDecl(_) gives panic("a type reference names a constant")
+	end 'k'
+end 'typeNoun'

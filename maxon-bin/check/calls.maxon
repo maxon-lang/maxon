@@ -184,7 +184,7 @@ function refusedFactoryBody(c Checker, p ast.Project, ms ast.ModuleState, call a
 	let info = try c.typing.calls.get(call as Count) otherwise return false
 	if info.kind != ast.CallKind.callStatic or info.fn == ast.noFunc then return false
 	let fn = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: info.fn)
-	if not factorySignature(p, ms: ms, fn: fn) then return false
+	if not ast.hasFactorySignature(p, ms: ms, fn: fn) then return false
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	return ast.treeOf(p, ms: ms, module: entry.module).refusesBody(entry.nodeID)
 end 'refusedFactoryBody'
@@ -374,6 +374,7 @@ end 'methodAround'
 // the first argument is the value it is called on, which is of that type, and the rest are the method's arguments, so the
 // call is `value.method(rest...)`. Each of the rest may carry its parameter's label, the first one too, as maxon writes them.
 function callStaticSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
+	ms.ownsTree()
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
 	let receiver = ast.firstArgument(ms.tree(), call: call).unwrap()
@@ -1226,7 +1227,7 @@ end 'viewCopyFix'
 
 // callOnValue types 'value.method(...)'.
 function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	if name == cloneMethod then return copyCall(c, p: p, ms: ms, call: call, t: receiver, errs: errs)
+	if name == ast.cloneMethod then return copyCall(c, p: p, ms: ms, call: call, t: receiver, errs: errs)
 	let content = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: receiver))
 	if ast.hasTypeKind(ms.types, reads: p.types, t: content, kind: ast.TypeKind.builtinService) 'service'
 		return callSend(c, p: p, ms: ms, call: call, handle: content, name: name, errs: errs)
@@ -1263,7 +1264,7 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		fix = toStringFix(ms.tree(), call: call)
 	end 'toString' else if name == toArrayMethod and ast.originOf(ms.types, reads: p.types, t: content) == p.builtins.arrayOrigin 'arrayCopy'
 		// An array's copy, where a fix copied a slice's view twice, once where it was made and once where it was read.
-		fix = respelledCopyFix(ms.tree(), call: call, method: cloneMethod.clone())
+		fix = respelledCopyFix(ms.tree(), call: call, method: ast.cloneMethod.clone())
 	end 'arrayCopy' else if viewLacksArrayMethod(p, ms: ms, content: content, name: name) 'view'
 		fix = viewCopyFix(c, p: p, ms: ms, call: call)
 	end 'view'
@@ -2252,7 +2253,7 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'noCopy'
 	var info = ast.CallInfo.make(ast.CallKind.callCopy, fn: ast.noFunc, receiverTy: t)
 	var ordered as ast.NodeIDList
-	if not bindArgs(c, p: p, ms: ms, call: call, callee: cloneMethod, fn: ast.noFunc, names: ParamNames.unnamed, specs: ast.ParamSpecList.create(0), argsChecked: false, arguments: Arguments.parameters, ordered: ordered, errs: errs) then return ast.noType
+	if not bindArgs(c, p: p, ms: ms, call: call, callee: ast.cloneMethod, fn: ast.noFunc, names: ParamNames.unnamed, specs: ast.ParamSpecList.create(0), argsChecked: false, arguments: Arguments.parameters, ordered: ordered, errs: errs) then return ast.noType
 	info.ordered = ordered
 	c.typing.calls.insert(call as Count, value: info)
 	return t

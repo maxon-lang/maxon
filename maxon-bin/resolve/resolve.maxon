@@ -118,15 +118,14 @@ type Resolver
 	var notedStatics as BoolStrMap
 	// streamNames are the names the resolution holds (recordDebugStreamName).
 	var streamNames as BoolStrMap
-	// aliasWalks are the typealiases of the module that a signature names, whose targets are held to that signature's surface
-	// once the module is resolved, when every typealias's target is.
-	export var aliasWalks as AliasWalkList
+	// surfaces holds what the signatures of the module name to them.
+	export var surfaces as ast.SurfaceWalk
 	// declMembers are the members of each declaration that a qualified name of the module reaches, by its ast.declKey, kept so
 	// that naming every member of a wide declaration stays linear in its width.
 	export var declMembers as ast.DeclMembersByDecl
 
-	static function make(modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new()}
+	static function make(p ast.Project, modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new()}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -580,7 +579,7 @@ function cloneTypeParamMap(m TypeParamMap) returns TypeParamMap
 	return m.clone()
 end 'cloneTypeParamMap'
 
-function enterTypeParams(mutates r Resolver, p ast.Project, owner String, s Surface, params ast.TypeParamList, constraints ast.ConstraintList, mutates errs diag.ErrorList) returns TypeParamMap
+function enterTypeParams(mutates r Resolver, p ast.Project, owner String, s ast.DeclSurface, params ast.TypeParamList, constraints ast.ConstraintList, mutates errs diag.ErrorList) returns TypeParamMap
 	let outer = cloneTypeParamMap(r.typeParams)
 	for i in 0 upto params.count() 'add'
 		var tp = ast.TypeParam.make(params.get(i).id)
@@ -596,7 +595,7 @@ end 'enterTypeParams'
 // enterConstraints binds each constraint of a 'where' to the type parameter in scope that it names, and resolves its
 // bounds. A parameter that several constraints name has the bounds of each, as maxon's. An extension declares no
 // parameters of its own, so one that names another is the refusal maxon gives.
-function enterConstraints(mutates r Resolver, p ast.Project, owner String, s Surface, constraints ast.ConstraintList, ofExtension bool, mutates errs diag.ErrorList)
+function enterConstraints(mutates r Resolver, p ast.Project, owner String, s ast.DeclSurface, constraints ast.ConstraintList, ofExtension bool, mutates errs diag.ErrorList)
 	for i in 0 upto constraints.count() 'cons'
 		let c = constraints.get(i).clone()
 		var hitSlot as Count
@@ -1471,42 +1470,13 @@ function resolveStructLitExpr(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	end 'each'
 end 'resolveStructLitExpr'
 
-// Surface is a declaration that other modules read the signature of, as far as its visibility reaches: whoever may
-// name it must be able to name every type its signature names, so each must be at least as visible (E3167). at is
-// where a violation is reported.
-type Surface
-	export var tier as ast.Visibility
-	export var noun as String
-	export var name as String
-	export var at as diag.U32
-
-	static function make(tier ast.Visibility, consumes noun String, consumes name String, at diag.U32) returns Surface
-		return Surface{tier: tier, noun: noun, name: name, at: at}
-	end 'make'
-end 'Surface'
-
-// AliasWalk is a typealias of the module that the signature of a surface names at position: what its target names is what
-// the signature names. depth is how many typealiases the walk went through to reach it.
-type AliasWalk
-	export var s as Surface
-	export var position as String
-	export var alias as ast.AliasDecl
-	export var depth as Count
-
-	static function make(s Surface, position String, alias ast.AliasDecl, depth Count) returns AliasWalk
-		return AliasWalk{s: s.clone(), position: position.clone(), alias: alias.clone(), depth: depth}
-	end 'make'
-end 'AliasWalk'
-
-typealias AliasWalkList = Array with AliasWalk
-
-function declSurface(r Resolver, d ast.Decl, consumes noun String) returns Surface
-	return Surface.make(d.level(), noun: noun, name: d.name(), at: r.tree.reportStartOf(d.nodeID()))
+function declSurface(r Resolver, d ast.Decl, consumes noun String) returns ast.DeclSurface
+	return ast.DeclSurface.make(d.level(), noun: noun, name: d.name(), at: r.tree.reportStartOf(d.nodeID()))
 end 'declSurface'
 
 // methodSurface is a method's: its own visibility decides, not its type's.
-function methodSurface(r Resolver, owner String, m ast.FuncDecl) returns Surface
-	return Surface.make(ast.visibilityOf(m.visibility), noun: "function", name: "{owner}.{m.name}", at: r.tree.reportStartOf(m.id))
+function methodSurface(r Resolver, owner String, m ast.FuncDecl) returns ast.DeclSurface
+	return ast.DeclSurface.make(ast.visibilityOf(m.visibility), noun: "function", name: "{owner}.{m.name}", at: r.tree.reportStartOf(m.id))
 end 'methodSurface'
 
 // fieldTypeAt is where the type of a field, or of a union case's payload, that is less visible than its holder is reported: at
@@ -1516,148 +1486,20 @@ function fieldTypeAt(r Resolver, tRef ast.NodeID, declAt diag.U32) returns diag.
 	return r.tree.startOf(tRef)
 end 'fieldTypeAt'
 
-function narrower(a ast.Visibility, b ast.Visibility) returns ast.Visibility
-	if a.ordinal < b.ordinal then return a
-	return b
-end 'narrower'
-
-// declaredByTheCorpus is whether the module is the standard library's, or a program's compiled in the library tier as a file of
-// it, maxon's predicate of its signature visibility check (SignatureVisibilityCheck.maxon): maxon holds no signature of its
-// library to the rule that it names no less visible type (E3167), since the library's visibility is the library's design and
-// no author's, and neither does minimaxon.
-function declaredByTheCorpus(p ast.Project, modID diag.ModuleID) returns bool
-	return ast.isLibraryModule(p, modID: modID) or (modID != diag.stdlibID and p.moduleAt(ast.modIndex(modID)).tier.stagedInLibrary)
-end 'declaredByTheCorpus'
-
 // signatureType resolves a type that the surface's signature writes at position, and refuses a declaration that it or
-// its arguments name and that is less visible than the surface, unless the surface is the library's (declaredByTheCorpus).
-function signatureType(mutates r Resolver, p ast.Project, s Surface, position String, tr ast.NodeID, mutates errs diag.ErrorList)
+// its arguments name and that is less visible than the surface, unless the surface is the library's (ast.SurfaceWalk).
+function signatureType(mutates r Resolver, p ast.Project, s ast.DeclSurface, position String, tr ast.NodeID, mutates errs diag.ErrorList)
 	resolveTypeRef(r, p: p, tr: tr, errs: errs)
 	holdToSurface(r, p: p, s: s, position: position, tr: tr, errs: errs)
 end 'signatureType'
 
-// holdRefToSurface refuses the declaration ref where it is less visible than the surface, as holdToSurface does a type's.
-function holdRefToSurface(mutates r Resolver, p ast.Project, s Surface, position String, ref ast.DeclRef, mutates errs diag.ErrorList)
-	if s.tier != ast.Visibility.unexported and not declaredByTheCorpus(p, modID: r.modID) 'exposed'
-		reportIfHiddenUnlessExpanded(r, p: p, s: s, position: position, ref: ref, depth: 0 as Count, errs: errs)
-	end 'exposed'
-end 'holdRefToSurface'
-
 // holdToSurface refuses what the resolved type tr names and is less visible than the surface (signatureType).
-function holdToSurface(mutates r Resolver, p ast.Project, s Surface, position String, tr ast.NodeID, mutates errs diag.ErrorList)
-	if tr != 0 and s.tier != ast.Visibility.unexported and not declaredByTheCorpus(p, modID: r.modID) 'exposed'
-		requireExposableAt(r, p: p, s: s, position: position, tr: tr, depth: 0 as Count, errs: errs)
-	end 'exposed'
+function holdToSurface(mutates r Resolver, p ast.Project, s ast.DeclSurface, position String, tr ast.NodeID, mutates errs diag.ErrorList)
+	r.surfaces.holdType(p, tree: r.tree, resolution: r.res, s: s, position: position, tr: tr, expandsMembers: r.expandsMembers, errs: errs)
 end 'holdToSurface'
 
-function requireExposableAt(mutates r Resolver, p ast.Project, s Surface, position String, tr ast.NodeID, depth Count, mutates errs diag.ErrorList)
-	var boundSlot as Count
-	if r.res.decls.find(tr as Count, slot: boundSlot) 'bound'
-		let ref = r.res.decls.valueAt(boundSlot).clone()
-		reportIfHiddenUnlessExpanded(r, p: p, s: s, position: position, ref: ref, depth: depth, errs: errs)
-	end 'bound' else 'noBound'
-		requireServiceExposable(r, p: p, s: s, position: position, tr: tr, errs: errs)
-	end 'noBound'
-	let inner = innerTypesRef(r.tree, tr: tr)
-	for i in 0 upto r.tree.listLen(inner) 'inner'
-		requireExposableAt(r, p: p, s: s, position: position, tr: r.tree.listAt(inner, index: i) as ast.NodeID, depth: depth, errs: errs)
-	end 'inner'
-end 'requireExposableAt'
-
-// innerTypesRef is the list of the types that the type tr writes inside it: a tuple's items, else its type arguments, as the
-// grammar gives a type one or the other.
-function innerTypesRef(tree ast.Tree, tr ast.NodeID) returns diag.U32
-	if ast.typeRefIsTuple(tree, id: tr) then return ast.typeRefElemsRef(tree, id: tr)
-	return ast.typeRefTypeArgsRef(tree, id: tr)
-end 'innerTypesRef'
-
-function reportIfHiddenUnlessExpanded(mutates r Resolver, p ast.Project, s Surface, position String, ref ast.DeclRef, depth Count, mutates errs diag.ErrorList)
-	let expanded = r.expandsMembers and ref.module == r.modID and ast.isNestedAlias(ast.declName(p, ref: ref))
-	if not expanded and reportIfHidden(p, s: s, position: position, ref: ref, modID: r.modID, errs: errs) then return
-	if ref.module == r.modID and depth < p.moduleAt(ast.modIndex(r.modID)).decls.count() 'walks'
-		match ast.moduleDecl(p, ref: ref) 'alias'
-			aliasDecl(ad) then r.aliasWalks.push(AliasWalk.make(s, position: position, alias: ad, depth: depth + 1))
-			typeDecl(_) then break
-			enumDecl(_) then break
-			unionDecl(_) then break
-			interfaceDecl(_) then break
-			funcDecl(_) then break
-			constDecl(_) then break
-			extensionDecl(_) then break
-		end 'alias'
-	end 'walks'
-end 'reportIfHiddenUnlessExpanded'
-
-// requireServiceExposable refuses a type that the compiler makes for a service of the module, written Service.handle or
-// Service.take.sendError, where the service is less visible than the surface: each is its service's tier.
-function requireServiceExposable(r Resolver, p ast.Project, s Surface, position String, tr ast.NodeID, mutates errs diag.ErrorList)
-	let slot = r.res.memberSlotOf(tr)
-	if not slot.isSome() then return
-	let ref = r.res.memberRefAt(slot.unwrap())
-	if ref.owner.module != r.modID then return
-	match ref.named 'named'
-		alias(_) then return
-		service(_, _) then _ = reportIfHidden(p, s: s, position: position, ref: ref.owner, modID: r.modID, errs: errs)
-	end 'named'
-end 'requireServiceExposable'
-
-// walkAliases holds the targets of the typealiases that signatures name to those signatures' surfaces, and those of the
-// typealiases the targets name in turn.
-function walkAliases(mutates r Resolver, p ast.Project, mutates errs diag.ErrorList)
-	var i = 0 as Count
-	while i < r.aliasWalks.count() 'each'
-		walkAliasTarget(r, p: p, walk: r.aliasWalks.get(i).clone(), errs: errs)
-		i = i + 1
-	end 'each'
-end 'walkAliases'
-
-function walkAliasTarget(mutates r Resolver, p ast.Project, walk AliasWalk, mutates errs diag.ErrorList)
-	if walk.alias.instance != 0 'inst'
-		requireExposableAt(r, p: p, s: walk.s, position: walk.position, tr: walk.alias.instance, depth: walk.depth, errs: errs)
-	end 'inst'
-	if walk.alias.fn != 0 'fn'
-		let paramsRef = ast.funcTypeParamsRef(r.tree, id: walk.alias.fn)
-		for i in 0 upto r.tree.listLen(paramsRef) 'params'
-			requireExposableAt(r, p: p, s: walk.s, position: walk.position, tr: ast.funcTypeParamType(r.tree, id: r.tree.listAt(paramsRef, index: i) as ast.NodeID), depth: walk.depth, errs: errs)
-		end 'params'
-		let ret = ast.funcTypeReturns(r.tree, id: walk.alias.fn)
-		if ret != 0 'returns'
-			requireExposableAt(r, p: p, s: walk.s, position: walk.position, tr: ret, depth: walk.depth, errs: errs)
-		end 'returns'
-	end 'fn'
-end 'walkAliasTarget'
-
-// reportIfHidden reports the declaration ref where it is less visible than the surface, and is whether it is.
-function reportIfHidden(p ast.Project, s Surface, position String, ref ast.DeclRef, modID diag.ModuleID, mutates errs diag.ErrorList) returns bool
-	let level = ast.declLevel(p, ref: ref)
-	if level.ordinal >= s.tier.ordinal then return false
-	let d = ast.moduleDecl(p, ref: ref)
-	let tName = d.name()
-	let msg = diag.exposesLessVisibleType(ast.visibilityWord(s.tier), noun: s.noun, name: ast.inModule(p, modID: modID, name: s.name), typeTier: ast.visibilityWord(level), typeNoun: typeNoun(d), typeName: tName, position: position)
-	// A signature that names the type twice in one position, as a tuple of two of it does, is refused once, as maxon does.
-	for e in errs 'reported'
-		if e.site.offset == s.at and e.code == diag.errExposesHiddenType and e.message == msg then return true
-	end 'reported'
-	pushErr(errs, modID: modID, off: s.at, code: diag.errExposesHiddenType, msg: msg)
-	return true
-end 'reportIfHidden'
-
-// typeNoun names the kind of a type declaration in a message.
-function typeNoun(d ast.Decl) returns String
-	return match d 'k'
-		typeDecl(td) gives ast.typeDeclKeyword(td.isService)
-		enumDecl(_) gives "enum"
-		unionDecl(_) gives "union"
-		aliasDecl(_) gives "typealias"
-		interfaceDecl(_) gives "interface"
-		extensionDecl(_) gives panic("a type reference names an extension")
-		funcDecl(_) gives panic("a type reference names a function")
-		constDecl(_) gives panic("a type reference names a constant")
-	end 'k'
-end 'typeNoun'
-
 // signature resolves the types of a function's signature, each held to the surface.
-function signature(mutates r Resolver, p ast.Project, s Surface, params ast.ParamList, returnsRef ast.NodeID, throwsRef ast.NodeID, mutates errs diag.ErrorList)
+function signature(mutates r Resolver, p ast.Project, s ast.DeclSurface, params ast.ParamList, returnsRef ast.NodeID, throwsRef ast.NodeID, mutates errs diag.ErrorList)
 	for i in 0 upto params.count() 'pars'
 		signatureType(r, p: p, s: s, position: "in the type of parameter '{params.get(i).name}'", tr: params.get(i).typeRef, errs: errs)
 	end 'pars'
@@ -1673,7 +1515,7 @@ function resolveResultType(mutates r Resolver, p ast.Project, tr ast.NodeID, mut
 	resolveTypeRef(r, p: p, tr: tr, errs: errs)
 end 'resolveResultType'
 
-function resolveConforms(mutates r Resolver, p ast.Project, s Surface, conforms diag.U32, mutates errs diag.ErrorList)
+function resolveConforms(mutates r Resolver, p ast.Project, s ast.DeclSurface, conforms diag.U32, mutates errs diag.ErrorList)
 	resolveInterfaceList(r, p: p, s: s, interfaces: conforms, position: "in its implements clause", errs: errs)
 end 'resolveConforms'
 
@@ -1697,7 +1539,7 @@ function refuseParamDefaults(mutates r Resolver, params ast.ParamList, noun Stri
 end 'refuseParamDefaults'
 
 // resolveInterfaceList resolves the interfaces of an 'implements' or an 'extends' clause.
-function resolveInterfaceList(mutates r Resolver, p ast.Project, s Surface, interfaces diag.U32, position String, mutates errs diag.ErrorList)
+function resolveInterfaceList(mutates r Resolver, p ast.Project, s ast.DeclSurface, interfaces diag.U32, position String, mutates errs diag.ErrorList)
 	for i in 0 upto r.tree.listLen(interfaces) 'each'
 		signatureType(r, p: p, s: s, position: position, tr: r.tree.listAt(interfaces, index: i) as ast.NodeID, errs: errs)
 	end 'each'
@@ -1705,7 +1547,7 @@ end 'resolveInterfaceList'
 
 // resolveFuncDecl resolves a function, or a method where isMethod is set, which has a receiver unless it is static: a closure
 // in its body captures 'self' by that name.
-function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, s Surface, fieldNames BoolStrMap, isMethod bool, mutates errs diag.ErrorList)
+function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, s ast.DeclSurface, fieldNames BoolStrMap, isMethod bool, mutates errs diag.ErrorList)
 	let outer = enterTypeParams(r, p: p, owner: f.name, s: s, params: f.typeParams, constraints: f.whereList, errs: errs)
 	checkEnd(r, label: ast.sourceName(f), closer: f.closer, endNode: f.endRef, errs: errs)
 	openLabel(r, p: p, name: ast.sourceName(f), at: r.tree.declNameStart(f.id), errs: errs)
@@ -1768,7 +1610,7 @@ end 'resolveTopDecl'
 
 // resolveTopAlias resolves a typealias of the module, except one a type's body declares, which its type resolves with the
 // type's parameters in scope.
-function resolveTopAlias(mutates r Resolver, p ast.Project, ad ast.AliasDecl, s Surface, mutates errs diag.ErrorList)
+function resolveTopAlias(mutates r Resolver, p ast.Project, ad ast.AliasDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
 	if not ast.isNestedAlias(ad.name) then resolveAliasDecl(r, p: p, ad: ad, s: s, errs: errs)
 end 'resolveTopAlias'
 
@@ -1776,13 +1618,27 @@ end 'resolveTopAlias'
 // with the type's other members in scope.
 function resolveTopConst(mutates r Resolver, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, mutates errs diag.ErrorList)
 	if not ast.isNestedAlias(cd.name) and not ms.tree().isAbandoned(cd.id) 'topLevel'
-		resolveConstDecl(r, p: p, ms: ms, cd: cd, errs: errs)
+		resolveConstDecl(r, p: p, ms: ms, cd: cd, name: cd.name.clone(), errs: errs)
 	end 'topLevel'
 end 'resolveTopConst'
 
-function resolveConstDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, mutates errs diag.ErrorList)
+// resolveConstDecl resolves the constant cd, whose name is name in a message: a static let's is `Owner.member`.
+function resolveConstDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, consumes name String, mutates errs diag.ErrorList)
 	resolveStandaloneExpr(r, p: p, ms: ms, e: cd.value, errs: errs)
+	let surface = ast.DeclSurface.make(ast.visibilityOf(cd.visibility), noun: "constant", name: name, at: r.tree.reportStartOf(cd.id))
+	holdClosureTypes(r, p: p, s: surface, value: cd.value, errs: errs)
 end 'resolveConstDecl'
+
+// holdClosureTypes holds the types that the closure value writes to the surface s, whose type is the closure's: the names it is
+// spelled with, which its type does not keep. The type itself is held once it is inferred (check.refuseHiddenValueType).
+function holdClosureTypes(mutates r Resolver, p ast.Project, s ast.DeclSurface, value ast.NodeID, mutates errs diag.ErrorList)
+	if r.tree.kindOf(value) != ast.NodeKind.closureExpr then return
+	let paramsRef = ast.closureExprParamsRef(r.tree, id: value)
+	for i in 0 upto r.tree.listLen(paramsRef) 'params'
+		holdToSurface(r, p: p, s: s, position: "in its type", tr: ast.closureParamType(r.tree, id: r.tree.listAt(paramsRef, index: i) as ast.NodeID), errs: errs)
+	end 'params'
+	holdToSurface(r, p: p, s: s, position: "in its type", tr: ast.closureExprReturns(r.tree, id: value), errs: errs)
+end 'holdClosureTypes'
 
 // resolveStandaloneExpr resolves an expression that no function holds, a constant's value, a field's default or a raw value, which
 // names no local and no field.
@@ -1797,7 +1653,7 @@ function resolveStandaloneExpr(mutates r Resolver, p ast.Project, ms ast.ModuleS
 	popScope(r)
 end 'resolveStandaloneExpr'
 
-function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, s Surface, mutates errs diag.ErrorList)
+function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
 	checkEnd(r, label: td.name, closer: td.closer, endNode: td.endRef, errs: errs)
 	let outer = enterTypeParams(r, p: p, owner: td.name, s: s, params: td.typeParams, constraints: td.whereList, errs: errs)
 	r.inTypeBody = true
@@ -1812,8 +1668,8 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		fNames.insert(td.fields.get(i).name.clone(), value: true)
 		let tRef = td.fields.get(i).typeRef
 		if tRef != 0 'ht'
-			let fTier = narrower(s.tier, b: ast.visibilityOf(td.fields.get(i).visibility))
-			let fs = Surface.make(fTier, noun: "field", name: "{td.name}.{td.fields.get(i).name}", at: fieldTypeAt(r, tRef: tRef, declAt: s.at))
+			let fTier = ast.narrower(s.tier, b: ast.visibilityOf(td.fields.get(i).visibility))
+			let fs = ast.DeclSurface.make(fTier, noun: "field", name: "{td.name}.{td.fields.get(i).name}", at: fieldTypeAt(r, tRef: tRef, declAt: s.at))
 			signatureType(r, p: p, s: fs, position: "in its type", tr: tRef, errs: errs)
 		end 'ht'
 		let dExpr = td.fields.get(i).defaultRef
@@ -1824,7 +1680,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		var surface = methodSurface(r, owner: td.name, m: td.methods.get(i))
 		if td.isService and not td.methods.get(i).isStatic 'message'
 			// A message is as visible as its service and no more, as maxon holds it (E3167).
-			surface.tier = narrower(surface.tier, b: s.tier)
+			surface.tier = ast.narrower(surface.tier, b: s.tier)
 		end 'message'
 		resolveFuncDecl(r, p: p, ms: ms, f: td.methods.get(i).clone(), s: surface, fieldNames: fNames, isMethod: true, errs: errs)
 	end 'meths'
@@ -1837,29 +1693,35 @@ end 'resolveTypeDecl'
 // resolveNestedAliases brings the typealiases and the static lets that the body of the type or interface owner declares into
 // scope, then resolves the targets of the typealiases, which may name the parameters and each other, and the values of the
 // static lets. A typealias that takes the type's own name does not shadow it, as in maxon: the bare name is the type there.
-function resolveNestedAliases(mutates r Resolver, p ast.Project, ms ast.ModuleState, owner String, aliases ast.AliasDeclList, statics ast.ConstDeclList, s Surface, mutates errs diag.ErrorList)
+function resolveNestedAliases(mutates r Resolver, p ast.Project, ms ast.ModuleState, owner String, aliases ast.AliasDeclList, statics ast.ConstDeclList, s ast.DeclSurface, mutates errs diag.ErrorList)
 	for i in 0 upto aliases.count() 'scope'
 		if aliases.get(i).name != owner then bindNestedMember(r, p: p, owner: owner, name: aliases.get(i).name, noun: "typealias")
 	end 'scope'
 	for i in 0 upto statics.count() 'staticScope'
 		bindNestedMember(r, p: p, owner: owner, name: statics.get(i).name, noun: "static let")
 	end 'staticScope'
+	resolveMemberValues(r, p: p, ms: ms, owner: owner, aliases: aliases, statics: statics, tier: s.tier, errs: errs)
+end 'resolveNestedAliases'
+
+// resolveMemberValues resolves the targets of the typealiases and the values of the static lets that the body or an extension of
+// the type owner declares. A typealias is seen no further than the type, whose visibility is tier.
+function resolveMemberValues(mutates r Resolver, p ast.Project, ms ast.ModuleState, owner String, aliases ast.AliasDeclList, statics ast.ConstDeclList, tier ast.Visibility, mutates errs diag.ErrorList)
 	for i in 0 upto aliases.count() 'targets'
 		let a = aliases.get(i).clone()
-		let surface = Surface.make(narrower(s.tier, b: ast.visibilityOf(a.visibility)), noun: "typealias", name: ast.nestedAliasName(owner, name: a.name), at: r.tree.reportStartOf(a.id))
+		let surface = ast.DeclSurface.make(ast.narrower(tier, b: ast.visibilityOf(a.visibility)), noun: "typealias", name: ast.nestedAliasName(owner, name: a.name), at: r.tree.reportStartOf(a.id))
 		resolveAliasDecl(r, p: p, ad: a, s: surface, errs: errs)
 	end 'targets'
 	for i in 0 upto statics.count() 'values'
-		resolveConstDecl(r, p: p, ms: ms, cd: statics.get(i).clone(), errs: errs)
+		resolveConstDecl(r, p: p, ms: ms, cd: statics.get(i).clone(), name: ast.nestedAliasName(owner, name: statics.get(i).name), errs: errs)
 	end 'values'
-end 'resolveNestedAliases'
+end 'resolveMemberValues'
 
 // resolveRawValue resolves the value that a case writes after '=', where it is not a literal: a literal names nothing.
 function resolveRawValue(mutates r Resolver, p ast.Project, ms ast.ModuleState, raw ast.NodeID, mutates errs diag.ErrorList)
 	if raw != 0 then resolveStandaloneExpr(r, p: p, ms: ms, e: raw, errs: errs)
 end 'resolveRawValue'
 
-function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, s Surface, mutates errs diag.ErrorList)
+function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
 	checkEnd(r, label: ed.name, closer: ed.closer, endNode: ed.endRef, errs: errs)
 	r.inTypeBody = true
 	resolveConforms(r, p: p, s: s, conforms: ed.conforms, errs: errs)
@@ -1870,7 +1732,7 @@ function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 			var boundSlot as Count
 			if r.res.decls.find(ed.cases.get(i).raw as Count, slot: boundSlot) 'foundBound'
 				let ref = r.res.decls.valueAt(boundSlot).clone()
-				holdRefToSurface(r, p: p, s: s, position: "in its backing record", ref: ref, errs: errs)
+				r.surfaces.holdRef(p, s: s, position: "in its backing record", ref: ref, errs: errs)
 			end 'foundBound'
 		end 'record'
 	end 'cs'
@@ -1879,7 +1741,7 @@ function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 end 'resolveEnumDecl'
 
 // resolveFieldlessBody resolves the static lets and the methods of the body of the enum or union owner, then leaves the body.
-function resolveFieldlessBody(mutates r Resolver, p ast.Project, ms ast.ModuleState, owner String, statics ast.ConstDeclList, methods ast.FuncDeclList, s Surface, mutates errs diag.ErrorList)
+function resolveFieldlessBody(mutates r Resolver, p ast.Project, ms ast.ModuleState, owner String, statics ast.ConstDeclList, methods ast.FuncDeclList, s ast.DeclSurface, mutates errs diag.ErrorList)
 	resolveNestedAliases(r, p: p, ms: ms, owner: owner, aliases: ast.AliasDeclList.create(0), statics: statics, s: s, errs: errs)
 	let noFields = BoolStrMap.new()
 	enterSiblings(r, methods: methods)
@@ -1917,7 +1779,7 @@ let equatableName = "Equatable"
 
 let hashValueName = "HashValue"
 
-function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ud ast.UnionDecl, s Surface, mutates errs diag.ErrorList)
+function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ud ast.UnionDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
 	if not ast.isMessageUnion(ud.name) then checkEnd(r, label: ud.name, closer: ud.closer, endNode: ud.endRef, errs: errs)
 	let outer = enterTypeParams(r, p: p, owner: ud.name, s: s, params: ud.typeParams, constraints: ud.whereList, errs: errs)
 	r.inTypeBody = true
@@ -1926,7 +1788,7 @@ function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 		refuseParamDefaults(r, params: ud.cases.get(i).fields, noun: "union case", errs: errs)
 		for j in 0 upto ud.cases.get(i).fields.count() 'ps'
 			let tRef = ud.cases.get(i).fieldAt(j).typeRef
-			let cs = Surface.make(s.tier, noun: "union case", name: "{ud.name}.{ud.cases.get(i).name}", at: fieldTypeAt(r, tRef: tRef, declAt: s.at))
+			let cs = ast.DeclSurface.make(s.tier, noun: "union case", name: "{ud.name}.{ud.cases.get(i).name}", at: fieldTypeAt(r, tRef: tRef, declAt: s.at))
 			signatureType(r, p: p, s: cs, position: "in the type of payload '{ud.cases.get(i).fieldAt(j).name}'", tr: tRef, errs: errs)
 		end 'ps'
 		resolveRawValue(r, p: p, ms: ms, raw: ud.cases.get(i).raw, errs: errs)
@@ -1940,6 +1802,15 @@ function extendedDecl(r Resolver, xd ast.ExtensionDecl) returns Option with ast.
 	if xd.isInt then return Option.none
 	return r.res.decls.copied(xd.target as Count)
 end 'extendedDecl'
+
+// extendedTier is the visibility of the type that the extension xd extends: a primitive's, which every module may name, is the
+// widest.
+function extendedTier(r Resolver, p ast.Project, xd ast.ExtensionDecl) returns ast.Visibility
+	return match consumes extendedDecl(r, xd: xd) 'extended'
+		some(ref) gives ast.declLevel(p, ref: ref)
+		none gives ast.Visibility.everyone
+	end 'extended'
+end 'extendedTier'
 
 // extensionFieldNames are the fields of the type ref that an extension of the module from extends, which a method of the
 // extension names bare, but for one that does not exist for the module (ast.isConcealed), whose name is free.
@@ -1968,7 +1839,7 @@ end 'fieldNamesSeen'
 
 // resolveExtensionDecl resolves the type an extension extends and the methods it adds, which see the type parameters and the
 // fields of that type. Each type parameter has a node of the extension's own, since the type's nodes are in its module.
-function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, s Surface, mutates errs diag.ErrorList)
+function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
 	let name = ast.extendedTypeName(r.tree, xd: xd)
 	checkEnd(r, label: name, closer: xd.closer, endNode: xd.endRef, errs: errs)
 	if not xd.isInt then resolveTypeRef(r, p: p, tr: xd.target, errs: errs)
@@ -1981,16 +1852,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	enterExtensionMembers(r, p: p, xd: xd)
 	r.extended = ast.extensionOwnerName(r.tree, xd: xd)
 	r.inTypeBody = true
-	for i in 0 upto xd.aliases.count() 'aliases'
-		let a = xd.aliases.get(i).clone()
-		// maxon holds the target of a top-level typealias alone to its visibility (E3167), and an extension's alias is a member
-		// of the type it extends, so its target is resolved as an unexported alias's is.
-		let surface = Surface.make(ast.Visibility.unexported, noun: "typealias", name: ast.nestedAliasName(ast.extensionOwnerName(r.tree, xd: xd), name: a.name), at: r.tree.reportStartOf(a.id))
-		resolveAliasDecl(r, p: p, ad: a, s: surface, errs: errs)
-	end 'aliases'
-	for i in 0 upto xd.statics.count() 'statics'
-		resolveConstDecl(r, p: p, ms: ms, cd: xd.statics.get(i).clone(), errs: errs)
-	end 'statics'
+	resolveMemberValues(r, p: p, ms: ms, owner: ast.extensionOwnerName(r.tree, xd: xd), aliases: xd.aliases, statics: xd.statics, tier: extendedTier(r, p: p, xd: xd), errs: errs)
 	resolveConforms(r, p: p, s: s, conforms: xd.conforms, errs: errs)
 	enterConstraints(r, p: p, owner: name, s: s, constraints: xd.whereList, ofExtension: true, errs: errs)
 	enterSiblings(r, methods: xd.methods)
@@ -2047,7 +1909,7 @@ function enterExtendedMembers(mutates r Resolver, p ast.Project, xd ast.Extensio
 	return extensionFieldNames(p, ref: ref, from: r.modID)
 end 'enterExtendedMembers'
 
-function resolveAliasDecl(mutates r Resolver, p ast.Project, ad ast.AliasDecl, s Surface, mutates errs diag.ErrorList)
+function resolveAliasDecl(mutates r Resolver, p ast.Project, ad ast.AliasDecl, s ast.DeclSurface, mutates errs diag.ErrorList)
 	if ad.instance != 0 'instance'
 		signatureType(r, p: p, s: s, position: "in its target", tr: ad.instance, errs: errs)
 		noteAliasedSendError(r, tr: ad.instance)
@@ -2069,14 +1931,14 @@ end 'resolveAliasDecl'
 function resolveInterfaceDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ifd ast.InterfaceDecl, mutates errs diag.ErrorList)
 	checkEnd(r, label: ifd.name, closer: ifd.closer, endNode: ifd.endRef, errs: errs)
 	let tier = ast.visibilityOf(ifd.visibility)
-	let ifs = Surface.make(tier, noun: "interface", name: ifd.name.clone(), at: r.tree.reportStartOf(ifd.id))
+	let ifs = ast.DeclSurface.make(tier, noun: "interface", name: ifd.name.clone(), at: r.tree.reportStartOf(ifd.id))
 	let outer = enterTypeParams(r, p: p, owner: ifd.name, s: ifs, params: ifd.typeParams, constraints: ifd.whereList, errs: errs)
 	resolveNestedAliases(r, p: p, ms: ms, owner: ifd.name, aliases: ifd.aliases, statics: ast.ConstDeclList.create(0), s: ifs, errs: errs)
 	refuseSiblingAliases(r, p: p, owner: ifd.name, aliases: ifd.aliases, errs: errs)
 	resolveInterfaceList(r, p: p, s: ifs, interfaces: ifd.parents, position: "in its extends clause", errs: errs)
 	r.expandsMembers = true
 	for i in 0 upto ifd.methods.count() 'sigs'
-		let s = Surface.make(tier, noun: "function", name: "{ifd.name}.{ifd.methods.get(i).name}", at: r.tree.reportStartOf(ifd.methods.get(i).id))
+		let s = ast.DeclSurface.make(tier, noun: "function", name: "{ifd.name}.{ifd.methods.get(i).name}", at: r.tree.reportStartOf(ifd.methods.get(i).id))
 		signature(r, p: p, s: s, params: ifd.methods.get(i).params, returnsRef: ifd.methods.get(i).returnsRef, throwsRef: ifd.methods.get(i).throwsRef, errs: errs)
 		refuseParamDefaults(r, params: ifd.methods.get(i).params, noun: "interface requirement", errs: errs)
 		if ifd.methods.get(i).requiresList != 0 then resolveBodyOf(r, p: p, ms: ms, params: ifd.methods.get(i).params, fieldNames: BoolStrMap.new(), hasReceiver: not ifd.methods.get(i).isStatic, body: ifd.methods.get(i).requiresList, errs: errs)
@@ -2100,7 +1962,7 @@ function refuseSiblingIn(mutates r Resolver, p ast.Project, tr ast.NodeID, owner
 		let ref = r.res.decls.valueAt(boundSlot).clone()
 		refuseIfSibling(r, p: p, tr: tr, ref: ref, owner: owner, aliases: aliases, errs: errs)
 	end 'bound'
-	let inner = innerTypesRef(r.tree, tr: tr)
+	let inner = ast.innerTypesRef(r.tree, tr: tr)
 	for i in 0 upto r.tree.listLen(inner) 'inner'
 		refuseSiblingIn(r, p: p, tr: r.tree.listAt(inner, index: i) as ast.NodeID, owner: owner, aliases: aliases, errs: errs)
 	end 'inner'
@@ -2537,7 +2399,7 @@ function reachOfTypeRef(r Resolver, p ast.Project, tr ast.NodeID, mutates reach 
 	end 'bound' else 'noBound'
 		reach.local = reach.local or r.tree.listLen(ast.typeRefQualifierRef(r.tree, id: tr)) > 0
 	end 'noBound'
-	let inner = innerTypesRef(r.tree, tr: tr)
+	let inner = ast.innerTypesRef(r.tree, tr: tr)
 	for i in 0 upto r.tree.listLen(inner) 'inner'
 		reachOfTypeRef(r, p: p, tr: r.tree.listAt(inner, index: i) as ast.NodeID, reach: reach)
 	end 'inner'
@@ -2579,7 +2441,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	let before = errs.count()
 	let modID = ms.module
 	let modIdx = ast.modIndex(modID)
-	var r = Resolver.make(modID, tree: exchange(ms.ownTree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty())), res: exchange(ms.resolution, value: ast.Resolution.new(modID)))
+	var r = Resolver.make(p, modID: modID, tree: exchange(ms.ownTree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty())), res: exchange(ms.resolution, value: ast.Resolution.new(modID)))
 	let declCount = p.moduleAt(modIdx).decls.count()
 	enterTestNames(r, p: p)
 	let shadowed = shadowedAliases(r, p: p)
@@ -2592,7 +2454,8 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 		resolveTopDecl(r, p: p, ms: ms, d: d, errs: errs)
 		noteReadByOthers(r, p: p, d: d, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls"))
 	end 'eachD'
-	walkAliases(r, p: p, errs: errs)
+	r.surfaces.holdTargets(p, tree: r.tree, resolution: r.res, errs: errs)
+	r.res.surfaceMembers = r.surfaces.takeMembers()
 	if p.moduleAt(modIdx).tier.isLibrary then refuseLayerCollisions(r, p: p, layer: libraryLayerWord, errs: errs)
 	if p.moduleAt(modIdx).tier.isScriptlib then refuseLayerCollisions(r, p: p, layer: scriptlibLayerWord, errs: errs)
 	noteCoreDependency(r, p: p)

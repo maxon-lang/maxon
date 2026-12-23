@@ -1894,7 +1894,7 @@ proves it at each store into an owner and knows it at each read out of one:
   the owner prove each key, `some` of an `Option` and run of keys the stored value holds below the count of the owner's table, at
   or below it in the element a push of the table adds, so an element may name itself: a key that its push or a `check` gave or
   that the relations of the analysis bound, a run whose end is at most the count, a read out of the same owner, and literals,
-  union cases and arrays of such parts; a static factory whose body is one return of a record literal (`check.isLiteralFactory`)
+  union cases and arrays of such parts; a static factory whose body is one return of a record literal (`ast.isLiteralFactory`)
   is read as that literal with the arguments written in. A `let` (never assigned after it is bound) is read as the value it was
   bound to, whose keys, runs and reads count only where each is a `let` or a parameter taken to read, as the analysis knows them at
   the store: `let up = Option.some(k)` stores as `Option.some(k)` does while `k` is still the table's. A call of a
@@ -2202,7 +2202,8 @@ end 'Box'
 An extension of an interface (`extension Valued`) adds its methods to every type that implements the interface where the
 extension is seen, an enum and a union among them, to a type parameter bounded by it and to a value of it. As in Hylo and Swift, each method is generic over
 the type that implements the interface, which is `Self` inside, and over the interface's associated types, which are the
-conformer's bindings (`Element` in `extension Holder` of `interface Holder uses Element`). Its body is checked once,
+conformer's bindings (`Element` in `extension Holder` of `interface Holder uses Element`), and then over the type parameters
+it declares itself, which a call infers. Its body is checked once,
 against the interface: it calls what the interface requires and what extensions of it add, on `self` or bare, and names
 no field of a conformer (`E2004`). It is no requirement, and a call of it is resolved where it is written: on a value whose
 type is known the type's own method comes first, then those its extensions add, then those that extensions of the
@@ -2746,7 +2747,21 @@ runs at its reader", under "Holders never wait"). Every case writes the same typ
 `.rawValue` and must be `Copyable`, compared once the expressions are typed; a case of another type or one that writes a
 literal or none beside them is `E3032` (`expected Meta, got Other`). The constants stage types the raw values of a type after
 the constants and raw values of its module that they name, and a constant after the raw values it reads, so a constant may
-read `Flags.first.on` and a raw value another type's, and only a cycle is `E2012`. The expression may build any record,
+read `Flags.first.on` and a raw value another type's, and only a cycle is `E2012`. Naming a case (`Kinds.one`) reads no raw
+value, so a raw value may name its own case. A constant depends on every constant and raw value that the code of its value reads,
+by the names the code writes and whether or not a run would meet them: in its expression, in the literal that a literal factory's
+call stands for, in the body of an operator or of an `init` that a type defines and of the functions these call, in the defaults
+that a literal or a call leaves out and the functions those call, and in the body of a closure in any of them. A generic function
+is read at the instance it is called at, so a method that it calls through a bound is the type argument's own, as the `hash` of
+a key and the `equals` of an element that the library calls are. A function that the body of an operator, an `init` or a function
+these call names counts, called or not, and so does what its closures call. In a constant's own expression, a default or a
+literal factory, a function named as a value and the calls in a closure do not, so a table of handlers may be read by its handlers.
+A call through an interface value is not followed, nor is a send to a service. A cycle through any of these exceptions overflows
+the stack where a run meets it. So a cycle through one arm of a condition, the right operand of an `and` or an `or` or an arm of a `match` is a
+cycle, read or not, as Go's initialization cycles are (`ir.refuseEndlessConstants`). A default whose argument is given is not
+read. A read of a raw value is of the case that its object names, itself (`Kinds.one.rawValue`) or by a constant or a `let` whose
+value names one, and of every case's off any other value (`kind.rawValue` of a parameter), which may hold any of them. Functions
+that call each other with no constant or raw value between them are a recursion like any other. The expression may build any record,
 whatever its constructors say, since it belongs to the type. The type holds no value of its own, only the case's index,
 and the read is a switch on it. When every case's raw value is laid out in the data section (see "Constants in the data
 section") the arms give the datum of each case, which the reader borrows and a use that takes it copies; otherwise the arms are

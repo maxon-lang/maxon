@@ -1705,7 +1705,7 @@ surface:
 
 | surface | noun | position | its tier |
 |---------|------|----------|----------|
-| an instance field | `field` | `in its type` | the field's own modifier, bounded by its type's |
+| an instance field, by the type it writes or its default gives it | `field` | `in its type` | the field's own modifier, bounded by its type's |
 | a union case's payload | `union case` | `in the type of payload 'name'` | the union's |
 | a typealias | `typealias` | `in its target` | the alias's |
 | an `implements` clause, with its `with` arguments | `type`, `enum` or `union` | `in its implements clause` | the declaration's |
@@ -1825,6 +1825,43 @@ end 'main'
 ```
 ```maxoncstderr
 error E3167: api/<fragment>:6:23: exported field 'api.Holder.scores' names unexported typealias 'Scores' in its type
+```
+
+<!-- test: error.an-exported-field-typed-by-its-default-over-a-file-private-alias-is-refused -->
+A field that writes no type has its default's, so its default is judged as a binding's initializer is, with the alias
+it is spelled through. The refusal sits at the field's name, since the field writes no type.
+```maxon
+// --- file: api/lib.maxon
+typealias Scores = Array with ExitCode
+
+enum Mode
+	fast
+	slow
+end 'Mode'
+
+export type Holder
+	export var scores = Scores.create(0)
+	export var mode = Mode.fast
+	export let code = 7 as ExitCode
+	var spare = Scores.create(0)
+
+	export static function create() returns Holder
+		return Holder{}
+	end 'create'
+
+	export function total() returns ExitCode
+		return code if spare.isEmpty() else 0
+	end 'total'
+end 'Holder'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	return api.Holder.create().total()
+end 'main'
+```
+```maxoncstderr
+error E3167: api/specs/signature-type-visibility/error.an-exported-field-typed-by-its-default-over-a-file-private-alias-is-refused.maxon:11:13: exported field 'api.Holder.scores' names unexported typealias 'Scores' in its type
+error E3167: api/specs/signature-type-visibility/error.an-exported-field-typed-by-its-default-over-a-file-private-alias-is-refused.maxon:12:13: exported field 'api.Holder.mode' names unexported enum 'Mode' in its type
 ```
 
 <!-- test: an-unmarked-field-of-an-exported-type-read-in-its-directory-may-name-an-unmarked-enum -->

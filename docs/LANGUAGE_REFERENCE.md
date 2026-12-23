@@ -2788,7 +2788,8 @@ end 'Escape'
 A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
 a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:
 Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are, and as one whose code
-reads it again through a default it leaves out. A closure in
+reads it again through a default it leaves out. Naming a case reads no raw value, so `one = Named{kind: Kinds.one}` is
+no cycle. A closure in
 a constant or a raw value that reads raw values through a value, `function(s Steps) gives s.rawValue`, names no
 case to order them by. Where they have no type yet when it is checked — the raw values of `Steps` lead back to
 that closure, or an enum or a union declared before `Steps` needs it first — it is **E3902**, and reading them
@@ -3450,6 +3451,18 @@ end 'main'
   runs when `total` is called. A call that receives the closure, `wrap(function(n int) gives helper(n))`, is
   still a call the initializer makes. A constant is built where it is read, its closure's body with it, so the
   constants and raw values that body names are ones the constant depends on.
+- A constant depends on every constant and raw value that the code of its value reads, whether or not a run would meet
+  the read: in the initializer, in the literal that a literal factory's call stands for, in the body of an operator or
+  an `init` that a type defines and of the functions these call, and in the defaults that a literal or a call leaves
+  out and the functions those call. A function that such an operator's, `init`'s or function's body names counts, called
+  or not, and so does what its closures call, and the method that a generic function calls through a bound is the one of
+  the type it is called with. So
+  `let m = Meta.create(1)`, where `create` is `return Self{c: n if n > 0 else m.c}`, depends on itself. A default
+  whose argument is given is not read, and naming a case (`Kinds.one`) reads no raw value. A raw value read off a
+  value that names no case, itself or by a constant or a `let`, is any case's.
+- In a constant's own expression, a default or a literal factory, a function named as a value and the calls in a
+  closure do not count, so a table of handlers may be read by its handlers. A call through an interface value is not
+  followed, nor is a send to a service. A cycle through any of these exceptions overflows the stack where a run meets it.
 - An initializer is outside every function, so a `return` in it is **E2080**, naming the binding.
 - A binding that holds a scalar — a number, a `bool` or an enum case — is a compile-time
   constant, inlined at every use. Its initializer must have a value known at compile time, as a body knows
@@ -3460,7 +3473,8 @@ end 'main'
   declare is an error. That one diagnostic covers every read and assignment of the binding. A tuple
   assignment naming a module-level binding is **E2015**; assign the element to a local and store that.
 - Nothing runs before `main` on behalf of a top-level `let`. Initializers that depend on each other in a
-  cycle are **E2012**, through a closure's body too: `let again = function(n int) gives again(n)` is refused,
+  cycle are **E2012**, whether or not anything reads them, and through a closure's body too: `let again =
+  function(n int) gives again(n)` is refused,
   and a function, which is not built where it is called, may call itself. Their order in the source does not
   matter. A `let`'s value is image data, laid down
   in read-only memory as one copy that every function and thread reads, and it is constant data (see
@@ -5404,28 +5418,33 @@ held at an interface type that is visible answers that interface's requirements.
 the same rule: a library type or interface without `public` is hidden from a program, which can name neither it nor,
 on a value of a library type, a member that is not `public`.
 
-**A signature may not name a type less visible than the function itself.** Whoever may call a function has to
-be able to name what the call takes and gives back, so every type its parameters, its return type and its
-`throws` clause name must carry at least the function's own modifier. For this rule the three tiers are ordered
-*(none)* < `export` < `public`: `public` outranks `export`, so a `public` function may not name an `export` type.
-The check is structural — a generic instance's base type and each of its type arguments, a tuple's elements, and
-a function typealias's parameter and return types are all asked; a type parameter and a primitive name no
-declaration and are asked nothing. A typealias the signature names is walked through, each name on its
-right-hand side read as the alias's own file means it, and a type body's inner typealias is held to its own
-modifier before its right-hand side is walked. A member is held to its own modifier, whatever its type's, and an
-interface's members — its requirements' types included — are held to the interface's. A
-[service](#services--spawn)'s message is held to the narrower of its own modifier and its service type's. An
-`export` or `public` binding — a top-level `let` or a `static let` member — is held to the same rule for its
-type, which is the type its initializer gives it, written or inferred, together with any alias the initializer
-was spelled through (`50 as Small`, `Tallies.create()`), each name of it where the call is made on `Owner.member`
-(`Owner.Items.create(0)` is spelled through `Owner` and its `Items`). Every other surface a declaration exposes
-is held to the same rule: an instance field at the narrower of its own modifier and its type's (an unmarked field is asked
-nothing), a union case's payloads at the union's tier, a typealias's target, an `implements` clause and its
-`with` arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause,
-and a [struct-backed](#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier.
-Naming a narrower type is **E3167** (`exported field
-'feature.Shelf.box' names unexported type 'Box' in its type`); the fix is to raise the type to the surface's
-tier, or to narrow the surface.
+**A signature may not name a type less visible than the function itself.** Whoever may call a function has to be
+able to name what the call takes, so every type its parameters and its `throws` clause name must carry at least
+the function's own modifier. Its result is free: a caller holds a value whose type it cannot name. For this rule
+the three tiers are ordered *(none)* < `export` < `public`: `public` outranks `export`, so a `public` function
+may not name an `export` type. The check is structural — a generic instance's base type and each of its type
+arguments, a tuple's elements, and a function typealias's parameter and return types are all asked; a type
+parameter and a primitive name no declaration and are asked nothing. A type written `Owner.member` names both
+its owner and the typealias, whether the owner's body or an extension declares it, and an owner that is refused
+is the one refusal of the type. A typealias the signature names is walked through, each name on its right-hand
+side read as the alias's own file means it, and a type body's inner typealias is held to its own modifier before
+its right-hand side is walked. An extension's typealias is not held to its modifier where it is declared: each
+surface that names it, in any module, is held to what its right-hand side names. A member is held to its own modifier, whatever its type's, and an interface's
+members — its requirements' types included — are held to the interface's. A [service](#services--spawn)'s
+message is held to the narrower of its own modifier and its service type's. An `export` or `public` binding — a
+top-level `let` or a `static let` member — is held to the same rule for its type, which is the type its
+initializer gives it, written or inferred, together with any alias the initializer was spelled through (`50 as
+Small`, `Tallies.create()`), each name of it where the call is made on `Owner.member` (`Owner.Items.create(0)`
+is spelled through `Owner` and its `Items`), and so are a cast to it (`5 as Owner.Idx`) and a closure whose
+parameters or result write it (`function(p Owner.Items) gives p.count()`). Every other surface a
+declaration exposes is held to the same rule: an instance field at the narrower of its own modifier and its type's
+(an unmarked field is asked nothing), whose type is the one it writes or, as a binding's, the one its default gives
+it (`export var items = Tallies.create(0)`), a union case's payloads at the union's tier, a typealias's target (one that the body or an
+extension of a type declares at the narrower of its own modifier and the type's), an `implements` clause and its `with`
+arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause, and a
+[struct-backed](#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier. Naming
+a narrower type is **E3167** (`exported field 'feature.Shelf.box' names unexported type 'Box' in its type`); the
+fix is to raise the type to the surface's tier, or to narrow the surface.
 
 ### `export`
 

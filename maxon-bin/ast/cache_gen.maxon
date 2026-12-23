@@ -885,6 +885,13 @@ function loadArrayOfString(mutates r table.CacheReader) returns Array with Strin
 	return a
 end 'loadArrayOfString'
 
+function storeArrayOfSurfaceMember(mutates w table.CacheWriter, v Array with SurfaceMember)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeSurfaceMember(w, v: item)
+	end 'items'
+end 'storeArrayOfSurfaceMember'
+
 function storeArrayOfTablesPart(mutates w table.CacheWriter, v Array with TablesPart)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1261,6 +1268,8 @@ function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.word64(v.instanceOf as Word64)
 	w.word8(v.form.ordinal as Word64)
 	w.flag(v.runsCode)
+	w.flag(v.namesCase)
+	w.word64(v.caseIndex as Word64)
 end 'storeConstValue'
 
 extension ConstValue
@@ -1272,7 +1281,9 @@ extension ConstValue
 		let theInstanceOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
 		let theRunsCode = r.flag()
-		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode}
+		let theNamesCase = r.flag()
+		let theCaseIndex = r.word64() as Count
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, namesCase: theNamesCase, caseIndex: theCaseIndex}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -1334,6 +1345,13 @@ extension DeclRef
 		return DeclRef{module: theModule, ordinal: theOrdinal}
 	end 'cacheLoadAt'
 end 'DeclRef'
+
+function storeDeclSurface(mutates w table.CacheWriter, v DeclSurface)
+	w.word8(v.tier.ordinal as Word64)
+	w.text(v.noun)
+	w.text(v.name)
+	w.word32(v.at as Word64)
+end 'storeDeclSurface'
 
 function storeDefaultKeeps(mutates w table.CacheWriter, v DefaultKeeps)
 	storeArrayOfKeptValue(w, v: v.place)
@@ -3933,6 +3951,7 @@ function storeResolution(mutates w table.CacheWriter, v Resolution)
 	storeIntMapOfDeclRef(w, v: v.hiders)
 	storeArrayOfMemberRef(w, v: v.memberRefs)
 	storeIntMapOfCount(w, v: v.memberSlots)
+	storeArrayOfSurfaceMember(w, v: v.surfaceMembers)
 	storeIntMapOfKeyNames(w, v: v.keys)
 	storeIntMapOfString(w, v: v.shadowingLocals)
 	storeIntMapOfBool(w, v: v.refusedNames)
@@ -3994,6 +4013,13 @@ extension StructLitInfo
 		return StructLitInfo{ty: theTy, ordered: theOrdered}
 	end 'cacheLoad'
 end 'StructLitInfo'
+
+function storeSurfaceMember(mutates w table.CacheWriter, v SurfaceMember)
+	storeDeclSurface(w, v: v.s)
+	w.text(v.position)
+	w.word64(v.module as Word64)
+	w.word32(v.node as Word64)
+end 'storeSurfaceMember'
 
 function storeTablesPart(mutates w table.CacheWriter, v TablesPart)
 	storeArrayOfTypeID(w, v: v.declTypes)

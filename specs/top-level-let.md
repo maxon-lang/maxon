@@ -58,7 +58,8 @@ let PRIMES = [2, 3, 5, 7, 11]
 ### Restrictions
 
 - A call in an initializer is **E3220** (a call of a non-generic function that returns a scalar is **E2045**): write a literal, or build the value where it is used
-- Initializers that depend on each other in a cycle are **E2012**
+- Initializers that depend on each other in a cycle are **E2012**. A constant depends on every constant that the code of its value reads, whether or not a run would meet the read: in the initializer, in the literal that a literal factory's call stands for, in the body of an operator or an `init` that a type defines and of the functions these call, in the defaults left out, and in the body of a closure. A function that the body of such an operator, `init` or function names counts, called or not, and so does what its closures call
+- In a constant's own expression, a default or a literal factory, a function named as a value and the calls in a closure do not count, so a table of handlers may be read by its handlers. A call through an interface value is not followed, nor is a send to a service. A cycle through any of these exceptions overflows the stack where a run meets it
 - A top-level `var` does not exist (`specs/module-var-removed.md`): a module-level binding is a `let`
 
 ---
@@ -363,6 +364,30 @@ end 'main'
 ```
 ```maxoncstderr
 error E2012: specs/top-level-let/circular-dependency-error.maxon:4:5: Circular dependency detected among global constants: A, B
+```
+
+<!-- test: error.circular-dependency-through-a-literal-factory -->
+A call of a literal factory is its literal, and each arm of a condition in it is read, whatever the argument chooses.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+let m = Meta.create(1)
+
+type Meta
+	export let c as Integer
+
+	static function create(n Integer) returns Self
+		return Self{c: n if n > 0 else m.c}
+	end 'create'
+end 'Meta'
+
+function main() returns ExitCode
+	print("{m.c}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2012: <fragment>:4:5: Circular dependency detected among global constants: m
 ```
 
 <!-- test: export-let-cross-file -->

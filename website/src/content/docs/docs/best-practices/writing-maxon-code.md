@@ -1553,7 +1553,7 @@ see is E3008 (a declaration) or E3014 (a field), and a bare name that only anoth
 E3011, E2004).
 
 No surface a declaration exposes may name a type less visible than the declaration: a function's signature, a `let`'s type, a
-field's type, a union case's payloads, a typealias's target, an `implements` or `where` clause. The tiers are ordered default <
+field's type (written, or given by its default), a union case's payloads, a typealias's target, an `implements` or `where` clause. The tiers are ordered default <
 `export` < `public`, and naming a narrower type is E3167. At most one modifier may be written.
 
 ```maxon fragment

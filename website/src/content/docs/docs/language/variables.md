@@ -228,6 +228,18 @@ end 'main'
   runs when `total` is called. A call that receives the closure, `wrap(function(n int) gives helper(n))`, is
   still a call the initializer makes. A constant is built where it is read, its closure's body with it, so the
   constants and raw values that body names are ones the constant depends on.
+- A constant depends on every constant and raw value that the code of its value reads, whether or not a run would meet
+  the read: in the initializer, in the literal that a literal factory's call stands for, in the body of an operator or
+  an `init` that a type defines and of the functions these call, and in the defaults that a literal or a call leaves
+  out and the functions those call. A function that such an operator's, `init`'s or function's body names counts, called
+  or not, and so does what its closures call, and the method that a generic function calls through a bound is the one of
+  the type it is called with. So
+  `let m = Meta.create(1)`, where `create` is `return Self{c: n if n > 0 else m.c}`, depends on itself. A default
+  whose argument is given is not read, and naming a case (`Kinds.one`) reads no raw value. A raw value read off a
+  value that names no case, itself or by a constant or a `let`, is any case's.
+- In a constant's own expression, a default or a literal factory, a function named as a value and the calls in a
+  closure do not count, so a table of handlers may be read by its handlers. A call through an interface value is not
+  followed, nor is a send to a service. A cycle through any of these exceptions overflows the stack where a run meets it.
 - An initializer is outside every function, so a `return` in it is **E2080**, naming the binding.
 - A binding that holds a scalar — a number, a `bool` or an enum case — is a compile-time
   constant, inlined at every use. Its initializer must have a value known at compile time, as a body knows
@@ -238,7 +250,8 @@ end 'main'
   declare is an error. That one diagnostic covers every read and assignment of the binding. A tuple
   assignment naming a module-level binding is **E2015**; assign the element to a local and store that.
 - Nothing runs before `main` on behalf of a top-level `let`. Initializers that depend on each other in a
-  cycle are **E2012**, through a closure's body too: `let again = function(n int) gives again(n)` is refused,
+  cycle are **E2012**, whether or not anything reads them, and through a closure's body too: `let again =
+  function(n int) gives again(n)` is refused,
   and a function, which is not built where it is called, may call itself. Their order in the source does not
   matter. A `let`'s value is image data, laid down
   in read-only memory as one copy that every function and thread reads, and it is constant data (see
