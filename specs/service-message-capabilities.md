@@ -44,7 +44,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var total as Integer
 
 	static function create() returns Self
@@ -67,8 +67,7 @@ function main() returns ExitCode
 	point.x = 40
 	let total = try await plotter.sum() otherwise 0
 	print("{total} {point.x}\n")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	return 0
 end 'main'
 ```
@@ -91,7 +90,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var pt as Point
 
 	static function create() returns Self
@@ -107,8 +106,7 @@ function main() returns ExitCode
 	let plotter = spawn Plotter.create()
 	let got = try await plotter.origin() otherwise panic("origin")
 	print("{got.x}\n")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	return 0
 end 'main'
 ```
@@ -127,7 +125,7 @@ union Outcome
 	missing
 end 'Outcome'
 
-service Finder
+service Finder drains
 	var calls as Integer
 
 	static function create() returns Self
@@ -152,8 +150,7 @@ function main() returns ExitCode
 		missing gives 0 as Integer
 	end 'again'
 	print("{again}\n")
-	finder.handle.shutdown()
-	finder.wait()
+	finder.stop()
 	return 0
 end 'main'
 ```
@@ -177,7 +174,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var total as Integer
 
 	static function create() returns Self
@@ -196,8 +193,7 @@ function main() returns ExitCode
 	try plotter.plotAll(points) otherwise ignore
 	points.push(Point.create(2))
 	print("{points.count()}\n")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	return 0
 end 'main'
 ```
@@ -228,7 +224,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Painter
+service Painter drains
 	var painted as Integer
 
 	static function create() returns Self
@@ -245,8 +241,7 @@ function main() returns ExitCode
 	let shape = Square.create(3) as Shape
 	try painter.paint(shape) otherwise ignore
 	print("{shape.area()}\n")
-	painter.handle.shutdown()
-	painter.wait()
+	painter.stop()
 	return 0
 end 'main'
 ```
@@ -269,7 +264,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var total as Integer
 
 	static function create(consumes origin Point) returns Self
@@ -287,8 +282,7 @@ function main() returns ExitCode
 	origin.x = 50
 	let read = try await plotter.read() otherwise panic("read")
 	print("{read}\n")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	return 0
 end 'main'
 ```
@@ -311,7 +305,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var total as Integer
 
 	static function create(origin frozen with Point) returns Self
@@ -346,8 +340,7 @@ function main() returns ExitCode
 	let moved = try await plotter.shifted(delta) otherwise panic("main: a fresh plotter answers shifted")
 	let made = try await plotter.next() otherwise panic("main: a fresh plotter answers next")
 	let kept = try await plotter.pinned() otherwise panic("main: a fresh plotter answers pinned")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	print("{total} {moved} {made.x} {made.y} {kept.x} {kept.y}\n")
 	return 0
 end 'main'
@@ -370,7 +363,7 @@ union Outcome
 	missing
 end 'Outcome'
 
-service Finder
+service Finder drains
 	var weight as Integer
 
 	static function create(consumes first Outcome) returns Self
@@ -411,8 +404,7 @@ function main() returns ExitCode
 	let compared = try await finder.compare(shared) otherwise panic("main: a fresh finder answers compare")
 	let newest = try await finder.latest() otherwise panic("main: a fresh finder answers latest")
 	let kept = try await finder.pinned() otherwise panic("main: a fresh finder answers pinned")
-	finder.handle.shutdown()
-	finder.wait()
+	finder.stop()
 	let newestWeight = match newest 'newest'
 		found(name) gives name.count()
 		missing gives 0
@@ -443,7 +435,7 @@ enum Mode
 	slow
 end 'Mode'
 
-service Echo
+service Echo drains
 	var calls as Integer
 
 	static function create(start Integer, label String, mode Mode) returns Self
@@ -480,7 +472,7 @@ service Echo
 	end 'read'
 end 'Echo'
 
-service Relay
+service Relay drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -504,10 +496,8 @@ function main() returns ExitCode
 	let calls = try await echo.read() otherwise panic("main: echo answers read")
 	let again = try await relay.note(echo.handle) otherwise panic("main: relay answers note")
 	let doubledAgain = try await again.twice(4) otherwise panic("main: the handed-back handle still reaches echo")
-	relay.handle.shutdown()
-	relay.wait()
-	echo.handle.shutdown()
-	echo.wait()
+	relay.stop()
+	echo.stop()
 	print("{text} {doubled} {mode == Mode.slow} {flipped} {letter} {calls} {doubledAgain}\n")
 	return 0
 end 'main'
@@ -533,7 +523,7 @@ type Token is noncopyable
 	end 'create'
 end 'Token'
 
-service Vault
+service Vault drains
 	var held as Integer
 
 	static function create() returns Self
@@ -554,8 +544,7 @@ function main() returns ExitCode
 	let token = Token.create("secret")
 	try vault.deposit(token) otherwise panic("main: a fresh vault takes its first message")
 	let held = try await vault.read() otherwise panic("main: a fresh vault answers read")
-	vault.handle.shutdown()
-	vault.wait()
+	vault.stop()
 	print("{held}\n")
 	return 0
 end 'main'
@@ -573,7 +562,7 @@ A `TcpListener` and a `TcpClient` each own an OS socket, so each is `unique`: th
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Acceptor implements Ends
+service Acceptor drains implements Ends
 	var listener as TcpListener
 	var accepted as Tally
 
@@ -596,46 +585,39 @@ function main() returns ExitCode
 	let port = listener.port()
 	let acceptor = spawn Acceptor.create(listener)
 	let pending = try acceptor.next() otherwise 'acceptorEnded'
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 2
 	end 'acceptorEnded'
 	var out = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused3x23'
 		var late = try await pending otherwise 'noConnection'
-			acceptor.handle.shutdown()
-			acceptor.wait()
+			acceptor.stop()
 			return 3
 		end 'noConnection'
 		try late.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 3
 	end 'refused3x23'
 	var served = try await pending otherwise 'outEnded'
 		try out.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 4
 	end 'outEnded'
 	_ = try out.send("handle") otherwise 'outEnded'
 		try out.close() otherwise ignore
 		try served.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 5
 	end 'outEnded'
 	let heard = try served.readSome(64) otherwise 'outEnded'
 		try out.close() otherwise ignore
 		try served.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 6
 	end 'outEnded'
 	print("{String.from(heard)}\n")
 	try out.close() otherwise ignore
 	try served.close() otherwise ignore
-	acceptor.handle.shutdown()
-	acceptor.wait()
+	acceptor.stop()
 	return 0
 end 'main'
 ```
@@ -668,7 +650,7 @@ type Door
 	end 'close'
 end 'Door'
 
-service Gatehouse
+service Gatehouse drains
 	var visits as NetworkPort
 
 	static function create() returns Self
@@ -691,13 +673,11 @@ function main() returns ExitCode
 			serviceStopped(back) then back.close()
 			cancelled(back) then back.close()
 		end 'why'
-		gatehouse.handle.shutdown()
-		gatehouse.wait()
+		gatehouse.stop()
 		return 2
 	end 'stopped'
 	let seen = await pending
-	gatehouse.handle.shutdown()
-	gatehouse.wait()
+	gatehouse.stop()
 	print("{seen == port}\n")
 	return 0
 end 'main'
@@ -725,7 +705,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -743,8 +723,7 @@ end 'Calc'
 
 function main() returns ExitCode
 	let calc = spawn Calc.create()
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return 0
 end 'main'
 ```
@@ -771,7 +750,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -790,8 +769,7 @@ end 'Store'
 function main() returns ExitCode
 	let store = spawn Store.create()
 	let pending = try store.wipe() otherwise 'ended'
-		store.handle.shutdown()
-		store.wait()
+		store.stop()
 		return 1
 	end 'ended'
 	try await pending otherwise (e) 'refused'
@@ -799,8 +777,7 @@ function main() returns ExitCode
 			detail(text) then print("{text}\n")
 		end 'why'
 	end 'refused'
-	store.handle.shutdown()
-	store.wait()
+	store.stop()
 	return 0
 end 'main'
 ```
@@ -829,7 +806,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Svc
+service Svc drains
 	var pending as IntPromiseArray
 
 	static function create() returns Self
@@ -865,7 +842,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Box uses T
+service Box drains uses T
 	var item as T
 	var count as Integer
 
@@ -927,7 +904,7 @@ type Triangle implements Shape
 	end 'sides'
 end 'Triangle'
 
-service Keeper
+service Keeper drains
 	var last as Shape
 
 	static function create(consumes first Shape) returns Self
@@ -948,8 +925,7 @@ function main() returns ExitCode
 	let first = try await keeper.sides() otherwise panic("main: a fresh keeper answers")
 	try keeper.keep(Triangle.create(2)) otherwise panic("main: a running keeper takes a shape")
 	let second = try await keeper.sides() otherwise panic("main: a fresh keeper answers")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return try (first * 10 + second) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -974,7 +950,7 @@ type Chunk
 	end 'create'
 end 'Chunk'
 
-service Sink
+service Sink drains
 	var total as Integer
 
 	static function create() returns Self
@@ -1003,8 +979,7 @@ function main() returns ExitCode
 	chunk.cells.push(3)
 	forward(sink.handle, chunk: chunk)
 	let total = try await sink.read() otherwise panic("main: a fresh sink answers")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1018,7 +993,7 @@ A message parameter spells its number type with a typealias. The refused declara
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -1056,7 +1031,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var total as Integer
 
 	static function create() returns Self
@@ -1073,8 +1048,7 @@ function main() returns ExitCode
 	let plotter = spawn Plotter.create()
 	let shape = Point.create(3, y: 4) as Point
 	let total = try await plotter.plot(shape) otherwise panic("main: a fresh plotter answers plot")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1109,7 +1083,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plotter
+service Plotter drains
 	var total as Integer
 
 	static function create() returns Self
@@ -1126,8 +1100,7 @@ function main() returns ExitCode
 	let plotter = spawn Plotter.create()
 	let shape = Point.create(3)
 	let total = try await plotter.plot(shape) otherwise panic("main: a fresh plotter answers plot")
-	plotter.handle.shutdown()
-	plotter.wait()
+	plotter.stop()
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1156,7 +1129,7 @@ interface Greeter
 	function greet(mutates self, point Point) returns Count
 end 'Greeter'
 
-service Polite implements Greeter
+service Polite drains implements Greeter
 	var calls as Count
 
 	static function create() returns Self
@@ -1173,8 +1146,7 @@ function main() returns ExitCode
 	let polite = spawn Polite.create()
 	let greeter = (polite.handle) as Greeter.handle
 	let answer = try await greeter.greet(Point.create(3)) otherwise 0
-	polite.handle.shutdown()
-	polite.wait()
+	polite.stop()
 	return try answer as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1185,7 +1157,7 @@ end 'main'
 <!-- test: error.distinguishes-the-messages-of-two-services-with-the-same-name -->
 ```maxon
 // --- file: remote/desk.maxon
-export service Desk
+export service Desk drains
 	var n as Count
 
 	export static function create() returns Self
@@ -1198,7 +1170,7 @@ export service Desk
 end 'Desk'
 
 // --- file: main.maxon
-service Desk
+service Desk drains
 	var n as Count
 
 	static function create() returns Self
@@ -1213,8 +1185,7 @@ end 'Desk'
 function main() returns ExitCode
 	let desk = spawn Desk.create()
 	desk.handle.post(remote.Desk.Message.update(1)).cancel()
-	desk.handle.shutdown()
-	desk.wait()
+	desk.stop()
 	return 0
 end 'main'
 ```

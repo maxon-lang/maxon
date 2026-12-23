@@ -15,7 +15,7 @@ let childRunDeadlineMs = 20000 as WaitDeadlineMs
 let watchMillis = 40000 as Milliseconds
 
 // A Writer writes to a FIFO through an open file, and says how it went.
-service Writer
+service Writer drains
 	var endedAs as String
 
 	static function create() returns Self
@@ -45,7 +45,7 @@ service Writer
 end 'Writer'
 
 // A Watchdog ends the program when it is still running after watchMillis.
-service Watchdog
+service Watchdog drains
 	var unused as Count
 
 	static function create() returns Self
@@ -87,58 +87,45 @@ function main() returns ExitCode
 	let dog = spawn Watchdog.create()
 	try dog.watch() otherwise 'dogEnded'
 		let result = finish("no watchdog", code: 3)
-		dog.handle.shutdown()
-		dog.wait()
+		dog.stop()
 		return result
 	end 'dogEnded'
 	let writer = spawn Writer.create()
 	try writer.write(fifo.clone()) otherwise 'dogEnded'
 		let result = finish("no writer", code: 4)
-		writer.handle.shutdown()
-		writer.wait()
-		dog.handle.shutdown()
-		dog.wait()
+		writer.stop()
+		dog.stop()
 		return result
 	end 'dogEnded'
 	sleep(200)
 	if not shell("cat '{fifo}' > '{copy}'") 'unread'
 		let result = finish("the reader did not run", code: 5)
-		writer.handle.shutdown()
-		writer.wait()
-		dog.handle.shutdown()
-		dog.wait()
+		writer.stop()
+		dog.stop()
 		return result
 	end 'unread'
 	let ended = try await writer.ended() otherwise 'dogEnded'
 		let result = finish("the writer did not answer", code: 6)
-		writer.handle.shutdown()
-		writer.wait()
-		dog.handle.shutdown()
-		dog.wait()
+		writer.stop()
+		dog.stop()
 		return result
 	end 'dogEnded'
 	if ended != "written" 'unwritten'
 		let result = finish("the writer: {ended}", code: 7)
-		writer.handle.shutdown()
-		writer.wait()
-		dog.handle.shutdown()
-		dog.wait()
+		writer.stop()
+		dog.stop()
 		return result
 	end 'unwritten'
 	let out = try FilePath.from(copy) otherwise 'dogEnded'
 		let result = finish("not a path: {copy}", code: 8)
-		writer.handle.shutdown()
-		writer.wait()
-		dog.handle.shutdown()
-		dog.wait()
+		writer.stop()
+		dog.stop()
 		return result
 	end 'dogEnded'
 	let text = try File.readText(out) otherwise "nothing"
 	_ = shell("rm -f '{fifo}' '{copy}'")
 	let result = finish("the reader got {text}", code: 0)
-	writer.handle.shutdown()
-	writer.wait()
-	dog.handle.shutdown()
-	dog.wait()
+	writer.stop()
+	dog.stop()
 	return result
 end 'main'

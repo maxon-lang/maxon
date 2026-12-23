@@ -1417,7 +1417,7 @@ type Token
 	end 'end'
 end 'Token'
 
-service Box uses T where T implements sendable
+service Box drains uses T where T implements sendable
 	typealias Mine = Wrapper with T
 	typealias Kept = Array with Mine.Items
 	typealias KeptAdded = Array with Mine.Added
@@ -1512,7 +1512,7 @@ typealias T = int(0 to 99)
 
 typealias Names = Array with String
 
-service Box uses T where T implements sendable
+service Box drains uses T where T implements sendable
 	export typealias Items = Array with T
 	typealias Kept = Array with Items
 
@@ -1541,8 +1541,7 @@ function main() returns ExitCode
 	try h.take(Names from ["b", "c"]) otherwise panic("take is refused")
 	try h.add("d") otherwise panic("add is refused")
 	print("count {try await h.count() otherwise 0}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

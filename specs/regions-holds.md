@@ -132,7 +132,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Sink
+service Sink drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -154,8 +154,7 @@ function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let n = try await sink.take(shelf.label.clone(), tag: replace(shelf)) otherwise 0
 	print("{n}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -180,7 +179,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Holder
+service Holder drains
 	var label as String
 	var tag as Tally
 
@@ -203,8 +202,7 @@ function main() returns ExitCode
 	let holder = spawn Holder.create(shelf.label.clone(), tag: replace(shelf))
 	let n = try await holder.total() otherwise 0
 	print("{n}\n")
-	holder.handle.shutdown()
-	holder.wait()
+	holder.stop()
 	return 0
 end 'main'
 ```

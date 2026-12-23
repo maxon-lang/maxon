@@ -1517,7 +1517,7 @@ export function mid() returns Tag
 	return go(Rep.make() as Rep with (W with L))
 end 'mid'
 
-service Asker
+service Asker drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -1600,7 +1600,7 @@ export function mid() returns lib.Tag
 end 'mid'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var n as lib.Tag
 
 	export static function create() returns Self
@@ -1881,7 +1881,7 @@ export type Quiet implements Tap
 	end 'tap'
 end 'Quiet'
 
-export service Early
+export service Early drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -1908,7 +1908,7 @@ export type Sooner implements Tap
 	end 'tap'
 end 'Sooner'
 
-export service Late
+export service Late drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -2219,7 +2219,7 @@ extension Holder
 	end 'tap'
 end 'Holder'
 
-export service Late
+export service Late drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -2231,7 +2231,7 @@ export service Late
 	end 'record'
 end 'Late'
 
-export service Early
+export service Early drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -2308,7 +2308,7 @@ export type Quiet implements Tap
 	end 'tap'
 end 'Quiet'
 
-export service Early
+export service Early drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -2335,7 +2335,7 @@ export type Sooner implements Tap
 	end 'tap'
 end 'Sooner'
 
-export service Late
+export service Late drains
 	var last as Tag
 
 	export static function create() returns Self

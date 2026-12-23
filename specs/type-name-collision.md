@@ -3505,7 +3505,7 @@ typealias Fault = int(0 to 10)
 
 typealias Integer = int(i64.min to i64.max)
 
-export service Calc
+export service Calc drains
 	var count as Integer
 	var seen as Fault
 
@@ -3548,7 +3548,7 @@ end 'Fault'
 // --- file: calc/calc.maxon
 export typealias Count = int(i64.min to i64.max)
 
-export service Calc
+export service Calc drains
 	var count as Count
 
 	export static function create() returns Self
@@ -3567,21 +3567,18 @@ end 'Calc'
 function main() returns ExitCode
 	let h = spawn calc.Calc.create()
 	let v = try await h.divide(10, by: 2) otherwise 'hEnded'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 70
 	end 'hEnded'
 	print("{v}\n")
 	let fallback = try (v - 9) as calc.Fault otherwise panic("out of range")
 	let w = try await h.divide(1, by: 0) otherwise 'hEnded'
 		let result = fallback as ExitCode
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return result
 	end 'hEnded'
 	let result = try w as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -3607,7 +3604,7 @@ end 'Fault'
 // --- file: calc/calc.maxon
 export typealias Count = int(i64.min to i64.max)
 
-export service Calc
+export service Calc drains
 	var count as Count
 
 	export static function create() returns Self
@@ -3645,7 +3642,7 @@ end 'Fault'
 // --- file: calc/calc.maxon
 export typealias Count = int(i64.min to i64.max)
 
-export service Calc
+export service Calc drains
 	var count as Count
 
 	export static function create() returns Self
@@ -4249,7 +4246,7 @@ enum MathError implements Error
 	end 'code'
 end 'MathError'
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -4273,8 +4270,7 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let q = try divided(h) otherwise panic("cannot fail")
 	print("{q}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

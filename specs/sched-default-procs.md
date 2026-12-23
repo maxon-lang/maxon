@@ -157,7 +157,7 @@ let workPerService = 20000
 
 let mixModulus = 7
 
-service Adder
+service Adder drains
 	var acc as Integer
 
 	static function create() returns Self
@@ -241,7 +241,7 @@ let workPerService = 20000
 
 let mixModulus = 7
 
-service Adder
+service Adder drains
 	var acc as Integer
 
 	static function create() returns Self
@@ -323,7 +323,7 @@ let workPerService = 20000
 
 let mixModulus = 7
 
-service Adder
+service Adder drains
 	var acc as Integer
 
 	static function create() returns Self
@@ -399,7 +399,7 @@ let workPerService = 20000
 
 let mixModulus = 7
 
-service Adder
+service Adder drains
 	var acc as Integer
 
 	static function create() returns Self

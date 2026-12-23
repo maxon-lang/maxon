@@ -519,7 +519,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self

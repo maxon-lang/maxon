@@ -1755,7 +1755,7 @@ A `Reply` is noncopyable, so `let moved = pending` moves it out of `pending` and
 ```maxon
 typealias Number = int(0 to 999)
 
-service Desk
+service Desk drains
 	var n as Number
 
 	static function create() returns Self
@@ -1776,8 +1776,7 @@ function main() returns ExitCode
 	let asked = try desk.ask() otherwise panic("sent")
 	let answer = try await asked otherwise panic("answered")
 	print("{answer}\n")
-	desk.handle.shutdown()
-	desk.wait()
+	desk.stop()
 	return 0
 end 'main'
 ```
@@ -2483,7 +2482,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Shelf
+service Shelf drains
 	var token as Token
 
 	static function create(consumes token Token) returns Self
@@ -2499,8 +2498,7 @@ function main() returns ExitCode
 	let shelf = spawn Shelf.create(Token.create(0))
 	let holder = Holder.create(Token.create(1))
 	try shelf.put(holder.token) otherwise ignore
-	shelf.handle.shutdown()
-	shelf.wait()
+	shelf.stop()
 	return 0
 end 'main'
 ```
@@ -2527,7 +2525,7 @@ union Slot
 	have(t Token)
 end 'Slot'
 
-service Shelf
+service Shelf drains
 	var token as Token
 
 	static function create(consumes token Token) returns Self
@@ -2546,8 +2544,7 @@ function main() returns ExitCode
 		none then break
 		have(t) then try shelf.put(t) otherwise ignore
 	end 'x'
-	shelf.handle.shutdown()
-	shelf.wait()
+	shelf.stop()
 	return 0
 end 'main'
 ```
@@ -2579,7 +2576,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Sink
+service Sink drains
 	var count as Tally
 
 	static function create() returns Self
@@ -2596,8 +2593,7 @@ function main() returns ExitCode
 	var holder = Holder.create(TokenArray.create(0))
 	holder.tokens.push(Token.create(1))
 	try sink.take(holder.tokens) otherwise ignore
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -2619,7 +2615,7 @@ type Token is noncopyable
 	end 'create'
 end 'Token'
 
-service Shelf
+service Shelf drains
 	var token as Token
 
 	static function create(consumes token Token) returns Self
@@ -2636,8 +2632,7 @@ function main() returns ExitCode
 	let fresh = Token.create(1)
 	try shelf.put(fresh) otherwise ignore
 	try shelf.put(Token.create(2)) otherwise ignore
-	shelf.handle.shutdown()
-	shelf.wait()
+	shelf.stop()
 	return 0
 end 'main'
 ```
@@ -3814,7 +3809,7 @@ type Conn
 	end 'create'
 end 'Conn'
 
-service Sink
+service Sink drains
 	var total as Integer
 
 	static function create() returns Self
@@ -3841,8 +3836,7 @@ function main() returns ExitCode
 	let c = fresh(2)
 	let more = try await svc.take(c) otherwise 0
 	print("{got} {more}\n")
-	svc.handle.shutdown()
-	svc.wait()
+	svc.stop()
 	return 0
 end 'main'
 ```
@@ -3884,7 +3878,7 @@ type Conn
 	end 'create'
 end 'Conn'
 
-service Sink
+service Sink drains
 	var total as Integer
 
 	static function create() returns Self
@@ -3912,8 +3906,7 @@ function main() returns ExitCode
 	let got = try await svc.take(c) otherwise 0
 	d.n = 7
 	print("{got}\n")
-	svc.handle.shutdown()
-	svc.wait()
+	svc.stop()
 	return 0
 end 'main'
 ```

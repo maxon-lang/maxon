@@ -602,7 +602,7 @@ end 'main'
 <!-- test: multi-line-call-service-send -->
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc
+export service Calc drains
 	var count as Integer
 
 	export static function create() returns Self
@@ -620,8 +620,7 @@ function main() returns ExitCode
 	let h = spawn sub.Calc.create()
 	let total = try await h.add(1, extra: 2) otherwise 0
 	let result = try total as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```

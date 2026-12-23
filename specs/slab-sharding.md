@@ -422,7 +422,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn
+service Churn drains
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -602,7 +602,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn
+service Churn drains
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -654,7 +654,7 @@ service Churn
 	end 'wrongCount'
 end 'Churn'
 
-service Scavenger
+service Scavenger drains
 	var passes as Tally
 
 	static function create() returns Self
@@ -718,16 +718,14 @@ function main() returns ExitCode
 			churn2.handle.shutdown()
 			churn2.wait()
 		end 'handlesDrained'
-		scavenger.handle.shutdown()
-		scavenger.wait()
+		scavenger.stop()
 		return 3
 	end 'corrupted'
 	for churn3 in handles.drain() 'handlesDrained'
 		churn3.handle.shutdown()
 		churn3.wait()
 	end 'handlesDrained'
-	scavenger.handle.shutdown()
-	scavenger.wait()
+	scavenger.stop()
 	return 0
 end 'main'
 ```
@@ -799,7 +797,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn
+service Churn drains
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -971,7 +969,7 @@ function makePad(fill String, length Tally) returns String
 	return sb
 end 'makePad'
 
-service Churn
+service Churn drains
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -1023,7 +1021,7 @@ service Churn
 	end 'wrongCount'
 end 'Churn'
 
-service Scavenger
+service Scavenger drains
 	var passes as Tally
 
 	static function create() returns Self
@@ -1087,16 +1085,14 @@ function main() returns ExitCode
 			churn2.handle.shutdown()
 			churn2.wait()
 		end 'handlesDrained'
-		scavenger.handle.shutdown()
-		scavenger.wait()
+		scavenger.stop()
 		return 3
 	end 'corrupted'
 	for churn3 in handles.drain() 'handlesDrained'
 		churn3.handle.shutdown()
 		churn3.wait()
 	end 'handlesDrained'
-	scavenger.handle.shutdown()
-	scavenger.wait()
+	scavenger.stop()
 	return 0
 end 'main'
 ```

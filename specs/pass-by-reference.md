@@ -1678,7 +1678,7 @@ typealias Wide = int(0 to 100)
 
 typealias Narrow = int(0 to 10) implements Wide
 
-service Meter
+service Meter drains
 	var level as Wide
 
 	static function create() returns Self
@@ -1702,8 +1702,7 @@ function main() returns ExitCode
 	try h.set(x) otherwise panic("an open mailbox with room takes the send")
 	let level = try await h.read() otherwise 0
 	print("{x} {level}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

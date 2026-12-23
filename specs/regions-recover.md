@@ -498,7 +498,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Bay
+service Bay drains
 	var loads as Count
 
 	static function create() returns Self
@@ -528,8 +528,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'refused'
 
-	bay.handle.shutdown()
-	bay.wait()
+	bay.stop()
 	return 0
 end 'main'
 ```
@@ -622,7 +621,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Shed
+service Shed drains
 	var item as Box
 
 	static function create(consumes item Box) returns Self
@@ -645,8 +644,7 @@ function main() returns ExitCode
 			cancelled(back) then settle(back)
 		end 'why'
 	end 'refused'
-	shed.handle.shutdown()
-	shed.wait()
+	shed.stop()
 	return 0
 end 'main'
 ```
@@ -683,7 +681,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Counter
+service Counter drains
 	var seen as Count
 
 	static function create() returns Self
@@ -707,8 +705,7 @@ function main() returns ExitCode
 			cancelled(back) then settle(back)
 		end 'why'
 	end 'refused'
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -756,7 +753,7 @@ function drain(consumes m Mp)
 	end 'drained'
 end 'drain'
 
-service Taker
+service Taker drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -783,8 +780,7 @@ function main() returns ExitCode
 	end 'refused'
 
 	b.n = 5
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -821,7 +817,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -842,8 +838,7 @@ function main() returns ExitCode
 	try s.take(t) otherwise ignore
 	h.k.n = 4
 
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -880,7 +875,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -905,8 +900,7 @@ function main() returns ExitCode
 	relay(s.handle, t: t)
 	h.k.n = 4
 
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -943,7 +937,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -955,7 +949,7 @@ service TpTaker
 	end 'take'
 end 'TpTaker'
 
-service Forwarder
+service Forwarder drains
 	var keep as Bx
 	var out as TpTaker.handle
 
@@ -977,10 +971,8 @@ function main() returns ExitCode
 	let f = spawn Forwarder.create(s.handle)
 	try f.handle.put(Tp.create(1)) otherwise ignore
 
-	f.handle.shutdown()
-	f.wait()
-	s.handle.shutdown()
-	s.wait()
+	f.stop()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1017,7 +1009,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1029,7 +1021,7 @@ service TpTaker
 	end 'take'
 end 'TpTaker'
 
-service Keeper
+service Keeper drains
 	var t as Tp
 
 	static function create(consumes t Tp) returns Self
@@ -1052,10 +1044,8 @@ function main() returns ExitCode
 	let z = spawn TpTaker.create(0)
 	try z.handle.take(Tp.create(2)) otherwise ignore
 
-	s.handle.shutdown()
-	s.wait()
-	z.handle.shutdown()
-	z.wait()
+	s.stop()
+	z.stop()
 	return 0
 end 'main'
 ```
@@ -1092,7 +1082,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1104,7 +1094,7 @@ service TpTaker
 	end 'take'
 end 'TpTaker'
 
-service Maker
+service Maker drains
 	var keep as Bx
 
 	static function create() returns Self
@@ -1128,10 +1118,8 @@ function main() returns ExitCode
 	let z = spawn TpTaker.create(0)
 	try z.handle.take(Tp.create(2)) otherwise ignore
 
-	s.handle.shutdown()
-	s.wait()
-	z.handle.shutdown()
-	z.wait()
+	s.stop()
+	z.stop()
 	return 0
 end 'main'
 ```
@@ -1158,7 +1146,7 @@ union Link
 	next(u U)
 end 'Link'
 
-service UTaker
+service UTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1177,8 +1165,7 @@ end 'relay'
 function main() returns ExitCode
 	let s = spawn UTaker.create(0)
 	relay(s.handle, u: U.create(1))
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1205,7 +1192,7 @@ type U is noncopyable
 	end 'create'
 end 'U'
 
-service UTaker
+service UTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1224,8 +1211,7 @@ end 'relay'
 function main() returns ExitCode
 	let s = spawn UTaker.create(0)
 	relay(s.handle, u: U.create(1))
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1254,7 +1240,7 @@ union Link
 	next(u U)
 end 'Link'
 
-service UTaker
+service UTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1273,8 +1259,7 @@ end 'relay'
 function main() returns ExitCode
 	let s = spawn UTaker.create(0)
 	relay(s.handle, u: U.create(1))
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1303,7 +1288,7 @@ type U is noncopyable
 	end 'create'
 end 'U'
 
-service UTaker
+service UTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1322,8 +1307,7 @@ end 'relay'
 function main() returns ExitCode
 	let s = spawn UTaker.create(0)
 	relay(s.handle, u: U.create(1))
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1368,7 +1352,7 @@ function settle(consumes p Parcel)
 	end 'which'
 end 'settle'
 
-service Shed
+service Shed drains
 	var item as Bx
 
 	static function create(consumes item Bx) returns Self
@@ -1393,8 +1377,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'refused'
 
-	shed.handle.shutdown()
-	shed.wait()
+	shed.stop()
 	return 0
 end 'main'
 ```
@@ -1419,7 +1402,7 @@ type Rl
 	end 'fin'
 end 'Rl'
 
-service RlTaker
+service RlTaker drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -1441,8 +1424,7 @@ function main() returns ExitCode
 			cancelled(back) then back.fin()
 		end 'why'
 	end 'refused'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1491,7 +1473,7 @@ function drainQ(consumes m Mq)
 	end 'drained'
 end 'drainQ'
 
-service QTaker
+service QTaker drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -1516,8 +1498,7 @@ function main() returns ExitCode
 			cancelled(back) then drainQ(back)
 		end 'why'
 	end 'refused'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1572,7 +1553,7 @@ function raise(consumes y Bx)
 	print("raised {z.n}\n")
 end 'raise'
 
-service Taker
+service Taker drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -1599,8 +1580,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'refused'
 
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1641,7 +1621,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -1659,8 +1639,7 @@ function main() returns ExitCode
 	let s = spawn TpTaker.create(0)
 	let t = Tp.create(1)
 	try s.take(t) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1839,7 +1818,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-service Taker
+service Taker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1867,8 +1846,7 @@ function main() returns ExitCode
 	q.b.n = 3
 	print("{q.b.n}\n")
 
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1982,7 +1960,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Keeper
+service Keeper drains
 	var total as Count
 
 	static function create() returns Self
@@ -2001,8 +1979,7 @@ function main() returns ExitCode
 	b.n = 4
 	let got = try await k.take(b) otherwise 0
 	print("{got}\n")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```

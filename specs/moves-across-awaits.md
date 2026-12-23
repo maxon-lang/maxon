@@ -243,7 +243,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var kept as Tally
 
 	static function create() returns Self

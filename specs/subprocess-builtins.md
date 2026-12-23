@@ -1110,7 +1110,7 @@ let collectDeadlineMs = 10000
 
 let holdStdin = 4
 
-service ParkBoard
+service ParkBoard drains
 	var mark as SchedulerEventCount
 
 	static function create() returns ParkBoard
@@ -1173,8 +1173,7 @@ function main() returns ExitCode
 	// The collector is parked in the wait on this slot's pipes and child, so this release is the refusal.
 	__Builtins.subprocessReleaseHandle(h)
 	let unreachable = await collecting
-	board.handle.shutdown()
-	board.wait()
+	board.stop()
 	return unreachable
 end 'main'
 ```
@@ -1206,7 +1205,7 @@ let collectDeadlineMs = 10000
 
 let holdStdin = 4
 
-service ParkBoard
+service ParkBoard drains
 	var mark as SchedulerEventCount
 
 	static function create() returns ParkBoard
@@ -1276,8 +1275,7 @@ function main() returns ExitCode
 	let firstCode = await first
 	print("second={secondCode} first={firstCode}")
 	__Builtins.subprocessReleaseHandle(h)
-	board.handle.shutdown()
-	board.wait()
+	board.stop()
 	return 0
 end 'main'
 ```
@@ -2655,7 +2653,7 @@ function appendToken(mutates out String, token String)
 	out = "{out}{token}\0"
 end 'appendToken'
 
-service FifoReader
+service FifoReader drains
 	var summary as String
 
 	static function create() returns Self
@@ -2703,8 +2701,7 @@ function main() returns ExitCode
 	print("second: {answer}\n")
 	try File.delete(try FilePath.from(fifo) otherwise panic("the fifo path is valid")) otherwise panic("the fifo is deleted")
 	try Directory.delete(try FilePath.from(dir) otherwise panic("the directory path is valid")) otherwise panic("the directory is deleted")
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return 0
 end 'main'
 ```
@@ -2730,7 +2727,7 @@ function appendToken(mutates out String, token String)
 	out = "{out}{token}\0"
 end 'appendToken'
 
-service FifoReader
+service FifoReader drains
 	var summary as String
 
 	static function create() returns Self
@@ -2781,8 +2778,7 @@ function main() returns ExitCode
 	print("child: {answer}\n")
 	try File.delete(try FilePath.from(fifo) otherwise panic("the fifo path is valid")) otherwise panic("the fifo is deleted")
 	try Directory.delete(try FilePath.from(dir) otherwise panic("the directory path is valid")) otherwise panic("the directory is deleted")
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return 0
 end 'main'
 ```

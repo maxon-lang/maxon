@@ -136,7 +136,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Napper
+service Napper drains
 	let napped as SharedSegment
 
 	static function create(consumes napped SharedSegment) returns Self
@@ -172,8 +172,7 @@ function main() returns ExitCode
 	let stillParked = not longer.isComplete()
 	longer.cancel()
 	print("napped={seen} took={took} parked={stillParked}\n")
-	shorter.handle.shutdown()
-	shorter.wait()
+	shorter.stop()
 	return 0
 end 'main'
 ```

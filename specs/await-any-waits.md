@@ -58,7 +58,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Replies = Array with Promise with Integer
 
-service Peer
+service Peer drains
 	var n as Integer
 
 	static function create() returns Self
@@ -70,7 +70,7 @@ service Peer
 	end 'ping'
 end 'Peer'
 
-service Probe
+service Probe drains
 	var n as Integer
 
 	static function create() returns Self
@@ -152,7 +152,7 @@ typealias Tally = int(0 to u64.max)
 
 let RequestBytes = 4096
 
-service Fetcher
+service Fetcher drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -188,14 +188,12 @@ function main() returns ExitCode
 	let length = try await fetcher.fetch("http://127.0.0.1:{port}/") otherwise 'refused'
 		peer.cancel()
 		try listener.close() otherwise ignore
-		fetcher.handle.shutdown()
-		fetcher.wait()
+		fetcher.stop()
 		return 2
 	end 'refused'
 	print("fetched {length} bytes, peer {await peer}\n")
 	try listener.close() otherwise ignore
-	fetcher.handle.shutdown()
-	fetcher.wait()
+	fetcher.stop()
 	return 0
 end 'main'
 ```

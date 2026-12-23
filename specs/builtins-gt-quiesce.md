@@ -34,7 +34,7 @@ line that follows the wait.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Greeter
+service Greeter drains
 	var greeted as Count
 
 	static function create() returns Self
@@ -51,8 +51,7 @@ end 'Greeter'
 function main() returns ExitCode
 	let greeter = spawn Greeter.create()
 	try greeter.greet(2) otherwise panic("an open mailbox with room takes the send")
-	greeter.handle.shutdown()
-	greeter.wait()
+	greeter.stop()
 	let outstanding = __Builtins.gtQuiesce()
 	print("quiesced {outstanding}\n")
 	return 0
@@ -90,7 +89,7 @@ shutdown finds none.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Greeter
+service Greeter drains
 	var greeted as Count
 
 	static function create() returns Self
@@ -108,8 +107,7 @@ function main() returns ExitCode
 	try greeter.greet(1) otherwise panic("an open mailbox with room takes the send")
 	let stranded = __Builtins.gtQuiesce()
 	print("stranded {stranded}\n")
-	greeter.handle.shutdown()
-	greeter.wait()
+	greeter.stop()
 	let outstanding = __Builtins.gtQuiesce()
 	print("outstanding {outstanding}\n")
 	return 0
@@ -199,7 +197,7 @@ function coroutineSum(v Integer) returns Integer
 	return try (await a) + (await b) + (await c) otherwise panic("out of range")
 end 'coroutineSum'
 
-service Worker
+service Worker drains
 	var answered as Integer
 
 	static function create() returns Self
@@ -227,8 +225,7 @@ function main() returns ExitCode
 			let worker = spawn Worker.create()
 			replies.push(try worker.work(r) otherwise panic("an open mailbox with room takes the send"))
 			try worker.linger(r) otherwise panic("an open mailbox with room takes the send")
-			worker.handle.shutdown()
-			worker.wait()
+			worker.stop()
 		end 'spawnEach'
 		for p in replies.drain() 'collect'
 			sum = try sum + (await p) otherwise panic("out of range")
@@ -280,7 +277,7 @@ function coroutineSum(v Integer) returns Integer
 	return try (await a) + (await b) + (await c) otherwise panic("out of range")
 end 'coroutineSum'
 
-service Worker
+service Worker drains
 	var answered as Integer
 
 	static function create() returns Self
@@ -308,8 +305,7 @@ function main() returns ExitCode
 			let worker = spawn Worker.create()
 			replies.push(try worker.work(r) otherwise panic("an open mailbox with room takes the send"))
 			try worker.linger(r) otherwise panic("an open mailbox with room takes the send")
-			worker.handle.shutdown()
-			worker.wait()
+			worker.stop()
 		end 'spawnEach'
 		for p in replies.drain() 'collect'
 			sum = try sum + (await p) otherwise panic("out of range")
@@ -366,7 +362,7 @@ and a second wait after the shutdown finds none either.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Greeter
+service Greeter drains
 	var greeted as Count
 
 	static function create() returns Self
@@ -388,8 +384,7 @@ function main() returns ExitCode
 	try greeter.greet(1) otherwise panic("an open mailbox with room takes the send")
 	let stranded = Scheduler.quiesce()
 	print("stranded {stranded}\n")
-	greeter.handle.shutdown()
-	greeter.wait()
+	greeter.stop()
 	let outstanding = Scheduler.quiesce()
 	print("outstanding {outstanding}\n")
 	Scheduler.unpinFromMachine()

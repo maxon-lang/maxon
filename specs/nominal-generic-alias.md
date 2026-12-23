@@ -1657,7 +1657,7 @@ typealias Ys = Array with String
 
 typealias Count = int(0 to 100)
 
-service Sink
+service Sink drains
 	var seen as Count
 
 	static function create() returns Self

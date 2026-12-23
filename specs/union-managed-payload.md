@@ -2933,7 +2933,7 @@ union Reading
 	missing
 end 'Reading'
 
-service Thermometer
+service Thermometer drains
 	var shown as Integer
 
 	static function create() returns Self
@@ -2954,8 +2954,7 @@ function main() returns ExitCode
 	try t.show(Reading.celsius(21.5)) otherwise panic("send show")
 	try t.show(Reading.missing) otherwise panic("send show")
 	try t.show(Reading.celsius(-3.25)) otherwise panic("send show")
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return 0
 end 'main'
 

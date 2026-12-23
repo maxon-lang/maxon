@@ -5884,7 +5884,7 @@ A `view` of a cell-resident `var` keeps the record it read after the `var` is re
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -5914,8 +5914,7 @@ function main() returns ExitCode
 	let k = put(a)
 	let n = try await sink.keep(v) otherwise 0
 	print("{k} {n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -5932,7 +5931,7 @@ A `let` of a cell-resident `var` owns the record it read after the `var` is rebo
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -5962,8 +5961,7 @@ function main() returns ExitCode
 	let k = put(a)
 	let n = try await sink.keep(w) otherwise 0
 	print("{k} {n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -6456,7 +6454,7 @@ A message operand takes a copy of a local and a later operand hands the local by
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -6479,8 +6477,7 @@ function main() returns ExitCode
 	var a = "original"
 	let n = try await sink.keep(a.clone(), n: put(a)) otherwise 0
 	print("{n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -6497,7 +6494,7 @@ A message operand is the local itself, and a later operand hands the local by re
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -6520,8 +6517,7 @@ function main() returns ExitCode
 	var a = "original"
 	let n = try await sink.keep(a, n: put(a)) otherwise 0
 	print("{n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -6535,7 +6531,7 @@ The same statement with a callee that only reads the cell lends nothing, so the 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -6557,8 +6553,7 @@ function main() returns ExitCode
 	var a = "original"
 	let n = try await sink.keep(a.clone(), n: put(a)) otherwise 0
 	print("{n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -6575,7 +6570,7 @@ A service factory operand takes a copy of a local and a later operand hands the 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -6597,8 +6592,7 @@ function main() returns ExitCode
 	let sink = spawn Store.create(a.clone(), n: put(a))
 	let n = try await sink.total() otherwise 0
 	print("{n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -6615,7 +6609,7 @@ A service factory operand is the local itself, and a later operand hands the loc
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -6637,8 +6631,7 @@ function main() returns ExitCode
 	let sink = spawn Store.create(a, n: put(a))
 	let n = try await sink.total() otherwise 0
 	print("{n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -6652,7 +6645,7 @@ A factory operand that reads the cell and a later operand whose callee only read
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -6673,8 +6666,7 @@ function main() returns ExitCode
 	let sink = spawn Store.create(a.clone(), n: put(a))
 	let n = try await sink.total() otherwise 0
 	print("{n} {a}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -7191,7 +7183,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -7214,8 +7206,7 @@ function main() returns ExitCode
 	var a = Box.create(1) as Box
 	let n = try await sink.keep(a.clone(), n: look(a)) otherwise 0
 	print("{n}\n")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```

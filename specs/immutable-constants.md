@@ -1002,7 +1002,7 @@ type Tok
 	end 'create'
 end 'Tok'
 
-service Sink
+service Sink drains
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -1019,8 +1019,7 @@ function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let first = try await sink.keep(freeze(Tok.create(Label))) otherwise panic("main: a fresh sink answers keep")
 	let second = try await sink.keep(freeze(Tok.create(Label))) otherwise panic("main: a fresh sink answers keep")
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	print("{first} {second} {Label.count()}\n")
 	return 0
 end 'main'
@@ -2005,7 +2004,7 @@ type Reading
 	end 'create'
 end 'Reading'
 
-service Meter
+service Meter drains
 	var total as Total
 
 	static function create() returns Self
@@ -2023,8 +2022,7 @@ function main() returns ExitCode
 	let reading = Reading.create("five", amount: 5)
 	let first = try await meter.add(reading) otherwise panic("main: a fresh meter answers add")
 	let second = try await meter.add(Reading.create("seven", amount: 7)) otherwise panic("main: a fresh meter answers add")
-	meter.handle.shutdown()
-	meter.wait()
+	meter.stop()
 	print("{first} {second}\n")
 	return 0
 end 'main'
@@ -2467,7 +2465,7 @@ function identityOf(name ByteArray) returns ByteArray
 	return name.clone()
 end 'identityOf'
 
-service Shelf
+service Shelf drains
 	var registry as Registry
 
 	static function create(consumes registry Registry) returns Self
@@ -2487,8 +2485,7 @@ function main() returns ExitCode
 	let shelf = spawn Shelf.create(registry)
 	let after = try await shelf.size() otherwise 0
 	print("{before} {after}\n")
-	shelf.handle.shutdown()
-	shelf.wait()
+	shelf.stop()
 	return 0
 end 'main'
 ```

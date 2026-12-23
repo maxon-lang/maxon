@@ -209,7 +209,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc
+service Calc drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -236,8 +236,7 @@ function main() returns ExitCode
 		print("{position}: {value}\n")
 		position = try position + 1 otherwise panic("out of range")
 	end 'each'
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return 0
 end 'main'
 ```

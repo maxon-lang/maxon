@@ -605,7 +605,7 @@ end 'Pool'
 
 typealias HolderPool = Pool with frozen with Holder
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -625,8 +625,7 @@ typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let pool = HolderPool.create(freeze(Holder.create(wrap())))
 	var out = TallyArray.filled(64, value: 0)
 	parallel (i, r) in out.enumerated() 'p'
@@ -689,7 +688,7 @@ end 'Pool'
 
 typealias HolderPool = Pool with frozen with Holder
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -707,8 +706,7 @@ end 'open'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let pool = HolderPool.create(freeze(Holder.create(open(listener))))
 	print("{pool.item.shape.area()}\n")
@@ -3631,7 +3629,7 @@ A service handle reaches its service by message, so it is sendable as it stands.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter
+service Counter drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -3659,8 +3657,7 @@ function main() returns ExitCode
 	let pool = CounterPool.create(counter.handle)
 	let seen = try await pool.item.bump() otherwise 0
 	print("{seen}\n")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -3680,7 +3677,7 @@ typealias Tally = int(0 to 1024)
 
 typealias Step = function(Tally) returns Tally
 
-service Stepper
+service Stepper drains
 	var step as Step
 
 	static function create() returns Self
@@ -3707,8 +3704,7 @@ function main() returns ExitCode
 	let pool = StepperPool.create(stepper.handle)
 	let seen = try await pool.item.apply(4) otherwise 0
 	print("{seen}\n")
-	stepper.handle.shutdown()
-	stepper.wait()
+	stepper.stop()
 	return 0
 end 'main'
 ```
@@ -3725,7 +3721,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -3754,8 +3750,7 @@ function main() returns ExitCode
 	let pool = KeeperPool.create(keeper.handle)
 	let seen = try await pool.item.bump() otherwise 0
 	print("{seen}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -3773,7 +3768,7 @@ bounds nothing and `Pool with Counter.handle with T` meets the bound there.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter uses T
+service Counter drains uses T
 	var item as T
 	var seen as Tally
 
@@ -3813,8 +3808,7 @@ function main() returns ExitCode
 	let counter = spawn Counter.create("text")
 	let seen = try await counter.bump() otherwise 0
 	print("{outers.count()} {seen}\n")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -4034,7 +4028,7 @@ type Job
 	end 'create'
 end 'Job'
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4076,7 +4070,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4120,7 +4114,7 @@ type Job
 	end 'create'
 end 'Job'
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4196,7 +4190,7 @@ and the service runs.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4214,8 +4208,7 @@ function main() returns ExitCode
 	let keeper = spawn Keeper.create("text")
 	let seen = try await keeper.bump() otherwise 0
 	print("{seen}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -4233,7 +4226,7 @@ service runs.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter
+service Counter drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -4246,7 +4239,7 @@ service Counter
 	end 'bump'
 end 'Counter'
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4266,10 +4259,8 @@ function main() returns ExitCode
 	let keeper = spawn Keeper.create(counter.handle)
 	let seen = try await keeper.bump() otherwise 0
 	print("{first} {seen}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
-	counter.handle.shutdown()
-	counter.wait()
+	keeper.stop()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -4290,7 +4281,7 @@ typealias Tally = int(0 to 1024)
 
 typealias Names = Array with String
 
-service Keeper uses T where T implements sendable
+service Keeper drains uses T where T implements sendable
 	typealias Items = Array with T
 	var items as Items
 	var seen as Tally
@@ -4315,8 +4306,7 @@ function main() returns ExitCode
 	let keeper = spawn Keeper.create(names())
 	let seen = try await keeper.bump() otherwise 0
 	print("{seen}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -4725,7 +4715,7 @@ A service handle is on the list both bounds read, so an `isolated` bound takes `
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Counter
+service Counter drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -4753,8 +4743,7 @@ function main() returns ExitCode
 	let cell = CounterCell.create(counter.handle)
 	let seen = try await cell.item.bump() otherwise 0
 	print("{seen}\n")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```

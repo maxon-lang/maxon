@@ -3615,7 +3615,7 @@ typealias Tally = int(0 to 1000)
 
 typealias Op = function(Tally) returns Tally
 
-service Maker uses T
+service Maker drains uses T
 	var seen as Tally
 
 	static function create(seed T) returns Self
@@ -3632,8 +3632,7 @@ function main() returns ExitCode
 	let h = spawn Maker.create(1 as Tally)
 	let op = try await h.make() otherwise panic("the maker is running")
 	let result = try op(1) as ExitCode otherwise panic("op(1) is not an exit code")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -3687,7 +3686,7 @@ typealias Tally = int(0 to 1000)
 
 typealias Op = function(Tally) returns Tally
 
-service Maker uses T
+service Maker drains uses T
 	var seen as Tally
 
 	static function create(seed T) returns Self
@@ -3708,8 +3707,7 @@ function main() returns ExitCode
 	let h = spawn Maker.create(1 as Tally)
 	let op = try await h.make() otherwise panic("the maker is running")
 	let result = op(1) as ExitCode
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```

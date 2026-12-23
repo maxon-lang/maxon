@@ -2215,7 +2215,7 @@ end 'Wide'
 
 typealias Wides = Array with Wide
 
-service Keeper implements StopsNow
+service Keeper discards
 	var held as Wide
 
 	static function create() returns Self

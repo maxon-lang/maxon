@@ -9,7 +9,7 @@
 //> cancelled by a finish while armed: nothing told after the finish
 export typealias Amount = int(0 to 1000000)
 
-service Ticker implements StopsNow
+service Ticker discards
 	var tickCount as Amount
 
 	static function create() returns Self
@@ -26,7 +26,7 @@ service Ticker implements StopsNow
 end 'Ticker'
 
 // A Holder keeps a timer in its state, which its finish cancels.
-service Holder implements Ends
+service Holder drains implements Ends
 	var timer as Timer
 
 	static function create(consumes timer Timer) returns Self
@@ -53,8 +53,7 @@ function main() returns ExitCode
 	await firstDone
 	let said = try firstHolder.resetSays() otherwise panic("a send to a service that runs")
 	print("shut down while armed: spent, its reset says {await said}\n")
-	firstHolder.handle.shutdown()
-	firstHolder.wait()
+	firstHolder.stop()
 	await firstHolderDone
 	let second = spawn Ticker.create()
 	let secondDone = second.stopped()
@@ -68,8 +67,7 @@ function main() returns ExitCode
 	let thirdDone = third.stopped()
 	let thirdHolder = spawn Holder.create(Timer.notifyAfter(30, message: third.post(Ticker.Message.tick)))
 	let thirdHolderDone = thirdHolder.stopped()
-	thirdHolder.handle.shutdown()
-	thirdHolder.wait()
+	thirdHolder.stop()
 	await thirdHolderDone
 	let before = try third.ticks() otherwise panic("a send to a service that runs")
 	let atTheFinish = try await before otherwise 2

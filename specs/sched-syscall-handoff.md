@@ -97,7 +97,7 @@ let readerCount = 8
 // Ten bytes, so the aggregate is 80 and one lost round-trip is visible as 70 rather than as a rounding.
 let payload = "0123456789"
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -118,7 +118,7 @@ service Reader
 	end 'roundTrip'
 end 'Reader'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -156,11 +156,9 @@ function main() returns ExitCode
 	end 'collect'
 	let tail = await tailReply
 	for reader in readers.drain() 'stopEach'
-		reader.handle.shutdown()
-		reader.wait()
+		reader.stop()
 	end 'stopEach'
-	last.handle.shutdown()
-	last.wait()
+	last.stop()
 	print("aggregate={aggregate} last={tail}\n")
 	return 0
 end 'main'
@@ -201,7 +199,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 let runnerCount = 8
 
-service Runner
+service Runner drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -224,7 +222,7 @@ service Runner
 	end 'child'
 end 'Runner'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -259,11 +257,9 @@ function main() returns ExitCode
 	end 'collect'
 	let tail = await tailReply
 	for runner in runners.drain() 'stopEach'
-		runner.handle.shutdown()
-		runner.wait()
+		runner.stop()
 	end 'stopEach'
-	last.handle.shutdown()
-	last.wait()
+	last.stop()
 	print("aggregate={aggregate} last={tail}\n")
 	return 0
 end 'main'
@@ -324,7 +320,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create() returns Self
@@ -343,7 +339,7 @@ service Reader
 	end 'read'
 end 'Reader'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -360,16 +356,12 @@ function main() returns ExitCode
 	let reader = spawn Reader.create()
 	let n = try await reader.read(sentinel) otherwise 0
 	if n == 0 'unread'
-		reader.handle.shutdown()
-		reader.wait()
-		sentinel.handle.shutdown()
-		sentinel.wait()
+		reader.stop()
+		sentinel.stop()
 		return 1
 	end 'unread'
-	reader.handle.shutdown()
-	reader.wait()
-	sentinel.handle.shutdown()
-	sentinel.wait()
+	reader.stop()
+	sentinel.stop()
 	return 0
 end 'main'
 ```
@@ -413,7 +405,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create() returns Self
@@ -432,7 +424,7 @@ service Reader
 	end 'read'
 end 'Reader'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -449,16 +441,12 @@ function main() returns ExitCode
 	let reader = spawn Reader.create()
 	let n = try await reader.read(sentinel) otherwise 0
 	if n == 0 'unread'
-		reader.handle.shutdown()
-		reader.wait()
-		sentinel.handle.shutdown()
-		sentinel.wait()
+		reader.stop()
+		sentinel.stop()
 		return 1
 	end 'unread'
-	reader.handle.shutdown()
-	reader.wait()
-	sentinel.handle.shutdown()
-	sentinel.wait()
+	reader.stop()
+	sentinel.stop()
 	return 0
 end 'main'
 ```
@@ -505,7 +493,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create() returns Self
@@ -525,7 +513,7 @@ service Reader
 	end 'read'
 end 'Reader'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -545,10 +533,8 @@ function main() returns ExitCode
 	let reader = spawn Reader.create()
 	let n = try await reader.read(sentinel) otherwise 0
 	if n == 0 'unread'
-		reader.handle.shutdown()
-		reader.wait()
-		sentinel.handle.shutdown()
-		sentinel.wait()
+		reader.stop()
+		sentinel.stop()
 		return 1
 	end 'unread'
 	var mark = "no"
@@ -556,10 +542,8 @@ function main() returns ExitCode
 		mark = "yes"
 	end 'retaken'
 	print("retaken={mark}\n")
-	reader.handle.shutdown()
-	reader.wait()
-	sentinel.handle.shutdown()
-	sentinel.wait()
+	reader.stop()
+	sentinel.stop()
 	return 0
 end 'main'
 ```
@@ -668,7 +652,7 @@ function exitedOnItsOwn(child StreamingSubprocess) returns bool
 	return true
 end 'exitedOnItsOwn'
 
-service Waiter
+service Waiter drains
 	var id as Integer
 
 	static function create() returns Self
@@ -689,7 +673,7 @@ service Waiter
 	end 'outlast'
 end 'Waiter'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -706,16 +690,12 @@ function main() returns ExitCode
 	let waiter = spawn Waiter.create()
 	let finished = try await waiter.outlast(sentinel) otherwise 0
 	if finished == 0 'noChild'
-		waiter.handle.shutdown()
-		waiter.wait()
-		sentinel.handle.shutdown()
-		sentinel.wait()
+		waiter.stop()
+		sentinel.stop()
 		return 1
 	end 'noChild'
-	waiter.handle.shutdown()
-	waiter.wait()
-	sentinel.handle.shutdown()
-	sentinel.wait()
+	waiter.stop()
+	sentinel.stop()
 	return 0
 end 'main'
 ```
@@ -773,7 +753,7 @@ let startedWord = 0
 
 let releasedWord = 8
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create() returns Self
@@ -792,7 +772,7 @@ service Reader
 	end 'read'
 end 'Reader'
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -804,7 +784,7 @@ service Sentinel
 	end 'ping'
 end 'Sentinel'
 
-service Spinner
+service Spinner drains
 	let flags as SharedSegment
 
 	static function create() returns Self
@@ -821,7 +801,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Probe
+service Probe drains
 	var n as Integer
 
 	static function create() returns Self
@@ -863,14 +843,10 @@ function main() returns ExitCode
 	end 'watch'
 	let p = await reply
 	print("retaken={retaken} ran={try n + s + p otherwise panic("out of range")}\n")
-	probe.handle.shutdown()
-	probe.wait()
-	reader.handle.shutdown()
-	reader.wait()
-	sentinel.handle.shutdown()
-	sentinel.wait()
-	spinner.handle.shutdown()
-	spinner.wait()
+	probe.stop()
+	reader.stop()
+	sentinel.stop()
+	spinner.stop()
 	return 0
 end 'main'
 ```
@@ -903,7 +879,7 @@ end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Sentinel
+service Sentinel drains
 	var n as Integer
 
 	static function create() returns Self
@@ -925,8 +901,7 @@ function main() returns ExitCode
 	print("M: read returned\n")
 	let tail = await tailReply
 	print("done sibling={tail} read={line.count()}\n")
-	sentinel.handle.shutdown()
-	sentinel.wait()
+	sentinel.stop()
 	return 0
 end 'main'
 ```
@@ -958,7 +933,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage
+service Stage drains
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -970,7 +945,7 @@ service Stage
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader
+service Reader drains
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -983,7 +958,7 @@ service Reader
 		return line.count()
 	end 'read'
 end 'Reader'
-service Worker
+service Worker drains
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -1016,14 +991,10 @@ function main() returns ExitCode
 		total = try total + scatterGather(first.handle, second: second.handle) otherwise panic("out of range")
 	end 'untilAnswered'
 	let n = await answer
-	stage.handle.shutdown()
-	stage.wait()
-	reader.handle.shutdown()
-	reader.wait()
-	first.handle.shutdown()
-	first.wait()
-	second.handle.shutdown()
-	second.wait()
+	stage.stop()
+	reader.stop()
+	first.stop()
+	second.stop()
 	print("answered {n} worked {total > 0}\n")
 	return 0
 end 'main'

@@ -432,7 +432,7 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Slow
+service Slow drains
 	var n as Integer
 
 	static function create() returns Self
@@ -445,7 +445,7 @@ service Slow
 	end 'value'
 end 'Slow'
 
-service Quick
+service Quick drains
 	var n as Integer
 
 	static function create() returns Self
@@ -476,10 +476,8 @@ function main() returns ExitCode
 		score = try score + 4 otherwise panic("out of range")
 	end 'bothrepliessurvivedtheselect'
 	let result = try score as ExitCode otherwise panic("out of range")
-	quick.handle.shutdown()
-	quick.wait()
-	slow.handle.shutdown()
-	slow.wait()
+	quick.stop()
+	slow.stop()
 	return result
 end 'main'
 ```
@@ -723,7 +721,7 @@ let rounds = 300
 
 let services = 4
 
-service Echo
+service Echo drains
 	var served as Integer
 
 	static function create() returns Self
@@ -799,7 +797,7 @@ let rounds = 300
 
 let services = 4
 
-service Echo
+service Echo drains
 	var served as Integer
 
 	static function create() returns Self
@@ -890,7 +888,7 @@ let slotStride = 7
 
 let roundStride = 5
 
-service Echo
+service Echo drains
 	var served as Integer
 
 	static function create() returns Self
@@ -975,7 +973,7 @@ let slotStride = 7
 
 let roundStride = 5
 
-service Echo
+service Echo drains
 	var served as Integer
 
 	static function create() returns Self

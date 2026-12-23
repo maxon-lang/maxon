@@ -86,7 +86,7 @@ yields did anything, and the case would pass with the yield removed. Checked the
 with the thousand yields taken out, this case reads `2`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-service Flag
+service Flag drains
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -116,8 +116,7 @@ function main() returns ExitCode
 	let p2 = async setter(flag.handle)
 	let seen = await p1
 	let ack = await p2
-	flag.handle.shutdown()
-	flag.wait()
+	flag.stop()
 	return try (seen + ack) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -159,7 +158,7 @@ spin, `7` means a thousand yields went by without it running once. The worker re
 service that `main` asks once the spin is over; with the yields taken out this case reads `7`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-service Flag
+service Flag drains
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -185,8 +184,7 @@ function main() returns ExitCode
 	let asked = try progressed.current() otherwise panic("an open mailbox with room takes the send")
 	let seen = await asked
 	let done = await p
-	progressed.handle.shutdown()
-	progressed.wait()
+	progressed.stop()
 	return try (seen + done) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -283,7 +281,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage
+service Stage drains
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -295,7 +293,7 @@ service Stage
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader
+service Reader drains
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -326,10 +324,8 @@ function main() returns ExitCode
 		Scheduler.yield()
 	end 'untilAnswered'
 	let n = await answer
-	stage.handle.shutdown()
-	stage.wait()
-	reader.handle.shutdown()
-	reader.wait()
+	stage.stop()
+	reader.stop()
 	print("answered {n}\n")
 	return 0
 end 'main'
@@ -359,7 +355,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage
+service Stage drains
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -371,7 +367,7 @@ service Stage
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader
+service Reader drains
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -411,10 +407,8 @@ function main() returns ExitCode
 	end 'untilAnswered'
 	let seen = await sibling
 	let n = await answer
-	stage.handle.shutdown()
-	stage.wait()
-	reader.handle.shutdown()
-	reader.wait()
+	stage.stop()
+	reader.stop()
 	print("answered {n} seen {seen}\n")
 	return 0
 end 'main'
@@ -442,7 +436,7 @@ function textOf(read LineOrEnd) returns String
 		ended gives ""
 	end 'read'
 end 'textOf'
-service Stage
+service Stage drains
 	var value as Integer
 	static function create() returns Self
 		return Self{value: 0}
@@ -454,7 +448,7 @@ service Stage
 		return self.value
 	end 'current'
 end 'Stage'
-service Reader
+service Reader drains
 	var id as Integer
 	static function create() returns Self
 		return Self{id: 0}
@@ -493,10 +487,8 @@ function main() returns ExitCode
 	print("S: reader is in the kernel\n")
 	_ = busyUntilAnswered(answer)
 	let n = await answer
-	stage.handle.shutdown()
-	stage.wait()
-	reader.handle.shutdown()
-	reader.wait()
+	stage.stop()
+	reader.stop()
 	print("answered {n}\n")
 	return 0
 end 'main'

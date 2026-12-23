@@ -1017,7 +1017,7 @@ done
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -1060,8 +1060,7 @@ function main() returns ExitCode
 	print("{run(h, send: true, spawn: false)}\n")
 	print("{run(h, send: false, spawn: true)}\n")
 	print("{run(h, send: false, spawn: false)}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1081,7 +1080,7 @@ The loop form for a cell: reassigned every trip, moved by a send on one back edg
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -1115,8 +1114,7 @@ function main() returns ExitCode
 		total = try total + 1 otherwise panic("out of range")
 	end 'l'
 	print("{total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1176,7 +1174,7 @@ filled 3 padded out long enough to heap allocate!
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -1258,7 +1256,7 @@ The cell is re-stored on even trips only, so on an odd trip the send reads the c
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self

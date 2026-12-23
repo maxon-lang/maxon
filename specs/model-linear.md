@@ -158,7 +158,7 @@ type Rl
 	end 'fin'
 end 'Rl'
 
-service S
+service S drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -193,8 +193,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -481,7 +480,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service S
+service S drains
 	var k as Num
 	var b as Bx
 
@@ -513,8 +512,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1609,7 +1607,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth
+service Auth drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1633,8 +1631,7 @@ function main() returns ExitCode
 			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -2558,7 +2555,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth
+service Auth drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2583,8 +2580,7 @@ function main() returns ExitCode
 			cancelled(r) then r.fin(2)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -2612,7 +2608,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth
+service Auth drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2665,7 +2661,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth
+service Auth drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2692,8 +2688,7 @@ function main() returns ExitCode
 		end 'x2'
 	end 'h1'
 	o.fin(1)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -2721,7 +2716,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth
+service Auth drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2754,8 +2749,7 @@ function main() returns ExitCode
 		end 'h2'
 		i = lg(0)
 	end 'w1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -2783,7 +2777,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Auth
+service Auth drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3899,7 +3893,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3975,8 +3969,7 @@ function main() returns ExitCode
 			cancelled(b) then b.fin(2)
 		end 'x4'
 	end 'h3'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -4004,7 +3997,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4076,8 +4069,7 @@ function main() returns ExitCode
 			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -4105,7 +4097,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4173,8 +4165,7 @@ function main() returns ExitCode
 			cancelled then break
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -4202,7 +4193,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4273,8 +4264,7 @@ function main() returns ExitCode
 			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -4302,7 +4292,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4365,8 +4355,7 @@ end 'Sv'
 function main() returns ExitCode
 	let a = spawn Sv.create(0)
 	try a.useState() otherwise ignore
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -4394,7 +4383,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4457,8 +4446,7 @@ end 'Sv'
 function main() returns ExitCode
 	let a = spawn Sv.create(0)
 	try a.useState2() otherwise ignore
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -5538,7 +5526,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sfn
+service Sfn drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5550,8 +5538,7 @@ function g(c Num)
 	let r = Resp.create(0)
 	let sfn = spawn Sfn.create(c)
 	r.fin(1)
-	sfn.handle.shutdown()
-	sfn.wait()
+	sfn.stop()
 end 'g'
 
 function main() returns ExitCode
@@ -5583,7 +5570,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Sfn
+service Sfn drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5605,8 +5592,7 @@ function g()
 		end 'x2'
 	end 'h1'
 	r.fin(1)
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 end 'g'
 
 function main() returns ExitCode
@@ -6126,7 +6112,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6142,8 +6128,7 @@ function main() returns ExitCode
 	let a = spawn Hq.create(0)
 	let t = Fz.create(0)
 	t.f(a)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -6176,7 +6161,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6371,7 +6356,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service H2
+service H2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6422,7 +6407,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service H2
+service H2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6442,8 +6427,7 @@ function main() returns ExitCode
 			cancelled(_, q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6471,7 +6455,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6499,8 +6483,7 @@ function main() returns ExitCode
 		end 'h2'
 		i = lg(0)
 	end 'w1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -6528,7 +6511,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6583,7 +6566,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6639,7 +6622,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6673,8 +6656,7 @@ function main() returns ExitCode
 			cancelled(q) then useS(q)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -6707,7 +6689,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6762,7 +6744,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6816,7 +6798,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6865,7 +6847,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6877,7 +6859,7 @@ service Hq
 	end 'take'
 end 'Hq'
 
-service Kq
+service Kq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6898,10 +6880,8 @@ function main() returns ExitCode
 	let a = spawn Hq.create(0)
 	let k = spawn Kq.create(0)
 	try k.go(a.handle) otherwise ignore
-	k.handle.shutdown()
-	k.wait()
-	a.handle.shutdown()
-	a.wait()
+	k.stop()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -6929,7 +6909,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6941,7 +6921,7 @@ service Hq
 	end 'take'
 end 'Hq'
 
-service Kq
+service Kq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6967,10 +6947,8 @@ function main() returns ExitCode
 			cancelled(_, q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
-	a.handle.shutdown()
-	a.wait()
+	k.stop()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -6998,7 +6976,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7010,7 +6988,7 @@ service Hq
 	end 'take'
 end 'Hq'
 
-service Kq
+service Kq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7177,7 +7155,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Pk
+service Pk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7224,7 +7202,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Pk
+service Pk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7270,7 +7248,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Pk
+service Pk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7625,7 +7603,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq5
+service Hq5 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8241,7 +8219,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq5
+service Hq5 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8284,7 +8262,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq6
+service Hq6 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8325,7 +8303,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq9
+service Hq9 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8345,8 +8323,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -8895,7 +8872,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8916,8 +8893,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -8945,7 +8921,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8999,7 +8975,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9048,7 +9024,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9101,7 +9077,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9152,7 +9128,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9208,7 +9184,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9265,7 +9241,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9314,7 +9290,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9335,8 +9311,7 @@ function main() returns ExitCode
 			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -9364,7 +9339,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9491,7 +9466,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kq
+service Kq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9516,8 +9491,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -10282,7 +10256,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kq
+service Kq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10307,8 +10281,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -10386,7 +10359,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kb
+service Kb drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10424,8 +10397,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -10454,7 +10426,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kb
+service Kb drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10492,8 +10464,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -10522,7 +10493,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kb
+service Kb drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10560,8 +10531,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -10935,7 +10905,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq2
+service Hq2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10957,8 +10927,7 @@ function main() returns ExitCode
 		end 'x2'
 	end 'h1'
 	r.fin(2)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -10986,7 +10955,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq2
+service Hq2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -11686,7 +11655,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq3
+service Hq3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12403,7 +12372,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq4
+service Hq4 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12435,8 +12404,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x6'
 	end 'h5'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -12464,7 +12432,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq4
+service Hq4 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12500,8 +12468,7 @@ function main() returns ExitCode
 			cancelled(q) then useR(q)
 		end 'x6'
 	end 'h5'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -12534,7 +12501,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hu
+service Hu drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -12577,8 +12544,7 @@ function main() returns ExitCode
 			cancelled(q) then useS(q)
 		end 'x6'
 	end 'h5'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -14783,7 +14749,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14871,7 +14837,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14913,8 +14879,7 @@ function main() returns ExitCode
 		end 'x2'
 	end 'h1'
 	r.fin(2)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -14947,7 +14912,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14988,8 +14953,7 @@ function main() returns ExitCode
 			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -15022,7 +14986,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15096,7 +15060,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15137,8 +15101,7 @@ function main() returns ExitCode
 			cancelled(_, q, _) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -15502,7 +15465,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15585,7 +15548,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15636,8 +15599,7 @@ function main() returns ExitCode
 		i = lg(0)
 	end 'w1'
 	r.fin(1)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -15670,7 +15632,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15751,7 +15713,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15802,8 +15764,7 @@ function main() returns ExitCode
 		i = lg(0)
 	end 'w1'
 	r.fin(1)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -16093,7 +16054,7 @@ type Resp
 	end 'peek'
 end 'Resp'
 
-service Kf
+service Kf drains
 	var n as Num
 
 	static function create(consumes r Resp) returns Self
@@ -16843,7 +16804,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16876,8 +16837,7 @@ function main() returns ExitCode
 		end 'h2'
 	end 'i1'
 	q.fin(2)
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -18737,7 +18697,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Bk
+service Bk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -18987,7 +18947,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx
+service Kx drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19052,7 +19012,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx
+service Kx drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19179,7 +19139,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx
+service Kx drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19201,8 +19161,7 @@ end 'eat'
 function main() returns ExitCode
 	let a = spawn Kx.create(0)
 	try a.go() otherwise ignore
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -19248,7 +19207,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx
+service Kx drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19267,8 +19226,7 @@ end 'Kx'
 function main() returns ExitCode
 	let a = spawn Kx.create(0)
 	try a.go() otherwise ignore
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -19314,7 +19272,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx
+service Kx drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19391,7 +19349,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Kx
+service Kx drains
 	var n as Num
 	var b as Bx
 
@@ -19595,7 +19553,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service K
+service K drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19636,8 +19594,7 @@ function main() returns ExitCode
 			cancelled(z) then eatSh(z)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -19683,7 +19640,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service K
+service K drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19721,8 +19678,7 @@ function main() returns ExitCode
 			cancelled(z) then eatSh(z)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -20185,7 +20141,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service K
+service K drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20219,8 +20175,7 @@ function main() returns ExitCode
 			cancelled(z) then eatSh(z)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -20361,7 +20316,7 @@ type Hq
 	end 'create'
 end 'Hq'
 
-service Cap1
+service Cap1 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20514,7 +20469,7 @@ type Hq
 	end 'create'
 end 'Hq'
 
-service Cap1
+service Cap1 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22357,7 +22312,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kb
+service Kb drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22398,8 +22353,7 @@ function main() returns ExitCode
 		i = j
 		j = lg(0)
 	end 'w1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -22949,7 +22903,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk
+service Sk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22961,7 +22915,7 @@ service Sk
 	end 'takeW'
 end 'Sk'
 
-service Bm
+service Bm drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23068,7 +23022,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk
+service Sk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23080,7 +23034,7 @@ service Sk
 	end 'takeW'
 end 'Sk'
 
-service Bm
+service Bm drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23177,7 +23131,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm
+service Sm drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23333,7 +23287,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm
+service Sm drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23613,7 +23567,7 @@ type Rf
 	end 'peek'
 end 'Rf'
 
-service SRf
+service SRf drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -23636,8 +23590,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin()
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -24130,7 +24083,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr
+service Zr drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24171,8 +24124,7 @@ end 'sendIt'
 function main() returns ExitCode
 	let a = spawn Zr.create(0)
 	sendIt(Rl.create(0), a: a)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -24206,7 +24158,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Zr2
+service Zr2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24252,7 +24204,7 @@ type Fz
 	end 'g'
 end 'Fz'
 
-service Zr2
+service Zr2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24362,7 +24314,7 @@ type Fz
 	end 'w'
 end 'Fz'
 
-service Zr2
+service Zr2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24378,8 +24330,7 @@ function main() returns ExitCode
 	let a = spawn Zr2.create(0)
 	let t = Fz.create(0)
 	t.f(a)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -24425,7 +24376,7 @@ type Fz
 	end 'w'
 end 'Fz'
 
-service Zr2
+service Zr2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24451,8 +24402,7 @@ function main() returns ExitCode
 		i = lg(0)
 	end 'w1'
 	t.g()
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -24671,7 +24621,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr
+service Zr drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24703,8 +24653,7 @@ function main() returns ExitCode
 		sendIt(Rl.create(i), a: a)
 		i = lg(0)
 	end 'w1'
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -24804,7 +24753,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr
+service Zr drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24829,8 +24778,7 @@ end 'g'
 function main() returns ExitCode
 	let a = spawn Zr.create(0)
 	g(Rl.create(0), a: a)
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -24871,7 +24819,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zs
+service Zs drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25012,7 +24960,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Zr
+service Zr drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25714,7 +25662,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm3
+service Sm3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25797,7 +25745,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm3
+service Sm3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25890,7 +25838,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Sm3
+service Sm3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25921,8 +25869,7 @@ function main() returns ExitCode
 			cancelled(z) then eatMx(z)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -25963,7 +25910,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service Kx
+service Kx drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25991,8 +25938,7 @@ function main() returns ExitCode
 			cancelled(q) then useI(q)
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -26033,7 +25979,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26058,8 +26004,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -26251,7 +26196,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26277,8 +26222,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -26319,7 +26263,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26346,8 +26290,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -26388,7 +26331,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26422,8 +26365,7 @@ function main() returns ExitCode
 			cancelled(q) then q.fin(1)
 		end 'x3'
 	end 'h2'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -26809,7 +26751,7 @@ type Rl
 	end 'wrap'
 end 'Rl'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -26905,7 +26847,7 @@ parameter is.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -26922,7 +26864,7 @@ service Quiet implements Ends
 	end 'finish'
 end 'Quiet'
 
-service Cell uses T
+service Cell drains uses T
 	var held as T
 
 	static function create(consumes v T) returns Self
@@ -26965,7 +26907,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27038,7 +26980,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27088,7 +27030,7 @@ The handler names the error, and leaving it still holding the owner of a service
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27144,7 +27086,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27235,7 +27177,7 @@ The owner stays with the scope that holds it, so a closure takes a handle of its
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27271,7 +27213,7 @@ A discard drops the value, and an owner ends its service and is never dropped: o
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27308,7 +27250,7 @@ Nothing takes the owner the call returns, so the end of the statement would drop
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27345,7 +27287,7 @@ The `_` of the pattern discards the owner that the tuple holds.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27382,7 +27324,7 @@ An interface value crosses between threads with what it holds, and the owner of 
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27428,7 +27370,7 @@ the owner passed to it would be lost.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27476,7 +27418,7 @@ The method takes the owner and returns without ending its service.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27516,7 +27458,7 @@ The method prints and returns with the owner still held, which drops it.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27556,7 +27498,7 @@ The error would cross back to the sender, which cannot hold an owner, and the di
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27577,7 +27519,7 @@ union Lost implements Error
 	held(q Quiet.owner)
 end 'Lost'
 
-service Maker
+service Maker drains
 	var n as Digit
 
 	static function create() returns Self
@@ -27592,8 +27534,7 @@ end 'Maker'
 function main() returns ExitCode
 	let m = spawn Maker.create()
 	_ = try m.give()
-	m.shutdown()
-	m.wait()
+	m.stop()
 	print("done\n")
 	return 0
 end 'main'
@@ -27610,7 +27551,7 @@ service stops.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27627,7 +27568,7 @@ service Quiet implements Ends
 	end 'finish'
 end 'Quiet'
 
-service Cell uses T
+service Cell drains uses T
 	var held as Option with T
 
 	static function create() returns Self
@@ -27660,7 +27601,7 @@ The alias names the instance of the service whose type argument is a plain numbe
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Cell uses T
+service Cell drains uses T
 	var held as Array with T
 	var n as Digit
 
@@ -27678,8 +27619,7 @@ typealias Cells = Cell with Digit
 function main() returns ExitCode
 	let c = spawn Cells.create(1)
 	try c.ping() otherwise ignore
-	c.handle.shutdown()
-	c.wait()
+	c.stop()
 	print("done\n")
 	return 0
 end 'main'
@@ -27698,7 +27638,7 @@ The coroutine only borrows the owner, so it is not dropped by a cancel, and the 
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27722,8 +27662,7 @@ function main() returns ExitCode
 	let q = spawn Quiet.create()
 	let p = async look(q)
 	print("{await p}\n")
-	q.handle.shutdown()
-	q.wait()
+	q.stop()
 	print("done\n")
 	return 0
 end 'main'
@@ -27750,7 +27689,7 @@ end 'Plain'
 
 typealias N = Promise with Digit
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27838,8 +27777,7 @@ function main() returns ExitCode
 	e2.cancel()
 	let f2 = async mkP()
 	f2.cancel()
-	q.handle.shutdown()
-	q.wait()
+	q.stop()
 	print("done\n")
 	return 0
 end 'main'
@@ -27935,7 +27873,7 @@ An extension of the service owner adds `pong`, which reads the owner without end
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -27964,8 +27902,7 @@ end '__ServiceOwner'
 function main() returns ExitCode
 	let q = spawn Quiet.create()
 	q.pong()
-	q.handle.shutdown()
-	q.wait()
+	q.stop()
 	print("done\n")
 	return 0
 end 'main'
@@ -27985,7 +27922,7 @@ An extension of the service handle adds `pong`, which a handle in `q.handle` cal
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -28014,8 +27951,7 @@ end '__ServiceHandle'
 function main() returns ExitCode
 	let q = spawn Quiet.create()
 	q.handle.pong()
-	q.handle.shutdown()
-	q.wait()
+	q.stop()
 	print("done\n")
 	return 0
 end 'main'

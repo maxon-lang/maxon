@@ -4405,7 +4405,7 @@ A built-in type that no extension can make implement the interface, since the bu
 requirement is checked where it is called (a service owner's `shutdown`), is told only to be wrapped in a type of the
 program's own: an extension of it would be refused (E3016).
 ```maxon
-service Quiet
+service Quiet drains
 	var n as Count
 
 	static function create() returns Self
@@ -4482,7 +4482,7 @@ end the empty array with `dropEmpty()`.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet
+service Quiet drains
 	var id as Digit
 
 	static function create() returns Self
@@ -4791,7 +4791,7 @@ not.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -5613,7 +5613,7 @@ refused.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -5802,7 +5802,7 @@ The owner's `wait` is checked where it is called, so a conformance of the owner 
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -5846,7 +5846,7 @@ The owner's `shutdown` is checked where it is called, so a conformance of the ow
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self
@@ -5917,7 +5917,7 @@ its own.
 ```maxon
 typealias Digit = int(0 to 99)
 
-service Quiet implements Ends
+service Quiet drains implements Ends
 	var id as Digit
 
 	static function create() returns Self

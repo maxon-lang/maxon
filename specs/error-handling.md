@@ -576,7 +576,7 @@ end 'Failure'
 
 typealias Integer = int(i64.min to i64.max)
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -591,8 +591,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	_ = try h.wipe() otherwise panic("send wipe")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

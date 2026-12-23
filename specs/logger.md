@@ -247,7 +247,7 @@ level=INFO msg=infoFromB
 <!-- test: a-level-change-takes-effect-on-the-next-call-of-its-logger -->
 A level change takes effect on the next call of the logger it was made on, whether `main` made it or a service did on its own logger. A logger carries its own copy of its floor, so the change reaches no other logger: the `log` `main` keeps writes from INFO after the service lowered its own.
 ```maxon
-service Tuner
+service Tuner drains
 	var log as Logger
 	var tuned as Integer
 
@@ -272,8 +272,7 @@ function main() returns ExitCode
 	log.debug("restored")
 	let tuner = spawn Tuner.create(log.withLevel(LogLevel.info))
 	let tuned = try await tuner.lower() otherwise 0
-	tuner.handle.shutdown()
-	tuner.wait()
+	tuner.stop()
 	log.debug("untouched")
 	return try tuned as ExitCode otherwise panic("out of range")
 end 'main'
@@ -407,7 +406,7 @@ type Collect implements LogWriter
 	end 'finish'
 end 'Collect'
 
-service Worker
+service Worker drains
 	var log as Logger
 	var runs as Integer
 
@@ -429,8 +428,7 @@ function main() returns ExitCode
 	log.info("fromMain")
 	let worker = spawn Worker.create(root.logger())
 	let runs = try await worker.work() otherwise 0
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	_ = try root.end() otherwise panic("end")
 	return try runs as ExitCode otherwise panic("out of range")
 end 'main'

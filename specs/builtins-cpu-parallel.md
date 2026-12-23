@@ -492,7 +492,7 @@ one that follows the wait, and the wait answers 0. wasm32-wasi has no green thre
 ```maxon
 typealias Greetings = int(0 to 1000)
 
-service Greeter
+service Greeter drains
 	var greeted as Greetings
 
 	static function create() returns Self
@@ -509,8 +509,7 @@ end 'Greeter'
 function main() returns ExitCode
 	let greeter = spawn Greeter.create()
 	try greeter.greet(2) otherwise panic("an open mailbox with room takes the send")
-	greeter.handle.shutdown()
-	greeter.wait()
+	greeter.stop()
 	let outstanding = Scheduler.quiesce()
 	print("quiesced {outstanding}\n")
 	return 0
@@ -585,7 +584,7 @@ let releaseName = "cpu-parallel-pin-release"
 
 let releasePollMs = 1
 
-service Holder
+service Holder drains
 	let release as SharedSegment
 	var held as Count
 
@@ -616,8 +615,7 @@ function main() returns ExitCode
 	Scheduler.yield()
 	print("main returns\n")
 	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
-	holder.handle.shutdown()
-	holder.wait()
+	holder.stop()
 	return 0
 end 'main'
 ```

@@ -678,7 +678,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Doubler
+service Doubler drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -708,8 +708,7 @@ end 'apply'
 function main() returns ExitCode
 	let doubler = spawn Doubler.create()
 	print("{apply(viaService, doubler: doubler)}\n")
-	doubler.handle.shutdown()
-	doubler.wait()
+	doubler.stop()
 	return 0
 end 'main'
 ```

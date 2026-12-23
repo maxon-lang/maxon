@@ -1244,7 +1244,7 @@ type Word
 	end 'create'
 end 'Word'
 
-service Keeper
+service Keeper drains
 	let word as Word
 
 	static function create() returns Self
@@ -1260,8 +1260,7 @@ end 'Keeper'
 function bumped() returns Num
 	let keeper = spawn Keeper.create()
 	let at = try await keeper.bump() otherwise panic("a running service answers")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return at
 end 'bumped'
 

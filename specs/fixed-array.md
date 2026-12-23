@@ -1688,7 +1688,7 @@ A `<Service>.handle` is a pointer to a cown box, so `Slots.create()` would publi
 ```maxon
 typealias Digit = int(0 to 9)
 
-service Worker
+service Worker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1716,7 +1716,7 @@ Every slot starts as the one handle, so a send through any slot reaches the serv
 ```maxon
 typealias Digit = int(0 to 9)
 
-service Worker
+service Worker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1733,8 +1733,7 @@ function main() returns ExitCode
 	let slots = Slots.create(value: worker)
 	let picked = slots.get(1)
 	let reply = try await picked.ping() otherwise 9
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0 if reply == 3 else 1
 end 'main'
 ```
@@ -3536,7 +3535,7 @@ type Cell
 	end 'describe'
 end 'Cell'
 
-service Svc
+service Svc drains
 	var held as Cell
 
 	static function create(consumes held Cell) returns Self
@@ -3560,13 +3559,11 @@ end 'flagsOf'
 function main() returns ExitCode
 	let h = spawn Svc.create(Cell.create(Content.marked(flagsOf(true, second: false)), mask: Flags.create()))
 	let reply = try await h.report(Cell.create(Content.marked(flagsOf(true, second: false)), mask: flagsOf(false, second: true))) otherwise 'hEnded'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 1
 	end 'hEnded'
 	print("reply {reply.describe()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

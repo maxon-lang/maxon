@@ -259,7 +259,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 let shares = 4
 
-service Share
+service Share drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -303,8 +303,7 @@ function main() returns ExitCode
 	end 'settle'
 	print("total={total} settled={settled}\n")
 	for share in hs.drain() 'stopEach'
-		share.handle.shutdown()
-		share.wait()
+		share.stop()
 	end 'stopEach'
 	return 0
 end 'main'

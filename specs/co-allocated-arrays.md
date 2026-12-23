@@ -245,7 +245,7 @@ typealias Word = bits(64)
 
 typealias Cells = FixedArray with Word
 
-service Settings
+service Settings drains
 	var cells as Cells
 
 	static function create(count ElementIndex) returns Self
@@ -270,8 +270,7 @@ function check(count ElementIndex) returns ExitCode
 	try mine.set(2, value: 4) otherwise panic("set")
 	let held1 = try await settings.at(1) otherwise 99
 	let held2 = try await settings.at(2) otherwise 99
-	settings.handle.shutdown()
-	settings.wait()
+	settings.stop()
 	if held1 != 5 or held2 != 0 'frozen'
 		return 1
 	end 'frozen'
@@ -301,7 +300,7 @@ typealias Word = bits(64)
 
 typealias Cells = FixedArray with Word
 
-service Keeper
+service Keeper drains
 	var cells as Cells
 
 	static function create() returns Self
@@ -321,8 +320,7 @@ function check(count ElementIndex) returns ExitCode
 	let lastIndex = try (count - 1) as ElementIndex otherwise panic("last index")
 	try cells.set(1, value: 5) otherwise panic("set")
 	let total = try await keeper.adopt(cells, last: lastIndex) otherwise 0
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	if total != 12 'total'
 		return 1
 	end 'total'
@@ -978,7 +976,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader
+service Reader drains
 	var reads as Word
 
 	static function create() returns Self
@@ -995,12 +993,10 @@ function main() returns ExitCode
 	let holder = Holder.around() as Holder
 	let total = try await reader.read(holder) otherwise 0
 	if total != 14 'total'
-		reader.handle.shutdown()
-		reader.wait()
+		reader.stop()
 		return 1
 	end 'total'
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return 0
 end 'main'
 ```
@@ -1247,7 +1243,7 @@ typealias Word = bits(64)
 
 typealias Planes = FixedArray with 4 Word
 
-service Settings
+service Settings drains
 	var planes as Planes
 
 	static function create() returns Self
@@ -1272,8 +1268,7 @@ function main() returns ExitCode
 	mine.set(2, value: 4)
 	let held1 = try await settings.at(1) otherwise 99
 	let held2 = try await settings.at(2) otherwise 99
-	settings.handle.shutdown()
-	settings.wait()
+	settings.stop()
 	if held1 != 5 or held2 != 0 'frozen'
 		return 1
 	end 'frozen'

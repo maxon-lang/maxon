@@ -673,7 +673,7 @@ type Cfg
 	end 'create'
 end 'Cfg'
 
-service Sink
+service Sink drains
 	var total as Count
 
 	static function create() returns Self
@@ -691,8 +691,7 @@ function main() returns ExitCode
 	let cfg = freeze(Cfg.create(3))
 	let first = try await sink.take(cfg.clone()) otherwise 0
 	let second = try await sink.take(cfg.clone()) otherwise 0
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	print("{first} {second} {cfg.n}\n")
 	return 0
 end 'main'
@@ -756,7 +755,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -791,7 +790,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -805,8 +804,7 @@ function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let point = Point.create(1, y: 2)
 	let n = try await sink.take(freeze(point)) otherwise 0
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	print("{n}\n")
 	return 0
 end 'main'

@@ -160,7 +160,7 @@ standing in front of the unresolved name. ⇒ **This
 case's gate is "the companions exist and the program runs"; the DIAGNOSTIC for an absent one is the
 cross-file case's, and one claim may not be filed under both.**
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -191,8 +191,7 @@ end 'describe'
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let result = try serve(h) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	if describe(Calc.request.bump(1)) != 2 then return 3
 	return result
 end 'main'
@@ -214,7 +213,7 @@ the pre-fold token walk, this case reports `error E3011: Unknown type 'Calc.hand
 to completion — its `spawn` is in the other file — so the unresolved companion is actually reached.
 ```maxon
 // --- file: calc.maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -235,8 +234,7 @@ typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let result = try serve(h) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -260,7 +258,7 @@ companion unresolved.
 references is E3092. Both would have made this case pass without ever building the spawn it is about.
 ```maxon
 // --- file: calc.maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -288,8 +286,7 @@ type Runner
 	function start() returns Integer
 		let h = spawn Calc.create()
 		let result = serve(h)
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return result
 	end 'start'
 end 'Runner'
@@ -307,7 +304,7 @@ end 'main'
 and the spawn starts that type as a service.
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc
+export service Calc drains
 	var count as Integer
 
 	export static function create() returns Self
@@ -325,8 +322,7 @@ function main() returns ExitCode
 	let h = spawn sub.Calc.create()
 	let total = try await h.total() otherwise 0
 	let result = try total as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -339,7 +335,7 @@ end 'main'
 spawn starts that type as a service exactly as it does for a one-segment qualifier.
 ```maxon
 // --- file: outer/inner/calc.maxon
-public service Calc
+public service Calc drains
 	var count as Integer
 
 	public static function create() returns Self
@@ -356,8 +352,7 @@ export typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let h = spawn outer.inner.Calc.create()
 	let total = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -381,7 +376,7 @@ end 'Calc'
 
 export typealias Integer = int(i64.min to i64.max)
 // --- file: sub/Calc/inner.maxon
-public service Inner
+public service Inner drains
 	var count as sub.Integer
 
 	public static function create() returns Self
@@ -396,8 +391,7 @@ end 'Inner'
 function main() returns ExitCode
 	let h = spawn sub.Calc.Inner.create()
 	let total = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (total + sub.Calc.make().v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -440,7 +434,7 @@ error E3134: <fragment>:3:10: `spawn Calc.create(…)` does not start a service:
 A module's name before a type of that module names the module where a local of that name is in scope: with a local `sub` beside it, `spawn sub.Calc.create()` starts the service of the directory `sub`, whose total the program awaits (7).
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc
+export service Calc drains
 	var count as Integer
 
 	export static function create() returns Self
@@ -460,8 +454,7 @@ function main() returns ExitCode
 	let total = try await h.total() otherwise 0
 	let result = try total as ExitCode otherwise panic("out of range")
 	print(sub)
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -490,7 +483,7 @@ type, though the directory `sub` declares a `Calc`: the refusal is the one a fie
 service is started for the directory's `Calc`.
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc
+export service Calc drains
 	var count as Integer
 
 	export static function create() returns Self
@@ -520,7 +513,7 @@ error E3018: <fragment>:21:20: type 'String' has no field named 'Calc'
 `bump` is a message, not a factory. A `spawn` calls its factory DIRECTLY — there is no service yet for a
 message to reach — so the target must be a `static`.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -546,7 +539,7 @@ error E3134: <fragment>:15:10: `spawn Calc.bump(…)` does not start a service: 
 <!-- test: error.spawn-of-a-static-that-returns-something-else-refused -->
 A static that does not hand back the type has produced no state for the message loop to own.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -605,7 +598,7 @@ diagnostic fires at the `spawn`, because that is what made `Calc` a service.
 ```maxon
 typealias IntPromise = Promise with Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -634,7 +627,7 @@ parameter of a function type is refused.
 ```maxon
 typealias IntOp = function(Integer) returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -672,7 +665,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create() returns Self
@@ -706,7 +699,7 @@ typealias IntPromise = Promise with Integer
 
 typealias PromiseArray = Array with IntPromise
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create() returns Self
@@ -743,7 +736,7 @@ union Slot
 	held(p IntPromise)
 end 'Slot'
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create() returns Self
@@ -789,7 +782,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create() returns Self
@@ -824,7 +817,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create(consumes p IntPromise) returns Self
@@ -867,7 +860,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create(consumes h Holder) returns Self
@@ -910,7 +903,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -932,8 +925,7 @@ function main() returns ExitCode
 	try h.measure(Square.create(2)) otherwise panic("an open mailbox with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("{total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -949,7 +941,7 @@ MOVES its argument, and the send site cannot know from an opaque `T` whether wha
 all. The RETURN road is the asymmetry that makes this a rule rather than a gap — `peek() returns T` is legal
 in `a-generic-service-is-supported`, because the value is produced where the descriptor is.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -979,7 +971,7 @@ interface Peekable requires service
 	function tag() returns Whole
 end 'Peekable'
 
-service Box uses T where T implements Peekable
+service Box drains uses T where T implements Peekable
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -1005,8 +997,7 @@ end 'Coin'
 
 function main() returns ExitCode
 	let h = spawn Box.create(Coin.create(3))
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -1049,7 +1040,7 @@ The same rule one level out: a `spawn` inside a generic type's method fixes the 
 the ENCLOSING declaration's type parameters, which name no layout. `Box.__behave` is synthesized per
 instantiation and has no dictionary to read one from.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -1095,7 +1086,7 @@ typealias Whole = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Whole
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -1117,8 +1108,7 @@ end 'Calc'
 
 function main() returns ExitCode
 	let calc = spawn Calc.create()
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return 0
 end 'main'
 
@@ -1138,7 +1128,7 @@ position uses.
 STATIC CALL on a type"*), which is a sentence about a program the author did not write. The whole-program
 discovery walk reads the same two names, and the two must widen together or one accepts a spawn the other minted no companions for.
 ```maxon
-service Reader
+service Reader drains
 	var n as Integer
 
 	static function from(path Integer) returns Self
@@ -1152,8 +1142,7 @@ end 'Reader'
 
 function main() returns ExitCode
 	let reader = spawn Reader.from(3)
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return 0
 end 'main'
 
@@ -1224,7 +1213,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1251,8 +1240,7 @@ end 'hand'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let handle = h.handle
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 
 	try poke(handle) otherwise (e) 'failed'
 		match e 'why'
@@ -1284,7 +1272,7 @@ A service whose whole state is one small immutable field answers and then shuts 
 ```maxon
 typealias Count = int(0 to 1000)
 
-service A
+service A drains
 	let n as Count
 
 	static function create() returns Self
@@ -1300,8 +1288,7 @@ function main() returns ExitCode
 	let h = spawn A.create()
 	let v = try await h.ping() otherwise 0
 	print("{v}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1323,7 +1310,7 @@ its own green thread and, above one processor, on another OS thread — so `main
 ordered by nothing. Every expectation below is therefore built out of prints made by ONE service at a time,
 whose order is its own mailbox's FIFO.
 ```maxon
-service Counter
+service Counter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1344,8 +1331,7 @@ function main() returns ExitCode
 	try h.tick() otherwise panic("an open mailbox with room takes the send")
 	try h.tick() otherwise panic("an open mailbox with room takes the send")
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -1361,7 +1347,7 @@ n=2
 <!-- test: messages-are-serialized-in-fifo-order -->
 Handlers run one at a time, in send order — so three digits pushed in order read back as one number.
 ```maxon
-service Log
+service Log drains
 	var acc as Integer
 
 	static function create() returns Self
@@ -1383,8 +1369,7 @@ function main() returns ExitCode
 	try h.push(2) otherwise panic("an open mailbox with room takes the send")
 	try h.push(3) otherwise panic("an open mailbox with room takes the send")
 	try h.read() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -1412,7 +1397,7 @@ let backlog = 100 as Tally
 
 let edge = 3
 
-service FifoTape
+service FifoTape drains
 	var seen as Tally
 	var misplaced as Tally
 	var trail as String
@@ -1442,13 +1427,11 @@ function main() returns ExitCode
 		try h.note("m{i}") otherwise panic("an open mailbox with room takes the send")
 	end 'fill'
 	let summary = try await h.report() otherwise 'gone'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'gone'
 	print("{summary}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1475,7 +1458,7 @@ let backlog = 19 as Tally
 
 let edge = 2
 
-service InboxTape
+service InboxTape drains
 	var seen as Tally
 	var misplaced as Tally
 	var trail as String
@@ -1505,13 +1488,11 @@ function main() returns ExitCode
 		try h.note("m{i}") otherwise panic("an open mailbox with room takes the send")
 	end 'fill'
 	let summary = try await h.report() otherwise 'gone'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'gone'
 	print("{summary}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1537,7 +1518,7 @@ let backlog = 100 as Tally
 
 let replyEvery = 25 as Tally
 
-service Backlog
+service Backlog drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1606,7 +1587,7 @@ let firstBatch = 6 as Tally
 
 let secondBatch = 18 as Tally
 
-service WrapTape
+service WrapTape drains
 	var seen as Tally
 	var misplaced as Tally
 
@@ -1638,8 +1619,7 @@ function main() returns ExitCode
 		next = next + 1
 	end 'first'
 	let drained = try await h.sync() otherwise 'syncFailed'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'syncFailed'
 	for _ in 0 upto secondBatch 'second'
@@ -1647,14 +1627,12 @@ function main() returns ExitCode
 		next = next + 1
 	end 'second'
 	let summary = try await h.report() otherwise 'reportFailed'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'reportFailed'
 	print("drained={drained}\n")
 	print("{summary}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1679,7 +1657,7 @@ typealias Tally = int(0 to 1000)
 
 let burst = 40 as Tally
 
-service ShrinkTape
+service ShrinkTape drains
 	var seen as Tally
 	var misplaced as Tally
 
@@ -1711,8 +1689,7 @@ function main() returns ExitCode
 		next = next + 1
 	end 'grow'
 	let drained = try await h.sync() otherwise 'syncFailed'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'syncFailed'
 	for _ in 0 upto burst 'again'
@@ -1720,14 +1697,12 @@ function main() returns ExitCode
 		next = next + 1
 	end 'again'
 	let summary = try await h.report() otherwise 'reportFailed'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'reportFailed'
 	print("drained={drained}\n")
 	print("{summary}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1748,7 +1723,7 @@ services printing on two green threads with nothing between them would be ordere
 `a`'s handle to `b`'s handler is what buys that ordering; `borrow.a-sent-handle-may-be-kept-by-the-handler`
 pins a sent handle on its own.
 ```maxon
-service Counter
+service Counter drains
 	var id as Integer
 	var n as Integer
 
@@ -1777,10 +1752,8 @@ function main() returns ExitCode
 	try a.tick() otherwise panic("an open mailbox with room takes the send")
 	try b.tick() otherwise panic("an open mailbox with room takes the send")
 	try b.reportThen(a) otherwise panic("an open mailbox with room takes the send")
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	b.stop()
+	a.stop()
 	return 0
 end 'main'
 
@@ -1797,7 +1770,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: error.a-private-method-is-absent-from-the-handle -->
 A private helper is not on the handle, so a call to it through the handle is not a message.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -1830,7 +1803,7 @@ exactly (`Parser.structCloneIsSynthesized`): a service that declares an `export 
 own WINS, and the compiler's close is then unspellable for it — which leaves dropping the last handle, the
 other road to the same drain.
 ```maxon
-service Log
+service Log drains
 	var acc as Integer
 
 	static function create() returns Self
@@ -1851,8 +1824,7 @@ function main() returns ExitCode
 	try h.push(1) otherwise panic("an open mailbox with room takes the send")
 	try h.push(2) otherwise panic("an open mailbox with room takes the send")
 	try h.read() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -1891,7 +1863,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var taken as Tally
 
 	static function create() returns Self
@@ -1931,8 +1903,7 @@ function main() returns ExitCode
 		break
 	end 'untilItLands'
 
-	live.handle.shutdown()
-	live.wait()
+	live.stop()
 	first.wait()
 	second.wait()
 	return 0
@@ -1955,7 +1926,7 @@ after `shutdown()`, so the mailbox is closed and the send is refused with `servi
 back: the `String` the `let` moved is dropped. The first `keep`, queued before the shutdown, still runs when the
 owner waits. Exit 0 says the refused `String` was released once and the queued one by the service (a leak is exit 99).
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -2006,7 +1977,7 @@ The owner is moved by `shutdown()` and then sent to.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2034,7 +2005,7 @@ The send is met again in a later lap, after the shutdown below it.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2066,7 +2037,7 @@ Only one path shut the owner down, and no path ended it any other way.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2100,7 +2071,7 @@ error E3102: specs/services/error.a-send-after-a-shutdown-on-one-path-names-the-
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc implements StopsNow
+service Calc discards
 	var total as Tally
 
 	static function create() returns Self
@@ -2128,7 +2099,7 @@ error E3102: specs/services/error.a-send-after-stop-now-names-the-move-alone.max
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2156,7 +2127,7 @@ One path's `wait()` moved the owner, which a shutdown through the handle would n
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2192,7 +2163,7 @@ The use is another end of the owner and not one through its handle.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2206,8 +2177,7 @@ end 'Calc'
 
 function main() returns ExitCode
 	let s = spawn Calc.create()
-	s.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2220,7 +2190,7 @@ The use met again in a later lap is the shutdown itself, which is not one throug
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2251,7 +2221,7 @@ A field's owner is ended by what holds it, so `wait()` on it is not the rewrite'
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2293,7 +2263,7 @@ A message may not wait for another service's end (E3221), so it is not told to.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2305,7 +2275,7 @@ service Calc
 	end 'add'
 end 'Calc'
 
-service Boss
+service Boss drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2320,8 +2290,7 @@ end 'Boss'
 function main() returns ExitCode
 	let b = spawn Boss.create()
 	try b.run() otherwise ignore
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -2334,7 +2303,7 @@ The message `run` calls `helper`, so `helper` may not wait for the service's end
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2352,7 +2321,7 @@ function helper()
 	try s.add(1) otherwise ignore
 end 'helper'
 
-service Boss
+service Boss drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2365,8 +2334,7 @@ end 'Boss'
 function main() returns ExitCode
 	let b = spawn Boss.create()
 	try b.run() otherwise ignore
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -2390,7 +2358,7 @@ service's own rules would never see it: this one awaits its own service while it
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2430,7 +2398,7 @@ export typealias Amount = int(0 to 1000000)
 
 export typealias Amounts = Array with Amount
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2466,7 +2434,7 @@ service's factories never saw it.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2499,7 +2467,7 @@ The service says it implements `Ends`, and only a `finish` its own body declares
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder implements Ends
+service Holder drains implements Ends
 	var n as Amount
 
 	static function create() returns Self
@@ -2535,7 +2503,7 @@ a method no stop ever runs.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2569,7 +2537,7 @@ conformance, however the body's `finish` is written.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2605,7 +2573,7 @@ service's own module.
 // --- file: sub/holder.maxon
 export typealias Amount = int(0 to 1000000)
 
-export service Holder
+export service Holder drains
 	var n as Amount
 
 	export static function create() returns Self
@@ -2650,7 +2618,7 @@ type Gauge
 	end 'make'
 end 'Gauge'
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2678,8 +2646,7 @@ function main() returns ExitCode
 	let h = spawn Holder.create()
 	let d = try await h.doubled() otherwise 0
 	print("{d} {Holder.gauge().level}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2696,7 +2663,7 @@ the service's own code calls.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2718,8 +2685,7 @@ function main() returns ExitCode
 	let h = spawn Holder.create()
 	let n = try await h.viaEcho() otherwise 0
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2746,7 +2712,7 @@ extension Sized
 	end 'twiceSize'
 end 'Sized'
 
-service Holder implements Sized
+service Holder drains implements Sized
 	var n as Amount
 
 	static function create() returns Self
@@ -2766,8 +2732,7 @@ function main() returns ExitCode
 	let h = spawn Holder.create()
 	let n = try await h.bigger() otherwise 0
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2788,7 +2753,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -2811,8 +2776,7 @@ function main() returns ExitCode
 	let l = h.handle as Logger.handle
 	let n = try await l.level() otherwise 0
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2830,7 +2794,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -2852,8 +2816,7 @@ function main() returns ExitCode
 	let h = spawn Holder.create()
 	let n = try await h.peek() otherwise 0
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2874,7 +2837,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -2897,8 +2860,7 @@ function main() returns ExitCode
 	let l = h.handle as Logger.handle
 	let n = try await l.level() otherwise 0
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2912,7 +2874,7 @@ not give it `StopsNow`, nor make its handle a `StopsNow.handle` that stops it.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2951,7 +2913,7 @@ typealias Amount = int(0 to 1000000)
 interface Stoppable extends StopsNow
 end 'Stoppable'
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -2986,7 +2948,7 @@ error E3005: specs/services/error.an-extension-conformance-to-an-interface-that-
 A send runs its policy's `shed` whatever the code that sends sees, so the policy's declaration has it: an extension of a
 type that implements `SheddingPolicy` may not add it.
 ```maxon
-service Feed
+service Feed drains
 	var sampler as Halve
 	var seen as Count
 
@@ -3025,8 +2987,7 @@ end 'Halve'
 function main() returns ExitCode
 	let f = spawn Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3039,7 +3000,7 @@ error E3994: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refu
 <!-- test: error.an-extension-admit-of-an-overload-policy-is-refused -->
 The same holds for the `admit` of a type that implements `OverloadPolicy`.
 ```maxon
-service Feed
+service Feed drains
 	var sampler as Gate
 	var seen as Count
 
@@ -3070,8 +3031,7 @@ end 'Gate'
 function main() returns ExitCode
 	let f = spawn Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3085,7 +3045,7 @@ error E3994: specs/services/error.an-extension-admit-of-an-overload-policy-is-re
 How a policy treats a message is read from its declaration: an extension may not make an `OverloadPolicy` a
 `SheddingPolicy`, which its sends would never shed for.
 ```maxon
-service Feed
+service Feed drains
 	var sampler as Halve
 	var seen as Count
 
@@ -3120,8 +3080,7 @@ end 'Halve'
 function main() returns ExitCode
 	let f = spawn Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3133,7 +3092,7 @@ error E3994: specs/services/error.an-extension-that-makes-a-policy-shed-is-refus
 Nor may an extension in another module, whose sends of the service would see the policy otherwise than its own module.
 ```maxon
 // --- file: sub/feed.maxon
-export service Feed
+export service Feed drains
 	var sampler as Halve
 	var seen as Count
 
@@ -3169,8 +3128,7 @@ end 'Halve'
 function main() returns ExitCode
 	let f = spawn sub.Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3191,7 +3149,7 @@ extension Ends
 	end 'finish'
 end 'Ends'
 
-service Holder implements Ends
+service Holder drains implements Ends
 	var n as Count
 
 	static function create() returns Self
@@ -3206,8 +3164,7 @@ end 'Holder'
 function main() returns ExitCode
 	let h = spawn Holder.create()
 	try h.bump() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -3232,7 +3189,7 @@ extension Finisher
 	end 'finish'
 end 'Finisher'
 
-service Holder implements Finisher
+service Holder drains implements Finisher
 	var n as Count
 
 	static function create() returns Self
@@ -3251,8 +3208,7 @@ end 'Holder'
 function main() returns ExitCode
 	let h = spawn Holder.create()
 	try h.bump() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -3276,7 +3232,7 @@ extension MyShed
 	end 'shed'
 end 'MyShed'
 
-service Feed
+service Feed drains
 	var sampler as Halve
 	var seen as Count
 
@@ -3305,8 +3261,7 @@ end 'Halve'
 function main() returns ExitCode
 	let f = spawn Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3332,7 +3287,7 @@ extension Shedder
 	end 'shed'
 end 'Shedder'
 
-service Feed
+service Feed drains
 	var sampler as Halve
 	var seen as Count
 
@@ -3365,8 +3320,7 @@ end 'Halve'
 function main() returns ExitCode
 	let f = spawn Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3390,7 +3344,7 @@ extension Finisher
 	end 'finish'
 end 'Finisher'
 
-service Holder implements Ends, Finisher
+service Holder drains implements Ends, Finisher
 	var n as Count
 
 	static function create() returns Self
@@ -3409,8 +3363,7 @@ end 'Holder'
 function main() returns ExitCode
 	let h = spawn Holder.create()
 	try h.bump() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -3435,7 +3388,7 @@ extension Finisher
 	end 'doubled'
 end 'Finisher'
 
-service Holder implements Finisher
+service Holder drains implements Finisher
 	var n as Count
 
 	static function create() returns Self
@@ -3458,8 +3411,7 @@ end 'Holder'
 function main() returns ExitCode
 	let h = spawn Holder.create()
 	try h.bump() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -3480,7 +3432,7 @@ interface Sized
 	function size() returns Amount
 end 'Sized'
 
-service Holder
+service Holder drains
 	var n as Amount
 
 	static function create() returns Self
@@ -3518,8 +3470,7 @@ function main() returns ExitCode
 	let s = h.handle as Sized.handle
 	let n = try await s.size() otherwise 0
 	print("{n} {Gate.create().turns()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -3543,7 +3494,7 @@ The shutdown ends the state by its `finish`, which the state lacks.
 ```maxon
 typealias Amount = int(0 to 1000)
 
-service Holder implements Ends
+service Holder drains implements Ends
 	var n as Amount
 
 	static function create() returns Self
@@ -3574,7 +3525,7 @@ The owner's drop stops the service and ends its state by its `finish`, which the
 ```maxon
 typealias Amount = int(0 to 1000)
 
-service Holder implements Ends
+service Holder drains implements Ends
 	var n as Amount
 
 	static function create() returns Self
@@ -3601,7 +3552,7 @@ error E3016: specs/services/error.an-owner-dropped-whose-state-lacks-its-finish-
 <!-- test: error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration -->
 The send runs the policy's `admit`, and its queue the policy's `shed`, which the policy lacks.
 ```maxon
-service Feed
+service Feed drains
 	var sampler as Halve
 	var seen as Count
 
@@ -3630,8 +3581,7 @@ end 'Halve'
 function main() returns ExitCode
 	let f = spawn Feed.create()
 	try f.sample(2) otherwise ignore
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -3707,7 +3657,7 @@ state lacks its `finish`, so the caller reaches the refused declaration though n
 ```maxon
 typealias Amount = int(0 to 1000)
 
-service Holder implements Ends
+service Holder drains implements Ends
 	var n as Amount
 
 	static function create() returns Self
@@ -3777,7 +3727,7 @@ typealias ValuePromise = Promise with (Integer, StoreError)
 
 typealias ValuePromiseArray = Array with ValuePromise
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -3812,8 +3762,7 @@ function main() returns ExitCode
 		end 'failed'
 		print("value={v}\n")
 	end 'drain'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -3830,7 +3779,7 @@ value=5
 <!-- test: error.a-bare-send-requires-try -->
 A send can fail, so a send with no `try` is the ordinary refusal of a throwing call made without one.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -3860,7 +3809,7 @@ A message that returns or throws sent as a statement drops its reply, and with i
 handler's error. The send's own error is handled here, so the drop is the only fault: await the reply,
 store it, or discard it with `_ =`.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -3890,7 +3839,7 @@ error E3190: specs/services/error.a-reply-bearing-message-sent-as-a-statement-is
 A bare `try` propagates the send's error through a function declared to throw `SendError`, and the caller that
 catches it matches `serviceStopped`.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -3944,7 +3893,7 @@ union Wrap
 	empty
 end 'Wrap'
 
-service Store
+service Store drains
 	var n as Integer
 	var tag as Integer
 
@@ -3998,8 +3947,7 @@ function main() returns ExitCode
 	let total = try await other.count() otherwise panic("a running service answers")
 	print("other took {total}\n")
 	describe(first)
-	other.handle.shutdown()
-	other.wait()
+	other.stop()
 	h.wait()
 	return 0
 end 'main'
@@ -4029,7 +3977,7 @@ union Wrap
 	empty
 end 'Wrap'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -4068,8 +4016,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'refused'
 	h.wait()
-	other.handle.shutdown()
-	other.wait()
+	other.stop()
 	describe(first)
 	return 0
 end 'main'
@@ -4133,7 +4080,7 @@ type Holder
 	end 'measure'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -4179,7 +4126,7 @@ the original measures 1
 <!-- preempt: off -->
 The binding that caught a send's error owns it alone, so `throw e` hands it on to the caller, which matches `serviceStopped`.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -4225,7 +4172,7 @@ kept s1
 <!-- test: a-throws-clause-over-a-send-whose-error-is-handled-is-allowed -->
 A send's error caught with `otherwise` leaves nothing for the declared clause to carry, and the clause is allowed all the same: a `throws` that nothing in the body throws is no error, so `poke` is called and returns.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -4244,8 +4191,7 @@ end 'poke'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	try poke(h) otherwise panic("poke handles its send error")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -4258,7 +4204,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: a-send-error-may-be-thrown-from-a-value-the-function-was-handed -->
 A send-error a function is handed may be thrown by it: the catcher and the function each hold the error, and the program runs through to its end.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -4305,7 +4251,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Tape implements Ends
+service Tape drains implements Ends
 	var listener as TcpListener
 	var seen as Count
 	var misplaced as Count
@@ -4358,8 +4304,7 @@ function main() returns ExitCode
 	_ = await releasing
 	let summary = try await tape.report() otherwise panic("the tape runs")
 	print("{summary}\n")
-	tape.handle.shutdown()
-	tape.wait()
+	tape.stop()
 	return 0
 end 'main'
 ```
@@ -4387,7 +4332,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Counter
+service Counter drains
 	var n as Count
 
 	static function create() returns Self
@@ -4403,7 +4348,7 @@ service Counter
 	end 'total'
 end 'Counter'
 
-service Store
+service Store drains
 	var counter as Counter.handle
 
 	static function create(consumes counter Counter.handle) returns Self
@@ -4416,7 +4361,7 @@ service Store
 	end 'keep'
 end 'Store'
 
-service Closer
+service Closer drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4453,10 +4398,8 @@ function main() returns ExitCode
 	h.wait()
 	let ran = try await counter.total() otherwise panic("the counter runs")
 	print("every message that was sent ran: {ran == sent}\n")
-	closer.handle.shutdown()
-	closer.wait()
-	counter.handle.shutdown()
-	counter.wait()
+	closer.stop()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -4472,7 +4415,7 @@ every message that was sent ran: true
 
 <!-- test: a-message-with-a-defaulted-first-parameter-may-name-it -->
 ```maxon
-service Meter
+service Meter drains
 	var n as Integer
 
 	static function create(start Integer = 0) returns Self
@@ -4495,8 +4438,7 @@ function main() returns ExitCode
 	try h.bump(by: 3) otherwise panic("an open mailbox with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("total={total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -4511,7 +4453,7 @@ total=11
 
 <!-- test: a-message-with-a-defaulted-first-parameter-takes-it-positionally -->
 ```maxon
-service Meter
+service Meter drains
 	var n as Integer
 
 	static function create(start Integer = 0) returns Self
@@ -4533,8 +4475,7 @@ function main() returns ExitCode
 	try h.bump(3) otherwise panic("an open mailbox with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("total={total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -4561,7 +4502,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -4583,7 +4524,7 @@ service Store implements Ends
 	end 'finish'
 end 'Store'
 
-service Closer
+service Closer drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4619,8 +4560,7 @@ function main() returns ExitCode
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
 	h.wait()
-	closer.handle.shutdown()
-	closer.wait()
+	closer.stop()
 	return 0
 end 'main'
 ```
@@ -4649,7 +4589,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 	var kept as Count
 
@@ -4705,8 +4645,7 @@ function main() returns ExitCode
 	print("dropped\n")
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -4736,7 +4675,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 	var kept as Count
 
@@ -4796,8 +4735,7 @@ function main() returns ExitCode
 	print("dropped\n")
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -4827,7 +4765,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -4849,7 +4787,7 @@ service Store implements Ends
 	end 'finish'
 end 'Store'
 
-service Relay
+service Relay drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4866,7 +4804,7 @@ service Relay
 	end 'ping'
 end 'Relay'
 
-service Closer
+service Closer drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -4894,10 +4832,8 @@ function main() returns ExitCode
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
 	h.wait()
-	relay.handle.shutdown()
-	relay.wait()
-	closer.handle.shutdown()
-	closer.wait()
+	relay.stop()
+	closer.stop()
 	return 0
 end 'main'
 ```
@@ -4928,7 +4864,7 @@ typealias Count = int(0 to 1000000)
 
 let flood = 200 as Count
 
-service Counter
+service Counter drains
 	var n as Count
 	var refusals as Count
 	var refusedAt as Count
@@ -4959,7 +4895,7 @@ service Counter
 	end 'sent'
 end 'Counter'
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 	var counter as Counter.handle
 
@@ -5015,15 +4951,13 @@ function main() returns ExitCode
 	let a = await first
 	let c = await last
 	print("first poured {a}, last poured {c}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let ran = try await counter.total() otherwise panic("the counter runs")
 	let refusals = try await counter.refusalCount() otherwise panic("the counter runs")
 	let middleSent = try await counter.sent() otherwise panic("the counter runs")
 	print("one send failed, with cancelled: {refusals == 1}\n")
 	print("every message sent ran, and no more: {ran == 2 * flood + middleSent}\n")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -5063,7 +4997,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -5125,8 +5059,7 @@ function main() returns ExitCode
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
 	try h.next() otherwise panic("an open service takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -5148,7 +5081,7 @@ end (`ForeverMs`), so only the drop ends the sleep, and `Store` has nothing queu
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Store
+service Store drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -5178,8 +5111,7 @@ function main() returns ExitCode
 		napping.cancel()
 	end 'scope'
 
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -5208,7 +5140,7 @@ type AlwaysQueue implements OverloadPolicy with Store.Message
 	end 'admit'
 end 'AlwaysQueue'
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 	var asks as Count
 
@@ -5261,8 +5193,7 @@ function main() returns ExitCode
 	print("dropped\n")
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -5299,7 +5230,7 @@ type AlwaysQueue implements OverloadPolicy with Store.Message
 	end 'admit'
 end 'AlwaysQueue'
 
-service Store implements Ends
+service Store drains implements Ends
 	var listener as TcpListener
 	var kept as Count
 
@@ -5369,8 +5300,7 @@ function main() returns ExitCode
 	try release.close() otherwise ignore
 	let filled = await filling
 	print("filled {filled}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -5421,7 +5351,7 @@ interface Keeper
 	function take(consumes r Resp)
 end 'Keeper'
 
-service Store implements Keeper, Ends
+service Store drains implements Keeper, Ends
 	var listener as TcpListener
 
 	static function create(consumes listener TcpListener) returns Self
@@ -5516,8 +5446,7 @@ function main() returns ExitCode
 	print("dropped\n")
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -5537,7 +5466,7 @@ held
 `SendError` has two cases, `serviceStopped` and `cancelled`, and a match over it that names both is exhaustive. A send to
 a service that has stopped fails with the first.
 ```maxon
-service Store
+service Store drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -5556,8 +5485,7 @@ end 'describe'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let handle = h.handle
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	try handle.ping() otherwise (e) 'refused'
 		print("{describe(e)}\n")
 	end 'refused'
@@ -5577,7 +5505,7 @@ the sender was cancelled
 A message may send to the service it runs in: `stall` sends two `fill`s to its own mailbox, which has no limit to fill and
 no send that waits, and returns once both are queued. The service runs both after `stall`, in order.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5599,8 +5527,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	_ = try await h.stall(h.handle) otherwise panic("an open mailbox takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -5618,7 +5545,7 @@ fill 2
 A message may send to another service: `push` sends one `fill` to a `Store` and returns once it is queued, with no wait for room
 that could hold its own service. The `Store` runs the `fill` and the program prints the count.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5634,7 +5561,7 @@ service Store
 	end 'count'
 end 'Store'
 
-service Pusher
+service Pusher drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5653,10 +5580,8 @@ function main() returns ExitCode
 	_ = try await pusher.push(store.handle) otherwise panic("an open mailbox with room takes the send")
 	let count = try await store.count() otherwise panic("a running service answers")
 	print("count {count}\n")
-	store.handle.shutdown()
-	store.wait()
-	pusher.handle.shutdown()
-	pusher.wait()
+	store.stop()
+	pusher.stop()
 	return 0
 end 'main'
 
@@ -5678,7 +5603,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-service Peer
+service Peer drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5698,7 +5623,7 @@ function begin(p Peer.handle) returns IntPromise
 	return async waitsOnPeer(p.clone())
 end 'begin'
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5728,7 +5653,7 @@ inside it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Peer
+service Peer drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5744,7 +5669,7 @@ function waitsOnPeer(p Peer.handle) returns Integer
 	return try await p.ping() otherwise 0
 end 'waitsOnPeer'
 
-service Probe
+service Probe drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5777,7 +5702,7 @@ typealias IntegerReply = Reply with Integer
 
 typealias IntegerReplyArray = Array with IntegerReply
 
-service Oracle
+service Oracle drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5789,7 +5714,7 @@ service Oracle
 	end 'ask'
 end 'Oracle'
 
-service Asker
+service Asker drains
 	var got as Integer
 	var waiting as IntegerReplyArray
 
@@ -5826,10 +5751,8 @@ function main() returns ExitCode
 	try asker.start(oracle, me: asker.handle) otherwise panic("an open mailbox with room takes the send")
 	let answer = try await asker.result() otherwise panic("the asker answers once the oracle's answer has reached it")
 	print("answer={answer}\n")
-	asker.handle.shutdown()
-	asker.wait()
-	oracle.handle.shutdown()
-	oracle.wait()
+	asker.stop()
+	oracle.stop()
 	return 0
 end 'main'
 
@@ -5845,7 +5768,7 @@ answer=42
 <!-- test: a-message-may-declare-a-parameter-named-send-timeout -->
 A message parameter named `sendTimeout` is an ordinary parameter: no send has a timeout to tell it from, so the call names it as it names any other and the handler reads it.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5861,8 +5784,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	try h.keep("a{1}", sendTimeout: 7) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -5906,7 +5828,7 @@ is exactly the kind of scheduler edit whose blast radius someone should have to 
 answer is to re-baseline it DELIBERATELY, with the reason in the commit** — never to loosen the block, and
 never to read the red as a shutdown bug. What would be a shutdown bug is a line MISSING, or a non-zero exit.
 ```maxon
-service Beeper
+service Beeper drains
 	var tag as Integer
 
 	static function create(tag Integer) returns Self
@@ -5923,12 +5845,10 @@ function main() returns ExitCode
 	if true 'early'
 		let inner = spawn Beeper.create(1)
 		try inner.beep() otherwise panic("an open mailbox with room takes the send")
-		inner.handle.shutdown()
-		inner.wait()
+		inner.stop()
 	end 'early'
 	try outer.beep() otherwise panic("an open mailbox with room takes the send")
-	outer.handle.shutdown()
-	outer.wait()
+	outer.stop()
 	return 0
 end 'main'
 
@@ -5946,7 +5866,7 @@ beep 2
 A handle is an ordinary box, so `.clone()` reaches it — and on a handle the clone is a second HANDLE to the
 SAME service, not a second service. Dropping one leaves the mailbox open; the last one to go closes it.
 ```maxon
-service Counter
+service Counter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -5968,8 +5888,7 @@ function main() returns ExitCode
 	try a.tick() otherwise panic("an open mailbox with room takes the send")
 	try b.tick() otherwise panic("an open mailbox with room takes the send")
 	try b.report() otherwise panic("an open mailbox with room takes the send")
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 
@@ -5993,7 +5912,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6035,7 +5954,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6074,7 +5993,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6118,7 +6037,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6160,7 +6079,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6206,7 +6125,7 @@ interface Logger
 	function level() returns Amount
 end 'Logger'
 
-service Holder implements Logger
+service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6247,7 +6166,7 @@ public interface Logger
 	function level() returns Amount
 end 'Logger'
 
-public service Holder implements Logger
+public service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6289,7 +6208,7 @@ public interface Logger
 	function level() returns Amount
 end 'Logger'
 
-public service Holder implements Logger
+public service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6328,7 +6247,7 @@ public interface Logger
 	function level() returns Amount
 end 'Logger'
 
-public service Holder implements Logger
+public service Holder drains implements Logger
 	var n as Amount
 
 	static function create() returns Self
@@ -6367,7 +6286,7 @@ declares, the `spawn` that starts it, and the `shutdown` and `wait` that end it.
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Counter
+service Counter drains
 	var n as Tally
 
 	static function create() returns Self
@@ -6407,7 +6326,7 @@ DROPS it — the un-consumed payload drop the loop owes for every message it run
 send MOVES it: that drop is the `Logger`'s last handle, and the logger shuts down without `main` ever naming
 it again.
 ```maxon
-service Logger
+service Logger drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6419,7 +6338,7 @@ service Logger
 	end 'say'
 end 'Logger'
 
-service Worker
+service Worker drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6435,10 +6354,8 @@ function main() returns ExitCode
 	let logger = spawn Logger.create()
 	let worker = spawn Worker.create()
 	try worker.run(logger) otherwise panic("an open mailbox with room takes the send")
-	worker.handle.shutdown()
-	worker.wait()
-	logger.handle.shutdown()
-	logger.wait()
+	worker.stop()
+	logger.stop()
 	return 0
 end 'main'
 
@@ -6455,7 +6372,7 @@ log: from the worker
 Handles are ordinary boxes and live in containers — which means the array's element drop is the handle drop,
 and two services shut down when the array does.
 ```maxon
-service Counter
+service Counter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6504,7 +6421,7 @@ alike, two sends are the deadlock (exit 2) and a `.clone()` of the element read 
 exit 89 (`slabFreeOfParkedSpan`)** — a heap corruption, not a diagnostic. This case
 therefore sends THREE times through three separate reads, and its answer is the accumulated total.
 ```maxon
-service Counter
+service Counter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6567,7 +6484,7 @@ of calling `byteLength()` on it interns one name fewer and the program compiles.
 carrier's own header records the lexer's keyword map having — *"a read that is right only while two
 independent insertion orders agree is a wrong answer waiting"*.
 ```maxon
-service Logger
+service Logger drains
 	var bytes as Integer
 
 	static function create() returns Self
@@ -6583,7 +6500,7 @@ service Logger
 	end 'report'
 end 'Logger'
 
-service Worker
+service Worker drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6600,10 +6517,8 @@ function main() returns ExitCode
 	let logger = spawn Logger.create()
 	let worker = spawn Worker.create()
 	try worker.run(logger.handle) otherwise panic("an open mailbox with room takes the send")
-	worker.handle.shutdown()
-	worker.wait()
-	logger.handle.shutdown()
-	logger.wait()
+	worker.stop()
+	logger.stop()
 	return 0
 end 'main'
 
@@ -6622,7 +6537,7 @@ box's one owner. Nothing is increfed at the send and nothing is dropped by the s
 the plain refcount correct across a green thread. The bare literal is an immortal `.rdata` record, promoted
 to a fresh owned copy at the send; a `let` local is moved exactly as a `var` is.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6642,8 +6557,7 @@ function main() returns ExitCode
 	let b = "two-{2}"
 	try h.keep(b) otherwise panic("an open mailbox with room takes the send")
 	try h.keep("a literal") otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -6673,7 +6587,7 @@ enum StoreError
 	full
 end 'StoreError'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6693,8 +6607,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	_ = try h.keep("a{1}") otherwise panic("an open mailbox with room takes the send")
 	_ = try h.keep("b{2}") otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -6711,7 +6624,7 @@ kept a1
 The synthesized request union is an ordinary union, so its `.unionCases` companion exists — and the first
 message an author declares is variant 0, the next variant 1.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -6730,8 +6643,7 @@ end 'Calc'
 function main() returns ExitCode
 	let calc = spawn Calc.create()
 	print("{Calc.request.unionCases.bump.rawValue} {Calc.request.unionCases.total.rawValue}\n")
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return 0
 end 'main'
 
@@ -6754,7 +6666,7 @@ already-finished thread to reap.
 rule for every binding and not a service question (`reportUnusedBindings` follows both references). A case
 that wants a handle BOUND has to read it, which `dropping-the-last-handle-shuts-the-service-down` does.
 ```maxon
-service Idler
+service Idler drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6768,8 +6680,7 @@ end 'Idler'
 
 function main() returns ExitCode
 	let idler = spawn Idler.create()
-	idler.handle.shutdown()
-	idler.wait()
+	idler.stop()
 	return 0
 end 'main'
 
@@ -6784,7 +6695,7 @@ typealias Integer = int(i64.min to i64.max)
 programs. `A` names `B`'s handle in a message and `B` names `A`'s, which is a ring of services and no wait at
 all, because neither send waits.
 ```maxon
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6800,7 +6711,7 @@ service A
 	end 'ack'
 end 'A'
 
-service B
+service B drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6816,10 +6727,8 @@ function main() returns ExitCode
 	let a = spawn A.create()
 	let b = spawn B.create()
 	try a.ping(b.handle) otherwise panic("an open mailbox with room takes the send")
-	a.handle.shutdown()
-	a.wait()
-	b.handle.shutdown()
-	b.wait()
+	a.stop()
+	b.stop()
 	return 0
 end 'main'
 
@@ -6842,7 +6751,7 @@ typealias IntegerReply = Reply with Integer
 
 typealias IntegerReplyArray = Array with IntegerReply
 
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6859,7 +6768,7 @@ service A
 	end 'ack'
 end 'A'
 
-service B
+service B drains
 	var heard as Integer
 	var waiting as IntegerReplyArray
 
@@ -6897,10 +6806,8 @@ function main() returns ExitCode
 	let v = try await a.kick(b.handle, mine: a.handle) otherwise 0
 	_ = try await b.awaitAcked() otherwise panic("b answers once the answer has landed")
 	let result = try (v + 5) as ExitCode otherwise panic("out of range")
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	b.stop()
+	a.stop()
 	return result
 end 'main'
 
@@ -6919,7 +6826,7 @@ every service whose handle is the only caller. It is credited by the send op nam
 `maxonOpCalleeKind` road an ordinary call is credited by, which is why this needs no arm of its own.
 ```maxon
 // --- file: calc/calc.maxon
-export service Calc
+export service Calc drains
 	var count as Integer
 
 	export static function create() returns Self
@@ -6936,8 +6843,7 @@ export typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let h = spawn calc.Calc.create()
 	try h.bump(1) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -6954,7 +6860,7 @@ at the send (`promoteToOwnedString`) — which leaves the source readable, corre
 given a copy and never the author's record. Only an OWNED String is moved, so only an owned one can be read
 back too soon.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -6983,7 +6889,7 @@ error E3102: specs/services/error.a-sent-value-is-moved-and-reading-it-back-is-r
 <!-- test: error.a-sent-let-is-moved-and-reading-it-back-is-refused -->
 A `let` argument MOVES exactly as a `var` does: the send consumes the binding and a later read is E3102.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7012,7 +6918,7 @@ error E3102: specs/services/error.a-sent-let-is-moved-and-reading-it-back-is-ref
 <!-- test: a-sent-let-is-moved-and-the-service-frees-it -->
 The service becomes the sole owner of a `let` it was sent, and releases it exactly once.
 ```maxon
-service Store
+service Store drains
 	var sum as Integer
 
 	static function create() returns Self
@@ -7035,8 +6941,7 @@ function main() returns ExitCode
 	try h.keep(buf) otherwise panic("an open mailbox with room takes the send")
 	let n = try await h.total() otherwise 0
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7054,7 +6959,7 @@ kept hello padded out long enough to heap allocate 1
 A String a container also holds has a second owner on this green thread, and a send of it is correct: the box
 counts its owners, so the service and the sender each hold a counted reference to one String.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7074,8 +6979,7 @@ function main() returns ExitCode
 	held.push(buf.clone())
 	let got = try await h.keep(buf) otherwise panic("an open mailbox with room takes the send")
 	print("{got} {held.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7105,7 +7009,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7127,8 +7031,7 @@ function main() returns ExitCode
 	let p = freeze(Payload.create(7))
 	let total = forward(h, p: p)
 	print("{total} {p.n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7152,7 +7055,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7174,8 +7077,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	var p = Payload.create(7)
 	let sent = forward(h, p: p)
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try sent as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -7196,7 +7098,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7219,8 +7121,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let p = Payload.create(7)
 	let bumped = try forward(h, p: p) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return bumped
 end 'main'
 
@@ -7242,7 +7143,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7285,7 +7186,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7303,8 +7204,7 @@ function main() returns ExitCode
 	let shared = freeze(Payload.create(7))
 	let total = try (try await h.keep(shared.clone()) otherwise 0) + shared.n otherwise panic("out of range")
 	print("{total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7336,7 +7236,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7354,8 +7254,7 @@ function main() returns ExitCode
 	let holder = Holder.create(5)
 	let total = try (try await h.keep(holder.payload.clone()) otherwise 0) + holder.payload.n otherwise panic("out of range")
 	print("{total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7379,7 +7278,7 @@ type Payload
 	end 'create'
 end 'Payload'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7397,8 +7296,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let shared = freeze(Payload.create(7))
 	let bumped = try (try await h.bump(shared) otherwise 0) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return bumped
 end 'main'
 
@@ -7421,7 +7319,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Cell
+service Cell drains
 	var setting as frozen with Config
 
 	static function create(consumes setting frozen with Config) returns Self
@@ -7433,7 +7331,7 @@ service Cell
 	end 'read'
 end 'Cell'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7452,10 +7350,8 @@ function main() returns ExitCode
 	let shared = try await cell.read() otherwise panic("a running service answers")
 	let total = try (try await h.keep(shared.clone()) otherwise 0) + shared.n otherwise panic("out of range")
 	print("{total}\n")
-	cell.handle.shutdown()
-	cell.wait()
-	h.handle.shutdown()
-	h.wait()
+	cell.stop()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7481,7 +7377,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Cell
+service Cell drains
 	var setting as frozen with Config
 
 	static function create(consumes setting frozen with Config) returns Self
@@ -7493,7 +7389,7 @@ service Cell
 	end 'read'
 end 'Cell'
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -7512,10 +7408,8 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let shared = try await cell.read() otherwise panic("a running service answers")
 	let bumped = try (try await h.bump(shared.clone()) otherwise 0) as ExitCode otherwise panic("out of range")
-	cell.handle.shutdown()
-	cell.wait()
-	h.handle.shutdown()
-	h.wait()
+	cell.stop()
+	h.stop()
 	return bumped
 end 'main'
 
@@ -7544,7 +7438,7 @@ re-point it at `wasm32-wasi` beside an existing wasm sibling, and do not re-add 
 loses the facility.** While wasm refuses the facility, the wasm case carries the rule by itself.
 
 ```maxon
-service Plot
+service Plot drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7584,7 +7478,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Plot
+service Plot drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7601,8 +7495,7 @@ function main() returns ExitCode
 	let h = spawn Plot.create()
 	try h.at(Point.create(1, y: 2)) otherwise panic("an open mailbox with room takes the send")
 	try h.at(Point.create(3, y: 4)) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7646,7 +7539,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc
+service Svc drains
 	var held as Holder
 
 	static function create(consumes held Holder) returns Self
@@ -7661,8 +7554,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(Holder.create(7))
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7682,7 +7574,7 @@ nothing to refuse and the awaiter takes the container whole.
 ```maxon
 typealias IntegerArray = Array with Integer
 
-service Source
+service Source drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7705,8 +7597,7 @@ function main() returns ExitCode
 	for x in xs 'each'
 		sum = try sum + x otherwise panic("out of range")
 	end 'each'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -7728,7 +7619,7 @@ type Note
 	end 'create'
 end 'Note'
 
-service Author
+service Author drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7744,8 +7635,7 @@ function main() returns ExitCode
 	let h = spawn Author.create()
 	let note = try await h.write(4) otherwise Note.create(0)
 	print("{note.text}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7771,7 +7661,7 @@ end 'Cell'
 
 typealias CellArray = Array with Cell
 
-service Store
+service Store drains
 	var cells as CellArray
 
 	static function create() returns Self
@@ -7792,8 +7682,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let got = try await h.snapshot() otherwise CellArray.create(0)
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try got.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -7820,7 +7709,7 @@ end 'Cell'
 
 typealias CellArray = Array with Cell
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7843,8 +7732,7 @@ function main() returns ExitCode
 	cs.push(Cell.create())
 	let h = spawn Svc.create()
 	try h.take(cs) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7867,7 +7755,7 @@ two sides, so the service's lines land before `main` reads `a` back.
 ```maxon
 typealias IntegerArray = Array with Integer
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -7894,8 +7782,7 @@ function main() returns ExitCode
 		print("main {x}\n")
 	end 'each'
 	print("crossed {n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7919,7 +7806,7 @@ A `String` moved by a send is walked like every other managed argument. A clone 
 so the walk finds nothing outside the graph and the temporary crosses while `main` goes on reading and writing
 the source it was copied from. The reply sequences the two sides.
 ```maxon
-service Svc
+service Svc drains
 	var last as String
 
 	static function create() returns Self
@@ -7939,8 +7826,7 @@ function main() returns ExitCode
 	let n = try await h.keep(src.clone()) otherwise 0
 	src = "{src}!"
 	print("main {src} after the service kept {n} bytes\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -7959,7 +7845,7 @@ A slice is a temporary too: each `slice` form hands back the fresh record `slice
 the source's bytes that nothing but the send can name. It moves, the walk detaches the view onto bytes of its
 own, and `main` goes on reading and writing the source.
 ```maxon
-service Svc
+service Svc drains
 	var last as String
 
 	static function create() returns Self
@@ -7981,8 +7867,7 @@ function main() returns ExitCode
 	let m = try await h.keep(src.slice(src.startIndex(), endIndex: src.endIndex()).clone()) otherwise 0
 	src = "{src}?"
 	print("main {src} after the service kept {n} and {m} bytes\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8003,7 +7888,7 @@ record's second owner, so the record's count turns shared at the view and every 
 atomic: the service drops the String on its own green thread while this one drops the view, and neither frees the
 bytes early nor leaks them. The send is a plain move and nothing walks the String.
 ```maxon
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8022,8 +7907,7 @@ function main() returns ExitCode
 	let bytes = s.toByteArray()
 	let n = try await h.take(s) otherwise 0
 	print("service {n} view {bytes.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8051,7 +7935,7 @@ let serviceCount = 8
 
 let rounds = 100000
 
-service Reader
+service Reader drains
 	var sum as Integer
 
 	static function create() returns Self
@@ -8117,7 +8001,7 @@ let serviceCount = 8
 
 let rounds = 100000
 
-service Reader
+service Reader drains
 	var sum as Integer
 
 	static function create() returns Self
@@ -8178,7 +8062,7 @@ owner and the whole chain moves.
 ```maxon
 typealias Texts = List with String
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8198,8 +8082,7 @@ function main() returns ExitCode
 	xs.append("b {2}")
 	let h = spawn Svc.create()
 	try h.take(xs) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8247,7 +8130,7 @@ type Pair
 	end 'around'
 end 'Pair'
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8263,8 +8146,7 @@ function main() returns ExitCode
 	var bag = Bag.create()
 	let h = spawn Svc.create()
 	try h.take(Pair.around(bag)) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try bag.n as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -8300,7 +8182,7 @@ function pairedCellsAround(kept Cell, pairs Integer) returns CellArray
 	return cs
 end 'pairedCellsAround'
 
-service Svc
+service Svc drains
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
@@ -8316,8 +8198,7 @@ function main() returns ExitCode
 	var kept = Cell.create()
 	let h = spawn Svc.create(pairedCellsAround(kept, pairs: 40))
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try kept.n as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -8341,7 +8222,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader
+service Reader drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8384,7 +8265,7 @@ end 'Cell'
 
 typealias CellArray = Array with Cell
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8424,7 +8305,7 @@ end 'Cell'
 
 typealias Cells = Map with (String, Cell)
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8464,7 +8345,7 @@ end 'Cell'
 
 typealias Cells = List with Cell
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8482,8 +8363,7 @@ function main() returns ExitCode
 	xs.append(cell)
 	let h = spawn Svc.create()
 	try h.take(xs) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try cell.n as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -8500,7 +8380,7 @@ case for `Map`, which is the point: a record that holds containers is a record.
 ```maxon
 typealias Names = Map with (String, String)
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8519,8 +8399,7 @@ function main() returns ExitCode
 	m.upsert("a {1}", value: "x {2}")
 	let h = spawn Svc.create()
 	try h.take(m) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8542,7 +8421,7 @@ map would free them under `main`.
 ```maxon
 typealias Texts = Map with (String, String)
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8565,8 +8444,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let n = try await h.take(m) otherwise 0
 	print("removed {removed}, the service holds {n}, main still reads {key} and {text}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8601,7 +8479,7 @@ end 'Cell'
 
 typealias Cells = Set with Cell
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8622,8 +8500,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let n = try await h.take(s) otherwise 0
 	print("removed {removed}, the service holds {n}, main still reads {cell.n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8650,7 +8527,7 @@ end 'Cell'
 
 typealias Cells = Map with (String, Cell)
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8676,8 +8553,7 @@ function main() returns ExitCode
 	let n = try await h.take(m) otherwise 0
 	cell.n = try cell.n + 1 otherwise panic("out of range")
 	print("removed {removed}, the service read {n}, main still reads {key} and {cell.n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8695,7 +8571,7 @@ A set that keeps a member after `remove` crosses with that member, and `main` ke
 ```maxon
 typealias Names = Set with String
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8720,8 +8596,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let n = try await h.take(s) otherwise 0
 	print("removed {removed}, the service holds {n}, main still reads {gone}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8747,7 +8622,7 @@ end 'Cell'
 
 typealias Cells = Map with (String, Cell)
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8767,8 +8642,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let n = try await h.take(m) otherwise 0
 	print("crossed {n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8791,7 +8665,7 @@ union Shape
 	labelled(text String)
 end 'Shape'
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8809,8 +8683,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create()
 	try h.take(Shape.labelled("heap {1 + 1}")) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -8839,7 +8712,7 @@ union Shape
 	held(c Cell)
 end 'Shape'
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -8859,8 +8732,7 @@ function main() returns ExitCode
 	var s = Shape.held(cell)
 	let h = spawn Svc.create()
 	try h.take(s) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try cell.n as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -9454,7 +9326,7 @@ type S63
 	end 'create'
 end 'S63'
 
-service Sink
+service Sink drains
 	var seen as Level
 
 	static function create() returns Self
@@ -9475,8 +9347,7 @@ function main() returns ExitCode
 	let h = spawn Sink.create()
 	try h.take(S63.create()) otherwise panic("an open mailbox with room takes the send")
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9524,7 +9395,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc
+service Svc drains
 	var held as Pair
 
 	static function create(consumes held Pair) returns Self
@@ -9539,8 +9410,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(Pair.create())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9571,7 +9441,7 @@ function oneCellTwice() returns CellArray
 	return cs
 end 'oneCellTwice'
 
-service Svc
+service Svc drains
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
@@ -9586,8 +9456,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(oneCellTwice())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9623,7 +9492,7 @@ type Frame
 	end 'create'
 end 'Frame'
 
-service Svc
+service Svc drains
 	var frame as Frame
 
 	static function create(consumes frame Frame) returns Self
@@ -9638,8 +9507,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(Frame.create())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9662,7 +9530,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader
+service Reader drains
 	var n as Integer
 
 	static function create() returns Self
@@ -9679,8 +9547,7 @@ function main() returns ExitCode
 	let holder = Holder.around("payload {42}") as Holder
 	let n = try await r.read(holder) otherwise 0
 	print("n={n}\n")
-	r.handle.shutdown()
-	r.wait()
+	r.stop()
 	return 0
 end 'main'
 
@@ -9714,7 +9581,7 @@ function oneCellUnderTwoKeys() returns Cells
 	return m
 end 'oneCellUnderTwoKeys'
 
-service Svc
+service Svc drains
 	var cells as Cells
 
 	static function create(consumes cells Cells) returns Self
@@ -9729,8 +9596,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(oneCellUnderTwoKeys())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9761,7 +9627,7 @@ function oneCellTwice() returns Cells
 	return xs
 end 'oneCellTwice'
 
-service Svc
+service Svc drains
 	var cells as Cells
 
 	static function create(consumes cells Cells) returns Self
@@ -9776,8 +9642,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(oneCellTwice())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9810,7 +9675,7 @@ function pairedCells(pairs Integer) returns CellArray
 	return cs
 end 'pairedCells'
 
-service Svc
+service Svc drains
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
@@ -9825,8 +9690,7 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(pairedCells(40))
 	try h.report() otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9840,7 +9704,7 @@ error E3102: <fragment>:17:11: use of moved value 'c': its ownership moved to pa
 A `let` local handed to a message is MOVED: the service becomes its owner, and the sender's binding is gone
 even after the reply it awaited.
 ```maxon
-service Meter
+service Meter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -9871,7 +9735,7 @@ error E3102: specs/services/borrow.error.a-let-string-read-after-its-awaited-sen
 A clone bound to a `let` is moved by the send, and its walk meets a record of its own: the source it was
 copied from is not part of the graph, so `main` may go on writing it after the send.
 ```maxon
-service Meter
+service Meter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -9890,8 +9754,7 @@ function main() returns ExitCode
 	let n = try await h.measure(part) otherwise 0
 	src = "{src}!"
 	print("service read {n} bytes, sender wrote {src}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -9942,7 +9805,7 @@ type Shelf
 	end 'weight'
 end 'Shelf'
 
-service Keeper
+service Keeper drains
 	let shelf as Shelf
 
 	static function create(consumes shelf Shelf) returns Self
@@ -9976,10 +9839,8 @@ function main() returns ExitCode
 	let second = spawn Keeper.create(moved)
 	let secondSaw = try await second.weight() otherwise 0
 	print("var copy: service {secondSaw}, sender {unindexed.weight()}\n")
-	first.handle.shutdown()
-	first.wait()
-	second.handle.shutdown()
-	second.wait()
+	first.stop()
+	second.stop()
 	return 0
 end 'main'
 
@@ -9998,7 +9859,7 @@ A `toByteArray()` view of an owned `String` counts the String's own record, beca
 send turns that count shared, so the service's release and the view's release step one atomic count
 (`deepmove.a-string-whose-bytes-the-sender-still-views-crosses-the-send`).
 ```maxon
-service Meter
+service Meter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -10016,8 +9877,7 @@ function main() returns ExitCode
 	let bytes = s.toByteArray()
 	let n = try await h.measure(s) otherwise 0
 	print("service {n} view {bytes.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10079,7 +9939,7 @@ function digest(d Doc) returns Integer
 	return try total + noteLength(d.note) otherwise panic("out of range")
 end 'digest'
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -10103,10 +9963,8 @@ function main() returns ExitCode
 	print("first {a}\n")
 	print("second {b}\n")
 	print("sender {mine}\n")
-	two.handle.shutdown()
-	two.wait()
-	one.handle.shutdown()
-	one.wait()
+	two.stop()
+	one.stop()
 	return 0
 end 'main'
 
@@ -10148,7 +10006,7 @@ type Tree
 	end 'create'
 end 'Tree'
 
-service Tally
+service Tally drains
 	var sends as Integer
 	var letters as Integer
 
@@ -10179,8 +10037,7 @@ function main() returns ExitCode
 	let report = try await h.report() otherwise "gone"
 	print("{report}\n")
 	print("sender still reads {tree.name} with {tree.leaves.count()} leaves\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10225,7 +10082,7 @@ type Tree
 	end 'create'
 end 'Tree'
 
-service Keeper
+service Keeper drains
 	var seen as String
 
 	static function create() returns Self
@@ -10254,8 +10111,7 @@ function main() returns ExitCode
 	sendAndReturn(h)
 	let report = try await h.report() otherwise "gone"
 	print("{report}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10292,7 +10148,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10310,8 +10166,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10360,7 +10215,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -10378,8 +10233,7 @@ function main() returns ExitCode
 	let p = Pair.create() as Pair
 	let cells = try await h.look(p) otherwise 0
 	print("service counted {cells} cells\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10428,7 +10282,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc
+service Svc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -10447,8 +10301,7 @@ function main() returns ExitCode
 	let first = try await h.look(p.clone()) otherwise 0
 	let second = try await h.look(p) otherwise 0
 	print("service counted {try first + second otherwise panic("out of range")} cells\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10477,7 +10330,7 @@ type Holder
 	end 'around'
 end 'Holder'
 
-service Reader
+service Reader drains
 	var n as Integer
 
 	static function create() returns Self
@@ -10494,8 +10347,7 @@ function main() returns ExitCode
 	let holder = Holder.around("payload {42}") as Holder
 	let n = try await r.read(holder) otherwise 0
 	print("n={n}\n")
-	r.handle.shutdown()
-	r.wait()
+	r.stop()
 	return 0
 end 'main'
 
@@ -10514,7 +10366,7 @@ sends through it in a later message, while `main` goes on sending through its ow
 send and answers without waiting for the counter's reply, and `relay.forward` is answered before `main`'s own
 send goes out, so the counter has `5` in its mailbox ahead of `main`'s `2` and `main`'s reply is `7`.
 ```maxon
-service Counter
+service Counter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -10529,7 +10381,7 @@ end 'Counter'
 
 typealias CounterHandles = Array with Counter.handle
 
-service Relay
+service Relay drains
 	var peers as CounterHandles
 
 	static function create() returns Self
@@ -10558,10 +10410,8 @@ function main() returns ExitCode
 	print("relay sent {viaRelay}\n")
 	let direct = try await counter.bump(2) otherwise 0
 	print("direct {direct}\n")
-	relay.handle.shutdown()
-	relay.wait()
-	counter.handle.shutdown()
-	counter.wait()
+	relay.stop()
+	counter.stop()
 	return 0
 end 'main'
 
@@ -10594,7 +10444,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10632,8 +10482,7 @@ function main() returns ExitCode
 	let kept = try xs.get(0) otherwise panic("nothing was kept")
 	print("the service saw {seen}\n")
 	print("kept {xs.count()} holding {kept.n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10666,7 +10515,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10696,8 +10545,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	var xs = Boxes.create(0)
 	route(h, xs: xs, n: 2, way: Route.toService)
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -10726,7 +10574,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10759,8 +10607,7 @@ function main() returns ExitCode
 		end 'send'
 		trip = trip + 1
 	end 'twice'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -10789,7 +10636,7 @@ enum Route
 	toArray
 end 'Route'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10833,8 +10680,7 @@ function main() returns ExitCode
 	end 'sum'
 	print("the service saw {seen}\n")
 	print("kept {xs.count()} totalling {kept}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -10859,7 +10705,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10898,7 +10744,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10946,7 +10792,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -10993,7 +10839,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11038,7 +10884,7 @@ union Wrap
 	held(b Box)
 end 'Wrap'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11079,7 +10925,7 @@ end 'Box'
 
 typealias Boxes = Array with Box
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11118,7 +10964,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11160,7 +11006,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11200,7 +11046,7 @@ end 'Box'
 
 typealias Boxes = Array with Box
 
-service Svc
+service Svc drains
 	var kept as Boxes
 
 	static function create() returns Self
@@ -11216,8 +11062,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.keep(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11248,7 +11093,7 @@ end 'Pair'
 
 typealias Boxes = Array with Box
 
-service Svc
+service Svc drains
 	var kept as Boxes
 
 	static function create() returns Self
@@ -11265,8 +11110,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let pair = Pair.create(Box.create()) as Pair
 	try h.keep(pair) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11287,7 +11131,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11304,8 +11148,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.bump(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11330,7 +11173,7 @@ type Box
 	end 'bump'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11347,8 +11190,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11381,7 +11223,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11398,8 +11240,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11436,7 +11277,7 @@ function nudge(mutates t Holder)
 	t.inner.bump()
 end 'nudge'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11453,8 +11294,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11481,7 +11321,7 @@ function pick(t Holder) returns Counts
 	return t.items
 end 'pick'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -11499,8 +11339,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11525,7 +11364,7 @@ function work() returns Integer
 	return 5
 end 'work'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -11555,7 +11394,7 @@ typealias Wide = int(0 to u64.max)
 
 typealias Narrow = int(0 to 16)
 
-service Store
+service Store drains
 	var n as Wide
 
 	static function create() returns Self
@@ -11582,7 +11421,7 @@ error E3005: specs/services/error.a-send-argument-of-another-alias-names-the-cas
 Two services' handles are two nominal types, so handing one where the other is expected is the ordinary
 struct-identity mismatch and needs no rule of its own.
 ```maxon
-service Calc
+service Calc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -11594,7 +11433,7 @@ service Calc
 	end 'bump'
 end 'Calc'
 
-service Logger
+service Logger drains
 	var n as Integer
 
 	static function create() returns Self
@@ -11627,7 +11466,7 @@ awaitable, which is why the diagnostic names what would give this one a reply. T
 `try h.bump() otherwise …` is the one a send takes, so it is the spelling that must get this sentence rather
 than the generic "does not return a value".
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -11654,7 +11493,7 @@ error E2015: specs/services/error.a-message-that-returns-nothing-and-throws-noth
 <!-- test: send-and-await-a-reply -->
 A value-returning message is awaitable RPC.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -11675,8 +11514,7 @@ function main() returns ExitCode
 	try h.bump(3) otherwise panic("a running service with room takes the send")
 	let n = try await h.total() otherwise 0
 	let result = try n as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -11694,7 +11532,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -11712,8 +11550,7 @@ end 'Calc'
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let v = try await h.divide(10, by: 0) otherwise (e) 'oops'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		match e 'why'
 			serviceStopped or
 			cancelled then return 70
@@ -11721,8 +11558,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'oops'
 	let result = try v as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -11735,7 +11571,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: a-call-after-shutdown-fails-service-stopped -->
 A call to a stopped service fails at the send with `serviceStopped`, so the awaiter never has a reply to wait for.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -11751,16 +11587,14 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	h.handle.shutdown()
 	let v = try await h.total() otherwise (e) 'gone'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		match e 'why'
 			serviceStopped or
 			cancelled then return 9
 		end 'why'
 	end 'gone'
 	let result = try v as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -11773,7 +11607,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: error.a-reply-may-not-alias-service-state -->
 A message may not reply with its service's type: the reply would be a state, which stays with its service, and `self` the one record the service still names. The message is refused at its name.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -11787,8 +11621,7 @@ end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11808,7 +11641,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Items = Array with Integer
 
-service Store
+service Store drains
 	var items as Items
 
 	static function create() returns Self
@@ -11828,13 +11661,11 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	try h.put(4) otherwise panic("a running service with room takes the send")
 	let got = try await h.take() otherwise 'hEnded'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 2
 	end 'hEnded'
 	print("{got.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -11852,7 +11683,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Items = Array with Integer
 
-service Store
+service Store drains
 	var items as Items
 
 	static function create() returns Self
@@ -11875,14 +11706,12 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	try h.put(4) otherwise panic("a running service with room takes the send")
 	let got = try await h.take() otherwise 'refused'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 2
 	end 'refused'
 
 	print("{got.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -11895,7 +11724,7 @@ error E3900: <fragment>:18:18: 'self.items' is borrowed, not owned, so it cannot
 gives the awaiter a counted reference to the same String, which is correct because the String's box counts its
 owners.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -11911,8 +11740,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let r = try await h.echo("hi") otherwise ""
 	print("{r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -11941,7 +11769,7 @@ type Shelf
 	end 'describe'
 end 'Shelf'
 
-service Keeper
+service Keeper drains
 	let shelf as Shelf
 
 	static function create(shelf Shelf) returns Self
@@ -11957,8 +11785,7 @@ function main() returns ExitCode
 	let k = spawn Keeper.create(Shelf.create(4))
 	let text = try await k.describe() otherwise "gone"
 	print("{text}\n")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 
@@ -11975,7 +11802,7 @@ shelf of 4
 Mutual reentrancy is made unrepresentable rather than diagnosed at run time: a message never waits for another
 service's reply, so two services cannot wait on each other, and each message that awaits one is refused.
 ```maxon
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -11991,7 +11818,7 @@ service A
 	end 'ack'
 end 'A'
 
-service B
+service B drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12024,7 +11851,7 @@ error E3221: specs/services/error.two-services-that-await-each-other-are-refused
 <!-- test: a-reply-error-type-with-one-member-is-nameable -->
 A message that throws nothing fails only at the send, and that error has a name. The awaited `total()` can fail only because the service has stopped, so its error type is `SendError`, which a `throws` clause can spell: that is what lets a bare `try` propagate it out of an intermediate function. A message that also throws has its handler's error beside the send's, and a bare propagating `try await` of it is refused (see `error.bare-try-propagation-of-a-two-member-reply-is-refused`).
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -12043,8 +11870,7 @@ end 'fetch'
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let v = try fetch(h) otherwise 1
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 
@@ -12065,7 +11891,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -12104,7 +11930,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -12127,15 +11953,13 @@ end 'fetch'
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let v = try fetch(h) otherwise (e) 'oops'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		match e 'why'
 			divideByZero then return 71
 		end 'why'
 	end 'oops'
 	let result = try v as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -12153,7 +11977,7 @@ enum Halt implements Error
 	halted
 end 'Halt'
 
-service Guard
+service Guard drains
 	var count as Integer
 
 	static function create() returns Self
@@ -12191,7 +12015,7 @@ runs, so its stored reply resolves with the handler's value; a message sent afte
 `serviceStopped`, so there is no reply to wait for. The case passes by TERMINATING at all, and its exit code
 says which road each took.
 ```maxon
-service Slow
+service Slow drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12216,8 +12040,7 @@ function main() returns ExitCode
 		end 'w2'
 	end 'second'
 	let result = try (answer + stops) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -12232,7 +12055,7 @@ The reply carries a MANAGED value across green threads. It is sound for the reas
 handler's result is freshly minted in the handler's own frame, so the service gives up its only reference and
 the awaiter takes it — one owner throughout, which is what a plain refcount requires.
 ```maxon
-service Echo
+service Echo drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12247,13 +12070,11 @@ end 'Echo'
 function main() returns ExitCode
 	let h = spawn Echo.create()
 	let out = try await h.say("hi") otherwise 'gone'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 9
 	end 'gone'
 	print("{out}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -12269,7 +12090,7 @@ is dropped at statement end while the cell is still PENDING. The dropper may not
 it — so it adds the consumer ticket only, and the reply's own completion supplies the runner's half. The managed
 result nobody took is released by whichever arrives second.
 ```maxon
-service Echo
+service Echo drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12285,8 +12106,7 @@ function main() returns ExitCode
 	let h = spawn Echo.create()
 	_ = try h.say("a") otherwise panic("a running service with room takes the send")
 	_ = try h.say("b") otherwise panic("a running service with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -12302,7 +12122,7 @@ service runs, so the replier writes into a cell its awaiter has already renounce
 teardown rendezvous exists for, and freeing the cell at the drop is a clobbered green thread rather than a
 leak.
 ```maxon
-service Echo
+service Echo drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12323,8 +12143,7 @@ function main() returns ExitCode
 	_ = try h.say("a") otherwise panic("a running service with room takes the send")
 	let n = try await h.count() otherwise 0
 	let result = try n as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -12340,7 +12159,7 @@ The other order: `p`'s first cell COMPLETES while `main` is parked on the middle
 finds the runner ticket already there and reclaims; an arm that took a completed cell as merely queued would
 strand the struct invisibly, because the green-thread count the exit gate reads has already been debited.
 ```maxon
-service Echo
+service Echo drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12360,8 +12179,7 @@ function main() returns ExitCode
 	p = try h.count() otherwise panic("a running service with room takes the send")
 	let m = await p
 	let result = try (n + m) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -12377,7 +12195,7 @@ typealias Integer = int(i64.min to i64.max)
 reply that completes the cell readies the awaiter. A message body never waits, so the awaiter is `main`'s
 coroutine and the service stays a leaf; the answer comes back through the coroutine's promise.
 ```maxon
-service Inner
+service Inner drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12399,8 +12217,7 @@ function main() returns ExitCode
 	let pending = async doubled(i)
 	let v = await pending
 	let result = try v as ExitCode otherwise panic("out of range")
-	i.handle.shutdown()
-	i.wait()
+	i.stop()
 	return result
 end 'main'
 
@@ -12417,7 +12234,7 @@ E3142 and not the linearity pass's E3100: the second `await` READS a name whose 
 already handed back, and that is a use of a spent promise before it is a second await. See
 `async-linearity.md`'s *Documentation* for the one statement of how the three codes divide this family.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -12447,7 +12264,7 @@ error E3142: <fragment>:18:16: this promise was already consumed by an earlier '
 Every send throws, whatever the message itself declares — so a plain `await` of a send is E3057 by construction.
 Only the promise a send returns is awaited without `try`, when the handler cannot throw.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -12478,7 +12295,7 @@ union Trouble implements Error
 	detail(text String)
 end 'Trouble'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12498,8 +12315,7 @@ function main() returns ExitCode
 			detail(text) then print(text)
 		end 'which'
 	end 'failed'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -12517,7 +12333,7 @@ no
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var total as Tally
 
 	static function create() returns Self
@@ -12531,15 +12347,14 @@ end 'Calc'
 
 function ended()
 	let s = spawn Calc.create()
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 end 'ended'
 
 function relay()
 	ended()
 end 'relay'
 
-service Boss
+service Boss drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -12552,8 +12367,7 @@ end 'Boss'
 function main() returns ExitCode
 	let b = spawn Boss.create()
 	try b.run() otherwise ignore
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -12572,7 +12386,7 @@ function relay(b B.handle, peer A.handle) returns Integer
 	return try await b.pong(peer.clone()) otherwise 0
 end 'relay'
 
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12588,7 +12402,7 @@ service A
 	end 'ack'
 end 'A'
 
-service B
+service B drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12619,7 +12433,7 @@ HIT.** Two instances of the same service could not actually deadlock, but the re
 body — it holds its own service while it waits — and not of which instance answers. The message says the
 workaround: send the request with this service's handle and handle the reply in another message.
 ```maxon
-service Worker
+service Worker drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12654,7 +12468,7 @@ appended**: a refusal that kept only whichever wait it saw LAST would name the i
 looked only at the first would stop at the first. **Delete the `C` await and the case still refuses — which is
 the point: it must refuse WITH it, at the earliest wait.**
 ```maxon
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12672,7 +12486,7 @@ service A
 	end 'ack'
 end 'A'
 
-service B
+service B drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12684,7 +12498,7 @@ service B
 	end 'pong'
 end 'B'
 
-service C
+service C drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12725,7 +12539,7 @@ services awaiting each other is unrepresentable even behind an indirect call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12742,7 +12556,7 @@ service A
 	end 'ack'
 end 'A'
 
-service B
+service B drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12759,10 +12573,8 @@ function main() returns ExitCode
 	let b = spawn B.create()
 	let v = try await a.kick(b.handle, mine: a.handle) otherwise 0
 	let result = try v as ExitCode otherwise panic("out of range")
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	b.stop()
+	a.stop()
 	return result
 end 'main'
 ```
@@ -12788,7 +12600,7 @@ no such wait: `awaitAny` panics before it parks, `specs/await-any.md`.)
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Idle
+service Idle drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12806,8 +12618,7 @@ function main() returns ExitCode
 	try first.touch() otherwise panic("an open mailbox with room takes the send")
 	try second.touch() otherwise panic("an open mailbox with room takes the send")
 	second.wait()
-	first.handle.shutdown()
-	first.wait()
+	first.stop()
 	return 0
 end 'main'
 ```
@@ -12836,7 +12647,7 @@ typealias IntegerReplyArray = Array with IntegerReply
 
 let arrivals = 3
 
-service Sink
+service Sink drains
 	var count as Integer
 	var sum as Integer
 	var waiting as IntegerReplyArray
@@ -12869,7 +12680,7 @@ service Sink
 	end 'total'
 end 'Sink'
 
-service C
+service C drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12881,7 +12692,7 @@ service C
 	end 'value'
 end 'C'
 
-service B
+service B drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12894,7 +12705,7 @@ service B
 	end 'value'
 end 'B'
 
-service A
+service A drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12916,14 +12727,10 @@ function main() returns ExitCode
 	_ = try await sink.awaitArrived() otherwise panic("the sink answers once all three have landed")
 	let v = try await sink.total() otherwise 0
 	let result = try v as ExitCode otherwise panic("out of range")
-	a.handle.shutdown()
-	a.wait()
-	b.handle.shutdown()
-	b.wait()
-	c.handle.shutdown()
-	c.wait()
-	sink.handle.shutdown()
-	sink.wait()
+	a.stop()
+	b.stop()
+	c.stop()
+	sink.stop()
 	return result
 end 'main'
 
@@ -12954,7 +12761,7 @@ typealias ReplyPromise = Promise with Integer
 typealias ReplyPromiseArray = Array with ReplyPromise
 typealias ReplySlots = Slots with ReplyPromise
 
-service Slow
+service Slow drains
 	var n as Integer
 
 	static function create() returns Self
@@ -12975,8 +12782,7 @@ function main() returns ExitCode
 	let p = try slots.take(ready) otherwise panic("awaitAny named a slot that is in range")
 	let v = await p
 	let index = try ready as Integer otherwise panic("an index of one promise")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (index + v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -13001,7 +12807,7 @@ typealias DivideReply = Promise with (Integer, MathError)
 typealias DivideReplyArray = Array with DivideReply
 typealias DivideReplySlots = Slots with DivideReply
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -13028,8 +12834,7 @@ function main() returns ExitCode
 			divideByZero then code = 71
 		end 'why'
 	end 'oops'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return code
 end 'main'
 ```
@@ -13055,7 +12860,7 @@ type Tally
 	end 'create'
 end 'Tally'
 
-service Counter
+service Counter drains
 	var count as Integer
 
 	static function create() returns Self
@@ -13079,8 +12884,7 @@ function main() returns ExitCode
 	let p = ps.remove(0)
 	let tally = await p
 	let result = try tally.n as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -13107,7 +12911,7 @@ typealias ReplyPromise = Promise with (Integer, OtherError)
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -13145,7 +12949,7 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Slow
+service Slow drains
 	var n as Integer
 
 	static function create() returns Self
@@ -13171,8 +12975,7 @@ function main() returns ExitCode
 		end 'w'
 	end 'gone'
 	let result = try (stops + ps.count() as Integer) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -13196,7 +12999,7 @@ typealias BarePromise = Promise with Integer
 
 typealias BarePromiseArray = Array with BarePromise
 
-service Slow
+service Slow drains
 	var n as Integer
 
 	static function create() returns Self
@@ -13229,7 +13032,7 @@ every generic body in the compiler already compiles under — the companions nev
 LAYOUTS do.
 
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13245,8 +13048,7 @@ function main() returns ExitCode
 	let h = spawn Box.create(1)
 	let v = (try await h.peek() otherwise 0) as FullRangeInt
 	let result = v as ExitCode
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -13258,7 +13060,7 @@ end 'main'
 The factory's argument is the result of a generic function call, whose type is known only once that
 function's instance is: the spawn reads the instantiation off it all the same.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13278,8 +13080,7 @@ function main() returns ExitCode
 	let h = spawn Box.create(same(1 as Whole))
 	let v = try await h.peek() otherwise 0
 	let result = try v as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -13322,7 +13123,7 @@ Nothing about a companion names a type argument, so this is the case that would 
 slot were typed rather than opaque — and it is the reason a per-instantiation companion pair is not needed.
 `Small` and `Large` are two TYPES over two ranges, so the two spawns are two `GenericInstanceId`s.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13344,10 +13145,8 @@ function main() returns ExitCode
 	let x = try await a.peek() otherwise 0
 	let y = try await b.peek() otherwise 0
 	let result = try (x as Integer + y as Integer) as ExitCode otherwise panic("x as Integer + y as Integer is not an exit code")
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	b.stop()
+	a.stop()
 	return result
 end 'main'
 
@@ -13362,7 +13161,7 @@ The reply IS the state, at a type the body cannot see: one body serves every ins
 the caller and the service's own green thread each hold a counted reference to one string record, which is
 correct because the String's box counts its owners.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13378,8 +13177,7 @@ function main() returns ExitCode
 	let h = spawn Box.create("ok")
 	let s = try await h.peek() otherwise ""
 	let result = try s.byteLength() as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -13402,7 +13200,7 @@ type Item
 	end 'create'
 end 'Item'
 
-service Box uses T
+service Box drains uses T
 	export typealias Items = List with T
 	var seen as Count
 
@@ -13421,8 +13219,7 @@ end 'Box'
 function main() returns ExitCode
 	let h = spawn Box.create(Item.create("a label long enough to be a heap string"))
 	let items = try await h.all() otherwise panic("the box is running")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -13434,7 +13231,7 @@ end 'main'
 An alias of the type parameter is refused where it is WRITTEN, which is what lets the reply rule ask about a
 bare `T` and nothing else: no message can reach the state through a second spelling of `T`.
 ```maxon
-service Box uses T
+service Box drains uses T
 	export typealias Item = T
 	var item as T
 
@@ -13463,7 +13260,7 @@ what carries it anywhere else — the companion is a generic instance like any o
 `Array with Byte` is. ⚠ There is no INLINE spelling here or anywhere: `function f(xs Array with Whole)` is
 E2010 for every generic in the language, so the alias is not a service quirk.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13485,8 +13282,7 @@ end 'readIt'
 function main() returns ExitCode
 	let h = spawn Box.create(4 as Small)
 	let result = try readIt(h) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -13505,7 +13301,7 @@ co-owning store fall through to `__mm_incref` — which steps the box while the 
 `handles` share, a `refs` share AND the box. The mailbox handle count then reaches zero under a live handle,
 the service drains, and the next send fails with `serviceStopped`. **Exit 0 is the failure here**, not a crash.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13536,8 +13332,7 @@ function main() returns ExitCode
 	let box = spawn Box.create(5 as Small)
 	let holder = Holder.create(box.handle)
 	let result = try holder.ask() as ExitCode otherwise panic("out of range")
-	box.handle.shutdown()
-	box.wait()
+	box.stop()
 	return result
 end 'main'
 
@@ -13554,7 +13349,7 @@ The third road the spelling opens, and the one that proves the element type surv
 SmallBoxHandle` holds a real 8-byte handle box, and `get` hands back something a `T`-replying message can
 still be sent through.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13576,8 +13371,7 @@ function main() returns ExitCode
 	hs.push(box.handle)
 	let h = hs.get(0)
 	let s = try await h.peek() otherwise 0
-	box.handle.shutdown()
-	box.wait()
+	box.stop()
 	return s as ExitCode
 end 'main'
 
@@ -13590,7 +13384,7 @@ typealias Small = int(0 to 100)
 <!-- test: error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused -->
 A slot typed at the bare `Box.handle` names no instantiation, so a message that replies at `T` through it would have no type to reply with. A generic type is named with its arguments where it is written, so the slot is refused there (E2056); `Box.handle with Small` is the spelling that carries the reply's type.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13629,7 +13423,7 @@ steps a `handles` share, a `refs` share AND the box; the mailbox handle count re
 handle, the service drains, and the SECOND ask fails with `serviceStopped`. **This case answers 6, and 3 under that
 sabotage**, with a concrete-typed field unchanged in both directions as the control.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13665,8 +13459,7 @@ function main() returns ExitCode
 	let second = c.grab()
 	let b = try await second.peek() otherwise 0
 	let result = (a + b) as ExitCode
-	box.handle.shutdown()
-	box.wait()
+	box.stop()
 	return result
 end 'main'
 
@@ -13683,7 +13476,7 @@ co-owns the handle box through a plain `__mm_incref`, so a program whose ONLY in
 retain must still install `__mm_incref`. Nothing here allocates but the handle, which is what makes the
 case discriminating.
 ```maxon
-service Calc
+service Calc drains
 	var count as Whole
 
 	static function create() returns Self
@@ -13714,8 +13507,7 @@ function main() returns ExitCode
 	let a = holder.ask()
 	let b = holder.ask()
 	let result = try (a + b) as ExitCode otherwise panic("out of range")
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return result
 end 'main'
 
@@ -13730,7 +13522,7 @@ A reply declared at a type parameter is judged where an instantiation fixes the 
 by the `spawn`. `float` is what it fixes here, and a float travels in the reply cell like any other value: the awaiter
 reads the 1.5 the service holds.
 ```maxon
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -13746,8 +13538,7 @@ function main() returns ExitCode
 	let h = spawn Box.create(1.5 as Real)
 	let got = try await h.peek() otherwise 0.0 as Real
 	print("{got}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -13766,7 +13557,7 @@ MESSAGE gets one rule over (`error.void-message-sent-for-its-value`). It is the 
 a message of the service, so it is refused where its value is wanted instead of being looked up on the message
 roster, where it is not.
 ```maxon
-service Calc
+service Calc drains
 	var count as Whole
 
 	static function create() returns Self
@@ -13804,7 +13595,7 @@ reservation makes unreachable.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Calc
+service Calc drains
 	var n as Whole
 
 	static function create(n Whole) returns Self
@@ -13826,8 +13617,7 @@ type Outer uses U
 	function go() returns Whole
 		let h = spawn Calc.create(3)
 		let result = try await h.peek() otherwise 0
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return result
 	end 'go'
 end 'Outer'
@@ -13846,7 +13636,7 @@ The enclosing factory fixes **nothing at all**, so `Outer` would stand at its ba
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Calc
+service Calc drains
 	var n as Whole
 
 	static function create(n Whole) returns Self
@@ -13893,7 +13683,7 @@ type Other
 	end 'make'
 end 'Other'
 
-service Counter
+service Counter drains
 	export var n as Whole
 
 	static function create(seed Whole) returns Other
@@ -13951,7 +13741,7 @@ type Holder
 	end 'take'
 end 'Holder'
 
-service Worker
+service Worker drains
 	var total as Integer
 
 	static function create() returns Self
@@ -13971,8 +13761,7 @@ function main() returns ExitCode
 	let j = h.take()
 	let worker = spawn Worker.create()
 	let total = try await worker.run(j) otherwise panic("running")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -14012,7 +13801,7 @@ end 'Stack'
 
 typealias JobStack = Stack with Job
 
-service Worker
+service Worker drains
 	var total as Integer
 
 	static function create() returns Self
@@ -14033,8 +13822,7 @@ function main() returns ExitCode
 	let j = s.pop()
 	let worker = spawn Worker.create()
 	let total = try await worker.run(j) otherwise panic("running")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return try (total + current.n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -14052,7 +13840,7 @@ written. A borrowed struct parameter that nothing writes is shared instead
 ⚠ A bare LITERAL is promoted the same way (`a-string-argument-moves-into-the-service`'s third send), and a
 `String` the frame built itself is MOVED, as before; the copy is only for a `String` this frame does not own.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -14074,8 +13862,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let total = forward(h, buf: "hello")
 	print("{total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -14105,7 +13892,7 @@ one frame out. A body that BINDS what it returns has statements between the cons
 so it is fresh only when every use of the local is one that cannot take a second reference (the
 `a-reply-a-sibling-builds-in-a-local` cases at the end of this file).
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 	var last as String
 
@@ -14134,8 +13921,7 @@ function main() returns ExitCode
 	let kept = try await h.report() otherwise panic("the service holds the value and must answer for it")
 	print("caller still has {s}\n")
 	print("{kept}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -14169,7 +13955,7 @@ type Payload
 	end 'count'
 end 'Payload'
 
-service Store
+service Store drains
 	var n as Integer
 
 	static function create() returns Self
@@ -14190,8 +13976,7 @@ function main() returns ExitCode
 	try h.keep(Payload.create()) otherwise panic("a running service with room takes the send")
 	let total = try await h.total() otherwise panic("the service answers")
 	let result = try total as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -14219,7 +14004,7 @@ one, building at the send needs nothing. `a-borrowed-parameter-may-be-sent-as-a-
 is `return sliceBytes(…)`: a call to a function that IS fresh by `noteFreshReturnShape`'s criterion, ONE HOP
 away. `ProgramSignatures.closeFreshReturnForwards` is that hop.
 ```maxon
-service Store
+service Store drains
 	var n as Integer
 	var last as String
 
@@ -14248,8 +14033,7 @@ function main() returns ExitCode
 	let kept = try await h.report() otherwise panic("the service holds the value and must answer for it")
 	print("caller still has {s}\n")
 	print("{kept}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -14274,7 +14058,7 @@ compile and exit **8** — `isComplete()` answering `true` off a reclaimed cell.
 cannot stand in for it — a bare rebind consumes nothing, so there is no second consume for that pass to
 find.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -14307,7 +14091,7 @@ the value that will eventually produce an `Integer`, not an `Integer`. An untype
 compile and print the green thread's raw cell address (a different number on every run), which is the wrong
 answer this pins against.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -14339,7 +14123,7 @@ error E3005: specs/services/error.return-a-reply-as-its-result-type.maxon:15:2: 
 A reply is not a number, so it has no arithmetic. On an untyped cell word, `p + 1` would be pointer
 arithmetic on a green-thread cell address.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -14369,7 +14153,7 @@ error E2004: specs/services/error.arithmetic-on-a-reply.maxon:17:17: Cannot oper
 An `Integer` parameter does not take a reply. The cure is to `await` it and pass the RESULT — which is also
 the only spelling that keeps the cell's one owner intact. A reply renders as a `Promise` instance over its result.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -14402,7 +14186,7 @@ teardown rendezvous between the awaiter and the service loop, and exactly one ow
 `p.clone()` would hand back a second copy of the cell word, with nothing to say which of the two owned it.
 `Promise` declares no `clone`, and synthesizing one is refused at the receiver.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -14434,7 +14218,7 @@ A reply's `.inner` is library-tier surface: `promise-typing.md:promise-typing.er
 is this program refused in the user tier. A library-tier source reads it as the reply → `int` conversion. It peeks at the cell word without consuming
 the reply, so the `await` that follows still reclaims it and the program still balances to zero.
 ```maxon
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -14452,8 +14236,7 @@ function main() returns ExitCode
 	let named = p.inner > 0
 	print("names a thread {named}")
 	let result = try (await p) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -14479,7 +14262,7 @@ function work(n Integer) returns Integer
 	return try n * 2 otherwise panic("out of range")
 end 'work'
 
-service Worker
+service Worker drains
 	var total as Integer
 
 	static function create() returns Self
@@ -14501,8 +14284,7 @@ function main() returns ExitCode
 		last = try await w.add(round) otherwise 0
 	end 'rounds'
 	print("total={last}\n")
-	w.handle.shutdown()
-	w.wait()
+	w.stop()
 	return 0
 end 'main'
 ```
@@ -14531,7 +14313,7 @@ let services = 100
 
 let carveBound = 64
 
-service Probe
+service Probe drains
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -14581,7 +14363,7 @@ function compute() returns Count
 	return 3
 end 'compute'
 
-service Keeper
+service Keeper drains
 	var size as Sizer
 
 	static function create() returns Self
@@ -14600,8 +14382,7 @@ function main() returns ExitCode
 	let h = spawn Keeper.create()
 	let n = try await h.reading() otherwise 0
 	print("reading={n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -14631,7 +14412,7 @@ let backlog = 5000
 let batchPlusOne = 65
 let halfABatch = 32
 
-service Board
+service Board drains
 	var countA as Count
 	var countB as Count
 	var seenByA as Count
@@ -14666,7 +14447,7 @@ service Board
 	end 'interleaved'
 end 'Board'
 
-service Ticker
+service Ticker drains
 	var n as Count
 	var waiting as CountReplyArray
 	let isA as bool
@@ -14717,12 +14498,9 @@ function main() returns ExitCode
 	let doneB = try await askedB otherwise 0
 	let interleaved = try await board.interleaved() otherwise false
 	print("done={doneA} {doneB} interleaved={interleaved}\n")
-	a.handle.shutdown()
-	a.wait()
-	b.handle.shutdown()
-	b.wait()
-	board.handle.shutdown()
-	board.wait()
+	a.stop()
+	b.stop()
+	board.stop()
 	return 0
 end 'main'
 ```
@@ -14749,7 +14527,7 @@ function work() returns Integer
 	return 5
 end 'work'
 
-service Svc
+service Svc drains
 	var pending as IntPromiseArray
 
 	static function create() returns Self
@@ -14771,8 +14549,7 @@ function main() returns ExitCode
 	let a = try await h.start() otherwise 0
 	let b = try await h.finish() otherwise 0
 	let result = try (a + b) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -14792,7 +14569,7 @@ function work() returns Integer
 	return 5
 end 'work'
 
-service Svc
+service Svc drains
 	var held as IntPromise
 
 	static function create() returns Self
@@ -14834,7 +14611,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Svc
+service Svc drains
 	var slot as Holder
 
 	static function create() returns Self
@@ -14875,7 +14652,7 @@ typealias IntegerReplyArray = Array with IntegerReply
 
 let pollMs = 1
 
-service Slow
+service Slow drains
 	var parked as IntegerReplyArray
 
 	static function create() returns Self
@@ -14916,8 +14693,7 @@ function main() returns ExitCode
 	let a = await r1
 	let b = await r2
 	print("a={a} b={b}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -14938,7 +14714,7 @@ whose body the first never built.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Reader
+service Reader drains
 	var id as Integer
 
 	static function create() returns Self
@@ -14953,8 +14729,7 @@ end 'Reader'
 
 function main() returns ExitCode
 	let reader = spawn Reader.create()
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return 7
 end 'main'
 ```
@@ -14969,7 +14744,7 @@ program spawns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -14985,10 +14760,8 @@ end 'Box'
 function main() returns ExitCode
 	let small = spawn Box.create(1)
 	let named = spawn Box.create("one")
-	named.handle.shutdown()
-	named.wait()
-	small.handle.shutdown()
-	small.wait()
+	named.stop()
+	small.stop()
 	return 7
 end 'main'
 ```
@@ -15002,7 +14775,7 @@ message it dispatches is reached — including `Inner.read`, which nobody sends 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Inner
+service Inner drains
 	var id as Integer
 
 	static function create() returns Self
@@ -15015,7 +14788,7 @@ service Inner
 	end 'read'
 end 'Inner'
 
-service Outer
+service Outer drains
 	var id as Integer
 
 	static function create() returns Self
@@ -15033,8 +14806,7 @@ function main() returns ExitCode
 	let outer = spawn Outer.create()
 	let r = try await outer.start() otherwise 0
 	let result = try r as ExitCode otherwise panic("out of range")
-	outer.handle.shutdown()
-	outer.wait()
+	outer.stop()
 	return result
 end 'main'
 ```
@@ -15056,7 +14828,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create() returns Self
@@ -15076,8 +14848,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15102,7 +14873,7 @@ function buildReport(n Tally) returns Report
 	return Report.create(try n * 2 otherwise panic("out of range"))
 end 'buildReport'
 
-service Worker
+service Worker drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -15119,8 +14890,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15137,7 +14907,7 @@ enum SetupError implements Error
 	zeroScale
 end 'SetupError'
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function prepare(scale Tally) returns Self throws SetupError
@@ -15173,7 +14943,7 @@ A factory of a service is not a function value, since a call of it through one w
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create(scale Tally) returns Self
@@ -15196,7 +14966,7 @@ A closure in a factory may run once the factory has returned, so it makes no sta
 typealias Tally = int(0 to u64.max)
 typealias Tallies = Array with Tally
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create(scales Tallies) returns Self
@@ -15218,7 +14988,7 @@ A frozen value is shared, and the state of a service is its service's alone (E31
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create() returns Self
@@ -15250,7 +15020,7 @@ function describe(one Named) returns String
 	return "<{one.label()}>"
 end 'describe'
 
-service Worker implements Named
+service Worker drains implements Named
 	var name as String
 
 	static function create() returns Self
@@ -15287,7 +15057,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var report as Report
 
 	static function create() returns Self
@@ -15307,8 +15077,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure() otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15331,7 +15100,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var history as ReportArray
 
 	static function create() returns Self
@@ -15353,8 +15122,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15382,7 +15150,7 @@ function buildReport(n Tally) returns Report
 	return Report.create(try n * 2 otherwise panic("out of range"))
 end 'buildReport'
 
-service Worker
+service Worker drains
 	var report as Report
 
 	static function create() returns Self
@@ -15404,8 +15172,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15428,7 +15195,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Keeper
+service Keeper drains
 	var shelf as Shelf
 
 	static function create(consumes shelf Shelf) returns Self
@@ -15443,8 +15210,7 @@ end 'Keeper'
 function start(shelf Shelf) returns Tally
 	let k = spawn Keeper.create(shelf)
 	let n = try await k.count() otherwise panic("the keeper is running")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return n
 end 'start'
 
@@ -15480,7 +15246,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Surveyor
+service Surveyor drains
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -15497,8 +15263,7 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(settings)
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -15512,7 +15277,7 @@ A borrowed `String` a factory keeps in the service's state is copied, exactly as
 readable in `start`. Every other borrowed argument is still refused
 (`error.spawn-factory-argument-borrowed-from-a-parameter-refused`).
 ```maxon
-service Greeter
+service Greeter drains
 	var name as String
 
 	static function create(name String) returns Self
@@ -15527,8 +15292,7 @@ end 'Greeter'
 function start(name String) returns String
 	let g = spawn Greeter.create(name.clone())
 	let text = try await g.greet() otherwise panic("the greeter is running")
-	g.handle.shutdown()
-	g.wait()
+	g.stop()
 	return text
 end 'start'
 
@@ -15575,7 +15339,7 @@ type Outer
 	end 'create'
 end 'Outer'
 
-service Surveyor
+service Surveyor drains
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -15591,8 +15355,7 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(Outer.create(Holder.create(Settings.create(true))).holder.settings.clone())
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -15621,7 +15384,7 @@ type Report
 	end 'echo'
 end 'Report'
 
-service Worker
+service Worker drains
 	var report as Report
 
 	static function create() returns Self
@@ -15642,8 +15405,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure() otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15665,7 +15427,7 @@ type Clock
 	end 'make'
 end 'Clock'
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create() returns Self
@@ -15685,8 +15447,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let clock = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{clock.ticks}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15704,7 +15465,7 @@ enum MathError implements Error
 	divideByZero
 end 'MathError'
 
-service Calc
+service Calc drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -15728,13 +15489,11 @@ function main() returns ExitCode
 			serviceStopped or
 			cancelled then print("no answer\n")
 		end 'why'
-		calc.handle.shutdown()
-		calc.wait()
+		calc.stop()
 		return 1
 	end 'failed'
 	print("{value}\n")
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return 0
 end 'main'
 ```
@@ -15761,7 +15520,7 @@ type Cell
 	end 'create'
 end 'Cell'
 
-service Worker
+service Worker drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -15781,8 +15540,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let cell = try await worker.report() otherwise panic("the worker is running")
 	print("{cell.flags.count()}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15809,7 +15567,7 @@ type Cell
 	end 'create'
 end 'Cell'
 
-service Worker
+service Worker drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -15828,8 +15586,7 @@ function main() returns ExitCode
 	flags.push(true)
 	let cell = try await worker.wrap(flags) otherwise panic("the worker is running")
 	print("{cell.flags.count()}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -15845,7 +15602,7 @@ A message of a generic service may not return the field of type `T` that holds t
 ```maxon
 typealias Flags = Array with bool
 
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -15863,8 +15620,7 @@ function main() returns ExitCode
 	let h = spawn Box.create(flags)
 	let got = try await h.peek() otherwise panic("the box is running")
 	print("{got.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -15909,7 +15665,7 @@ end 'Holder'
 
 typealias Holders = List with Holder
 
-service Maker
+service Maker drains
 	var items as Holders
 
 	static function create(side Integer) returns Self
@@ -15928,8 +15684,7 @@ function main() returns ExitCode
 	let items = try await h.drain() otherwise panic("the maker is running")
 	let holder = try items.first() otherwise panic("the maker held one item")
 	print("{items.count()} {holder.area()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -15944,7 +15699,7 @@ handle: its box counts its owners, and a `TcpListener` crosses when its sender h
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Maker uses T
+service Maker drains uses T
 	export typealias Items = Array with T
 	var seen as Integer
 
@@ -15985,7 +15740,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create() returns Self
@@ -16006,8 +15761,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16032,7 +15786,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var scale as Tally
 
 	static function create() returns Self
@@ -16056,8 +15810,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total} {report.lines.count()}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16078,7 +15831,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var last as Tally
 
 	static function create() returns Self
@@ -16101,8 +15854,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16129,7 +15881,7 @@ type Report
 	end 'keepIn'
 end 'Report'
 
-service Worker
+service Worker drains
 	var history as ReportArray
 
 	static function create() returns Self
@@ -16151,8 +15903,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16183,7 +15934,7 @@ type Report implements Hashable, Equatable
 	end 'equals'
 end 'Report'
 
-service Worker
+service Worker drains
 	var ranks as ReportRanks
 
 	static function create() returns Self
@@ -16206,8 +15957,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16236,7 +15986,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var kept as Inner
 
 	static function create() returns Self
@@ -16258,8 +16008,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let got = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{got.inner.n}\n")
-	worker.handle.shutdown()
-	worker.wait()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16289,7 +16038,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Surveyor
+service Surveyor drains
 	var shape as Shape
 
 	static function create(side Tally) returns Self
@@ -16305,8 +16054,7 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(3)
 	let area = try await surveyor.measure() otherwise panic("the surveyor is running")
 	print("{area}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -16336,7 +16084,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Factory
+service Factory drains
 	var made as Tally
 
 	static function create() returns Self
@@ -16353,8 +16101,7 @@ function main() returns ExitCode
 	let factory = spawn Factory.create()
 	let shape = try await factory.make(4) otherwise panic("the factory is running")
 	print("{shape.area()}\n")
-	factory.handle.shutdown()
-	factory.wait()
+	factory.stop()
 	return 0
 end 'main'
 ```
@@ -16388,7 +16135,7 @@ function squareOf(side Tally) returns Shape
 	return Square.create(side)
 end 'squareOf'
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -16411,8 +16158,7 @@ function main() returns ExitCode
 	try h.measure(shape) otherwise panic("a running service with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("{total} {mine}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -16455,7 +16201,7 @@ function crateOf(consumes cells Cells) returns Shape
 	return Crate.create(cells)
 end 'crateOf'
 
-service Svc
+service Svc drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -16506,7 +16252,7 @@ function labelOf(width Tally) returns Shape
 	return Label.create("w{width}")
 end 'labelOf'
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -16528,8 +16274,7 @@ function main() returns ExitCode
 	try h.measure(shape) otherwise panic("a running service with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("{total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -16560,7 +16305,7 @@ type Label implements Shape
 	end 'area'
 end 'Label'
 
-service Factory
+service Factory drains
 	var made as Tally
 
 	static function create() returns Self
@@ -16582,8 +16327,7 @@ function main() returns ExitCode
 	_ = try factory.make(1234) otherwise panic("a running service with room takes the send")
 	let made = try await factory.count() otherwise panic("the factory is running")
 	print("{made}\n")
-	factory.handle.shutdown()
-	factory.wait()
+	factory.stop()
 	return 0
 end 'main'
 ```
@@ -16604,7 +16348,7 @@ interface Shape requires service
 	function area() returns Tally
 end 'Shape'
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -16650,7 +16394,7 @@ function sign(consumes text String) returns Shape
 	return Sign.create(text)
 end 'sign'
 
-service Shelf uses T
+service Shelf drains uses T
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -16710,7 +16454,7 @@ function squareOf(side Tally) returns Shape
 	return Square.create(side)
 end 'squareOf'
 
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(item T) returns Self where T implements Copyable
@@ -16755,7 +16499,7 @@ type Label implements Shape
 	end 'area'
 end 'Label'
 
-service Factory
+service Factory drains
 	var made as Tally
 
 	static function create() returns Self
@@ -16793,8 +16537,7 @@ function main() returns ExitCode
 			cancelled then stops = stops + 1
 		end 'again'
 	end 'gone'
-	factory.handle.shutdown()
-	factory.wait()
+	factory.stop()
 	return (stops * 10 + refused) as ExitCode
 end 'main'
 ```
@@ -16845,7 +16588,7 @@ function labelOf(width Tally) returns Shape
 	return Label.create("w{width}")
 end 'labelOf'
 
-service Calc
+service Calc drains
 	var calls as Tally
 
 	static function create() returns Self
@@ -16864,8 +16607,7 @@ function main() returns ExitCode
 	let sentArea = sent.area()
 	let n = try await h.combine(sent, scale: 10, b: labelOf(123)) otherwise panic("the calc is running")
 	print("{n} {sentArea}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -16903,7 +16645,7 @@ function counterOf() returns Counter
 	return Tick.create()
 end 'counterOf'
 
-service Svc
+service Svc drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -16920,8 +16662,7 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let c = counterOf() as Counter
 	try h.poke(c) otherwise panic("a running service with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -16954,7 +16695,7 @@ function squareOf(side Tally) returns Shape
 	return Square.create(side)
 end 'squareOf'
 
-service Keeper
+service Keeper drains
 	var last as Shape
 
 	static function create() returns Self
@@ -16970,8 +16711,7 @@ function main() returns ExitCode
 	let h = spawn Keeper.create()
 	let s = squareOf(2) as Shape
 	try h.keep(s) otherwise panic("a running service with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -17003,7 +16743,7 @@ end 'Wrapper'
 
 typealias Wrapped = Wrapper with Tally
 
-service Surveyor
+service Surveyor drains
 	var shape as Shape
 
 	static function create(side Tally) returns Self
@@ -17019,8 +16759,7 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(3)
 	let area = try await surveyor.measure() otherwise panic("the surveyor is running")
 	print("{area}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -17054,7 +16793,7 @@ function portOf(pin MachinePin) returns Shape
 	return Port.create(pin)
 end 'portOf'
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -17099,7 +16838,7 @@ type Port implements Shape
 	end 'area'
 end 'Port'
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -17142,7 +16881,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Surveyor
+service Surveyor drains
 	var shape as Shape
 
 	static function create(side Tally) returns Self
@@ -17157,8 +16896,7 @@ end 'Surveyor'
 function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(3)
 	let shape = try await surveyor.peek() otherwise panic("the surveyor is running")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return try shape.area() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -17179,7 +16917,7 @@ type Settings
 	end 'create'
 end 'Settings'
 
-service Surveyor
+service Surveyor drains
 	var settings as Settings
 
 	static function prepare(consumes settings Settings) returns Self
@@ -17200,8 +16938,7 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(Settings.create(true))
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -17235,7 +16972,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper
+service Keeper drains
 	var kept as Tally
 
 	static function create() returns Self
@@ -17252,8 +16989,7 @@ function main() returns ExitCode
 	let keeper = spawn Keeper.create()
 	let total = try await keeper.keep(Holder.create(Settings.create(true))) otherwise panic("the keeper is running")
 	print("{total}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -17282,7 +17018,7 @@ type Settings
 	end 'create'
 end 'Settings'
 
-service Surveyor
+service Surveyor drains
 	var settings as Settings
 	var label as String
 
@@ -17307,8 +17043,7 @@ function main() returns ExitCode
 	let surveyor = try spawn Surveyor.create(Settings.create(true), label: "abc") otherwise panic("the factory takes a label")
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -17342,7 +17077,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Surveyor
+service Surveyor drains
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -17358,8 +17093,7 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(Holder.create(Settings.create(true)).settings.clone())
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.handle.shutdown()
-	surveyor.wait()
+	surveyor.stop()
 	return 0
 end 'main'
 ```
@@ -17392,7 +17126,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper
+service Keeper drains
 	var kept as Tally
 
 	static function create() returns Self
@@ -17409,8 +17143,7 @@ function main() returns ExitCode
 	let keeper = spawn Keeper.create()
 	let total = try await keeper.keep(Holder.create(Holder.create(Settings.create(true)).settings.clone())) otherwise panic("the keeper is running")
 	print("{total}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -17456,7 +17189,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper
+service Keeper drains
 	var kept as Tally
 
 	static function create() returns Self
@@ -17481,8 +17214,7 @@ function main() returns ExitCode
 	let mark = Namer.create("ab").name.byteLength() as Tally
 	let total = try await keeper.keep(Holder.create(try parseSettings(Namer.create("on").name) otherwise panic("the settings parse")), label: "{Namer.create("ab").name}cde") otherwise panic("the keeper is running")
 	print("{mark} {total}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -17515,7 +17247,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Surveyor
+service Surveyor drains
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
@@ -17537,8 +17269,7 @@ function main() returns ExitCode
 	let surveyor2 = spawn Surveyor.create(Holder.create(Settings.create(true)).settings.clone())
 	let total = measureWith(surveyor2.handle, extra: Holder.create(Holder.create(Settings.create(false)).settings.clone()))
 	print("{total}\n")
-	surveyor2.handle.shutdown()
-	surveyor2.wait()
+	surveyor2.stop()
 	return 0
 end 'main'
 ```
@@ -17554,7 +17285,7 @@ A send moves the reference and consumes the sender's `var`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -17585,7 +17316,7 @@ error E3102: specs/services/services.a-var-string-sent-to-a-service-is-moved.max
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -17608,8 +17339,7 @@ function main() returns ExitCode
 	fill(word, n: 2)
 	let loud = try await h.shout(word) otherwise "stopped"
 	print("{loud}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -17625,7 +17355,7 @@ The same cell-resident `var`, read after the send.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -17662,7 +17392,7 @@ value moves to the service while the closure goes on reading the first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -17682,8 +17412,7 @@ function main() returns ExitCode
 	word = "second padded out long enough to heap allocate {1}"
 	let loud = try await h.shout(word) otherwise "stopped"
 	print("{loud} {peek()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -17697,7 +17426,7 @@ use after move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var count as Integer
 
 	static function create() returns Self
@@ -17743,7 +17472,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -17781,7 +17510,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -17824,7 +17553,7 @@ type Box
 	end 'doubled'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -17861,7 +17590,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Svc
+service Svc drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -17900,7 +17629,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Words = Array with String
 
-service Summer
+service Summer drains
 	var total as Integer
 
 	static function create() returns Self
@@ -17939,7 +17668,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Words = Array with String
 
-service Summer
+service Summer drains
 	var total as Integer
 
 	static function create() returns Self
@@ -17978,7 +17707,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Words = Array with String
 
-service Summer
+service Summer drains
 	var total as Integer
 
 	static function create() returns Self
@@ -18004,8 +17733,7 @@ function main() returns ExitCode
 	end 'each'
 	let r = try await h.add(items) otherwise 0
 	print("{seen} {r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18037,7 +17765,7 @@ type Outer
 	end 'create'
 end 'Outer'
 
-service Holder
+service Holder drains
 	var total as Integer
 
 	static function create() returns Self
@@ -18080,7 +17808,7 @@ type Job
 	end 'create'
 end 'Job'
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -18110,7 +17838,7 @@ typealias Tally = int(0 to 1000)
 
 typealias Op = function(Tally) returns Tally
 
-service Maker
+service Maker drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -18140,7 +17868,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias WorkerHandleArray = Array with Worker.owner
 
-service Worker
+service Worker drains
 	var total as Integer
 
 	static function create() returns Self
@@ -18187,7 +17915,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias WorkerHandleArray = Array with Worker.owner
 
-service Worker
+service Worker drains
 	var total as Integer
 
 	static function create() returns Self
@@ -18251,7 +17979,7 @@ type Point
 	end 'create'
 end 'Point'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18274,8 +18002,7 @@ function main() returns ExitCode
 	let v = p
 	let r = try await h.show(v) otherwise 0
 	print("{r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18301,7 +18028,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18343,7 +18070,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var kept as Box
 
 	static function create() returns Self
@@ -18386,7 +18113,7 @@ type Person
 	end 'create'
 end 'Person'
 
-service Greeter
+service Greeter drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18406,8 +18133,7 @@ function main() returns ExitCode
 	let v = b
 	let r = try await h.greet(v.name) otherwise ""
 	print("{r} {v.age}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18439,7 +18165,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var kept as Box
 
 	static function create() returns Self
@@ -18479,7 +18205,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18523,7 +18249,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18577,7 +18303,7 @@ type Picker
 	end 'pick'
 end 'Picker'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18598,8 +18324,7 @@ function main() returns ExitCode
 	let w = c.pick(b)
 	let r = try await h.keep(b) otherwise 0
 	print("{w.n} {r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18625,7 +18350,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18673,7 +18398,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18715,7 +18440,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18738,8 +18463,7 @@ function main() returns ExitCode
 	end 'first'
 	let r = try await h.keepAll(boxes) otherwise 0
 	print("{r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18765,7 +18489,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18809,7 +18533,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Worker
+service Worker drains
 	var held as Box
 
 	static function create(consumes held Box) returns Self
@@ -18850,7 +18574,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18870,8 +18594,7 @@ function main() returns ExitCode
 	let w = b.clone()
 	let r = try await h.keep(freeze(b)) otherwise 0
 	print("{w.n} {r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18896,7 +18619,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18946,7 +18669,7 @@ end 'Cell'
 
 typealias CountCell = Cell with Count
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -18966,8 +18689,7 @@ function main() returns ExitCode
 	let w = b.clone()
 	let r = try await h.keep(freeze(b)) otherwise 0
 	print("{w.v} {r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -18989,7 +18711,7 @@ union Note
 	blank
 end 'Note'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -19016,8 +18738,7 @@ function main() returns ExitCode
 		blank gives 0
 	end 'note'
 	print("{r} {mine}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -19043,7 +18764,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -19063,8 +18784,7 @@ function main() returns ExitCode
 	boxes.push(b)
 	let r = try await h.keep(b) otherwise 0
 	print("{r} {boxes.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -19086,7 +18806,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -19133,7 +18853,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -19162,8 +18882,7 @@ function main() returns ExitCode
 	let x = try made(true) otherwise spare()
 	let r = try await h.keep(x) otherwise 0
 	print("{r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -19211,7 +18930,7 @@ A message parameter spelled `lib.Names`, an alias of `Array with String` declare
 export typealias Names = Array with String
 
 // --- file: main.maxon
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -19230,8 +18949,7 @@ function main() returns ExitCode
 	var tags = lib.Names.create(0) as lib.Names
 	tags.push("a")
 	let got = try await h.keep(tags) otherwise panic("the store is open")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try got as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -19274,7 +18992,7 @@ export type Plate implements Named
 end 'Plate'
 
 // --- file: main.maxon
-service Store
+service Store drains
 	var seen as Count
 
 	static function create() returns Self
@@ -19302,8 +19020,7 @@ function main() returns ExitCode
 	let loudness = try await h.volume(lib.Mode.loud) otherwise panic("the store is open")
 	let tagged = try await h.tag(lib.Plate.create(5)) otherwise panic("the store is open")
 	let result = try (weighed + loudness + tagged) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -19319,7 +19036,7 @@ program that reaches that body: `main` calls `startProbe`, which gets its answer
 // --- stdlib-overlay: core/Interfaces.maxon
 public typealias ProbeCount = int(i64.min to i64.max)
 
-public service Probe
+public service Probe drains
 	var calls as ProbeCount
 
 	public static function create() returns Self
@@ -19335,8 +19052,7 @@ end 'Probe'
 public function startProbe() returns ProbeCount
 	let probe = spawn Probe.create()
 	let answer = try await probe.ping() otherwise 0
-	probe.handle.shutdown()
-	probe.wait()
+	probe.stop()
 	return answer
 end 'startProbe'
 
@@ -19360,7 +19076,7 @@ spawn lowers to. The scheduler install is never reached.
 // --- stdlib-overlay: core/Interfaces.maxon
 public typealias ProbeCount = int(0 to 1000)
 
-public service Probe
+public service Probe drains
 	var calls as ProbeCount
 
 	public static function create() returns Self
@@ -19376,8 +19092,7 @@ end 'Probe'
 public function startProbe() returns ProbeCount
 	let probe = spawn Probe.create()
 	let calls = try await probe.ping() otherwise 0
-	probe.handle.shutdown()
-	probe.wait()
+	probe.stop()
 	return calls
 end 'startProbe'
 
@@ -19399,7 +19114,7 @@ into it is refused with `E3104` naming the reply cell the awaited send mints, be
 // --- stdlib-overlay: core/Interfaces.maxon
 public typealias ProbeCount = int(0 to 1000)
 
-public service Probe
+public service Probe drains
 	var calls as ProbeCount
 
 	public static function create() returns Self
@@ -19420,8 +19135,7 @@ end 'askProbe'
 function main() returns ExitCode
 	let probe = spawn Probe.create()
 	let calls = askProbe(probe.handle)
-	probe.handle.shutdown()
-	probe.wait()
+	probe.stop()
 	return try calls as ExitCode otherwise 1
 end 'main'
 ```
@@ -19448,7 +19162,7 @@ service's `finish` closes the connection when `main` ends the service.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo implements Ends
+service Echo drains implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19486,8 +19200,7 @@ function main() returns ExitCode
 	let served = await reply
 	print("{heard} {served}\n")
 	try out.close() otherwise ignore
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -19507,7 +19220,7 @@ it has the bytes it waits for, because a read answers what has arrived, which ma
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo implements Ends
+service Echo drains implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19548,8 +19261,7 @@ function main() returns ExitCode
 	let served = await reply
 	print("{served}\n")
 	try out.close() otherwise ignore
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -19570,7 +19282,7 @@ typealias Tally = int(0 to 1000000)
 
 typealias Clients = Array with TcpClient
 
-service Echo implements Ends
+service Echo drains implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19605,8 +19317,7 @@ function main() returns ExitCode
 		end 'closeHeld'
 		try listener.close() otherwise ignore
 		try out.close() otherwise ignore
-		echo.handle.shutdown()
-		echo.wait()
+		echo.stop()
 		return 4
 	end 'closedExit3'
 	let served = await reply
@@ -19616,8 +19327,7 @@ function main() returns ExitCode
 		try held.close() otherwise ignore
 	end 'closeHeld'
 	try listener.close() otherwise ignore
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -19631,7 +19341,7 @@ error E3102: <fragment>:34:31: use of moved value 'accepted': its ownership move
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo implements Ends
+service Echo drains implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
@@ -19696,7 +19406,7 @@ type Port implements Speaker
 	end 'speak'
 end 'Port'
 
-service Stage
+service Stage drains
 	var heard as Tally
 	var speaker as Speaker
 
@@ -19726,29 +19436,25 @@ function main() returns ExitCode
 	let stage = spawn Stage.create(accepted)
 	let reply = try stage.perform() otherwise 'serveRefused'
 		try out.close() otherwise ignore
-		stage.handle.shutdown()
-		stage.wait()
+		stage.stop()
 		return 4
 	end 'serveRefused'
 	_ = try out.send("interface") otherwise 'sendRefused'
 		reply.cancel()
 		try out.close() otherwise ignore
-		stage.handle.shutdown()
-		stage.wait()
+		stage.stop()
 		return 5
 	end 'sendRefused'
 	let heard = try out.readSome(64) otherwise 'readRefused'
 		reply.cancel()
 		try out.close() otherwise ignore
-		stage.handle.shutdown()
-		stage.wait()
+		stage.stop()
 		return 6
 	end 'readRefused'
 	let performed = await reply
 	print("{String.from(heard)} {performed}\n")
 	try out.close() otherwise ignore
-	stage.handle.shutdown()
-	stage.wait()
+	stage.stop()
 	return 0
 end 'main'
 ```
@@ -19764,7 +19470,7 @@ service in the first place.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Acceptor implements Ends
+service Acceptor drains implements Ends
 	var listener as TcpListener
 	var accepted as Tally
 
@@ -19787,46 +19493,39 @@ function main() returns ExitCode
 	let port = listener.port()
 	let acceptor = spawn Acceptor.create(listener)
 	let pending = try acceptor.next() otherwise 'acceptorEnded'
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 2
 	end 'acceptorEnded'
 	var out = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused3x23'
 		var late = try await pending otherwise 'noConnection'
-			acceptor.handle.shutdown()
-			acceptor.wait()
+			acceptor.stop()
 			return 3
 		end 'noConnection'
 		try late.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 3
 	end 'refused3x23'
 	var served = try await pending otherwise 'outEnded'
 		try out.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 4
 	end 'outEnded'
 	_ = try out.send("accepted") otherwise 'outEnded'
 		try out.close() otherwise ignore
 		try served.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 5
 	end 'outEnded'
 	let heard = try served.readSome(64) otherwise 'outEnded'
 		try out.close() otherwise ignore
 		try served.close() otherwise ignore
-		acceptor.handle.shutdown()
-		acceptor.wait()
+		acceptor.stop()
 		return 6
 	end 'outEnded'
 	print("{String.from(heard)}\n")
 	try out.close() otherwise ignore
 	try served.close() otherwise ignore
-	acceptor.handle.shutdown()
-	acceptor.wait()
+	acceptor.stop()
 	return 0
 end 'main'
 ```
@@ -19844,7 +19543,7 @@ owner and crosses back to the caller.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Dialer
+service Dialer drains
 	var port as NetworkPort
 	var dialled as Tally
 
@@ -19863,52 +19562,45 @@ function main() returns ExitCode
 	let dialer = spawn Dialer.create(listener.port())
 	let pending = try dialer.next() otherwise 'listenerEnded'
 		try listener.close() otherwise ignore
-		dialer.handle.shutdown()
-		dialer.wait()
+		dialer.stop()
 		return 2
 	end 'listenerEnded'
 	var peer = try listener.accept() otherwise 'refused3x22'
 		var late = try await pending otherwise 'noConnection'
 			try listener.close() otherwise ignore
-			dialer.handle.shutdown()
-			dialer.wait()
+			dialer.stop()
 			return 3
 		end 'noConnection'
 		try late.close() otherwise ignore
 		try listener.close() otherwise ignore
-		dialer.handle.shutdown()
-		dialer.wait()
+		dialer.stop()
 		return 3
 	end 'refused3x22'
 	var dialled = try await pending otherwise 'listenerEnded'
 		try listener.close() otherwise ignore
 		try peer.close() otherwise ignore
-		dialer.handle.shutdown()
-		dialer.wait()
+		dialer.stop()
 		return 4
 	end 'listenerEnded'
 	_ = try peer.send("dialled") otherwise 'listenerEnded'
 		try listener.close() otherwise ignore
 		try peer.close() otherwise ignore
 		try dialled.close() otherwise ignore
-		dialer.handle.shutdown()
-		dialer.wait()
+		dialer.stop()
 		return 5
 	end 'listenerEnded'
 	let heard = try dialled.readSome(64) otherwise 'listenerEnded'
 		try listener.close() otherwise ignore
 		try peer.close() otherwise ignore
 		try dialled.close() otherwise ignore
-		dialer.handle.shutdown()
-		dialer.wait()
+		dialer.stop()
 		return 6
 	end 'listenerEnded'
 	print("{String.from(heard)}\n")
 	try listener.close() otherwise ignore
 	try peer.close() otherwise ignore
 	try dialled.close() otherwise ignore
-	dialer.handle.shutdown()
-	dialer.wait()
+	dialer.stop()
 	return 0
 end 'main'
 ```
@@ -19937,7 +19629,7 @@ type Box
 	end 'makeExtra'
 end 'Box'
 
-service Maker
+service Maker drains
 	var made as Tally
 
 	static function create() returns Self
@@ -19953,13 +19645,11 @@ end 'Maker'
 function main() returns ExitCode
 	let maker = spawn Maker.create()
 	let box = try await maker.next() otherwise 'makerEnded'
-		maker.handle.shutdown()
-		maker.wait()
+		maker.stop()
 		return 1
 	end 'makerEnded'
 	print("{box.n}\n")
-	maker.handle.shutdown()
-	maker.wait()
+	maker.stop()
 	return 0
 end 'main'
 ```
@@ -19988,7 +19678,7 @@ type Box
 	end 'makeExtra'
 end 'Box'
 
-service Shelf
+service Shelf drains
 	var held as Box
 
 	static function create() returns Self
@@ -20007,20 +19697,17 @@ end 'Shelf'
 function main() returns ExitCode
 	let shelf = spawn Shelf.create()
 	try shelf.keep(Box.make(7)) otherwise 'keepRefused'
-		shelf.handle.shutdown()
-		shelf.wait()
+		shelf.stop()
 		return 1
 	end 'keepRefused'
 
 	let total = try await shelf.total() otherwise 'totalRefused'
-		shelf.handle.shutdown()
-		shelf.wait()
+		shelf.stop()
 		return 2
 	end 'totalRefused'
 
 	print("{total}\n")
-	shelf.handle.shutdown()
-	shelf.wait()
+	shelf.stop()
 	return 0
 end 'main'
 ```
@@ -20044,7 +19731,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sleeper
+service Sleeper drains
 	var held as Napped
 
 	static function create() returns Self
@@ -20084,7 +19771,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-service Sleepers
+service Sleepers drains
 	var held as NapArray
 
 	static function create(naps Count) returns Self
@@ -20119,7 +19806,7 @@ and the factory's output appears only once the spawner waits for the service.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Greeter
+service Greeter drains
 	var greeted as Tally
 
 	static function create() returns Self
@@ -20136,13 +19823,11 @@ function main() returns ExitCode
 	let g = spawn Greeter.create()
 	print("spawn returned\n")
 	let n = try await g.total() otherwise 'gEnded'
-		g.handle.shutdown()
-		g.wait()
+		g.stop()
 		return 1
 	end 'gEnded'
 	print("total={n}\n")
-	g.handle.shutdown()
-	g.wait()
+	g.stop()
 	return 0
 end 'main'
 ```
@@ -20161,7 +19846,7 @@ service's thread, and the one it keeps is the service's to release.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Box uses T
+service Box drains uses T
 	var item as T
 	var extra as Whole
 
@@ -20177,13 +19862,11 @@ end 'Box'
 function main() returns ExitCode
 	let h = spawn Box.create("a label long enough to be a heap string", extra: 7)
 	let n = try await h.extraOf() otherwise 'hEnded'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 1
 	end 'hEnded'
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -20199,7 +19882,7 @@ The `spawn` of `create` and of `createCounted` runs the factory it names on the 
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Sink
+service Sink drains
 	var seen as Whole
 
 	static function create(label String) returns Self
@@ -20222,24 +19905,18 @@ function main() returns ExitCode
 	let a = spawn Sink.create("a label long enough to be a heap string")
 	let b = spawn Sink.createCounted(5)
 	let first = try await a.total() otherwise 'aEnded'
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		b.stop()
+		a.stop()
 		return 1
 	end 'aEnded'
 	let second = try await b.total() otherwise 'aEnded'
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		b.stop()
+		a.stop()
 		return 2
 	end 'aEnded'
 	print("{first} {second}\n")
-	a.handle.shutdown()
-	a.wait()
-	b.handle.shutdown()
-	b.wait()
+	a.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -20256,7 +19933,7 @@ thread, so the service starts from exactly the values an ordinary call would hav
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Calc
+service Calc drains
 	var value as Whole
 
 	static function create(first Whole, scale Whole = 10, offset Whole = 1) returns Self
@@ -20272,24 +19949,18 @@ function main() returns ExitCode
 	let a = spawn Calc.create(3, offset: 5, scale: 2)
 	let b = spawn Calc.create(4)
 	let first = try await a.total() otherwise 'aEnded'
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		b.stop()
+		a.stop()
 		return 1
 	end 'aEnded'
 	let second = try await b.total() otherwise 'aEnded'
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		b.stop()
+		a.stop()
 		return 2
 	end 'aEnded'
 	print("{first} {second}\n")
-	a.handle.shutdown()
-	a.wait()
-	b.handle.shutdown()
-	b.wait()
+	a.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -20324,7 +19995,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Plot
+service Plot drains
 	var count as Whole
 	var span as Area
 
@@ -20340,8 +20011,7 @@ end 'Plot'
 function main() returns ExitCode
 	let p = spawn Plot.create(1, b: 0.5, shape: Square.create(2.0), c: 2, d: 1.5, e: 3, f: 2.5, g: 4, h: 3.5, i: 5)
 	try p.show() otherwise panic("an open mailbox with room takes the send")
-	p.handle.shutdown()
-	p.wait()
+	p.stop()
 	return 0
 end 'main'
 ```
@@ -20363,7 +20033,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20383,13 +20053,11 @@ function main() returns ExitCode
 	let g = try spawn Gate.create(true) otherwise return 1
 	print("spawn returned\n")
 	let n = try await g.state() otherwise 'gEnded'
-		g.handle.shutdown()
-		g.wait()
+		g.stop()
 		return 1
 	end 'gEnded'
 	print("state={n}\n")
-	g.handle.shutdown()
-	g.wait()
+	g.stop()
 	return 0
 end 'main'
 ```
@@ -20414,7 +20082,7 @@ enum StartError implements Error
 	exhausted
 end 'StartError'
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create(code Whole) returns Self throws StartError
@@ -20442,8 +20110,7 @@ function main() returns ExitCode
 		return 0
 	end 'failed'
 	print("started\n")
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 1
 end 'main'
 ```
@@ -20467,7 +20134,7 @@ union StartError implements Error
 	exhausted(limit Whole)
 end 'StartError'
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create(code Whole) returns Self throws StartError
@@ -20493,8 +20160,7 @@ function attempt(code Whole)
 		return
 	end 'failed'
 	print("started\n")
-	gate2.handle.shutdown()
-	gate2.wait()
+	gate2.stop()
 end 'attempt'
 
 function main() returns ExitCode
@@ -20521,7 +20187,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20579,7 +20245,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20598,11 +20264,9 @@ function main() returns ExitCode
 	try 'starting'
 		let g = spawn Gate.create(true)
 		print("first started\n")
-		g.handle.shutdown()
-		g.wait()
+		g.stop()
 		let h = spawn Gate.create(false)
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		print("unreachable\n")
 	end 'starting' otherwise (e) 'failed'
 		match e 'which'
@@ -20630,7 +20294,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Box uses T
+service Box drains uses T
 	var item as T
 	var extra as Whole
 
@@ -20649,21 +20313,18 @@ end 'Box'
 function main() returns ExitCode
 	let h = try spawn Box.create("a label long enough to be a heap string", extra: 7) otherwise return 1
 	let n = try await h.extraOf() otherwise 'hEnded'
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return 1
 	end 'hEnded'
 	print("{n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let box = try spawn Box.create(5, extra: -1) otherwise (e) 'failed'
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
 		return 0
 	end 'failed'
-	box.handle.shutdown()
-	box.wait()
+	box.stop()
 	return 1
 end 'main'
 ```
@@ -20685,7 +20346,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Box uses T
+service Box drains uses T
 	var item as T
 	var extra as Whole
 
@@ -20708,8 +20369,7 @@ function main() returns ExitCode
 		end 'which'
 		return 0
 	end 'failed'
-	box.handle.shutdown()
-	box.wait()
+	box.stop()
 	return 1
 end 'main'
 ```
@@ -20749,7 +20409,7 @@ type Square implements Shape
 	end 'area'
 end 'Square'
 
-service Plot
+service Plot drains
 	var count as Whole
 	var span as Area
 
@@ -20768,21 +20428,18 @@ end 'Plot'
 function main() returns ExitCode
 	let p = try spawn Plot.create(1, b: 0.5, shape: Square.create(2.0), c: 2, d: 1.5, e: 3, f: 2.5, g: 4, h: 3.5, i: 5) otherwise return 1
 	let line = try await p.summary() otherwise 'summaryRefused'
-		p.handle.shutdown()
-		p.wait()
+		p.stop()
 		return 1
 	end 'summaryRefused'
 	print("{line}\n")
-	p.handle.shutdown()
-	p.wait()
+	p.stop()
 	let second = try spawn Plot.create(-1, b: 0.5, shape: Square.create(2.0), c: 2, d: 1.5, e: 3, f: 2.5, g: 4, h: 3.5, i: 5) otherwise (e) 'failed'
 		match e 'which'
 			empty then print("empty\n")
 		end 'which'
 		return 0
 	end 'failed'
-	second.handle.shutdown()
-	second.wait()
+	second.stop()
 	return 1
 end 'main'
 ```
@@ -20806,7 +20463,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Worker
+service Worker drains
 	var id as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -20821,7 +20478,7 @@ service Worker
 	end 'ident'
 end 'Worker'
 
-service Manager
+service Manager drains
 	var launched as Whole
 
 	static function create() returns Self
@@ -20855,7 +20512,7 @@ against the new service itself.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Worker
+service Worker drains
 	var id as Whole
 
 	static function create(id Whole) returns Self
@@ -20868,7 +20525,7 @@ service Worker
 end 'Worker'
 
 typealias Workers = Array with Worker.owner
-service Manager implements Ends
+service Manager drains implements Ends
 	var launched as Whole
 	var workers as Workers
 
@@ -20894,28 +20551,23 @@ end 'Manager'
 function main() returns ExitCode
 	let manager = spawn Manager.create()
 	let first = try await manager.launch(7) otherwise 'firstRefused'
-		manager.handle.shutdown()
-		manager.wait()
+		manager.stop()
 		return 1
 	end 'firstRefused'
 	let second = try await manager.launch(9) otherwise 'secondRefused'
-		manager.handle.shutdown()
-		manager.wait()
+		manager.stop()
 		return 1
 	end 'secondRefused'
 	let a = try await first.ident() otherwise 'firstIdentRefused'
-		manager.handle.shutdown()
-		manager.wait()
+		manager.stop()
 		return 1
 	end 'firstIdentRefused'
 	let b = try await second.ident() otherwise 'secondIdentRefused'
-		manager.handle.shutdown()
-		manager.wait()
+		manager.stop()
 		return 1
 	end 'secondIdentRefused'
 	print("{a} {b}\n")
-	manager.handle.shutdown()
-	manager.wait()
+	manager.stop()
 	return 0
 end 'main'
 ```
@@ -20939,7 +20591,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Ledger
+service Ledger drains
 	var label as String
 	var total as Whole
 
@@ -20964,8 +20616,7 @@ function attempt(consumes ids WholeArray) returns bool
 		return false
 	end 'failed'
 
-	started.handle.shutdown()
-	started.wait()
+	started.stop()
 	return true
 end 'attempt'
 
@@ -20978,14 +20629,12 @@ function main() returns ExitCode
 	more.push(3)
 	let kept = try spawn Ledger.create("a label long enough to be a heap string", ids: more) otherwise return 1
 	let n = try await kept.size() otherwise 'sizeRefused'
-		kept.handle.shutdown()
-		kept.wait()
+		kept.stop()
 		return 1
 	end 'sizeRefused'
 
 	print("{n}\n")
-	kept.handle.shutdown()
-	kept.wait()
+	kept.stop()
 	return 0
 end 'main'
 ```
@@ -21007,7 +20656,7 @@ enum StartError implements Error
 	refused
 end 'StartError'
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create(ok bool) returns Self throws StartError
@@ -21037,7 +20686,7 @@ A `try` handles a failure, so a factory that cannot throw makes `try spawn` refu
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Gate
+service Gate drains
 	var open as Whole
 
 	static function create() returns Self
@@ -21066,7 +20715,7 @@ every start sees its own arguments.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
-service Worker uses T
+service Worker drains uses T
 	typealias Items = Array with T
 	var items as Items
 	var extra as Whole
@@ -21097,8 +20746,7 @@ type Pool uses T
 	function launch() returns Whole
 		let w = spawn Worker.create("a label long enough to be a heap string", extra: self.jobs.count() as Whole)
 		let n = try await w.total() otherwise panic("the worker is running")
-		w.handle.shutdown()
-		w.wait()
+		w.stop()
 		return n
 	end 'launch'
 end 'Pool'
@@ -21110,8 +20758,7 @@ typealias WordPool = Pool with String
 function plain() returns Whole
 	let w = spawn Worker.create("another label long enough to be a heap string", extra: 100)
 	let n = try await w.total() otherwise panic("the worker is running")
-	w.handle.shutdown()
-	w.wait()
+	w.stop()
 	return n
 end 'plain'
 
@@ -21136,7 +20783,7 @@ end 'main'
 Directories `a/` and `b/` each export a `service Calc`, and each spawns the bare `Calc` of its own directory: the name resolves against the spawning file's directory, so each handle's `bump` runs in its own directory's service.
 ```maxon
 // --- file: a/calc.maxon
-export service Calc
+export service Calc drains
 	var count as ExitCode
 
 	export static function create() returns Self
@@ -21152,13 +20799,12 @@ end 'Calc'
 export function runA() returns ExitCode
 	let h = spawn Calc.create()
 	let total = try await h.bump(2) otherwise 99
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return total
 end 'runA'
 
 // --- file: b/calc.maxon
-export service Calc
+export service Calc drains
 	var count as ExitCode
 
 	export static function create() returns Self
@@ -21174,8 +20820,7 @@ end 'Calc'
 export function runB() returns ExitCode
 	let h = spawn Calc.create()
 	let total = try await h.bump(30) otherwise 99
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return total
 end 'runB'
 
@@ -21185,10 +20830,8 @@ function main() returns ExitCode
 	let other = spawn b.Calc.create()
 	let first = try await direct.bump(1) otherwise 99
 	let second = try await other.bump(2) otherwise 99
-	direct.handle.shutdown()
-	direct.wait()
-	other.handle.shutdown()
-	other.wait()
+	direct.stop()
+	other.stop()
 	return try a.runA() + b.runB() + first + second otherwise panic("out of range")
 end 'main'
 ```

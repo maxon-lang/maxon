@@ -5654,7 +5654,7 @@ function grow(mutates s String)
 	s = "{s}+"
 end 'grow'
 
-service Sampler
+service Sampler drains
 	var keep as Tag
 	var handled as Amount
 
@@ -5679,8 +5679,7 @@ function main() returns ExitCode
 	end 'send'
 	let n = try await s.report() otherwise 0
 	print("{n}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```

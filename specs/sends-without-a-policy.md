@@ -24,7 +24,7 @@ split into modules. The error names the kind, and the function that sends it or 
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -103,7 +103,7 @@ The program above in modules, with the same two errors: the send, which lies in 
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -184,7 +184,7 @@ error E3957: b/specs/sends-without-a-policy/two-conformances-that-reach-one-send
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -252,7 +252,7 @@ The program above with `logs` in another module, which publishes both kinds.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -320,7 +320,7 @@ error E3957: specs/sends-without-a-policy/a-conformance-that-reaches-two-kinds-i
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -388,7 +388,7 @@ The runtime feeds `childStopped` from two posts, and its handler reaches two kin
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -404,7 +404,7 @@ export service Log
 	end 'note'
 end 'Log'
 
-export service Child
+export service Child drains
 	var id as Tag
 
 	export static function create(id Tag) returns Self
@@ -420,7 +420,7 @@ export function logs(n Tag) returns Tag
 	return n
 end 'logs'
 
-export service Sup
+export service Sup drains
 	var seen as Tag
 
 	export static function create() returns Self
@@ -480,7 +480,7 @@ The program above with the posts in another module than the sends.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -496,7 +496,7 @@ export service Log
 	end 'note'
 end 'Log'
 
-export service Child
+export service Child drains
 	var id as Tag
 
 	export static function create(id Tag) returns Self
@@ -513,7 +513,7 @@ export function logs(n Tag) returns Tag
 end 'logs'
 
 // --- file: main.maxon
-export service Sup
+export service Sup drains
 	var seen as lib.Tag
 
 	export static function create() returns Self
@@ -572,7 +572,7 @@ error E3957: specs/sends-without-a-policy/each-post-is-refused-for-each-kind-tha
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -600,7 +600,7 @@ export function logs(n Tag) returns Tag
 	return n
 end 'logs'
 
-export service Desk implements Route
+export service Desk drains implements Route
 	var k as Tag
 
 	export static function create() returns Self
@@ -640,7 +640,7 @@ The program above with `logs` in another module.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -669,7 +669,7 @@ export function logs(n Tag) returns Tag
 end 'logs'
 
 // --- file: main.maxon
-export service Desk implements lib.Route
+export service Desk drains implements lib.Route
 	var k as lib.Tag
 
 	export static function create() returns Self
@@ -708,7 +708,7 @@ The same service without the conformance is accepted: what sends its message can
 ```maxon
 typealias Tag = int(0 to 1000000)
 
-service Log
+service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -732,7 +732,7 @@ function logs(n Tag) returns Tag
 	return n
 end 'logs'
 
-service Desk
+service Desk drains
 	var k as Tag
 
 	export static function create() returns Self

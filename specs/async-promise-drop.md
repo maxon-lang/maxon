@@ -104,7 +104,7 @@ A dropped thread's body NEVER RUNS. `incFlag` would send the service the value 1
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Flag
+service Flag drains
 	var value as Integer
 
 	static function create() returns Self
@@ -132,8 +132,7 @@ function main() returns ExitCode
 	p.cancel()
 	sleep(50)
 	let seen = try await flag.current() otherwise panic("the service answers")
-	flag.handle.shutdown()
-	flag.wait()
+	flag.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```

@@ -56,7 +56,7 @@ type Forest
 	end 'total'
 end 'Forest'
 
-service Reader
+service Reader drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -78,10 +78,8 @@ function main() returns ExitCode
 	let second = try two.passes(forest.clone(), rounds: 300) otherwise panic("main: a fresh reader accepts its only request")
 	let a = await first
 	let b = await second
-	one.handle.shutdown()
-	one.wait()
-	two.handle.shutdown()
-	two.wait()
+	one.stop()
+	two.stop()
 	print("{a} {b} {forest.total()}\n")
 	return 0
 end 'main'

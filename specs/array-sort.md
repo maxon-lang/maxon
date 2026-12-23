@@ -1169,7 +1169,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-service Tally
+service Tally drains
 	var calls as Integer
 
 	static function create() returns Self
@@ -1223,8 +1223,7 @@ function main() returns ExitCode
 		print("ordered={ordered} compares={calls}\n")
 	end 'overTheBound'
 
-	tally.handle.shutdown()
-	tally.wait()
+	tally.stop()
 	return 0
 end 'main'
 ```
@@ -1252,7 +1251,7 @@ let ComparesPerItemBound = 64
 
 let RunBreakerStride = 8
 
-service Adversary
+service Adversary drains
 	var values as IntArray
 	var solid as Integer
 	var candidate as Integer
@@ -1339,8 +1338,7 @@ function main() returns ExitCode
 		print("unordered={unordered} compares={calls} perItem={calls / Items}\n")
 	end 'overTheBound'
 
-	adversary.handle.shutdown()
-	adversary.wait()
+	adversary.stop()
 	return 0
 end 'main'
 ```

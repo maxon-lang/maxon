@@ -531,7 +531,7 @@ typealias Grips = Array with Grip
 
 typealias Parts = Array with Part
 
-service Clerk
+service Clerk drains
 	var served as Tally
 
 	static function create() returns Self
@@ -597,8 +597,7 @@ function main() returns ExitCode
 		cut then print("cut\n")
 		to(h) then print("{try await h.ask() otherwise 9}\n")
 	end 'kept'
-	clerk.handle.shutdown()
-	clerk.wait()
+	clerk.stop()
 	return 0
 end 'main'
 ```

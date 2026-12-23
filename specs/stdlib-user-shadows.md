@@ -1286,14 +1286,13 @@ end 'main'
 A program that declares its own `RunEnd` spawns the library's `RunEnd` as a service by writing
 `stdlib.RunEnd`, the spelling a direct call and an `async` spawn accept.
 ```maxon
-public service RunEnd
+public service RunEnd drains
 	export var y as Count
 end 'RunEnd'
 
 function main() returns ExitCode
 	let h = spawn stdlib.RunEnd.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

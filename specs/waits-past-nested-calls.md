@@ -29,7 +29,7 @@ its own type parameters too. Each program here is written in one module and spli
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -64,7 +64,7 @@ export function park(consumes x T) uses T returns Tag where T implements Droppab
 	return awaits()
 end 'park'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -96,7 +96,7 @@ The program above in two modules: the verdict that the check of `lib` published 
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -132,7 +132,7 @@ export function park(consumes x T) uses T returns Tag where T implements Droppab
 end 'park'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -163,7 +163,7 @@ error E3221: specs/waits-past-nested-calls/a-wait-past-a-call-nested-too-deep-is
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -202,7 +202,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -234,7 +234,7 @@ The program above in three modules, where `entry` calls the `settle` of another:
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -275,7 +275,7 @@ export function entry(consumes x T) uses T returns lib.Tag where T implements Dr
 end 'entry'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -306,7 +306,7 @@ Past the call nested too deep, `inner` calls a method through the bound of its t
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -363,7 +363,7 @@ export type Busy implements Tap
 	end 'tap'
 end 'Busy'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -395,7 +395,7 @@ The program above in two modules: `lib` publishes the bound call of `entry`, and
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -453,7 +453,7 @@ export type Busy implements lib.Tap
 	end 'tap'
 end 'Busy'
 
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -484,7 +484,7 @@ error E3221: specs/waits-past-nested-calls/a-wait-of-a-bounds-method-past-a-call
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -521,7 +521,7 @@ export function up(consumes x T, n Tag) uses T returns Tag where T implements Dr
 	return awaits()
 end 'up'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -553,7 +553,7 @@ The program above with the cycle in another module.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -591,7 +591,7 @@ export function up(consumes x T, n Tag) uses T returns Tag where T implements Dr
 end 'up'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -622,7 +622,7 @@ error E3221: specs/waits-past-nested-calls/a-wait-in-a-cycle-whose-type-argument
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -657,7 +657,7 @@ export function inner(consumes x T, n Tag = awaits()) uses T returns Tag where T
 	return n
 end 'inner'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -689,7 +689,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -725,7 +725,7 @@ export function inner(consumes x T, n Tag = awaits()) uses T returns Tag where T
 end 'inner'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -756,7 +756,7 @@ The handler of a posted kind reaches, past a call nested too deep, a send of a k
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -791,7 +791,7 @@ export function relay(consumes x T) uses T returns Tag where T implements Droppa
 	return sends()
 end 'relay'
 
-service Child
+service Child drains
 	var id as Tag
 
 	static function create(id Tag) returns Self
@@ -799,7 +799,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup
+service Sup drains
 	var seen as Tag
 
 	static function create() returns Self
@@ -841,7 +841,7 @@ The program above in two modules, which names the call of the function that make
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -877,7 +877,7 @@ export function relay(consumes x T) uses T returns Tag where T implements Droppa
 end 'relay'
 
 // --- file: main.maxon
-service Child
+service Child drains
 	var id as lib.Tag
 
 	static function create(id lib.Tag) returns Self
@@ -885,7 +885,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup
+service Sup drains
 	var seen as lib.Tag
 
 	static function create() returns Self
@@ -926,7 +926,7 @@ error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -1016,7 +1016,7 @@ typealias CalmGo = Go with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap wit
 
 typealias BusyGo = Go with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with (Wrap with Busy)))))))))))))))
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -1048,7 +1048,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -1139,7 +1139,7 @@ typealias CalmGo = lib.Go with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib
 
 typealias BusyGo = lib.Go with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with (lib.Wrap with Busy)))))))))))))))
 
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -1170,7 +1170,7 @@ The one send is that of `Sendy`'s method, which `entry` reaches only by the type
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -1241,7 +1241,7 @@ export function helper(consumes x T, n Tag) uses T returns Tag where T implement
 	return x.tap()
 end 'helper'
 
-service Child
+service Child drains
 	var id as Tag
 
 	static function create(id Tag) returns Self
@@ -1249,7 +1249,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup
+service Sup drains
 	var seen as Tag
 
 	static function create() returns Self
@@ -1291,7 +1291,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -1363,7 +1363,7 @@ export function helper(consumes x T, n Tag) uses T returns Tag where T implement
 end 'helper'
 
 // --- file: main.maxon
-service Child
+service Child drains
 	var id as lib.Tag
 
 	static function create(id lib.Tag) returns Self
@@ -1371,7 +1371,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup
+service Sup drains
 	var seen as lib.Tag
 
 	static function create() returns Self
@@ -1522,7 +1522,7 @@ A method that meets a requirement of an interface that requires service sends, p
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -1599,7 +1599,7 @@ the method, which has no other fault, and a depth is refused only of a program t
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -1696,7 +1696,7 @@ export function last(consumes x T) uses T returns Tag where T implements Droppab
 	return 1
 end 'last'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -1750,7 +1750,7 @@ export function last(consumes x T) uses T returns Tag where T implements Droppab
 end 'last'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -1801,7 +1801,7 @@ end 'Ghost'
 
 typealias TagGhost = Ghost with Tag
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -1854,7 +1854,7 @@ end 'Ghost'
 // --- file: main.maxon
 typealias TagGhost = lib.Ghost with lib.Tag
 
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -1885,7 +1885,7 @@ end 'main'
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -1962,7 +1962,7 @@ export type Gen uses T where T implements Droppable, T implements Tap
 	end 'two'
 end 'Gen'
 
-export service Asker
+export service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -2018,7 +2018,7 @@ export function work(consumes x T) uses T returns Tag where T implements Droppab
 end 'work'
 
 // --- file: main.maxon
-export service Peer
+export service Peer drains
 	var n as lib.Tag
 
 	export static function create() returns Self
@@ -2073,7 +2073,7 @@ export type Gen uses T where T implements Droppable, T implements lib.Tap
 	end 'two'
 end 'Gen'
 
-export service Asker
+export service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -2105,7 +2105,7 @@ The program above with the two calls of the message the other way around: the re
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -2182,7 +2182,7 @@ export type Gen uses T where T implements Droppable, T implements Tap
 	end 'two'
 end 'Gen'
 
-export service Asker
+export service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -2238,7 +2238,7 @@ export function work(consumes x T) uses T returns Tag where T implements Droppab
 end 'work'
 
 // --- file: main.maxon
-export service Peer
+export service Peer drains
 	var n as lib.Tag
 
 	export static function create() returns Self
@@ -2293,7 +2293,7 @@ export type Gen uses T where T implements Droppable, T implements lib.Tap
 	end 'two'
 end 'Gen'
 
-export service Asker
+export service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -2325,7 +2325,7 @@ error E3221: specs/waits-past-nested-calls/two-methods-that-make-one-call-too-de
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -2465,7 +2465,7 @@ export function work(consumes x T) uses T returns Tag where T implements Droppab
 end 'work'
 
 // --- file: main.maxon
-export service Peer
+export service Peer drains
 	var n as lib.Tag
 
 	export static function create() returns Self
@@ -2559,7 +2559,7 @@ error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-ea
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -2657,7 +2657,7 @@ export typealias QTwo = Two with (DeepT, Quiet)
 
 export typealias BTwo = Two with (DeepT, Busy)
 
-export service Asker
+export service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -2756,7 +2756,7 @@ end 'Two'
 export typealias QTwo = Two with (DeepT, Quiet)
 
 // --- file: main.maxon
-export service Peer
+export service Peer drains
 	var n as lib.Tag
 
 	export static function create() returns Self
@@ -2789,7 +2789,7 @@ end 'Busy'
 
 export typealias BTwo = lib.Two with (lib.DeepT, Busy)
 
-export service Asker
+export service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -2821,7 +2821,7 @@ The loop of `inner` asks its source for the iterator, and that method calls the 
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -2906,7 +2906,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))))
 end 'entry'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -2938,7 +2938,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3024,7 +3024,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 end 'entry'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -3055,7 +3055,7 @@ Past the call nested too deep, the closure that orders the array calls the metho
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3114,7 +3114,7 @@ export function entry(consumes x T, y U) uses T, U returns Tag where T implement
 	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), y: y)
 end 'entry'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -3146,7 +3146,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3206,7 +3206,7 @@ export function entry(consumes x T, y U) uses T, U returns Tag where T implement
 end 'entry'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -3237,7 +3237,7 @@ error E3221: specs/waits-past-nested-calls/a-closure-given-to-a-sort-past-a-call
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3302,7 +3302,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return 1
 end 'entry'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -3334,7 +3334,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3400,7 +3400,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 end 'entry'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -3431,7 +3431,7 @@ error E3221: specs/waits-past-nested-calls/a-close-past-a-call-nested-too-deep-w
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3497,7 +3497,7 @@ export function a(consumes x T, consumes y U, consumes z V, n Tag) uses T, U, V 
 	return a(y, y: Wrap.make(z), z: x, n: (n - 1) as Tag)
 end 'a'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -3529,7 +3529,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3596,7 +3596,7 @@ export function a(consumes x T, consumes y U, consumes z V, n Tag) uses T, U, V 
 end 'a'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -3627,7 +3627,7 @@ error E3221: specs/waits-past-nested-calls/a-wait-that-a-cycle-carries-from-one-
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3676,7 +3676,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return Hold.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x)))))))))))))))))).n
 end 'entry'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -3708,7 +3708,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3758,7 +3758,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 end 'entry'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -3789,7 +3789,7 @@ error E3221: specs/waits-past-nested-calls/a-fields-default-past-a-call-nested-t
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3848,7 +3848,7 @@ export function entry(consumes x T, y T) uses T returns Tag where T implements D
 	return apply(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), f: function() gives y.tap())
 end 'entry'
 
-service Asker
+service Asker drains
 	var got as Tag
 
 	static function create() returns Self
@@ -3880,7 +3880,7 @@ The program above in two modules.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -3940,7 +3940,7 @@ export function entry(consumes x T, y T) uses T returns Tag where T implements D
 end 'entry'
 
 // --- file: main.maxon
-service Asker
+service Asker drains
 	var got as lib.Tag
 
 	static function create() returns Self
@@ -3971,7 +3971,7 @@ error E3221: specs/waits-past-nested-calls/a-closure-made-by-the-caller-and-run-
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4010,7 +4010,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as Tag
 
 	static function create() returns Self
@@ -4046,7 +4046,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4085,7 +4085,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(x))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as Tag
 
 	static function create() returns Self
@@ -4122,7 +4122,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4162,7 +4162,7 @@ export function entry(consumes x T) uses T returns lib.Tag where T implements Dr
 	return lib.settle(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as lib.Tag
 
 	static function create() returns Self
@@ -4198,7 +4198,7 @@ error E3221: specs/waits-past-nested-calls/a-generic-services-message-that-nothi
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4237,7 +4237,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as Tag
 
 	static function create() returns Self
@@ -4278,7 +4278,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4317,7 +4317,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(x))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as Tag
 
 	static function create() returns Self
@@ -4359,7 +4359,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4399,7 +4399,7 @@ export function entry(consumes x T) uses T returns lib.Tag where T implements Dr
 	return lib.settle(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as lib.Tag
 
 	static function create() returns Self
@@ -4440,7 +4440,7 @@ error E3221: specs/waits-past-nested-calls/a-generic-services-message-waits-past
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4479,7 +4479,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as Tag
 
 	static function create() returns Self
@@ -4515,7 +4515,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4554,7 +4554,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(x))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as Tag
 
 	static function create() returns Self
@@ -4591,7 +4591,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -4631,7 +4631,7 @@ export function entry(consumes x T) uses T returns lib.Tag where T implements Dr
 	return lib.settle(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T
+service Holder drains uses T
 	var n as lib.Tag
 
 	static function create() returns Self
@@ -5291,7 +5291,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T where T implements Droppable, T implements Tap
+service Holder drains uses T where T implements Droppable, T implements Tap
 	var n as Tag
 
 	static function create() returns Self
@@ -5365,7 +5365,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(x))
 end 'entry'
 
-service Holder uses T where T implements Droppable, T implements Tap
+service Holder drains uses T where T implements Droppable, T implements Tap
 	var n as Tag
 
 	static function create() returns Self
@@ -5441,7 +5441,7 @@ export function entry(consumes x T) uses T returns lib.Tag where T implements Dr
 	return lib.settle(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Holder uses T where T implements Droppable, T implements lib.Tap
+service Holder drains uses T where T implements Droppable, T implements lib.Tap
 	var n as lib.Tag
 
 	static function create() returns Self
@@ -5473,7 +5473,7 @@ Past the call nested too deep, `handle` sends a kind that names no policy.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5553,7 +5553,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5634,7 +5634,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5715,7 +5715,7 @@ The conformance is declared apart from the method that sends, and is refused for
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5794,7 +5794,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5874,7 +5874,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5954,7 +5954,7 @@ The runtime posts `childStopped`, whose send of a kind that names no policy lies
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -5993,7 +5993,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Child
+service Child drains
 	var id as Tag
 
 	static function create(id Tag) returns Self
@@ -6001,7 +6001,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup uses T
+service Sup drains uses T
 	var seen as Tag
 
 	static function create() returns Self
@@ -6049,7 +6049,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -6088,7 +6088,7 @@ export function entry(consumes x T) uses T returns Tag where T implements Droppa
 	return settle(Wrap.make(x))
 end 'entry'
 
-service Child
+service Child drains
 	var id as Tag
 
 	static function create(id Tag) returns Self
@@ -6096,7 +6096,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup uses T
+service Sup drains uses T
 	var seen as Tag
 
 	static function create() returns Self
@@ -6145,7 +6145,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -6185,7 +6185,7 @@ export function entry(consumes x T) uses T returns lib.Tag where T implements Dr
 	return lib.settle(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(x))))))))))))))))
 end 'entry'
 
-service Child
+service Child drains
 	var id as lib.Tag
 
 	static function create(id lib.Tag) returns Self
@@ -6193,7 +6193,7 @@ service Child
 	end 'create'
 end 'Child'
 
-service Sup uses T
+service Sup drains uses T
 	var seen as lib.Tag
 
 	static function create() returns Self
@@ -6241,7 +6241,7 @@ The factory, the finish and each message of `Holder` reach a wait, or a call the
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -6339,7 +6339,7 @@ export enum Refusal
 	full
 end 'Refusal'
 
-export service Late
+export service Late drains
 	var n as Tag
 
 	export static function create(n Tag) returns Self throws Refusal
@@ -6488,7 +6488,7 @@ export function byClose(consumes x T) uses T returns Tag where T implements Drop
 	return 1
 end 'byClose'
 
-service Holder uses T implements Ends where T implements Droppable
+service Holder drains uses T implements Ends where T implements Droppable
 	var n as Tag
 
 	static function create(consumes v T) returns Self
@@ -6586,7 +6586,7 @@ The program above with the wait within the depth: the same verdict.
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -6684,7 +6684,7 @@ export enum Refusal
 	full
 end 'Refusal'
 
-export service Late
+export service Late drains
 	var n as Tag
 
 	export static function create(n Tag) returns Self throws Refusal
@@ -6833,7 +6833,7 @@ export function byClose(consumes x T) uses T returns Tag where T implements Drop
 	return 1
 end 'byClose'
 
-service Holder uses T implements Ends where T implements Droppable
+service Holder drains uses T implements Ends where T implements Droppable
 	var n as Tag
 
 	static function create(consumes v T) returns Self
@@ -6932,7 +6932,7 @@ The first program in two modules: the same verdict.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Peer
+export service Peer drains
 	var n as Tag
 
 	export static function create() returns Self
@@ -7030,7 +7030,7 @@ export enum Refusal
 	full
 end 'Refusal'
 
-export service Late
+export service Late drains
 	var n as Tag
 
 	export static function create(n Tag) returns Self throws Refusal
@@ -7180,7 +7180,7 @@ export function byClose(consumes x T) uses T returns Tag where T implements Drop
 end 'byClose'
 
 // --- file: main.maxon
-service Holder uses T implements Ends where T implements Droppable
+service Holder drains uses T implements Ends where T implements Droppable
 	var n as lib.Tag
 
 	static function create(consumes v T) returns Self
@@ -7278,7 +7278,7 @@ error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7297,7 +7297,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7443,7 +7443,7 @@ export function jots() returns Tag
 	return 1
 end 'jots'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7462,7 +7462,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7499,7 +7499,7 @@ The first program in two modules: the same errors.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7518,7 +7518,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7610,7 +7610,7 @@ The two calls of the program above, reached by a method of a type with no type p
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7629,7 +7629,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7775,7 +7775,7 @@ export function jots() returns Tag
 	return 1
 end 'jots'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7794,7 +7794,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7831,7 +7831,7 @@ The first program in two modules: the same errors.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7850,7 +7850,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7942,7 +7942,7 @@ error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -7961,7 +7961,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8117,7 +8117,7 @@ export function jots() returns Tag
 	return 1
 end 'jots'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8136,7 +8136,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8173,7 +8173,7 @@ The first program in two modules: the same errors.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8192,7 +8192,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8289,7 +8289,7 @@ error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-
 ```maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8308,7 +8308,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8502,7 +8502,7 @@ export function jots() returns Tag
 	return 1
 end 'jots'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8521,7 +8521,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8558,7 +8558,7 @@ The first program in two modules: the same errors.
 // --- file: lib/lib.maxon
 export typealias Tag = int(0 to 1000000)
 
-export service Log
+export service Log drains
 	var last as Tag
 
 	export static function create() returns Self
@@ -8577,7 +8577,7 @@ export function sends() returns Tag
 	return 1
 end 'sends'
 
-export service Notes
+export service Notes drains
 	var last as Tag
 
 	export static function create() returns Self

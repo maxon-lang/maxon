@@ -900,7 +900,7 @@ union Drain
 	unreadable(reason String)
 end 'Drain'
 
-service Collector
+service Collector drains
 	var served = 0 as Count
 
 	static function create() returns Self
@@ -929,8 +929,7 @@ function main() returns ExitCode
 	let collector = spawn Collector.create()
 	let collected = gather(collector)
 	print("{collected.count()}\n")
-	collector.handle.shutdown()
-	collector.wait()
+	collector.stop()
 	return 0
 end 'main'
 ```
@@ -1043,7 +1042,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-service Collector
+service Collector drains
 	var served = 0 as Count
 
 	static function create() returns Self
@@ -1079,8 +1078,7 @@ function main() returns ExitCode
 	let collector = spawn Collector.create()
 	let total = gather(collector)
 	print("{total}\n")
-	collector.handle.shutdown()
-	collector.wait()
+	collector.stop()
 	return 0
 end 'main'
 ```
@@ -2659,7 +2657,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-service Keeper
+service Keeper drains
 	var held as Count
 
 	static function create() returns Self
@@ -2692,8 +2690,7 @@ function main() returns ExitCode
 	let holder = Holder.create()
 	let donor = Shelf.holding(ByteArray.create(0))
 	print("{sendPayload(keeper, holder: holder)} {sendField(keeper, donor: donor)} {sendTernary(keeper, donor: donor, flag: true)}\n")
-	keeper.handle.shutdown()
-	keeper.wait()
+	keeper.stop()
 	return 0
 end 'main'
 ```
@@ -6832,7 +6829,7 @@ type Hd
 	end 'create'
 end 'Hd'
 
-service S
+service S drains
 	var served as Code
 
 	static function create() returns Self
@@ -6859,8 +6856,7 @@ function main() returns ExitCode
 	let s = spawn S.create()
 	let h = Hd.create()
 	print("{fieldReadFirst(h, s: s)}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6991,7 +6987,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-service Collector
+service Collector drains
 	var served = 0 as Count
 
 	static function create() returns Self
@@ -7027,8 +7023,7 @@ function main() returns ExitCode
 	let collector = spawn Collector.create()
 	let total = gather(collector)
 	print("{total}\n")
-	collector.handle.shutdown()
-	collector.wait()
+	collector.stop()
 	return 0
 end 'main'
 ```
@@ -7100,7 +7095,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -7126,8 +7121,7 @@ function main() returns ExitCode
 			cancelled(again) then again.fin()
 		end 'second'
 	end 'refused'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7166,7 +7160,7 @@ type Shelf
 	end 'release'
 end 'Shelf'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -7227,7 +7221,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -7254,8 +7248,7 @@ function main() returns ExitCode
 			cancelled(again) then again.fin()
 		end 'second'
 	end 'refused'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```

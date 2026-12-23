@@ -591,7 +591,7 @@ public interface OverlayFills
 	function fill() returns String
 end 'OverlayFills'
 
-service OverlayClock
+service OverlayClock drains
 	var ticks as Count
 
 	export static function create() returns Self
@@ -628,7 +628,7 @@ extension OverlayTank
 	end 'fill'
 end 'OverlayTank'
 
-service Asker
+service Asker drains
 	var asked as Count
 
 	static function create() returns Self
@@ -787,7 +787,7 @@ type Parcel
 	end 'fin'
 end 'Parcel'
 
-service Courier uses T
+service Courier drains uses T
 	typealias Shelf = OverlayShelf with T
 
 	var item as T
@@ -814,8 +814,7 @@ function main() returns ExitCode
 			cancelled(parcel, _) then parcel.fin()
 		end 'why'
 	end 'refused'
-	c.handle.shutdown()
-	c.wait()
+	c.stop()
 	return 0
 end 'main'
 ```

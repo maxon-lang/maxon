@@ -3300,7 +3300,7 @@ typealias Num = int(0 to 1000)
 
 typealias Pair = (Num, Num)
 
-service Keeper
+service Keeper drains
 	var pair as Pair
 
 	static function create(pair Pair) returns Self
@@ -3315,8 +3315,7 @@ end 'Keeper'
 function launch(p Pair) returns Num
 	let k = spawn Keeper.create(p.clone())
 	let t = try await k.total() otherwise panic("the keeper is running")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return t
 end 'launch'
 
@@ -3345,7 +3344,7 @@ type Spot
 	end 'create'
 end 'Spot'
 
-service Tally
+service Tally drains
 	var sum as Num
 
 	static function create() returns Self
@@ -3366,8 +3365,7 @@ function main() returns ExitCode
 	let t = spawn Tally.create()
 	try t.take(spot.pair.clone()) otherwise panic("an open mailbox with room takes the send")
 	let sum = try await t.total() otherwise panic("the tally is running")
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return try sum + spot.pair.0 - 3 as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -3397,7 +3395,7 @@ typealias Num = int(0 to 1000)
 
 typealias Pair = (Num, Num)
 
-service Tally
+service Tally drains
 	var sum as Num
 
 	static function create() returns Self
@@ -3417,8 +3415,7 @@ export function second() returns ExitCode
 	let t = spawn Tally.create()
 	try t.take((3 as Num, 40 as Num)) otherwise panic("an open mailbox with room takes the send")
 	let sum = try await t.total() otherwise panic("the tally is running")
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return try sum as ExitCode otherwise panic("sum is not an exit code")
 end 'second'
 
@@ -3477,7 +3474,7 @@ typealias Num = int(0 to 1000)
 
 typealias Nums = Array with Num
 
-service Tally
+service Tally drains
 	var sum as Num
 
 	static function create() returns Self
@@ -3499,8 +3496,7 @@ export function second() returns ExitCode
 	items.push(43 as Num)
 	try t.take(items) otherwise panic("an open mailbox with room takes the send")
 	let sum = try await t.total() otherwise panic("the tally is running")
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return try sum as ExitCode otherwise panic("sum is not an exit code")
 end 'second'
 
@@ -3521,7 +3517,7 @@ typealias Num = int(0 to 1000)
 
 typealias Pair = (Num, Num)
 
-service Box uses T
+service Box drains uses T
 	var item as T
 	var tag as Num
 
@@ -3537,8 +3533,7 @@ end 'Box'
 function launch(p Pair) returns Num
 	let h = spawn Box.create(p.clone(), tag: 43)
 	let t = try await h.tagOf() otherwise panic("the box is running")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return t
 end 'launch'
 
@@ -3562,7 +3557,7 @@ function echo(p Pair) returns Pair
 	return p.clone()
 end 'echo'
 
-service Tally
+service Tally drains
 	var sum as Num
 
 	static function create() returns Self
@@ -3584,8 +3579,7 @@ function main() returns ExitCode
 	let t = spawn Tally.create()
 	try t.take(b.clone()) otherwise panic("an open mailbox with room takes the send")
 	let sum = try await t.total() otherwise panic("the tally is running")
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return try sum + b.0 - 3 otherwise panic("out of range")
 end 'main'
 ```
@@ -3599,7 +3593,7 @@ handed a copy. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
 
-service Box uses T
+service Box drains uses T
 	var item as T
 	var tag as Num
 
@@ -3615,8 +3609,7 @@ end 'Box'
 function launch(x T) uses T returns Num where T implements Copyable
 	let h = spawn Box.create(x.clone(), tag: 43)
 	let t = try await h.tagOf() otherwise panic("the box is running")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return t
 end 'launch'
 
@@ -5130,7 +5123,7 @@ interface Sink
 	function total() returns Wide
 end 'Sink'
 
-service Adder implements Sink
+service Adder drains implements Sink
 	var sum as Wide
 
 	static function create(sum Wide) returns Self
@@ -5152,8 +5145,7 @@ function main() returns ExitCode
 	let result = source as (Sink.handle, Wide)
 	let total = try await result.0.total() otherwise 0
 	print("{total} {result.1}\n")
-	adder.handle.shutdown()
-	adder.wait()
+	adder.stop()
 	return 0
 end 'main'
 ```
@@ -5404,7 +5396,7 @@ The owner of a service written in a tuple literal under a cast stands for its ha
 ```maxon
 typealias Wide = int(0 to 1000)
 
-service Counter
+service Counter drains
 	var n as Wide
 
 	static function create(n Wide) returns Self
@@ -5421,8 +5413,7 @@ function main() returns ExitCode
 	let t = (owner, 1) as (Counter.handle, Wide)
 	let seen = try await t.0.peek() otherwise 0
 	print("{seen} {t.1}\n")
-	owner.handle.shutdown()
-	owner.wait()
+	owner.stop()
 	return 0
 end 'main'
 ```
@@ -5693,7 +5684,7 @@ end 'main'
 ```maxon
 typealias Wide = int(0 to 1000)
 
-service Box uses T
+service Box drains uses T
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -5785,7 +5776,7 @@ typealias Narrow = int(0 to 255)
 
 typealias Wide = int(0 to 1000)
 
-service Adder
+service Adder drains
 	var sum as Wide
 
 	static function create(sum Wide) returns Self

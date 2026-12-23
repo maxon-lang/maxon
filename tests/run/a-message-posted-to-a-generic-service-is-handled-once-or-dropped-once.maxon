@@ -42,7 +42,7 @@ type Crate uses U
 	end 'count'
 end 'Crate'
 
-service Keeper uses T implements Ends
+service Keeper drains uses T implements Ends
 	var seen as Amount
 	var latch as Latch.handle
 	var timer as Timer
@@ -112,14 +112,12 @@ function drive(consumes like Tag with T, items frozen with (Array with T), consu
 	try h.retick(share(items), what: what) otherwise ignore
 	awaitArrivals(latch.handle, n: 3)
 	try h.arm(share(items)) otherwise ignore
-	g.handle.shutdown()
-	g.wait()
+	g.stop()
 	h.post(Keeper.Message.crated(Crate.make(share(items), label: "l"), name: "posted to the ended")).cancel()
 	let late = Timer.notifyAfter(1, message: h.post(Keeper.Message.crated(Crate.make(share(items), label: "l"), name: "timed to the ended")))
 	sleep(5)
 	late.cancel()
-	latch.handle.shutdown()
-	latch.wait()
+	latch.stop()
 end 'drive'
 
 typealias AmountTag = Tag with Amount
@@ -133,15 +131,11 @@ function watch()
 	let watcher = spawn Keeper.create(StringTag.make(), latch: latch.handle.clone())
 	let watched = spawn Keeper.create(AmountTag.make(), latch: other.handle.clone())
 	watched.handle.notifyStopped(watcher.handle.post(Keeper.Message.told("the other ended")))
-	watched.handle.shutdown()
-	watched.wait()
+	watched.stop()
 	awaitArrivals(latch.handle, n: 1)
-	watcher.handle.shutdown()
-	watcher.wait()
-	latch.handle.shutdown()
-	latch.wait()
-	other.handle.shutdown()
-	other.wait()
+	watcher.stop()
+	latch.stop()
+	other.stop()
 end 'watch'
 
 function main() returns ExitCode

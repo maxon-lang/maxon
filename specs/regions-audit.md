@@ -126,7 +126,7 @@ type Settings
 	end 'create'
 end 'Settings'
 
-service Sorter
+service Sorter drains
 	var settings as frozen with Settings
 
 	static function create(consumes settings frozen with Settings) returns Self

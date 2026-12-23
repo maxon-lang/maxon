@@ -83,7 +83,7 @@ type OneClient uses M implements ClientKey with M
 	end 'clientOf'
 end 'OneClient'
 
-service Keeper uses T implements Ends, StopsNow, Sink
+service Keeper discards uses T implements Ends, Sink
 	typealias Single = OneClient with Keeper.Message
 	var seen as Tally
 	var held as Option with (frozen with (Array with T))
@@ -220,7 +220,7 @@ function ends(items frozen with (Array with T), consumes first Tag with T, consu
 	ownerStops(fifth, items: share(items))
 end 'ends'
 
-service Launcher
+service Launcher drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -254,7 +254,7 @@ function throughInterface(atOnce bool)
 end 'throughInterface'
 
 // Holder's type argument is a type that only a destructor ends, so no message it takes may hold one that a policy throws away.
-service Holder uses T
+service Holder drains uses T
 	var taken as Tally
 
 	static function create(consumes like Tag with T) returns Self
@@ -295,8 +295,7 @@ function holds(consumes like Tag with T, consumes one Tag with T, consumes two T
 	let n = try await g.total() otherwise 0
 	print("total {n}\n")
 	let h = g.handle
-	g.handle.shutdown()
-	g.wait()
+	g.stop()
 	try h.take(Token.make(2), tag: two) otherwise (e) 'late'
 		match consumes e 'why'
 			serviceStopped(token, tag) then givenBack(token, n: tag.n)
@@ -310,8 +309,7 @@ function main() returns ExitCode
 	ends(freeze(["x", "y"]), first: StringTag.make(1), second: StringTag.make(1), third: StringTag.make(1), fourth: StringTag.make(1), fifth: StringTag.make(1))
 	let launcher = spawn Launcher.create()
 	try launcher.launch(StringTag.make(1)) otherwise ignore
-	launcher.handle.shutdown()
-	launcher.wait()
+	launcher.stop()
 	throughInterface(false)
 	throughInterface(true)
 	holds(TokenTag.make(3), one: TokenTag.make(4), two: TokenTag.make(5))

@@ -102,7 +102,7 @@ records its completion order into a service (`order = order * 10 + tag`, one mes
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Order
+service Order drains
 	var value as Integer
 
 	static function create() returns Self
@@ -137,8 +137,7 @@ function main() returns ExitCode
 	_ = await p1
 	_ = await p2
 	let seen = try await order.current() otherwise panic("the service answers")
-	order.handle.shutdown()
-	order.wait()
+	order.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -168,7 +167,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Millis = int(0 to u64.max)
 
-service Order
+service Order drains
 	var value as Integer
 
 	static function create() returns Self
@@ -213,8 +212,7 @@ function main() returns ExitCode
 	_ = await busy
 	let seen = try await order.current() otherwise panic("the service answers")
 	print("order={seen}")
-	order.handle.shutdown()
-	order.wait()
+	order.stop()
 	return 0
 end 'main'
 ```

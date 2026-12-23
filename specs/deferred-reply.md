@@ -43,7 +43,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Ledger
+service Ledger drains
 	var total as Tally
 	var waiting as TallyReplyArray
 
@@ -75,8 +75,7 @@ function main() returns ExitCode
 	try ledger.settle() otherwise panic("a running service with room takes the send")
 	let total = try await asked otherwise panic("the continuation answered")
 	print("{total}\n")
-	ledger.handle.shutdown()
-	ledger.wait()
+	ledger.stop()
 	return 0
 end 'main'
 ```
@@ -92,7 +91,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk
+service Clerk drains
 	var served as Tally
 
 	static function create() returns Self
@@ -105,7 +104,7 @@ service Clerk
 	end 'look'
 end 'Clerk'
 
-service Desk
+service Desk drains
 	let clerk as Clerk.handle
 
 	static function create(clerk Clerk.handle) returns Self
@@ -124,10 +123,8 @@ function main() returns ExitCode
 	let desk = spawn Desk.create(clerk.handle)
 	let total = try await desk.ask() otherwise panic("the clerk answered")
 	print("{total}\n")
-	desk.handle.shutdown()
-	desk.wait()
-	clerk.handle.shutdown()
-	clerk.wait()
+	desk.stop()
+	clerk.stop()
 	return 0
 end 'main'
 ```
@@ -142,7 +139,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk
+service Clerk drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -156,7 +153,7 @@ service Clerk
 	end 'look'
 end 'Clerk'
 
-service Desk
+service Desk drains
 	let clerk as Clerk.handle
 
 	static function create(clerk Clerk.handle) returns Self
@@ -176,10 +173,8 @@ function main() returns ExitCode
 	let first = try await desk.ask(true) otherwise panic("the clerk answered")
 	let second = try await desk.ask(false) otherwise panic("the clerk answered")
 	print("{first} {second}\n")
-	desk.handle.shutdown()
-	desk.wait()
-	clerk.handle.shutdown()
-	clerk.wait()
+	desk.stop()
+	clerk.stop()
 	return 0
 end 'main'
 ```
@@ -194,7 +189,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk
+service Clerk drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -210,7 +205,7 @@ service Clerk
 	end 'look'
 end 'Clerk'
 
-service Desk
+service Desk drains
 	let clerk as Clerk.handle
 
 	static function create(clerk Clerk.handle) returns Self
@@ -230,10 +225,8 @@ function main() returns ExitCode
 	let hit = try await desk.ask(10) otherwise panic("the clerk answered")
 	let ran = try await desk.ask(2) otherwise panic("the clerk answered")
 	print("{hit} {ran}\n")
-	desk.handle.shutdown()
-	desk.wait()
-	clerk.handle.shutdown()
-	clerk.wait()
+	desk.stop()
+	clerk.stop()
 	return 0
 end 'main'
 ```
@@ -248,7 +241,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -262,8 +255,7 @@ end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -282,7 +274,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Parker
+service Parker drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -299,8 +291,7 @@ end 'Parker'
 function main() returns ExitCode
 	let parker = spawn Parker.create()
 	let parked = try parker.park() otherwise panic("a running service with room takes the send")
-	parker.handle.shutdown()
-	parker.wait()
+	parker.stop()
 	try await parked otherwise (e) 'dropped'
 		match e 'why'
 			serviceStopped then return 3
@@ -319,7 +310,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Waker
+service Waker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -339,14 +330,12 @@ function main() returns ExitCode
 	let dropped = try waker.ask(false) otherwise panic("a running service with room takes the send")
 	let seven = try await answered otherwise panic("the first message answered itself")
 	try await dropped otherwise (e) 'stopped'
-		waker.handle.shutdown()
-		waker.wait()
+		waker.stop()
 		match e 'why'
 			serviceStopped then return try (seven + 1) as ExitCode otherwise panic("out of range")
 		end 'why'
 	end 'stopped'
-	waker.handle.shutdown()
-	waker.wait()
+	waker.stop()
 	return 0
 end 'main'
 ```
@@ -359,7 +348,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Twice
+service Twice drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -374,8 +363,7 @@ end 'Twice'
 
 function main() returns ExitCode
 	let twice = spawn Twice.create()
-	twice.handle.shutdown()
-	twice.wait()
+	twice.stop()
 	return 0
 end 'main'
 ```
@@ -390,7 +378,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -403,8 +391,7 @@ end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -424,7 +411,7 @@ function answerTwice(consumes waiting TallyReply)
 	waiting.answer(2)
 end 'answerTwice'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -438,8 +425,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -463,7 +449,7 @@ function relay(consumes waiting TallyReply)
 	answerNow(waiting)
 end 'relay'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -477,8 +463,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -509,7 +494,7 @@ function drain(consumes slot Slot)
 	end 'second'
 end 'drain'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -523,8 +508,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -539,7 +523,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -567,7 +551,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -601,7 +585,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -633,7 +617,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -665,7 +649,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -720,7 +704,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -751,7 +735,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -786,7 +770,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -822,7 +806,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -842,8 +826,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -870,7 +853,7 @@ end 'Box'
 
 typealias ReplyBox = Box with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -890,8 +873,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -908,7 +890,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -932,8 +914,7 @@ end 'unpark'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -948,7 +929,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -969,8 +950,7 @@ end 'answerLater'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -987,7 +967,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Gate
+service Gate drains
 	var waiting as TallyReplyArray
 
 	static function create() returns Self
@@ -1007,8 +987,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1023,7 +1002,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1043,8 +1022,7 @@ end 'peek'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1076,7 +1054,7 @@ function keep(sink Sink) returns Tally
 	return sink.weight()
 end 'keep'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1121,7 +1099,7 @@ function wrap(pending TallyReply) returns Sink
 	return Slot.waiting(pending)
 end 'wrap'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1171,7 +1149,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1204,7 +1182,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1219,8 +1197,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1239,7 +1216,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1252,8 +1229,7 @@ end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -1274,7 +1250,7 @@ function parkIn(consumes waiting TallyReply, mutates shelf TallyReplyArray)
 	shelf.push(waiting)
 end 'parkIn'
 
-service Gate
+service Gate drains
 	var shelf as TallyReplyArray
 
 	static function create() returns Self
@@ -1291,8 +1267,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1311,7 +1286,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1327,8 +1302,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1347,7 +1321,7 @@ function answerNow(consumes waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1364,8 +1338,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1384,7 +1357,7 @@ function answerNow(waiting TallyReply)
 	waiting.answer(3)
 end 'answerNow'
 
-service Gate
+service Gate drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1399,8 +1372,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1415,7 +1387,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1425,7 +1397,7 @@ service Sink
 	end 'take'
 end 'Sink'
 
-service Gate
+service Gate drains
 	let sink as Sink.handle
 
 	static function create(sink Sink.handle) returns Self
@@ -1443,10 +1415,8 @@ end 'Gate'
 function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let gate = spawn Gate.create(sink)
-	gate.handle.shutdown()
-	gate.wait()
-	sink.handle.shutdown()
-	sink.wait()
+	gate.stop()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -1459,7 +1429,7 @@ No declaration in the program names `Reply`, yet `reply.later()` makes a unique 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Twice
+service Twice drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1476,8 +1446,7 @@ end 'Twice'
 
 function main() returns ExitCode
 	let twice = spawn Twice.create()
-	twice.handle.shutdown()
-	twice.wait()
+	twice.stop()
 	return 0
 end 'main'
 ```
@@ -1490,7 +1459,7 @@ error E3102: specs/deferred-reply/error.a-reply-answered-in-a-branch-and-after-i
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Twice
+service Twice drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1506,8 +1475,7 @@ end 'Twice'
 
 function main() returns ExitCode
 	let twice = spawn Twice.create()
-	twice.handle.shutdown()
-	twice.wait()
+	twice.stop()
 	return 0
 end 'main'
 ```
@@ -1535,7 +1503,7 @@ type Hold
 	end 'create'
 end 'Hold'
 
-service Gate
+service Gate drains
 	var served as Tally
 
 	static function create() returns Self
@@ -1558,8 +1526,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -1597,7 +1564,7 @@ type Holder
 	end 'ask'
 end 'Holder'
 
-service Desk
+service Desk drains
 	var reply as Later
 
 	static function create() returns Self
@@ -1610,7 +1577,7 @@ service Desk
 	end 'ask'
 end 'Desk'
 
-service Clerk
+service Clerk drains
 	var served as Tally
 
 	static function create() returns Self
@@ -1637,10 +1604,8 @@ function main() returns ExitCode
 	let bound = try await clerk.bound() otherwise 0
 	let apart = try await clerk.apart() otherwise 0
 	print("{Holder.create().ask()} {asked} {bound} {apart}\n")
-	desk.handle.shutdown()
-	desk.wait()
-	clerk.handle.shutdown()
-	clerk.wait()
+	desk.stop()
+	clerk.stop()
 	return 0
 end 'main'
 ```
@@ -1670,7 +1635,7 @@ end 'Later'
 
 let reply = Later.create(5)
 
-service Desk
+service Desk drains
 	var served as Tally
 
 	static function create() returns Self
@@ -1688,8 +1653,7 @@ function main() returns ExitCode
 	let asked = try await desk.ask() otherwise 0
 	let got = reply.later()
 	print("{got} {asked}\n")
-	desk.handle.shutdown()
-	desk.wait()
+	desk.stop()
 	return 0
 end 'main'
 ```

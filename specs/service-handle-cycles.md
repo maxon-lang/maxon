@@ -39,7 +39,7 @@ union Link
 	to(peer Echo.handle)
 end 'Link'
 
-service Echo
+service Echo drains
 	var count as Tally
 	var link as Link
 
@@ -74,8 +74,7 @@ function main() returns ExitCode
 	let relayed = try await echo.relay(3) otherwise 0
 	let total = try await echo.total() otherwise 0
 	print("{relayed} {total}\n")
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -95,7 +94,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias EchoHandleArray = Array with Echo.handle
 
-service Echo
+service Echo drains
 	var count as Tally
 	var receivers as EchoHandleArray
 
@@ -130,8 +129,7 @@ function main() returns ExitCode
 	let relayed = try await echo.relay(2) otherwise 0
 	let total = try await echo.total() otherwise 0
 	print("{relayed} {total}\n")
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -153,7 +151,7 @@ typealias PongHandleArray = Array with Pong.handle
 
 typealias PingHandleArray = Array with Ping.handle
 
-service Ping
+service Ping drains
 	var peers as PongHandleArray
 	var seen as Tally
 
@@ -181,7 +179,7 @@ service Ping
 	end 'total'
 end 'Ping'
 
-service Pong
+service Pong drains
 	var peers as PingHandleArray
 	var seen as Tally
 
@@ -219,10 +217,8 @@ function main() returns ExitCode
 	let pongSeen = try await pong.total() otherwise 0
 	let pingSeen = try await ping.total() otherwise 0
 	print("{first} {second} {pingSeen} {pongSeen}\n")
-	ping.handle.shutdown()
-	ping.wait()
-	pong.handle.shutdown()
-	pong.wait()
+	ping.stop()
+	pong.stop()
 	return 0
 end 'main'
 ```
@@ -246,7 +242,7 @@ interface Listener
 	function note(mutates self, by Tally)
 end 'Listener'
 
-service Hub implements Listener
+service Hub drains implements Listener
 	var count as Tally
 	var listeners as ListenerHandleArray
 
@@ -280,8 +276,7 @@ function main() returns ExitCode
 	let announced = try await hub.announce(4) otherwise 0
 	let total = try await hub.total() otherwise 0
 	print("{announced} {total}\n")
-	hub.handle.shutdown()
-	hub.wait()
+	hub.stop()
 	return 0
 end 'main'
 ```
@@ -312,7 +307,7 @@ type Rec uses T
 	end 'create'
 end 'Rec'
 
-service Sv
+service Sv drains
 	var r as TallyRec
 
 	static function create() returns Self
@@ -326,8 +321,7 @@ end 'Sv'
 
 function main() returns ExitCode
 	let sv = spawn Sv.create()
-	sv.handle.shutdown()
-	sv.wait()
+	sv.stop()
 	return 0
 end 'main'
 ```
@@ -353,7 +347,7 @@ function forward(target Echo.handle, by Tally) returns Tally
 	return by
 end 'forward'
 
-service Echo
+service Echo drains
 	var count as Tally
 	var notify as Notifier
 
@@ -380,8 +374,7 @@ function main() returns ExitCode
 	try echo.bump(2) otherwise ignore
 	let total = try await echo.total() otherwise 0
 	print("{total}\n")
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -415,7 +408,7 @@ function nudgePing(target Ping.handle, by Tally) returns Tally
 	return by
 end 'nudgePing'
 
-service Ping
+service Ping drains
 	var hook as Notifier
 	var poked as Tally
 
@@ -436,7 +429,7 @@ service Ping
 	end 'total'
 end 'Ping'
 
-service Pong
+service Pong drains
 	var hook as Notifier
 	var poked as Tally
 
@@ -467,10 +460,8 @@ function main() returns ExitCode
 	let pingTotal = try await ping.total() otherwise 0
 	let pongTotal = try await pong.total() otherwise 0
 	print("{pingTotal} {pongTotal}\n")
-	ping.handle.shutdown()
-	ping.wait()
-	pong.handle.shutdown()
-	pong.wait()
+	ping.stop()
+	pong.stop()
 	return 0
 end 'main'
 ```
@@ -510,7 +501,7 @@ typealias EchoBox = Box with Echo.handle
 
 typealias TallyBox = Box with Tally
 
-service Echo
+service Echo drains
 	var sink as Sink
 
 	static function create() returns Self
@@ -533,8 +524,7 @@ function main() returns ExitCode
 	try echo.adopt(echo.handle) otherwise ignore
 	let third = try await echo.ping() otherwise 0
 	print("{first} {second} {third}\n")
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -565,7 +555,7 @@ function forward(target Logger.handle, by Tally) returns Tally
 	return by
 end 'forward'
 
-service Logger
+service Logger drains
 	var total as Tally
 
 	static function create() returns Self
@@ -581,7 +571,7 @@ service Logger
 	end 'seen'
 end 'Logger'
 
-service Echo
+service Echo drains
 	var notify as Notifier
 
 	static function create() returns Self
@@ -601,10 +591,8 @@ function main() returns ExitCode
 	let got = try await echo.ping(3) otherwise 0
 	let relayed = relay(2)
 	let logged = try await logger.seen() otherwise 0
-	echo.handle.shutdown()
-	echo.wait()
-	logger.handle.shutdown()
-	logger.wait()
+	echo.stop()
+	logger.stop()
 	print("{got} {relayed} {logged}\n")
 	return 0
 end 'main'
@@ -623,7 +611,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Back
+service Back drains
 	var total as Tally
 
 	static function create() returns Self
@@ -635,7 +623,7 @@ service Back
 	end 'add'
 end 'Back'
 
-service Middle
+service Middle drains
 	let back as Back.handle
 
 	static function create(back Back.handle) returns Self
@@ -647,7 +635,7 @@ service Middle
 	end 'relay'
 end 'Middle'
 
-service Front
+service Front drains
 	let middle as Middle.handle
 
 	static function create(middle Middle.handle) returns Self
@@ -664,20 +652,14 @@ function main() returns ExitCode
 	let middle = spawn Middle.create(back.handle)
 	let front = spawn Front.create(middle.handle)
 	try front.poke(3) otherwise 'backEnded'
-		front.handle.shutdown()
-		front.wait()
-		middle.handle.shutdown()
-		middle.wait()
-		back.handle.shutdown()
-		back.wait()
+		front.stop()
+		middle.stop()
+		back.stop()
 		return 1
 	end 'backEnded'
-	front.handle.shutdown()
-	front.wait()
-	middle.handle.shutdown()
-	middle.wait()
-	back.handle.shutdown()
-	back.wait()
+	front.stop()
+	middle.stop()
+	back.stop()
 	print("chain built\n")
 	return 0
 end 'main'
@@ -700,7 +682,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Oracle
+service Oracle drains
 	var asked as Tally
 
 	static function create() returns Self
@@ -713,7 +695,7 @@ service Oracle
 	end 'ask'
 end 'Oracle'
 
-service Asker
+service Asker drains
 	var got as Tally
 	var waiting as TallyReplyArray
 
@@ -748,18 +730,14 @@ function main() returns ExitCode
 	let oracle = spawn Oracle.create()
 	let asker = spawn Asker.create()
 	try asker.start(oracle, me: asker.handle) otherwise 'oracleEnded'
-		asker.handle.shutdown()
-		asker.wait()
-		oracle.handle.shutdown()
-		oracle.wait()
+		asker.stop()
+		oracle.stop()
 		return 1
 	end 'oracleEnded'
 	let got = try await asker.result() otherwise panic("the asker answers once the oracle's answer has reached it")
 	print("answer {got}\n")
-	asker.handle.shutdown()
-	asker.wait()
-	oracle.handle.shutdown()
-	oracle.wait()
+	asker.stop()
+	oracle.stop()
 	return 0
 end 'main'
 ```
@@ -812,7 +790,7 @@ typealias TallyGen = Gen with Tally
 
 typealias EchoWrap = Wrap with Echo.handle
 
-service Echo
+service Echo drains
 	var sink as Sink
 
 	static function create() returns Self
@@ -836,8 +814,7 @@ function main() returns ExitCode
 	try echo.put(echo.handle) otherwise ignore
 	let third = try await echo.ping() otherwise 0
 	print("{first} {second} {third}\n")
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	return 0
 end 'main'
 ```
@@ -888,7 +865,7 @@ typealias TallyGen = Gen with Tally
 
 typealias TallyWrap = Wrap with Tally
 
-service Echo
+service Echo drains
 	var gen as TallyGen
 
 	static function create() returns Self
@@ -906,12 +883,10 @@ end 'Echo'
 function main() returns ExitCode
 	let echo = spawn Echo.create()
 	try echo.put(1) otherwise 'echoEnded'
-		echo.handle.shutdown()
-		echo.wait()
+		echo.stop()
 		return 1
 	end 'echoEnded'
-	echo.handle.shutdown()
-	echo.wait()
+	echo.stop()
 	print("done\n")
 	return 0
 end 'main'

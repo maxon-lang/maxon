@@ -186,7 +186,7 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-service Marker
+service Marker drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -212,12 +212,9 @@ function main() returns ExitCode
 		sum = try sum + (await p) otherwise panic("out of range")
 	end 'drainthemall'
 	print("first={first} sum={sum}\n")
-	c.handle.shutdown()
-	c.wait()
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	c.stop()
+	b.stop()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -250,7 +247,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias DoneReply = Reply with bool
 typealias DoneReplyArray = Array with DoneReply
 let totalBounces = 30000000
-service Ping
+service Ping drains
 	var seen as Integer
 	var stopped as bool
 	var done as bool
@@ -284,7 +281,7 @@ service Ping
 		return
 	end 'whenDone'
 end 'Ping'
-service Pong
+service Pong drains
 	var seen as Integer
 	static function create() returns Self
 		return Self{seen: 0}
@@ -296,7 +293,7 @@ service Pong
 		end 'bounce'
 	end 'hit'
 end 'Pong'
-service Bystander
+service Bystander drains
 	var poked as Integer
 	static function create() returns Self
 		return Self{poked: 0}
@@ -315,12 +312,9 @@ function main() returns ExitCode
 	try idle.poke(ping.handle) otherwise panic("an open mailbox with room takes the send")
 	let asked = try ping.whenDone() otherwise panic("an open mailbox with room takes the send")
 	_ = try await asked otherwise panic("Ping answers once the exchange has ended")
-	idle.handle.shutdown()
-	idle.wait()
-	ping.handle.shutdown()
-	ping.wait()
-	pong.handle.shutdown()
-	pong.wait()
+	idle.stop()
+	ping.stop()
+	pong.stop()
 	return 42
 end 'main'
 ```
@@ -721,7 +715,7 @@ function spinner(steps Integer) returns Integer
 	return acc
 end 'spinner'
 
-service Hub
+service Hub drains
 	var pokes as Integer
 
 	static function create() returns Self
@@ -754,8 +748,7 @@ function main() returns ExitCode
 	end 'eachRound'
 	let pokes = try await hub.pokeCount() otherwise 0
 	print("total={total} pokes={pokes}\n")
-	hub.handle.shutdown()
-	hub.wait()
+	hub.stop()
 	return 0
 end 'main'
 ```
@@ -797,7 +790,7 @@ function spinner(steps Integer) returns Integer
 	return acc
 end 'spinner'
 
-service Hub
+service Hub drains
 	var pokes as Integer
 
 	static function create() returns Self
@@ -830,8 +823,7 @@ function main() returns ExitCode
 	end 'eachRound'
 	let pokes = try await hub.pokeCount() otherwise 0
 	print("total={total} pokes={pokes}\n")
-	hub.handle.shutdown()
-	hub.wait()
+	hub.stop()
 	return 0
 end 'main'
 ```
@@ -876,7 +868,7 @@ that made. The program then stops at the reply that never comes.
 ```maxon
 typealias SinkHandleArray = Array with Sink.owner
 
-service Sink
+service Sink drains
 	var n as Integer
 
 	static function create() returns Self
@@ -973,7 +965,7 @@ single publish per round would, and 6,000 remains a floor rather than a number t
 service free to migrate between Ps splits its wakes across several rings and each one advances more slowly,
 which is the one change that could put 6,000 rounds back under the threshold.
 ```maxon
-service Step
+service Step drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1001,8 +993,7 @@ function main() returns ExitCode
 		i = i + 1
 	end 'rounds'
 	print("sum={sum}")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -1068,7 +1059,7 @@ let fairnessInterval = 61
 
 // The 301st service, and the only shared sequence in the program. A send is an ENQUEUE, so the order these
 // arrive in is the order the leaves ran — with no word two green threads both step.
-service Tally
+service Tally drains
 	var n as Integer
 	var wanted as Integer
 	var waiting as IntegerReplyArray
@@ -1109,7 +1100,7 @@ service Tally
 	end 'slicesWaited'
 end 'Tally'
 
-service Leaf
+service Leaf drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -1153,8 +1144,7 @@ function main() returns ExitCode
 	let runCount = try await tally.awaitCount(leafCount) otherwise panic("the collector answers once every leaf has noted")
 	let waited = try await tally.slicesWaited() otherwise 0 - 1
 	print("runCount={runCount} pushed={burstPushes > 0} within={waited <= fairnessInterval}\n")
-	tally.handle.shutdown()
-	tally.wait()
+	tally.stop()
 	for leaf3 in leaves.drain() 'leavesDrained'
 		leaf3.handle.shutdown()
 		leaf3.wait()
@@ -1229,7 +1219,7 @@ let latestId = 2
 let yielderId = 3
 
 // The only shared sequence in the program — see the note above.
-service Tally
+service Tally drains
 	var n as Integer
 	var kickedPos as Integer
 	var latestPos as Integer
@@ -1280,7 +1270,7 @@ service Tally
 	end 'yielderPosition'
 end 'Tally'
 
-service Spawnee
+service Spawnee drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -1299,7 +1289,7 @@ function launch(sink Tally.handle, id Integer)
 	child.shutdown()
 end 'launch'
 
-service Spawner
+service Spawner drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1312,7 +1302,7 @@ service Spawner
 	end 'go'
 end 'Spawner'
 
-service Yielder
+service Yielder drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1336,12 +1326,9 @@ function main() returns ExitCode
 	let kickedPos = try await tally.kickedPosition() otherwise 0
 	let yPos = try await tally.yielderPosition() otherwise 0
 	print("latestPos={latestPos} kickedPos={kickedPos} yPos={yPos}")
-	tally.handle.shutdown()
-	tally.wait()
-	s.handle.shutdown()
-	s.wait()
-	y.handle.shutdown()
-	y.wait()
+	tally.stop()
+	s.stop()
+	y.stop()
 	return 0
 end 'main'
 
@@ -1374,7 +1361,7 @@ and nothing else can produce one.
 ```maxon
 typealias WorkHandleArray = Array with Work.owner
 
-service Work
+service Work drains
 	var n as Integer
 
 	static function create() returns Self

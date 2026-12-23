@@ -36,7 +36,7 @@ let ServiceCount = 8
 
 let Rounds = 8000000 as Word
 
-service Churn
+service Churn drains
 	var finished as Total
 
 	static function create() returns Self

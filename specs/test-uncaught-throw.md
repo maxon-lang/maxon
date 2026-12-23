@@ -1214,7 +1214,7 @@ enum Boom implements Error
 	bang
 end 'Boom'
 
-service Meter
+service Meter drains
 	var count as Count
 
 	static function create() returns Self
@@ -2589,7 +2589,7 @@ function reserve(order Order) throws StockError
 	try lock.release() otherwise panic("release")
 end 'reserve'
 
-service Clerk
+service Clerk drains
 	var count as Count
 
 	static function create() returns Self
@@ -2673,7 +2673,7 @@ union Box
 	empty
 end 'Box'
 
-service Meter
+service Meter drains
 	var count as Count
 
 	static function create() returns Self
@@ -2850,7 +2850,7 @@ type Token
 	end 'end'
 end 'Token'
 
-service Meter
+service Meter drains
 	var count as Count
 
 	static function create() returns Self
@@ -2862,7 +2862,7 @@ service Meter
 	end 'total'
 end 'Meter'
 
-service Clerk
+service Clerk drains
 	var count as Count
 
 	static function create() returns Self

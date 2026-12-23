@@ -3377,7 +3377,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-service Flag
+service Flag drains
 	var value as Integer
 
 	static function create() returns Self
@@ -3418,8 +3418,7 @@ function main() returns ExitCode
 	_ = keep(flag.handle.clone())
 	sleep(50)
 	let seen = try await flag.current() otherwise panic("the service answers")
-	flag.handle.shutdown()
-	flag.wait()
+	flag.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -3437,7 +3436,7 @@ typealias IntPromise = Promise with Integer
 typealias PromiseArray = Array with IntPromise
 
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-service Flag
+service Flag drains
 	var value as Integer
 
 	static function create() returns Self
@@ -3470,8 +3469,7 @@ function main() returns ExitCode
 	_ = park(flag.handle.clone())
 	sleep(50)
 	let seen = try await flag.current() otherwise panic("the service answers")
-	flag.handle.shutdown()
-	flag.wait()
+	flag.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```

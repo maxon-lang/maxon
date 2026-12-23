@@ -634,7 +634,7 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-service LineService
+service LineService drains
 	var reader as ChildOutputReader
 	let name as String
 
@@ -694,10 +694,8 @@ function main() returns ExitCode
 	let fourth = nextInOrder(arrivals)
 	child.release()
 	print("{first} {second} {ending.displayReason()} {third} {fourth}\n")
-	out.handle.shutdown()
-	out.wait()
-	err.handle.shutdown()
-	err.wait()
+	out.stop()
+	err.stop()
 	return 0
 end 'main'
 ```

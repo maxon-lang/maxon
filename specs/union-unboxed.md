@@ -435,7 +435,7 @@ union FileCount
 	unreadable
 end 'FileCount'
 
-service Counter
+service Counter drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -461,8 +461,7 @@ function main() returns ExitCode
 		unreadable gives 7
 	end 'kind'
 	print("{first} {second}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -493,7 +492,7 @@ union Shape
 	nothing
 end 'Shape'
 
-service Store
+service Store drains
 	var seen = 0 as Coord
 
 	static function create() returns Self
@@ -522,8 +521,7 @@ function main() returns ExitCode
 	let mine = weigh(s)
 	let r = try await h.keep(freeze(s)) otherwise 0
 	print("{r} {mine}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -553,7 +551,7 @@ union Shape
 	nothing
 end 'Shape'
 
-service Store
+service Store drains
 	var seen = 0 as Coord
 
 	static function create() returns Self
@@ -579,8 +577,7 @@ function main() returns ExitCode
 		nothing gives 0
 	end 'shape'
 	print("{r} {mine}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -610,7 +607,7 @@ union Shape
 	nothing
 end 'Shape'
 
-service Store
+service Store drains
 	var seen = 0 as Coord
 
 	static function create() returns Self
@@ -640,8 +637,7 @@ function main() returns ExitCode
 	let b = s.clone()
 	let r = try await h.keep(s.clone()) otherwise 0
 	print("{r} {weigh(a)} {weigh(b)} {weigh(s)}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -661,7 +657,7 @@ union Note
 	blank
 end 'Note'
 
-service Store
+service Store drains
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -694,8 +690,7 @@ function main() returns ExitCode
 	let wn = weigh(n)
 	let r = try await h.keep(freeze(n)) otherwise 0
 	print("{r} {wa} {wb} {wn}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -719,7 +714,7 @@ union Blob
 	nothing
 end 'Blob'
 
-service Store
+service Store drains
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -767,8 +762,7 @@ function main() returns ExitCode
 	let r = try await h.keep(blob) otherwise 0
 	let q = try await h.keep(other) otherwise 0
 	print("{before} {r} {q}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1470,7 +1464,7 @@ union Wide
 	ten
 end 'Wide'
 
-service Store
+service Store drains
 	var seen = 0 as Weight
 
 	static function create() returns Self
@@ -1509,8 +1503,7 @@ function main() returns ExitCode
 	let d = try await h.keep(freeze(texted)) otherwise 0
 	let e = try await h.keep(freeze(broken)) otherwise 0
 	print("{a} {b} {c} {d} {e}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2258,7 +2251,7 @@ interface Counting
 	function count() returns Mass
 end 'Counting'
 
-service Sink implements Counting
+service Sink drains implements Counting
 	var handled as Mass
 
 	static function create() returns Self
@@ -2314,8 +2307,7 @@ function main() returns ExitCode
 	sink.handle.shutdown()
 	await stopped
 	offered(sink, id: 2)
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	return 0
 end 'main'
 ```
@@ -2656,7 +2648,7 @@ union Keep implements SheddingPolicy with Sampler.Message
 	end 'shed'
 end 'Keep'
 
-service Sampler
+service Sampler drains
 	var keep as Keep
 	var handled as Amount
 
@@ -2687,8 +2679,7 @@ function main() returns ExitCode
 		end 'send'
 		let n = try await s.report() otherwise 0
 		print("{n > 0} {n <= 1000}\n")
-		s.handle.shutdown()
-		s.wait()
+		s.stop()
 	end 'policies'
 	return 0
 end 'main'

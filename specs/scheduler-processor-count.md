@@ -227,7 +227,7 @@ services then run on.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Worker
+service Worker drains
 	var done as Tally
 
 	static function create() returns Self
@@ -247,12 +247,10 @@ function main() returns ExitCode
 	let after = Scheduler.processorCount()
 	if before == after and before >= 1 'stable'
 		let result = try units as ExitCode otherwise panic("units is not an exit code")
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 		return result
 	end 'stable'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 1
 end 'main'
 ```

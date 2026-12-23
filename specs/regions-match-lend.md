@@ -1166,7 +1166,7 @@ union Holder
 	full(d Data)
 end 'Holder'
 
-service Keeper
+service Keeper drains
 	var kept as Data
 
 	static function create() returns Self
@@ -1201,14 +1201,12 @@ function main() returns ExitCode
 		let seen = try await svc.peek() otherwise ""
 		if seen != "data {i} {got}" 'wrong'
 			print("mismatch at {i}: {seen}\n")
-			svc.handle.shutdown()
-			svc.wait()
+			svc.stop()
 			return 1
 		end 'wrong'
 	end 'each'
 	print("ok\n")
-	svc.handle.shutdown()
-	svc.wait()
+	svc.stop()
 	return 0
 end 'main'
 ```
@@ -1833,7 +1831,7 @@ union Pack
 	full(b Box, label String)
 end 'Pack'
 
-service Opener
+service Opener drains
 	var opened as Count
 
 	static function create() returns Self
@@ -1856,8 +1854,7 @@ function main() returns ExitCode
 		total = try total + (try await o.open(Pack.full(Box.create(i), label: "pack")) otherwise 0) otherwise panic("out of range")
 	end 'each'
 	print("{total}\n")
-	o.handle.shutdown()
-	o.wait()
+	o.stop()
 	return 0
 end 'main'
 ```
@@ -2047,7 +2044,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2098,7 +2095,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2124,8 +2121,7 @@ function main() returns ExitCode
 		held(t) then got = t.n
 	end 'm'
 	print("{got}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2154,7 +2150,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Keeper
+service Keeper drains
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -2202,7 +2198,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2257,7 +2253,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2315,7 +2311,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2365,7 +2361,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2392,8 +2388,7 @@ function main() returns ExitCode
 		held then got = try await s.take(a.pop()) otherwise 0
 	end 'm'
 	print("{got}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2430,7 +2425,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2456,8 +2451,7 @@ function main() returns ExitCode
 		held then got = try await s.take(exchange(h.u, value: Slot.empty)) otherwise 0
 	end 'm'
 	print("{got}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2488,7 +2482,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Keeper
+service Keeper drains
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -2543,7 +2537,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Vault
+service Vault drains
 	var served as Count
 
 	static function create() returns Self
@@ -2570,8 +2564,7 @@ function main() returns ExitCode
 		held(t) gives t.n
 	end 'r'
 	print("{n}\n")
-	v.handle.shutdown()
-	v.wait()
+	v.stop()
 	return 0
 end 'main'
 ```
@@ -2654,7 +2647,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Vault
+service Vault drains
 	var served as Count
 
 	static function create() returns Self
@@ -2680,8 +2673,7 @@ function main() returns ExitCode
 		held(b) gives b.n
 	end 'r'
 	print("{n}\n")
-	v.handle.shutdown()
-	v.wait()
+	v.stop()
 	return 0
 end 'main'
 ```
@@ -2761,7 +2753,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Keeper
+service Keeper drains
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -2813,7 +2805,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Vault
+service Vault drains
 	var served as Count
 
 	static function create() returns Self
@@ -2914,7 +2906,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -2942,8 +2934,7 @@ function main() returns ExitCode
 		held then got = try await s.take(r) otherwise 0
 	end 'm'
 	print("{got} {a.count()}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2982,7 +2973,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3010,8 +3001,7 @@ function main() returns ExitCode
 		held then got = try await s.takeBag(box) otherwise 0
 	end 'm'
 	print("{got} {a.count()}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -3060,7 +3050,7 @@ type Crate
 	end 'create'
 end 'Crate'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3133,7 +3123,7 @@ type Crate
 	end 'create'
 end 'Crate'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3215,7 +3205,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3469,7 +3459,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3497,8 +3487,7 @@ function main() returns ExitCode
 	end 'm'
 	a = Slots.create(0)
 	print("{got}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -3527,7 +3516,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3560,8 +3549,7 @@ function main() returns ExitCode
 	a.push(Slot.held(Token.create(2)))
 	let s = spawn Taker.create()
 	print("{relay(a, s: s)}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -3590,7 +3578,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -3628,8 +3616,7 @@ function main() returns ExitCode
 	var shelf = Shelf.create(Slot.held(Token.create(1)))
 	let s = spawn Taker.create()
 	print("{shelf.relay(s)}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -3666,7 +3653,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper
+service Keeper drains
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -3726,7 +3713,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Keeper
+service Keeper drains
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -3744,12 +3731,10 @@ end 'Keeper'
 function main() returns ExitCode
 	var h = Holder.create(Slot.held(Token.create(1)))
 	var k = spawn Keeper.create(Slot.empty)
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	k = spawn Keeper.create(exchange(h.u, value: Slot.empty))
 	print("{try await k.peek() otherwise 0}\n")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -3786,7 +3771,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Vault
+service Vault drains
 	var served as Count
 
 	static function create() returns Self
@@ -3812,8 +3797,7 @@ function main() returns ExitCode
 		held(t) gives t.n
 	end 'r'
 	print("{n}\n")
-	v.handle.shutdown()
-	v.wait()
+	v.stop()
 	return 0
 end 'main'
 ```
@@ -3967,7 +3951,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -4002,8 +3986,7 @@ function main() returns ExitCode
 	let shelf = Shelf.create(Slot.held(Token.create(1)))
 	let s = spawn Taker.create()
 	print("{shelf.relay(s)}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -4077,7 +4060,7 @@ union Slot
 	held(b Box)
 end 'Slot'
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -4104,8 +4087,7 @@ function main() returns ExitCode
 		held(x) then got = try (try await s.note(k) otherwise 0) + x.n otherwise panic("out of range")
 	end 'm'
 	print("{got}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -4175,7 +4157,7 @@ end 'Slot'
 
 typealias Slots = Array with Slot
 
-service Taker
+service Taker drains
 	var taken as Count
 
 	static function create() returns Self
@@ -4199,8 +4181,7 @@ function main() returns ExitCode
 		empty then got = try await s.takeAll(w) otherwise 0
 	end 'm'
 	print("{got}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -4229,7 +4210,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Keeper
+service Keeper drains
 	var u as Slot
 
 	static function create(consumes x Slot) returns Self
@@ -4280,7 +4261,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-service Vault
+service Vault drains
 	var served as Count
 
 	static function create() returns Self
@@ -4314,8 +4295,7 @@ function main() returns ExitCode
 		held(t) gives t.n
 	end 'g'
 	print("{n}\n")
-	v.handle.shutdown()
-	v.wait()
+	v.stop()
 	return 0
 end 'main'
 ```

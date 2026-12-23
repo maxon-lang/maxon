@@ -10,7 +10,7 @@
 // with: runtime/handservices
 //> every child had its parent, and main's none
 
-service HeldChild
+service HeldChild drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -30,7 +30,7 @@ enum BadStart implements Error
 end 'BadStart'
 
 // Risky is a service whose factory throws, so it runs on the green thread of the spawn.
-service Risky
+service Risky drains
 	static function create(refuses bool) returns Self throws BadStart
 		if refuses then throw BadStart.refused
 		_ = await async endsChild(noService, kind: "a coroutine of a factory that throws")
@@ -39,14 +39,14 @@ service Risky
 end 'Risky'
 
 // Maker ends a child in a coroutine of its factory, which runs on the service.
-service Maker
+service Maker drains
 	static function create() returns Self
 		_ = await async endsChild(runningService(), kind: "a coroutine of a factory")
 		return Self{}
 	end 'create'
 end 'Maker'
 
-service Boss
+service Boss drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -93,18 +93,15 @@ function main() returns ExitCode
 		try boss.dropped() otherwise panic("a live service takes the send")
 		try boss.looped() otherwise panic("a live service takes the send")
 		try boss.loopedInCoroutine() otherwise panic("a live service takes the send")
-		boss.handle.shutdown()
-		boss.wait()
+		boss.stop()
 		let maker = spawn Maker.create()
-		maker.handle.shutdown()
-		maker.wait()
+		maker.stop()
 		let finishing = newHandService()
 		let finished = serviceStopped(handleOf(finishing))
 		handSend(finishing, code: __Raw.codeAddress("finishes"))
 		_ = asyncAwait(finished)
 		let risky = try spawn Risky.create(false) otherwise panic("the factory threw")
-		risky.handle.shutdown()
-		risky.wait()
+		risky.stop()
 		_ = await async endsChild(noService, kind: "a coroutine of main")
 		endsInLoop(noService, coroutine: false, kind: "a helper of a loop of main's")
 	end 'helped'

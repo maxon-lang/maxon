@@ -50,7 +50,7 @@ a reply is what carries a value back to a party that can order it, and it is the
 correct when the default is every processor. Two sends, then one await — so the exit code is the sum and a
 lost send would read 3 or 4 rather than 7.
 ```maxon
-service Counter
+service Counter drains
 	var count as Integer
 
 	static function create() returns Self
@@ -73,8 +73,7 @@ function main() returns ExitCode
 	let n = try await h.total() otherwise 0
 	print("count={n}\n")
 	let result = try n as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -97,7 +96,7 @@ run stack and pdqsort's pivot machinery are both on the message's green thread.
 The sort is observed through an awaited reply: the lowest and highest elements summed, so an ordering that
 came back wrong at either end changes the exit code.
 ```maxon
-service Sorter
+service Sorter drains
 	var items as IntArray
 
 	static function create() returns Self
@@ -129,8 +128,7 @@ function main() returns ExitCode
 	let span = try await h.arrange() otherwise 0
 	print("span={span}\n")
 	let result = try span as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -153,7 +151,7 @@ would refuse this, and would take every configuration constant in every service 
 ```maxon
 let stride = 7
 
-service Scaler
+service Scaler drains
 	var count as Integer
 
 	static function create() returns Self
@@ -170,8 +168,7 @@ function main() returns ExitCode
 	let n = try await h.scale(6) otherwise 0
 	print("scaled={n}\n")
 	let result = try n as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 
@@ -191,7 +188,7 @@ once on different OS threads read one array, so the program ends with every roun
 ```maxon
 let roster = NameArray from ["member 0", "member 1", "member 2", "member 3"]
 
-service Churner
+service Churner drains
 	var served as Integer
 
 	static function create() returns Self
@@ -214,8 +211,7 @@ function main() returns ExitCode
 	for _ in 0 upto ChurnerCount 'eachChurner'
 		let h = spawn Churner.create()
 		replies.push(try h.churn(RoundsPerChurner) otherwise panic("churn"))
-		h.handle.shutdown()
-		h.wait()
+		h.stop()
 	end 'eachChurner'
 	var held = 0 as Integer
 	for r in replies.drain() 'eachReply'
@@ -252,7 +248,7 @@ let names = NameArray from ["name 0", "name 1", "name 2"]
 
 let table = NameTable from [names, names]
 
-service Reader
+service Reader drains
 	var asked as Integer
 
 	static function create() returns Self
@@ -270,8 +266,7 @@ function main() returns ExitCode
 	let h = spawn Reader.create()
 	let n = try await h.read() otherwise 0
 	print("n={n}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -294,7 +289,7 @@ makes one, so a service starts in `main`, or in a function `main` calls.
 ```maxon
 let roster = NameArray from ["member 0", "member 1", "member 2", "member 3"]
 
-service Reader
+service Reader drains
 	var asked as Integer
 
 	static function create() returns Self
@@ -342,7 +337,7 @@ let labels = NameArray from ["a label held as image data"]
 
 let weight = 40
 
-service Printer
+service Printer drains
 	var printed as Integer
 
 	static function create() returns Self
@@ -361,8 +356,7 @@ function main() returns ExitCode
 	try printer.show(1) otherwise panic("show 1")
 	try printer.show(2) otherwise panic("show 2")
 	try printer.show(3) otherwise panic("show 3")
-	printer.handle.shutdown()
-	printer.wait()
+	printer.stop()
 	return 0
 end 'main'
 
@@ -389,7 +383,7 @@ type Label
 	static let standard = Label{text: "a label held as image data", weight: 40}
 end 'Label'
 
-service Printer
+service Printer drains
 	var printed as Integer
 
 	static function create() returns Self
@@ -407,8 +401,7 @@ function main() returns ExitCode
 	try printer.show(1) otherwise panic("show 1")
 	try printer.show(2) otherwise panic("show 2")
 	try printer.show(3) otherwise panic("show 3")
-	printer.handle.shutdown()
-	printer.wait()
+	printer.stop()
 	return 0
 end 'main'
 
@@ -427,7 +420,7 @@ typealias Integer = int(i64.min to i64.max)
 The `let` twin of the case above: a `static let` is written once before any green thread exists, so a
 message may read it.
 ```maxon
-service Counter
+service Counter drains
 	static let step = 6
 	var n as Integer
 
@@ -445,8 +438,7 @@ function main() returns ExitCode
 	let h = spawn Counter.create()
 	let n = try await h.add(7) otherwise 0
 	let result = try n as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 

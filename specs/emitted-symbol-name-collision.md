@@ -88,7 +88,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -116,8 +116,7 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -131,7 +130,7 @@ The same name called directly, recursively, beside a spawned service: the functi
 ```maxon
 typealias Tally = int(0 to 1000)
 
-service Calc
+service Calc drains
 	var count as Tally
 
 	static function create() returns Self
@@ -154,8 +153,7 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let walked = mrt_start(5)
 	let t = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (walked + t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -172,7 +170,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -200,8 +198,7 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -218,7 +215,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -247,8 +244,7 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
 	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -265,7 +261,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -293,8 +289,7 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -311,7 +306,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -340,8 +335,7 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
 	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -358,7 +352,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -386,8 +380,7 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -404,7 +397,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -433,8 +426,7 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
 	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -451,7 +443,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -479,8 +471,7 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -497,7 +488,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Hook = function() returns Integer
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -526,8 +517,7 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
 	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```

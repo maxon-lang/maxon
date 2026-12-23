@@ -45,7 +45,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter implements Tally
+service Counter drains implements Tally
 	var n as Integer
 
 	static function create() returns Self
@@ -68,8 +68,7 @@ function main() returns ExitCode
 	try h.add(5) otherwise panic("send add 5")
 	let total = try await h.total() otherwise 0
 	let result = try total as ExitCode otherwise panic("out of range")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return result
 end 'main'
 
@@ -91,7 +90,7 @@ interface Source
 	function value() returns Integer
 end 'Source'
 
-service Fixed implements Source
+service Fixed drains implements Source
 	let n as Integer
 
 	static function create(n Integer) returns Self
@@ -111,7 +110,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Relay
+service Relay drains
 	var asked as Integer
 
 	static function create() returns Self
@@ -152,18 +151,12 @@ function main() returns ExitCode
 	let fixed5 = spawn Fixed.create(16)
 	let kept = try await relay.ask(fixed5.handle) otherwise panic("the relay answers")
 	let fromMessage = try await kept.value() otherwise 0
-	fixed1.handle.shutdown()
-	fixed1.wait()
-	fixed2.handle.shutdown()
-	fixed2.wait()
-	fixed3.handle.shutdown()
-	fixed3.wait()
-	fixed4.handle.shutdown()
-	fixed4.wait()
-	fixed5.handle.shutdown()
-	fixed5.wait()
-	relay.handle.shutdown()
-	relay.wait()
+	fixed1.stop()
+	fixed2.stop()
+	fixed3.stop()
+	fixed4.stop()
+	fixed5.stop()
+	relay.stop()
 	let total = fromArgument + fromReturn + fromField + fromElement + fromMessage
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
@@ -181,7 +174,7 @@ interface Bumper
 	function read() returns Integer
 end 'Bumper'
 
-service Counter implements Bumper
+service Counter drains implements Bumper
 	var n as Integer
 
 	static function create() returns Self
@@ -207,8 +200,7 @@ end 'drive'
 function main() returns ExitCode
 	let counter = spawn Counter.create()
 	let result = try drive(counter.handle) as ExitCode otherwise panic("out of range")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return result
 end 'main'
 
@@ -226,7 +218,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter implements Tally
+service Counter drains implements Tally
 	var n as Integer
 
 	static function create() returns Self
@@ -252,8 +244,7 @@ function main() returns ExitCode
 	let fromHandle = probe(counter.handle)
 	let fromInteger = probeNumber(1)
 	let result = try (fromHandle + fromInteger) as ExitCode otherwise panic("out of range")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return result
 end 'main'
 
@@ -272,7 +263,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter implements Tally
+service Counter drains implements Tally
 	var n as Integer
 
 	static function create() returns Self
@@ -288,7 +279,7 @@ service Counter implements Tally
 	end 'total'
 end 'Counter'
 
-service Ledger implements Tally
+service Ledger drains implements Tally
 	let label as String
 	var adds as Integer
 	var sum as Integer
@@ -318,10 +309,8 @@ function main() returns ExitCode
 	let ledger = spawn Ledger.create()
 	let fromLedger = drive(ledger.handle, by: 4)
 	let result = try (fromCounter + fromLedger) as ExitCode otherwise panic("out of range")
-	ledger.handle.shutdown()
-	ledger.wait()
-	counter.handle.shutdown()
-	counter.wait()
+	ledger.stop()
+	counter.stop()
 	return result
 end 'main'
 
@@ -341,7 +330,7 @@ interface Echo
 	function echo(mutates self) returns Integer
 end 'Echo'
 
-service Innocent implements Echo
+service Innocent drains implements Echo
 	var calls as Integer
 
 	static function create() returns Self
@@ -354,7 +343,7 @@ service Innocent implements Echo
 	end 'echo'
 end 'Innocent'
 
-service Relay implements Echo
+service Relay drains implements Echo
 	var calls as Integer
 
 	static function create() returns Self
@@ -368,7 +357,7 @@ service Relay implements Echo
 	end 'echo'
 end 'Relay'
 
-service Bouncer
+service Bouncer drains
 	var calls as Integer
 
 	static function create() returns Self
@@ -403,7 +392,7 @@ error E3221: <fragment>:40:2: the message 'back' may wait on another party while
 A message with no reply takes a `float` argument. A reply cell carries one integer word (E3140), so the
 awaited answer is the average in hundredths.
 ```maxon
-service Averager
+service Averager drains
 	var total as FullRangeFloat
 	var count as Integer
 
@@ -429,8 +418,7 @@ function main() returns ExitCode
 	try h.take(22.75) otherwise panic("send take 22.75")
 	let hundredths = try await h.averageHundredths() otherwise 0
 	print("{hundredths}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -463,7 +451,7 @@ interface Worker
 	function work(mutates self) returns Integer throws LeftError
 end 'Worker'
 
-service Left implements Worker
+service Left drains implements Worker
 	var runs as Integer
 
 	static function create() returns Self
@@ -479,7 +467,7 @@ service Left implements Worker
 	end 'work'
 end 'Left'
 
-service Right implements Worker
+service Right drains implements Worker
 	var runs as Integer
 
 	static function create() returns Self
@@ -503,10 +491,8 @@ function main() returns ExitCode
 	let left = spawn Left.create()
 	let right = spawn Right.create()
 	let total = ask(left.handle) + ask(right.handle)
-	left.handle.shutdown()
-	left.wait()
-	right.handle.shutdown()
-	right.wait()
+	left.stop()
+	right.stop()
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -524,7 +510,7 @@ interface Source
 	function bump(mutates self, by Integer)
 end 'Source'
 
-service Fixed implements Source
+service Fixed drains implements Source
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -559,10 +545,8 @@ function main() returns ExitCode
 	let direct = try await first.value() otherwise 0
 	let passed = try await second.value() otherwise 0
 	let result = try (direct * 10 + passed) as ExitCode otherwise panic("out of range")
-	second.handle.shutdown()
-	second.wait()
-	first.handle.shutdown()
-	first.wait()
+	second.stop()
+	first.stop()
 	return result
 end 'main'
 
@@ -580,7 +564,7 @@ interface Source
 	function value() returns Integer
 end 'Source'
 
-service Fixed implements Source
+service Fixed drains implements Source
 	let n as Integer
 
 	static function create(n Integer) returns Self
@@ -596,8 +580,7 @@ function main() returns ExitCode
 	let f = function(s Source.handle) gives (try await s.value() otherwise 0)
 	let fixed = spawn Fixed.create(3)
 	let result = try f(fixed.handle) as ExitCode otherwise panic("out of range")
-	fixed.handle.shutdown()
-	fixed.wait()
+	fixed.stop()
 	return result
 end 'main'
 
@@ -615,7 +598,7 @@ interface Tally
 	function total(mutates self) returns Integer
 end 'Tally'
 
-service Counter implements Tally
+service Counter drains implements Tally
 	var n as Integer
 
 	static function create() returns Self
@@ -659,8 +642,7 @@ function main() returns ExitCode
 	let counter = spawn Counter.create()
 	holder.probe.read(counter)
 	let result = try (try await counter.total() otherwise 0) as ExitCode otherwise panic("out of range")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return result
 end 'main'
 
@@ -679,7 +661,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -691,7 +673,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -726,7 +708,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -738,7 +720,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -773,7 +755,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -785,7 +767,7 @@ service B implements Pinger
 	end 'value'
 end 'B'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -820,7 +802,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -854,7 +836,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -866,7 +848,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -900,7 +882,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -912,7 +894,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -933,10 +915,8 @@ function main() returns ExitCode
 	let b = spawn B.create()
 	let w = try await b.ping() otherwise 0
 	print("{handles.count()} {w}\n")
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	b.stop()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -956,7 +936,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -968,7 +948,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -987,10 +967,8 @@ function main() returns ExitCode
 	let v = try await h.ping() otherwise 0
 	let w = try await b.ping() otherwise 0
 	print("{v} {w}\n")
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	b.stop()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -1010,7 +988,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1022,7 +1000,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1060,7 +1038,7 @@ interface Sub extends Pinger
 	function tag() returns Count
 end 'Sub'
 
-service A implements Sub
+service A drains implements Sub
 	let n as Count
 
 	static function create() returns Self
@@ -1076,7 +1054,7 @@ service A implements Sub
 	end 'tag'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1095,10 +1073,8 @@ function main() returns ExitCode
 	let v = try await h.ping() otherwise 0
 	let w = try await b.ping() otherwise 0
 	print("{v} {w}\n")
-	a.handle.shutdown()
-	a.wait()
-	b.handle.shutdown()
-	b.wait()
+	a.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -1120,7 +1096,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-service A implements Pinger
+service A drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1132,7 +1108,7 @@ service A implements Pinger
 	end 'ping'
 end 'A'
 
-service B implements Pinger
+service B drains implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1171,7 +1147,7 @@ interface Ledger
 	function total() returns Count
 end 'Ledger'
 
-service Tally implements Ledger
+service Tally drains implements Ledger
 	var n as Count
 
 	static function create() returns Self
@@ -1187,7 +1163,7 @@ service Tally implements Ledger
 	end 'total'
 end 'Tally'
 
-service Worker
+service Worker drains
 	let k as Count
 	let ledger as Ledger.handle
 
@@ -1241,7 +1217,7 @@ interface Greeter
 	function greet(mutates self) returns Count
 end 'Greeter'
 
-service Stranger
+service Stranger drains
 	var calls as Count
 
 	static function create() returns Self
@@ -1258,8 +1234,7 @@ function main() returns ExitCode
 	let stranger = spawn Stranger.create()
 	let greeter = (stranger.handle) as Greeter.handle
 	let answer = try await greeter.greet() otherwise 0
-	stranger.handle.shutdown()
-	stranger.wait()
+	stranger.stop()
 	return answer as ExitCode
 end 'main'
 ```
@@ -1278,7 +1253,7 @@ interface Sink
 	function put(mutates self, n Count)
 end 'Sink'
 
-service Collector implements Sink
+service Collector drains implements Sink
 	var received as Count
 
 	static function create() returns Self
@@ -1291,7 +1266,7 @@ service Collector implements Sink
 	end 'put'
 end 'Collector'
 
-service Worker
+service Worker drains
 	let sink as Sink.handle
 	var worked as Count
 
@@ -1311,10 +1286,8 @@ function main() returns ExitCode
 	try worker.work(1) otherwise panic("send work 1")
 	try worker.work(2) otherwise panic("send work 2")
 	try worker.work(3) otherwise panic("send work 3")
-	worker.handle.shutdown()
-	worker.wait()
-	collector.handle.shutdown()
-	collector.wait()
+	worker.stop()
+	collector.stop()
 	return 0
 end 'main'
 ```
@@ -1337,7 +1310,7 @@ interface Greeter
 	function greet(mutates self) returns Count
 end 'Greeter'
 
-service Polite implements Greeter
+service Polite drains implements Greeter
 	var calls as Count
 
 	static function create() returns Self
@@ -1362,8 +1335,7 @@ function main() returns ExitCode
 	let polite = spawn Polite.create()
 	let route = freeze(Route.create((polite.handle) as Greeter.handle))
 	let answer = try await route.greeter.greet() otherwise 0
-	polite.handle.shutdown()
-	polite.wait()
+	polite.stop()
 	return try answer as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1524,7 +1496,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Reader
+service Reader drains
 	var reads as Count
 
 	static function create() returns Self
@@ -1542,8 +1514,7 @@ function main() returns ExitCode
 	let config = freeze(Config.create(3))
 	let seen = try await reader.count(share(config)) otherwise 0
 	print("service={seen} main={config.tally.count}\n")
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1573,7 +1544,7 @@ type Board
 	end 'create'
 end 'Board'
 
-service Summer
+service Summer drains
 	var sums as Count
 
 	static function create() returns Self
@@ -1597,8 +1568,7 @@ function main() returns ExitCode
 	let before = try await summer.total(share(first)) otherwise 0
 	let after = try await summer.total(share(second)) otherwise 0
 	print("before={before} after={after} count={second.scores.count()}\n")
-	summer.handle.shutdown()
-	summer.wait()
+	summer.stop()
 	return try before * 10 + after as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1626,7 +1596,7 @@ type Ladder
 	end 'create'
 end 'Ladder'
 
-service Lookup
+service Lookup drains
 	var looks as Count
 
 	static function create() returns Self
@@ -1644,8 +1614,7 @@ function main() returns ExitCode
 	let before = try await lookup.first(freeze(Ladder.create(1))) otherwise 0
 	let after = try await lookup.first(freeze(Ladder.create(6))) otherwise 0
 	print("before={before} after={after}\n")
-	lookup.handle.shutdown()
-	lookup.wait()
+	lookup.stop()
 	return try before * 10 + after as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1670,7 +1639,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Reader
+service Reader drains
 	var reads as Count
 
 	static function create() returns Self
@@ -1690,8 +1659,7 @@ function main() returns ExitCode
 	next.n = try next.n + 5 otherwise panic("out of range")
 	let after = try await reader.read(freeze(next)) otherwise 0
 	print("before={before} after={after}\n")
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return try before * 10 + after as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1710,7 +1678,7 @@ typealias Tally = int(0 to 1024)
 
 typealias Step = function(Tally) returns Tally
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1762,8 +1730,7 @@ end 'stepped'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let config = freeze(Config.create(Plain.create()))
 	print("{config.shape.area()} {stepped().area()}\n")
 	return 0
@@ -1792,7 +1759,7 @@ type Config
 	end 'create'
 end 'Config'
 
-service Reader
+service Reader drains
 	var reads as Count
 
 	static function create() returns Self
@@ -1809,8 +1776,7 @@ function main() returns ExitCode
 	let reader = spawn Reader.create()
 	let config = freeze(Config.create())
 	let seen = try await reader.read(config) otherwise 0
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1856,7 +1822,7 @@ function work() returns Tally
 	return 7
 end 'work'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1908,8 +1874,7 @@ end 'later'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let config = freeze(Config.create(Plain.create()))
 	print("{config.shape.area()} {later().area()}\n")
 	return 0

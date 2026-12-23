@@ -320,7 +320,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias Small = int(0 to 5)
 
-service Meter
+service Meter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -341,8 +341,7 @@ function main() returns ExitCode
 	try h.bump(by: 4) otherwise panic("an open mailbox with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("total={total}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -466,7 +465,7 @@ while the handler counts two.
 ```maxon
 typealias Cells = Array with Integer
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -487,8 +486,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let got = try await h.bump(p: Shared) otherwise 0
 	print("{got} {Shared.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -506,7 +504,7 @@ The same message with a handler that only reads `p`.
 ```maxon
 typealias Cells = Array with Integer
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -525,8 +523,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let got = try await h.keep(p: freeze(Shared.clone())) otherwise 0
 	print("{got}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -560,7 +557,7 @@ end 'Tag'
 
 typealias Cells = Array with Integer
 
-service Store
+service Store drains
 	var seen as Integer
 
 	static function create() returns Self
@@ -581,8 +578,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let got = try await h.bump(Tag.create(), p: Shared) otherwise 0
 	print("{got} {Shared.count()}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 

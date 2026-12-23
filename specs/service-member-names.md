@@ -17,7 +17,7 @@ A field, an instance method or a message is reached through a value and may use 
 
 <!-- test: error.body-static-let-handle -->
 ```maxon
-public service Worker
+public service Worker drains
 	public static let handle = 1
 end 'Worker'
 
@@ -31,7 +31,7 @@ error E3006: specs/service-member-names/error.body-static-let-handle.maxon:3:20:
 
 <!-- test: error.generic-body-static-let-handle -->
 ```maxon
-public service Box uses T
+public service Box drains uses T
 	public static let handle = 1
 end 'Box'
 
@@ -45,7 +45,7 @@ error E3006: specs/service-member-names/error.generic-body-static-let-handle.max
 
 <!-- test: error.body-static-function-owner -->
 ```maxon
-public service Worker
+public service Worker drains
 	public static function owner() returns bool
 		return true
 	end 'owner'
@@ -61,7 +61,7 @@ error E3006: specs/service-member-names/error.body-static-function-owner.maxon:3
 
 <!-- test: error.body-typealias-handle -->
 ```maxon
-public service Worker
+public service Worker drains
 	public typealias handle = int(0 to 10)
 end 'Worker'
 
@@ -75,7 +75,7 @@ error E3006: specs/service-member-names/error.body-typealias-handle.maxon:3:19: 
 
 <!-- test: error.extension-static-let-owner -->
 ```maxon
-public service Worker
+public service Worker drains
 end 'Worker'
 
 extension Worker
@@ -92,7 +92,7 @@ error E3006: specs/service-member-names/error.extension-static-let-owner.maxon:6
 
 <!-- test: error.extension-static-function-handle -->
 ```maxon
-public service Worker
+public service Worker drains
 end 'Worker'
 
 extension Worker
@@ -111,7 +111,7 @@ error E3006: specs/service-member-names/error.extension-static-function-handle.m
 
 <!-- test: error.extension-typealias-owner -->
 ```maxon
-public service Worker
+public service Worker drains
 end 'Worker'
 
 extension Worker
@@ -128,7 +128,7 @@ error E3006: specs/service-member-names/error.extension-typealias-owner.maxon:6:
 
 <!-- test: fields-may-be-named-handle-and-owner -->
 ```maxon
-public service Worker
+public service Worker drains
 	var handle as bool
 	var owner as bool
 
@@ -147,7 +147,7 @@ end 'main'
 
 <!-- test: instance-methods-may-be-named-handle-and-owner -->
 ```maxon
-public service Worker
+public service Worker drains
 	function handle() returns bool
 		return true
 	end 'handle'
@@ -171,7 +171,7 @@ end 'main'
 
 <!-- test: messages-may-be-named-handle-and-owner -->
 ```maxon
-public service Worker
+public service Worker drains
 	public function handle() returns bool
 		return true
 	end 'handle'

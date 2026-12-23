@@ -1072,7 +1072,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1090,8 +1090,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let held = freeze(Holder.create(pick(TallyBag.create(1))))
 	print("{held.cursor.current()}\n")
 	return 0
@@ -1175,7 +1174,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1193,8 +1192,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let held = freeze(Holder.create(pick(StepBag.create())))
 	let other = pick(PlainBag.create())
 	print("{held.cursor.current()} {other.current()}\n")
@@ -1316,7 +1314,7 @@ typealias HeldB = B with A
 
 typealias TextNest = Nest with String
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1350,8 +1348,7 @@ end 'viaHolder'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let frozen = freeze(Holder.create(TextNest.create(1)))
 	print("{viaA(TextNest.create(1))} {viaB(TextNest.create(2))}\n")
 	return viaHolder(frozen)
@@ -1451,7 +1448,7 @@ typealias HeldJ = J with Plain0
 
 typealias TextFoo = Foo with String
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1485,8 +1482,7 @@ end 'viaHolder'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let frozen = freeze(Holder.create(TextFoo.create("held", n: 1)))
 	print("{viaI(TextFoo.create("held", n: 1))} {viaJ(Other.create(2))}\n")
 	return viaHolder(frozen)
@@ -1561,7 +1557,7 @@ typealias HeldA = A with A
 
 typealias TextP = P with String
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1591,8 +1587,7 @@ end 'viaHolder'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let frozen = freeze(Holder.create(TextP.create(1)))
 	print("{viaA(TextP.create(1))}\n")
 	return viaHolder(frozen)
@@ -1679,7 +1674,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1697,8 +1692,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let small = freeze(Holder.create(pick(SmallOuter.create(1))))
 	let wide = freeze(Holder.create(pick(WideOuter.create(1))))
 	print("{small.cursor.current()} {wide.cursor.current()}\n")
@@ -1771,7 +1765,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1789,8 +1783,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let tally = freeze(Holder.create(pick(TallyOuter.create(1))))
 	let text = freeze(Holder.create(pick(TextOuter.create("a heap string long enough to allocate"))))
 	print("{tally.cursor.current()} {text.cursor.current()}\n")
@@ -1887,7 +1880,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1905,8 +1898,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let light = freeze(Holder.create(pick(LightOuter.create(1))))
 	let heavy = freeze(Holder.create(pick(HeavyOuter.create(1))))
 	print("{light.cursor.current()} {heavy.cursor.current()}\n")
@@ -2002,7 +1994,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2020,8 +2012,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let light = freeze(Holder.create(pick(LightOuter.create(1))))
 	let heavy = freeze(Holder.create(pick(HeavyOuter.create(1))))
 	print("{light.cursor.current()} {heavy.cursor.current()}\n")

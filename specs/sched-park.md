@@ -36,7 +36,7 @@ A message body never waits, so the chain is made of coroutines of `main` and the
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Z
+service Z drains
 	var n as Integer
 
 	static function create() returns Self
@@ -67,8 +67,7 @@ function main() returns ExitCode
 	let chain = async askW(z.handle)
 	let direct = try await z.get() otherwise 0
 	let viaChain = await chain
-	z.handle.shutdown()
-	z.wait()
+	z.stop()
 	return try (direct + viaChain) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -82,7 +81,7 @@ The same chain at four processors.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Z
+service Z drains
 	var n as Integer
 
 	static function create() returns Self
@@ -113,8 +112,7 @@ function main() returns ExitCode
 	let chain = async askW(z.handle)
 	let direct = try await z.get() otherwise 0
 	let viaChain = await chain
-	z.handle.shutdown()
-	z.wait()
+	z.stop()
 	return try (direct + viaChain) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -130,7 +128,7 @@ sleep while `waitFor` is still parked on the reply.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Waiter
+service Waiter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -158,8 +156,7 @@ function main() returns ExitCode
 	try File.writeText(FilePath from "sched-park-flag-one.txt", content: "x") otherwise ignore
 	let v = await r
 	print("v={v}\n")
-	w.handle.shutdown()
-	w.wait()
+	w.stop()
 	try File.delete(FilePath from "sched-park-flag-one.txt") otherwise ignore
 	return 0
 end 'main'
@@ -178,7 +175,7 @@ The same shape at four processors.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Waiter
+service Waiter drains
 	var n as Integer
 
 	static function create() returns Self
@@ -206,8 +203,7 @@ function main() returns ExitCode
 	try File.writeText(FilePath from "sched-park-flag-four.txt", content: "x") otherwise ignore
 	let v = await r
 	print("v={v}\n")
-	w.handle.shutdown()
-	w.wait()
+	w.stop()
 	try File.delete(FilePath from "sched-park-flag-four.txt") otherwise ignore
 	return 0
 end 'main'
@@ -230,7 +226,7 @@ slow host cannot turn the order into a race. Nothing the service waits on lies u
 typealias Integer = int(i64.min to i64.max)
 
 
-service Slow
+service Slow drains
 	var n as Integer
 
 	static function create() returns Self
@@ -259,8 +255,7 @@ function main() returns ExitCode
 	let v = await r
 	print("v={v}\n")
 	try File.delete(FilePath from "sched-park-flag-late.txt") otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -286,7 +281,7 @@ function flip(v Integer) returns Integer
 	return try v + 1 otherwise panic("out of range")
 end 'flip'
 
-service Handler
+service Handler drains
 	var n as Integer
 
 	static function create() returns Self
@@ -310,8 +305,7 @@ function main() returns ExitCode
 	let h = spawn Handler.create()
 	let r = try await h.work() otherwise 0
 	print("r={r}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -339,7 +333,7 @@ function child() returns Integer
 	return 1
 end 'child'
 
-service S
+service S drains
 	var n as Integer
 
 	static function create() returns Self
@@ -429,7 +423,7 @@ function handOffSpinUntil(deadline InstantMs) returns HandOffTurns
 	return turns
 end 'handOffSpinUntil'
 
-service HandOffThread
+service HandOffThread drains
 	var held as HandOffTurns
 
 	static function create() returns Self
@@ -481,10 +475,8 @@ function handOffRound() returns bool
 	_ = handOffSpinUntil(try dueAt + 2 otherwise panic("out of range"))
 	let arrived = await waiting
 	let sent = await signalling
-	waiter.handle.shutdown()
-	waiter.wait()
-	signaller.handle.shutdown()
-	signaller.wait()
+	waiter.stop()
+	signaller.stop()
 	return arrived and sent
 end 'handOffRound'
 

@@ -166,7 +166,7 @@ type Table
 	end 'add'
 end 'Table'
 
-service Auditor
+service Auditor drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2257,7 +2257,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Sink
+service Sink drains
 	var total as Tally
 
 	static function create() returns Self
@@ -2279,8 +2279,7 @@ function main() returns ExitCode
 	let a = Box.create(3) as Box
 	try sink.take(a) otherwise panic("an open mailbox with room takes the send")
 	let total = try await sink.size() otherwise 0
-	sink.handle.shutdown()
-	sink.wait()
+	sink.stop()
 	print("{total}\n")
 	return 0
 end 'main'
@@ -2306,7 +2305,7 @@ type Box
 	end 'create'
 end 'Box'
 
-service Sink
+service Sink drains
 	var total as Tally
 
 	static function create() returns Self

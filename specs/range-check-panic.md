@@ -2135,7 +2135,7 @@ function top(one Count) returns Count
 	return try one shl 63 otherwise panic("out of range")
 end 'top'
 
-service Sink
+service Sink drains
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2156,8 +2156,7 @@ function main() returns ExitCode
 	try h.put(top(1)) otherwise panic("an open mailbox with room takes the send")
 	let got = try await h.get() otherwise 0
 	print("{got}\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2173,7 +2172,7 @@ On wasm32-wasi this case's expected diagnostic is displaced by E3104 ('spawn' lo
 
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time: it is taken under its own `try`, and the handler's `Count` parameter refuses the value at the send with E3005.
 ```maxon
-service Sink
+service Sink drains
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2293,7 +2292,7 @@ borrowed
 <!-- test: a-negative-difference-bound-for-a-service-handler-fails-at-the-subtraction -->
 The difference is unknown to the compiler, so the borrow is caught where it is computed, before the value is sent to the handler's `Count` parameter. The difference is taken before the `spawn`, so the early return holds no service owner.
 ```maxon
-service Sink
+service Sink drains
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2312,8 +2311,7 @@ function main() returns ExitCode
 	end 'borrowed'
 	let h = spawn Sink.create()
 	try h.put(d) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

@@ -356,7 +356,7 @@ in the library tier; `library-tier-surface.md` pins the door on an `async` promi
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Calc
+service Calc drains
 	var count as Integer
 
 	static function create() returns Self
@@ -414,7 +414,7 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromiseArray = Array with Promise with Integer
 
-service Calc
+service Calc drains
 	var n as Integer
 
 	static function create() returns Self
@@ -432,8 +432,7 @@ function main() returns ExitCode
 	ps.push(try h.double(21) otherwise panic("send double"))
 	let p = ps.pop()
 	let result = try (await p) as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```

@@ -1253,7 +1253,7 @@ type Report
 	end 'create'
 end 'Report'
 
-service Worker
+service Worker drains
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1269,8 +1269,7 @@ export function tally() returns ExitCode
 	let h = spawn Worker.create(7)
 	let r = try await h.run() otherwise Report.create(0)
 	let result = r.n as ExitCode
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'tally'
 
@@ -1300,7 +1299,7 @@ type Report
 	end 'create'
 end 'Report'
 
-public service Worker
+public service Worker drains
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1316,8 +1315,7 @@ export function tally() returns ExitCode
 	let h = spawn Worker.create(7)
 	let r = try await h.run() otherwise Report.create(0)
 	let result = r.n as ExitCode
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'tally'
 
@@ -1345,7 +1343,7 @@ export type Report
 	end 'create'
 end 'Report'
 
-public service Worker
+public service Worker drains
 	var seed as Tally
 
 	export static function create() returns Self
@@ -1362,8 +1360,7 @@ end 'Worker'
 function main() returns ExitCode
 	let h = spawn api.Worker.create()
 	let n = try await h.run(api.Report.create(7)) otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return n as ExitCode
 end 'main'
 ```
@@ -2657,7 +2654,7 @@ end 'main'
 A service's handle is the service's own tier, so an alias naming `Worker.handle` names `Worker`.
 ```maxon
 // --- file: api/lib.maxon
-service Worker
+service Worker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2672,8 +2669,7 @@ export typealias WorkerArray = Array with Worker.handle
 export function start() returns ExitCode
 	let h = spawn Worker.create()
 	let result = try await h.run() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'start'
 
@@ -2691,7 +2687,7 @@ The control, and the reason the demand is filed against `Worker` and not against
 `api/lib.maxon` names `Worker`, and the audit would call it unused if the alias's demand did not reach it.
 ```maxon
 // --- file: api/lib.maxon
-export service Worker
+export service Worker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2706,8 +2702,7 @@ export typealias WorkerArray = Array with Worker.handle
 export function start() returns ExitCode
 	let h = spawn Worker.create()
 	let result = try await h.run() otherwise 0
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'start'
 

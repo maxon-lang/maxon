@@ -1031,7 +1031,7 @@ error E2015: specs/refused-names/error.an-extension-of-a-typealias-is-the-only-e
 // --- file: its/its.maxon
 typealias Count = int(0 to 10)
 
-export service Counter implements Nope
+export service Counter drains implements Nope
 	var n as Count
 
 	export static function create() returns Self
@@ -1393,7 +1393,7 @@ export interface Ifo
 end 'Ifo'
 
 // --- file: main.maxon
-service Mine implements low.Nope
+service Mine drains implements low.Nope
 	static function create() returns Self
 		return Self{}
 	end 'create'

@@ -21,7 +21,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -33,7 +33,7 @@ service Sv
 	end 'ask'
 end 'Sv'
 
-service Sw
+service Sw drains
 	var n as Num
 	var r as Sv.handle
 
@@ -74,10 +74,8 @@ function main() returns ExitCode
 	let rV = spawn Sv.create(0)
 	let s = spawn Sw.create(0, r: rV.handle)
 	try s.m() otherwise ignore
-	s.handle.shutdown()
-	s.wait()
-	rV.handle.shutdown()
-	rV.wait()
+	s.stop()
+	rV.stop()
 	return 0
 end 'main'
 ```
@@ -91,7 +89,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -103,7 +101,7 @@ service Sv
 	end 'ask'
 end 'Sv'
 
-service Sw
+service Sw drains
 	var n as Num
 	var r as Sv.handle
 
@@ -144,10 +142,8 @@ function main() returns ExitCode
 	let rV = spawn Sv.create(0)
 	let s = spawn Sw.create(0, r: rV.handle)
 	try s.m() otherwise ignore
-	s.handle.shutdown()
-	s.wait()
-	rV.handle.shutdown()
-	rV.wait()
+	s.stop()
+	rV.stop()
 	return 0
 end 'main'
 ```
@@ -195,7 +191,7 @@ type Kb
 	end 'm'
 end 'Kb'
 
-service Sv
+service Sv drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -207,7 +203,7 @@ service Sv
 	end 'ask'
 end 'Sv'
 
-service Sw
+service Sw drains
 	var n as Num
 	var r as Sv.handle
 
@@ -225,10 +221,8 @@ function main() returns ExitCode
 	let rV = spawn Sv.create(0)
 	let s = spawn Sw.create(0, r: rV.handle)
 	try s.m() otherwise ignore
-	s.handle.shutdown()
-	s.wait()
-	rV.handle.shutdown()
-	rV.wait()
+	s.stop()
+	rV.stop()
 	return 0
 end 'main'
 ```
@@ -262,7 +256,7 @@ type Hd
 	end 'create'
 end 'Hd'
 
-service S
+service S drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -284,8 +278,7 @@ function main() returns ExitCode
 	let h = Hd.create(Bx.create(1)) as Hd
 	let fh = freeze(h)
 	_ = fh.item.touch(sv)
-	sv.handle.shutdown()
-	sv.wait()
+	sv.stop()
 	return 0
 end 'main'
 ```
@@ -299,7 +292,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sf
+service Sf drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -323,8 +316,7 @@ end 'Sf'
 function main() returns ExitCode
 	let s = spawn Sf.create(0)
 	try s.go(s.handle) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -346,7 +338,7 @@ type Tok is noncopyable
 	end 'create'
 end 'Tok'
 
-service Hr2
+service Hr2 drains
 	var n as Num
 	var t as Tok
 
@@ -394,7 +386,7 @@ type Tok is noncopyable
 	end 'create'
 end 'Tok'
 
-service Kq
+service Kq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -418,8 +410,7 @@ function main() returns ExitCode
 			cancelled then break
 		end 'x2'
 	end 'h1'
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -433,7 +424,7 @@ The compiler refuses it with E3919, where the earlier model accepted it, by the 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service B
+service B drains
 	var k as Num
 
 	static function create(x Num) returns Self
@@ -441,7 +432,7 @@ service B
 	end 'create'
 end 'B'
 
-service A
+service A drains
 	var k as Num
 	var b as B.handle
 
@@ -466,7 +457,7 @@ The compiler refuses it with E3919, where the earlier model accepted it, by the 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Pl
+service Pl drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -482,7 +473,7 @@ service Pl
 	end 'plain'
 end 'Pl'
 
-service Qq
+service Qq drains
 	var n as Num
 
 	static function create(p Pl.handle) returns Self
@@ -490,7 +481,7 @@ service Qq
 	end 'create'
 end 'Qq'
 
-service Rr
+service Rr drains
 	var n as Num
 	var q as Qq.handle
 
@@ -517,7 +508,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Q
+service Q drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -533,7 +524,7 @@ service Q
 	end 'poke'
 end 'Q'
 
-service Fw
+service Fw drains
 	var n as Num
 
 	static function create(o Q.handle) returns Self
@@ -544,10 +535,8 @@ end 'Fw'
 function main() returns ExitCode
 	let q = spawn Q.create(0)
 	let fw = spawn Fw.create(q.handle)
-	fw.handle.shutdown()
-	fw.wait()
-	q.handle.shutdown()
-	q.wait()
+	fw.stop()
+	q.stop()
 	return 0
 end 'main'
 ```
@@ -561,7 +550,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Q
+service Q drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -577,7 +566,7 @@ service Q
 	end 'poke'
 end 'Q'
 
-service Mw
+service Mw drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -596,10 +585,8 @@ function main() returns ExitCode
 	let m = spawn Mw.create(0)
 	let r = try m.go(q.handle) otherwise panic("send failed")
 	_ = await r
-	m.handle.shutdown()
-	m.wait()
-	q.handle.shutdown()
-	q.wait()
+	m.stop()
+	q.stop()
 	return 0
 end 'main'
 ```
@@ -613,7 +600,7 @@ The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service S2
+service S2 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -625,7 +612,7 @@ service S2
 	end 'plain'
 end 'S2'
 
-service D
+service D drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -668,7 +655,7 @@ type Hx
 	end 'create'
 end 'Hx'
 
-service Fx
+service Fx drains
 	var n as Num
 	var h as Hx
 
@@ -745,7 +732,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -852,7 +839,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -962,7 +949,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1068,7 +1055,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1175,7 +1162,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1285,7 +1272,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1400,7 +1387,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1518,7 +1505,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1622,7 +1609,7 @@ type Tj is noncopyable
 	end 'create'
 end 'Tj'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1715,7 +1702,7 @@ type Tj is noncopyable
 	end 'create'
 end 'Tj'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1808,7 +1795,7 @@ type Tj is noncopyable
 	end 'create'
 end 'Tj'
 
-service Su
+service Su drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1880,7 +1867,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1933,7 +1920,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1979,7 +1966,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2025,7 +2012,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2071,7 +2058,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2119,7 +2106,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2180,7 +2167,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-service Sa
+service Sa drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2236,7 +2223,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk
+service Sk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2252,8 +2239,7 @@ function main() returns ExitCode
 	let w = Bx.create(1)
 	let k = spawn Sk.create(0)
 	try k.take(w) otherwise ignore
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -2284,7 +2270,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sk
+service Sk drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2301,8 +2287,7 @@ function main() returns ExitCode
 	w.n = 4
 	let k = spawn Sk.create(0)
 	try k.take(w) otherwise ignore
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -2316,7 +2301,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-service Sc
+service Sc drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2328,7 +2313,7 @@ service Sc
 	end 'poke'
 end 'Sc'
 
-service Cap1
+service Cap1 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2378,10 +2363,8 @@ function main() returns ExitCode
 			cancelled then try s.poke() otherwise ignore
 		end 'x6'
 	end 'h5'
-	s.handle.shutdown()
-	s.wait()
-	k.handle.shutdown()
-	k.wait()
+	s.stop()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -2419,7 +2402,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2486,7 +2469,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2554,7 +2537,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2623,7 +2606,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2690,7 +2673,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2759,7 +2742,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2828,7 +2811,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2896,7 +2879,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2965,7 +2948,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3035,7 +3018,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3102,7 +3085,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3170,7 +3153,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3239,7 +3222,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3308,7 +3291,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3378,7 +3361,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3449,7 +3432,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3517,7 +3500,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3586,7 +3569,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3656,7 +3639,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3724,7 +3707,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3793,7 +3776,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3868,7 +3851,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3940,7 +3923,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4013,7 +3996,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4087,7 +4070,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4161,7 +4144,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4235,7 +4218,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4308,7 +4291,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4383,7 +4366,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4457,7 +4440,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4532,7 +4515,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4606,7 +4589,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4675,7 +4658,7 @@ type Wo
 	end 'create'
 end 'Wo'
 
-service Sv3
+service Sv3 drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4754,7 +4737,7 @@ type Kp
 	end 'create'
 end 'Kp'
 
-service Sw
+service Sw drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4770,8 +4753,7 @@ function f(consumes t Tk, h Kp)
 	let u = t
 	let s = spawn Sw.create(0)
 	try s.putU(UT.have(u)) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 end 'f'
 
 function main() returns ExitCode
@@ -4805,7 +4787,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -4830,8 +4812,7 @@ function fwdSend(consumes x UT)
 	let y = idUT(x)
 	let s = spawn Sy.create(0)
 	try s.take(y) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 end 'fwdSend'
 
 function main() returns ExitCode
@@ -4859,7 +4840,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sv3
+service Sv3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -4880,8 +4861,7 @@ function fwdSendTk(consumes x Tk)
 	let y = idTk(x)
 	let s = spawn Sv3.create(0)
 	try s.tk(y) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 end 'fwdSendTk'
 
 function main() returns ExitCode
@@ -4914,7 +4894,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -4979,7 +4959,7 @@ type Ar is noncopyable
 	end 'create'
 end 'Ar'
 
-service SAr
+service SAr drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5000,8 +4980,7 @@ function main() returns ExitCode
 	peekAr(g)
 	let s = spawn SAr.create(0)
 	try s.take(g) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5033,7 +5012,7 @@ type Ar is noncopyable
 	end 'create'
 end 'Ar'
 
-service SAr
+service SAr drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5088,7 +5067,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SQi
+service SQi drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5107,8 +5086,7 @@ function main() returns ExitCode
 	peekQi(u)
 	let s = spawn SQi.create(0)
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5135,7 +5113,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5183,7 +5161,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5233,7 +5211,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT
+service SaT drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5279,7 +5257,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5333,7 +5311,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5352,8 +5330,7 @@ function main() returns ExitCode
 		let h = Hd.create(UT.none)
 		try t.takeH(h) otherwise ignore
 	end 'f1'
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return 0
 end 'main'
 ```
@@ -5377,7 +5354,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT
+service SaT drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5396,8 +5373,7 @@ function main() returns ExitCode
 		last = e.n
 	end 'f1'
 	try t.take(a) otherwise ignore
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	if last != 1 then return 1
 	return 0
 end 'main'
@@ -5422,7 +5398,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT
+service SaT drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5463,7 +5439,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service SaT
+service SaT drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5517,7 +5493,7 @@ type Ta is noncopyable
 	end 'create'
 end 'Ta'
 
-service SAr2
+service SAr2 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5564,7 +5540,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5582,8 +5558,7 @@ function main() returns ExitCode
 		let u = UT.have(Tk.create(1))
 		try s.take(u) otherwise ignore
 	end 'f1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5610,7 +5585,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5658,7 +5633,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5681,8 +5656,7 @@ function main() returns ExitCode
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5709,7 +5683,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5719,7 +5693,7 @@ service Sy
 	end 'take'
 end 'Sy'
 
-service Bp
+service Bp drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5737,8 +5711,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let b = spawn Bp.create(0)
 	try b.go(u) otherwise ignore
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -5765,7 +5738,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5775,7 +5748,7 @@ service Sy
 	end 'take'
 end 'Sy'
 
-service Bp
+service Bp drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5798,8 +5771,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let b = spawn Bp.create(0)
 	try b.go(u) otherwise ignore
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -5826,7 +5798,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5847,8 +5819,7 @@ function rec(kV Num)
 	end 'i1'
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 end 'rec'
 
 function main() returns ExitCode
@@ -5887,7 +5858,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5911,8 +5882,7 @@ function main() returns ExitCode
 	stash((uV if lg(1) != 0 else uV), h: h)
 	let t = spawn Sh3.create(0)
 	try t.takeH(h) otherwise ignore
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return 0
 end 'main'
 ```
@@ -5939,7 +5909,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -5996,7 +5966,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6053,7 +6023,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6073,8 +6043,7 @@ function main() returns ExitCode
 	let c = (u if lg(1) != 0 else u)
 	let d = (c if lg(1) != 0 else c)
 	try s.take(d) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6109,7 +6078,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6134,8 +6103,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	let c = (stashRet(uV, h: h) if lg(0) != 0 else stashRet(uV, h: h))
 	try s.take(c) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6170,7 +6138,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6197,8 +6165,7 @@ function main() returns ExitCode
 	_ = (stashRet(uV, h: h) if lg(0) != 0 else stashRet(uV, h: g))
 	try t.takeH(h) otherwise ignore
 	try t.takeH(g) otherwise ignore
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return 0
 end 'main'
 ```
@@ -6233,7 +6200,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6268,8 +6235,7 @@ function main() returns ExitCode
 	if peekUT(c) < 0 then panic("unreachable")
 	try t.takeH(h) otherwise ignore
 	try t.takeH(g) otherwise ignore
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return 0
 end 'main'
 ```
@@ -6304,7 +6270,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6370,7 +6336,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6380,7 +6346,7 @@ service Sy
 	end 'take'
 end 'Sy'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6411,10 +6377,8 @@ function main() returns ExitCode
 	let c = (keepRet(uV, h: h) if lg(0) != 0 else idUT(uV))
 	try t.takeH(h) otherwise ignore
 	try s.take(c) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
-	t.handle.shutdown()
-	t.wait()
+	s.stop()
+	t.stop()
 	return 0
 end 'main'
 ```
@@ -6441,7 +6405,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6459,8 +6423,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6487,7 +6450,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6544,7 +6507,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6593,7 +6556,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6611,8 +6574,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take(((u if lg(0) != 0 else u) if lg(1) != 0 else u)) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6639,7 +6601,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6688,7 +6650,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6743,7 +6705,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6791,7 +6753,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6814,8 +6776,7 @@ function main() returns ExitCode
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6842,7 +6803,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6893,7 +6854,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6939,7 +6900,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6991,7 +6952,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Kt
+service Kt drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7049,7 +7010,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk
+service Sk drains
 	var t as Tk
 
 	static function create(x Tk) returns Self
@@ -7085,7 +7046,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sr
+service Sr drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7101,8 +7062,7 @@ end 'Sr'
 function main() returns ExitCode
 	let s = spawn Sr.create(0)
 	try s.tk(Tk.create(1)) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7129,7 +7089,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-service Kq
+service Kq drains
 	var n as Num
 	var item as Bx
 
@@ -7152,8 +7112,7 @@ end 'mkUb'
 function main() returns ExitCode
 	let k = spawn Kq.create(0, item: Bx.create(0))
 	try k.go() otherwise ignore
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -7180,7 +7139,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7194,8 +7153,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7222,7 +7180,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk
+service Sk drains
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7233,8 +7191,7 @@ end 'Sk'
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	let sk = spawn Sk.create(uV)
-	sk.handle.shutdown()
-	sk.wait()
+	sk.stop()
 	return 0
 end 'main'
 ```
@@ -7261,7 +7218,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7283,8 +7240,7 @@ function main() returns ExitCode
 	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7311,7 +7267,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk
+service Sk drains
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7330,8 +7286,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	if peekUT(uV) < 0 then panic("unreachable")
 	let sk = spawn Sk.create(uV)
-	sk.handle.shutdown()
-	sk.wait()
+	sk.stop()
 	return 0
 end 'main'
 ```
@@ -7358,7 +7313,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7381,8 +7336,7 @@ function main() returns ExitCode
 	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7409,7 +7363,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk
+service Sk drains
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7429,8 +7383,7 @@ function main() returns ExitCode
 	if peekUT(uV) < 0 then panic("unreachable")
 	if peekUT(uV) < 0 then panic("unreachable")
 	let sk = spawn Sk.create(uV)
-	sk.handle.shutdown()
-	sk.wait()
+	sk.stop()
 	return 0
 end 'main'
 ```
@@ -7457,7 +7410,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7487,8 +7440,7 @@ function main() returns ExitCode
 	end 'w1'
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7515,7 +7467,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk
+service Sk drains
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -7542,8 +7494,7 @@ function main() returns ExitCode
 		k = lg(0)
 	end 'w1'
 	let sk = spawn Sk.create(uV)
-	sk.handle.shutdown()
-	sk.wait()
+	sk.stop()
 	return 0
 end 'main'
 ```
@@ -7578,7 +7529,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7598,8 +7549,7 @@ function main() returns ExitCode
 	keepUT(uV, h: h)
 	let s = spawn Sh3.create(0)
 	try s.takeH(h) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7634,7 +7584,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7653,8 +7603,7 @@ function main() returns ExitCode
 	readHd(h)
 	let s = spawn Sh3.create(0)
 	try s.takeH(h) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7681,7 +7630,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7699,8 +7648,7 @@ function main() returns ExitCode
 		have(z) then break
 	end 'x1'
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7727,7 +7675,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7753,8 +7701,7 @@ function main() returns ExitCode
 		none then break
 		have then try s.take(u) otherwise ignore
 	end 'x1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7781,7 +7728,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7811,8 +7758,7 @@ function main() returns ExitCode
 	end 'i1' else 'e2'
 		try s.take(u) otherwise ignore
 	end 'e2'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7839,7 +7785,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7870,8 +7816,7 @@ function main() returns ExitCode
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7898,7 +7843,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7926,8 +7871,7 @@ function main() returns ExitCode
 	if peekUT(v) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take((u if lg(1) != 0 else v)) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -7954,7 +7898,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -7982,8 +7926,7 @@ function main() returns ExitCode
 	if peekUT(c) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -8010,7 +7953,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8065,7 +8008,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8119,7 +8062,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8181,7 +8124,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sh3
+service Sh3 drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8232,7 +8175,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8242,7 +8185,7 @@ service Sy
 	end 'take'
 end 'Sy'
 
-service Sk
+service Sk drains
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -8289,7 +8232,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8338,7 +8281,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8394,7 +8337,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8443,7 +8386,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8470,8 +8413,7 @@ function main() returns ExitCode
 	end 'x1'
 	if seen < 0 then panic("unreachable")
 	try s.take(u) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -8498,7 +8440,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8524,8 +8466,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	if peekUT(u) < 0 then panic("unreachable")
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -8552,7 +8493,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sk
+service Sk drains
 	var u as UT
 
 	static function create(consumes x UT) returns Self
@@ -8575,8 +8516,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	if peekUT(uV) < 0 then panic("unreachable")
 	let sk = spawn Sk.create((uV if lg(1) != 0 else uV))
-	sk.handle.shutdown()
-	sk.wait()
+	sk.stop()
 	return 0
 end 'main'
 ```
@@ -8603,7 +8543,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8648,7 +8588,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8701,7 +8641,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8732,8 +8672,7 @@ function main() returns ExitCode
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -8760,7 +8699,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8786,8 +8725,7 @@ function main() returns ExitCode
 		none then try s.take(u) otherwise ignore
 		have then try s.take(u) otherwise ignore
 	end 'x1'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -8814,7 +8752,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8867,7 +8805,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8895,8 +8833,7 @@ function main() returns ExitCode
 		have then seen = peekUT(u)
 	end 'x1'
 	if seen < 0 then panic("unreachable")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -8923,7 +8860,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -8978,7 +8915,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9032,7 +8969,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9095,7 +9032,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9118,8 +9055,7 @@ function main() returns ExitCode
 		have then break
 	end 'x1'
 	stashDirect(uV, h: g)
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9148,7 +9084,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9171,8 +9107,7 @@ function main() returns ExitCode
 		have then break
 	end 'x1'
 	stashPush(u, a: b)
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9199,7 +9134,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9229,8 +9164,7 @@ function main() returns ExitCode
 		have then seen = readOnly(u)
 	end 'x1'
 	if seen < 0 then panic("unreachable")
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9257,7 +9191,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9286,8 +9220,7 @@ function main() returns ExitCode
 		have then break
 	end 'x1'
 	if readOnly(u) < 0 then panic("unreachable")
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9314,7 +9247,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9342,8 +9275,7 @@ function main() returns ExitCode
 		none then break
 		have then viaRead(u)
 	end 'x1'
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9370,7 +9302,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9399,8 +9331,7 @@ function main() returns ExitCode
 		have then break
 	end 'x1'
 	viaRead(u)
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9435,7 +9366,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9465,8 +9396,7 @@ function main() returns ExitCode
 		have then seen = readHdOnly(h)
 	end 'x1'
 	if seen < 0 then panic("unreachable")
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```
@@ -9501,7 +9431,7 @@ type Hd is noncopyable
 	end 'create'
 end 'Hd'
 
-service Sy
+service Sy drains
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -9530,8 +9460,7 @@ function main() returns ExitCode
 		have then break
 	end 'x1'
 	if readHdOnly(h) < 0 then panic("unreachable")
-	sy.handle.shutdown()
-	sy.wait()
+	sy.stop()
 	return 0
 end 'main'
 ```

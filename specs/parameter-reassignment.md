@@ -410,7 +410,7 @@ A message hands its arguments to another green thread, which owns them and write
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Counter
+service Counter drains
 	var total as Count
 
 	static function create() returns Self
@@ -438,7 +438,7 @@ A `spawn` hands the factory's arguments to the service, which owns them and writ
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Counter
+service Counter drains
 	var total as Count
 
 	static function create(start mutable Count) returns Self

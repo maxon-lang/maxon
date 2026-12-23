@@ -330,8 +330,7 @@ function main() returns ExitCode
 	let r2 = await p2
 	let r3 = await p3
 	let seen = try await order.current() otherwise panic("the cell is open")
-	order.handle.shutdown()
-	order.wait()
+	order.stop()
 	if r1 != 1 or r2 != 2 or r3 != 3 'statuses'
 		return 99
 	end 'statuses'
@@ -340,7 +339,7 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service OrderCell
+service OrderCell drains
 	var order as Integer
 
 	static function create() returns OrderCell
@@ -454,14 +453,13 @@ function main() returns ExitCode
 	_ = await p2
 	clearFlag()
 	let seen = try await order.current() otherwise panic("the cell is open")
-	order.handle.shutdown()
-	order.wait()
+	order.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service OrderCell
+service OrderCell drains
 	var order as Integer
 
 	static function create() returns OrderCell
@@ -533,14 +531,13 @@ function main() returns ExitCode
 	_ = await p2
 	clearFlag()
 	let seen = try await order.current() otherwise panic("the cell is open")
-	order.handle.shutdown()
-	order.wait()
+	order.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service OrderCell
+service OrderCell drains
 	var order as Integer
 
 	static function create() returns OrderCell
@@ -836,14 +833,13 @@ function main() returns ExitCode
 	_ = await p63
 	_ = await p64
 	let seen = try await done.current() otherwise panic("the cell is open")
-	done.handle.shutdown()
-	done.wait()
+	done.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service DoneCell
+service DoneCell drains
 	var done as Integer
 
 	static function create() returns DoneCell
@@ -1014,14 +1010,13 @@ function main() returns ExitCode
 	_ = await p63
 	_ = await p64
 	let seen = try await done.current() otherwise panic("the cell is open")
-	done.handle.shutdown()
-	done.wait()
+	done.stop()
 	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-service DoneCell
+service DoneCell drains
 	var done as Integer
 
 	static function create() returns DoneCell

@@ -419,7 +419,7 @@ move the column this case reads.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-service Adder
+service Adder drains
 	var total as Integer
 
 	static function create() returns Self
@@ -451,8 +451,7 @@ function main() returns ExitCode
 	end 'queue'
 	let many = try await c.read() otherwise -1
 	let manyAfter = __Builtins.mmAllocTotal()
-	c.handle.shutdown()
-	c.wait()
+	c.stop()
 	var score = 0 as Count
 	if warm == 0 and one == 0 and many == sumOfQueued 'everyMessageWasHandled'
 		score = score + 1
@@ -525,7 +524,7 @@ typealias Byte = int(0 to u8.max)
 
 typealias Bytes = Array with Byte
 
-service Churn
+service Churn drains
 	var rounds as Integer
 
 	static function create() returns Self
@@ -571,8 +570,7 @@ function main() returns ExitCode
 	_ = await reply
 	let busyThread = gap(__Builtins.threadAllocTotal(), before: busyThreadBefore)
 	let busyProcess = gap(processWide(), before: busyProcessBefore)
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	var score = 0 as Count
 	if serialThread > 0 and serialThread == serialProcess 'serialSourcesAgree'
 		score = score + 1
@@ -648,7 +646,7 @@ typealias Byte = int(0 to u8.max)
 
 typealias Bytes = Array with Byte
 
-service Idle
+service Idle drains
 	var calls as Integer
 
 	static function create() returns Self
@@ -694,8 +692,7 @@ function main() returns ExitCode
 		score = try score + 8 otherwise panic("out of range")
 	end 'bytesAgree'
 	let result = try score as ExitCode otherwise panic("out of range")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```
@@ -721,7 +718,7 @@ typealias Byte = int(0 to u8.max)
 
 typealias Bytes = Array with Byte
 
-service Churn
+service Churn drains
 	var rounds as Integer
 
 	static function create() returns Self
@@ -766,8 +763,7 @@ function main() returns ExitCode
 		score = score + 2
 	end 'theServiceWasCounted'
 	let result = score as ExitCode
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return result
 end 'main'
 ```

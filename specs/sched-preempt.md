@@ -54,7 +54,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Spinner
+service Spinner drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -74,7 +74,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -96,10 +96,8 @@ function main() returns ExitCode
 	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let q = await spun
 	print("ping={p} spun={q > 0} preempted={Scheduler.counters().preempts > 0}\n")
-	s.handle.shutdown()
-	s.wait()
-	b.handle.shutdown()
-	b.wait()
+	s.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -134,7 +132,7 @@ function down(n Integer, acc Integer) returns Integer
 	return down(try n - 1 otherwise panic("out of range"), acc: try (acc * 31 + n) mod 1000003 otherwise panic("out of range"))
 end 'down'
 
-service Recurser
+service Recurser drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -155,7 +153,7 @@ service Recurser
 	end 'churn'
 end 'Recurser'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -177,10 +175,8 @@ function main() returns ExitCode
 	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let wrong = await churned
 	print("ping={p} wrong={wrong}\n")
-	r.handle.shutdown()
-	r.wait()
-	b.handle.shutdown()
-	b.wait()
+	r.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -217,7 +213,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Spinner
+service Spinner drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -237,7 +233,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -282,8 +278,7 @@ function main() returns ExitCode
 		owner.handle.shutdown()
 		owner.wait()
 	end 'endSpinners'
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -446,7 +441,7 @@ function mix(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g
 	return mix(h, b: a, c: b, d: c, e: d, f: e, g: f, h: g, p: w, q: p, r: q, s: r, t: s, u: t, v: u, w: v, depth: try depth - 1 otherwise panic("out of range"))
 end 'mix'
 
-service Mixer
+service Mixer drains
 	var shift as Integer
 	var scale as Real
 
@@ -485,10 +480,8 @@ function main() returns ExitCode
 	let wrong1 = await churned1
 	let wrong2 = await churned2
 	print("wrong={try wrong1 + wrong2 otherwise panic("out of range")} preempted={Scheduler.counters().preempts > 1}\n")
-	m2.handle.shutdown()
-	m2.wait()
-	m1.handle.shutdown()
-	m1.wait()
+	m2.stop()
+	m1.stop()
 	return 0
 end 'main'
 ```
@@ -516,7 +509,7 @@ let releaseName = "sched-preempt-call-free"
 
 let chunkSteps = 1000000
 
-service Spinner
+service Spinner drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -540,7 +533,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -562,10 +555,8 @@ function main() returns ExitCode
 	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let q = await spun
 	print("ping={p} spun={q > 0} preempted={Scheduler.counters().preempts > 0}\n")
-	s.handle.shutdown()
-	s.wait()
-	b.handle.shutdown()
-	b.wait()
+	s.stop()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -597,7 +588,7 @@ let releaseName = "sched-preempt-each"
 
 let chunkSteps = 1000000
 
-service Spinner
+service Spinner drains
 	let release as SharedSegment
 
 	static function create() returns Self
@@ -621,7 +612,7 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-service Bystander
+service Bystander drains
 	var n as Integer
 
 	static function create() returns Self
@@ -666,8 +657,7 @@ function main() returns ExitCode
 		owner.handle.shutdown()
 		owner.wait()
 	end 'endSpinners'
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	return 0
 end 'main'
 ```
@@ -692,7 +682,7 @@ let rounds = 40
 
 let stepsPerRound = 2000000
 
-service Churner
+service Churner drains
 	var n as Integer
 
 	static function create() returns Self
@@ -786,8 +776,7 @@ function main() returns ExitCode
 	sleep(20)
 	let wrong = await churned
 	print("wrong={wrong} preempted={Scheduler.counters().preempts > 0}\n")
-	c.handle.shutdown()
-	c.wait()
+	c.stop()
 	return 0
 end 'main'
 ```
@@ -822,7 +811,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Echo
+service Echo drains
 	var n as Integer
 
 	static function create() returns Self
@@ -844,8 +833,7 @@ function main() returns ExitCode
 	end 'hold'
 	let p = await reply
 	print("ping={p} held={acc mod 2 + 1 > 0} preempted={Scheduler.counters().preempts} retaken={Scheduler.counters().retakes}\n")
-	e.handle.shutdown()
-	e.wait()
+	e.stop()
 	return 0
 end 'main'
 ```
@@ -902,7 +890,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-service Marker
+service Marker drains
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -921,10 +909,8 @@ function attempt() returns (Integer, Integer) throws Attempt
 	let a = spawn Marker.create(1)
 	let b = spawn Marker.create(2)
 	if Scheduler.counters().preempts != c0 'early'
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		b.stop()
+		a.stop()
 		throw Attempt.preemptedBeforeTheWindow
 	end 'early'
 	var acc = 0 as Integer
@@ -938,10 +924,8 @@ function attempt() returns (Integer, Integer) throws Attempt
 		bursts = bursts + 1
 	end 'hold'
 	if Scheduler.counters().preempts == c0 'silent'
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		b.stop()
+		a.stop()
 		throw Attempt.neverAsked
 	end 'silent'
 	let c = spawn Marker.create(3)
@@ -955,21 +939,15 @@ function attempt() returns (Integer, Integer) throws Attempt
 		sum = try sum + (await p) otherwise panic("out of range")
 	end 'drainthemall'
 	if Scheduler.counters().preempts != (try c0 + 1 otherwise panic("out of range")) 'late'
-		c.handle.shutdown()
-		c.wait()
-		b.handle.shutdown()
-		b.wait()
-		a.handle.shutdown()
-		a.wait()
+		c.stop()
+		b.stop()
+		a.stop()
 		throw Attempt.preemptedAfterTheWindow
 	end 'late'
 	let result = (try first as Integer otherwise panic("out of range"), sum)
-	c.handle.shutdown()
-	c.wait()
-	b.handle.shutdown()
-	b.wait()
-	a.handle.shutdown()
-	a.wait()
+	c.stop()
+	b.stop()
+	a.stop()
 	return result
 end 'attempt'
 
@@ -1023,7 +1001,7 @@ typealias ReplyPromiseArray = Array with ReplyPromise
 
 typealias OwnerArray = Array with Doubler.owner
 
-service Doubler
+service Doubler drains
 	var index as Integer
 
 	static function create(index Integer) returns Self
@@ -1083,7 +1061,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Integer = int(i64.min to i64.max)
 
-service Echo
+service Echo drains
 	var n as Integer
 
 	static function create() returns Self
@@ -1099,12 +1077,10 @@ function child() returns ExitCode
 	let e = spawn Echo.create()
 	let p = try await e.ping() otherwise 0
 	if p != 1 'unanswered'
-		e.handle.shutdown()
-		e.wait()
+		e.stop()
 		return 3
 	end 'unanswered'
-	e.handle.shutdown()
-	e.wait()
+	e.stop()
 	return 0
 end 'child'
 

@@ -262,7 +262,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -276,8 +276,7 @@ end 'Door'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let plain = freeze(Holder.create(Plain.create(3)))
 	let generic = freeze(Holder.create(TallyWrap.sink(4, seen: 5)))
 	print("{plain.sink.total()} {generic.sink.total()}\n")
@@ -398,7 +397,7 @@ type Holder
 	end 'show'
 end 'Holder'
 
-service Reader
+service Reader drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -420,10 +419,8 @@ function main() returns ExitCode
 	let second = try two.passes(frozen.clone(), rounds: 300) otherwise panic("main: a fresh reader accepts its only request")
 	let a = await first
 	let b = await second
-	one.handle.shutdown()
-	one.wait()
-	two.handle.shutdown()
-	two.wait()
+	one.stop()
+	two.stop()
 	print("{frozen.show()} {a} {b}\n")
 	return 0
 end 'main'
@@ -441,7 +438,7 @@ frozen-tag-with-a-heap-string:2 300 300
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -493,8 +490,7 @@ end 'open'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let held = freeze(Holder.create(Plain.create()))
 	print("{held.shape.area()} {open(listener).area()}\n")
@@ -514,7 +510,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias Step = function(Tally) returns Tally
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -561,8 +557,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let held = freeze(Holder.create(StepWrap.sink(function(n Tally) gives try n + 1 otherwise panic("out of range"), seen: 5)))
 	print("{held.sink.total()}\n")
 	return 0
@@ -664,7 +659,7 @@ type Holder
 	end 'run'
 end 'Holder'
 
-service HolderCell
+service HolderCell drains
 	let held as Holder
 
 	static function create(consumes held Holder) returns Self
@@ -676,7 +671,7 @@ service HolderCell
 	end 'run'
 end 'HolderCell'
 
-service Idle
+service Idle drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -694,10 +689,8 @@ function main() returns ExitCode
 	let cell = spawn HolderCell.create(Holder.create(Closure.create("abc", step: function(n) gives try n + 1 otherwise panic("out of range"))))
 	let answer = try await cell.run(1) otherwise 0
 	print("{frozen.run(1)} {answer} {pong}\n")
-	cell.handle.shutdown()
-	cell.wait()
-	idle.handle.shutdown()
-	idle.wait()
+	cell.stop()
+	idle.stop()
 	return 0
 end 'main'
 ```
@@ -975,7 +968,7 @@ type Stepper implements Shape
 	end 'area'
 end 'Stepper'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1016,8 +1009,7 @@ typealias HolderFroze = Froze with Holder
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	print("{HolderFroze.run(Holder.create(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))))}\n")
 	return 0
 end 'main'
@@ -1045,7 +1037,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1078,8 +1070,7 @@ typealias StepperFroze = Froze with Stepper
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	print("{StepperFroze.run(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range")))}\n")
 	return 0
 end 'main'
@@ -1101,7 +1092,7 @@ interface Shape extends Copyable
 	function area() returns Tally
 end 'Shape'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1153,8 +1144,7 @@ typealias TallyFroze = Froze with Tally
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let got = HolderFroze.run(Holder.create(Plain.create()))
 	let t = TallyFroze.run(4)
 	print("{got.item.shape.area()} {t.item}\n")
@@ -1250,7 +1240,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1303,8 +1293,7 @@ typealias StepOuter = Outer with Stepper
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let f = freeze(StepOuter.go(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))))
 	print("{f.shape.area()}\n")
 	return 0
@@ -1337,7 +1326,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1388,8 +1377,7 @@ typealias StepOuter = Outer with Stepper
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	let f = freeze(StepOuter.go(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))))
 	print("{f.shape.area()}\n")
 	return 0
@@ -1436,7 +1424,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1485,8 +1473,7 @@ typealias HolderOuter = Outer with Holder
 
 function main() returns ExitCode
 	let d = spawn Door.create()
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	let got = HolderOuter.go(Holder.create(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))))
 	print("{got.item.shape.area()} {Plain.create().area()}\n")
 	return 0
@@ -1509,7 +1496,7 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1552,8 +1539,7 @@ typealias Pairing = Gen with (Tally, bool)
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let held = freeze(Holder.create(Pairing.flipped(3, second: true, seen: 7)))
 	print("{held.sink.total()}\n")
 	return 0
@@ -1600,7 +1586,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1638,8 +1624,7 @@ typealias TallyBox = Box with Tally
 
 function main() returns ExitCode
 	let d = spawn Door.create()
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	let f = TallyBox.create(1).deeper()
 	print("{f.seen} {Plain.create().area()} {Stepper.create(function(n Tally) gives n).area()}\n")
 	return 0
@@ -1749,7 +1734,7 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1790,8 +1775,7 @@ typealias TallyGen = Gen with Tally
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let held = freeze(Holder.create(TallyGen.sink(4, seen: 5)))
 	print("{held.sink.total()}\n")
 	return 0
@@ -1824,7 +1808,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1867,8 +1851,7 @@ typealias TallyGen = Gen with Tally
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let held = freeze(Holder.create(StepGen.sink(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range")), seen: 5)))
 	print("{held.sink.total()} {TallyGen.sink(4, seen: 6).total()}\n")
 	return 0
@@ -1915,7 +1898,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -1949,8 +1932,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let d = spawn Door.create()
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	let f = freeze(Holder.create(W.create(Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range")))))
 	print("{f.shape.area()} {Plain.create().area()}\n")
 	return 0
@@ -2042,7 +2024,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2081,8 +2063,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 typealias StepperArray = Array with Stepper
@@ -2148,7 +2129,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2187,8 +2168,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 typealias StepperMap = Map with (String, Stepper)
@@ -2251,7 +2231,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2290,8 +2270,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 typealias StepperList = List with Stepper
@@ -2354,7 +2333,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2393,8 +2372,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 typealias StepperPair = (Stepper, Plain)
@@ -2457,7 +2435,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2496,8 +2474,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Plain.create().n + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 type Cell uses T
@@ -2564,7 +2541,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2603,8 +2580,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 type Cell uses T
@@ -2671,7 +2647,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2710,8 +2686,7 @@ end 'stepper'
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(try Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1) otherwise panic("out of range")) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 end 'spawnDoor'
 
 type Cell uses T
@@ -2767,7 +2742,7 @@ extension String implements Shape
 	end 'area'
 end 'String'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2789,8 +2764,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	let held = freeze(Holder.create("a string long enough to be heap allocated, not inline"))
 	print("{held.shape.area()}\n")
 	return 0
@@ -2867,7 +2841,7 @@ end 'Tagged'
 
 typealias Entry = Tagged with (Plain, Tally)
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -2884,8 +2858,7 @@ function main() returns ExitCode
 	let f = freeze(Holder.create(Plain.create()))
 	let n = try f.shape.area() + Entry.go(Plain.create(), depth: 3).shape.area() otherwise panic("out of range")
 	try h.look(n) otherwise panic("look")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	print("{n}\n")
 	return 0
 end 'main'
@@ -3063,7 +3036,7 @@ end 'Froze'
 
 typealias PlainFroze = Froze with Plain
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -3077,8 +3050,7 @@ end 'Door'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.handle.shutdown()
-	door.wait()
+	door.stop()
 	print("{PlainFroze.run(Plain.create())}\n")
 	return 0
 end 'main'
@@ -3194,7 +3166,7 @@ type H3
 	end 'create'
 end 'H3'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -3208,8 +3180,7 @@ end 'Door'
 
 function main() returns ExitCode
 	let d = spawn Door.create()
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	let f1 = freeze(H1.create(TupBag.create()))
 	let f2 = freeze(H2.create(BoxBag.create()))
 	let f3 = freeze(H3.create(DeepBag.create()))
@@ -3273,7 +3244,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service Door
+service Door drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -3294,8 +3265,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let d = spawn Door.create()
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	let f = freeze(Holder.create(pick(Plain.create(), stepper: Stepper.create(function(n Tally) gives n), which: Which.second)))
 	print("{f.shape.area()}\n")
 	return 0

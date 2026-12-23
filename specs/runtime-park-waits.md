@@ -19,7 +19,7 @@ category: concurrency
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Settler
+service Settler drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -47,7 +47,7 @@ A spawn factory holds its own service while it runs, so it may not park either. 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-service Booted
+service Booted drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -76,7 +76,7 @@ function drain() returns Tally
 	return __Builtins.gtQuiesce() as Tally
 end 'drain'
 
-service Relay
+service Relay drains
 	var seen as Tally
 
 	static function create() returns Self
@@ -142,7 +142,7 @@ An `int(…)` spelled inline in a message's return type is not what the grammar 
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account
+service Account drains
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -167,7 +167,7 @@ error E2010: <fragment>:11:43: Expected the end of the line but got '('
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account
+service Account drains
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -192,7 +192,7 @@ error E2010: <fragment>:11:32: Expected ')' but got '('
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account
+service Account drains
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -217,7 +217,7 @@ error E2010: <fragment>:11:46: Expected ')' but got '('
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-service Account
+service Account drains
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -248,7 +248,7 @@ typealias Narrow = int(0 to 9)
 
 typealias Pair = (Money, Narrow)
 
-service Account
+service Account drains
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -274,13 +274,11 @@ function main() returns ExitCode
 	let narrowed = try await account.narrowed(3) otherwise 0
 	try account.absorb((10, 4)) otherwise ignore
 	let (balance, second) = try await account.bounds() otherwise 'accountEnded'
-		account.handle.shutdown()
-		account.wait()
+		account.stop()
 		return 1
 	end 'accountEnded'
 	print("{narrowed} {balance} {second}\n")
-	account.handle.shutdown()
-	account.wait()
+	account.stop()
 	return 0
 end 'main'
 ```
@@ -299,7 +297,7 @@ end 'main'
 // held, reached through interpolation.
 export typealias Amount = int(0 to 1000000)
 
-service Store
+service Store drains
 	var n as Amount
 
 	static function create() returns Self
@@ -324,7 +322,7 @@ type Probe
 	end 'toString'
 end 'Probe'
 
-service Asker
+service Asker drains
 	var store as Store.handle
 
 	static function create(consumes store Store.handle) returns Self
@@ -342,10 +340,8 @@ function main() returns ExitCode
 	let store = spawn Store.create()
 	let asker = spawn Asker.create(store.handle)
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.handle.shutdown()
-	asker.wait()
-	store.handle.shutdown()
-	store.wait()
+	asker.stop()
+	store.stop()
 	return 0
 end 'main'
 ```
@@ -361,7 +357,7 @@ error E3221: <fragment>:38:2: the message 'ask' may wait on another party while 
 // coroutine: the coroutine's park is the message's family's, while Asker is held.
 export typealias Amount = int(0 to 1000000)
 
-service Store
+service Store drains
 	var n as Amount
 
 	static function create() returns Self
@@ -391,7 +387,7 @@ function measure(consumes p Probe) returns Amount
 	return try text.count() as Amount otherwise 0
 end 'measure'
 
-service Asker
+service Asker drains
 	var store as Store.handle
 
 	static function create(consumes store Store.handle) returns Self
@@ -408,10 +404,8 @@ function main() returns ExitCode
 	let store = spawn Store.create()
 	let asker = spawn Asker.create(store.handle)
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.handle.shutdown()
-	asker.wait()
-	store.handle.shutdown()
-	store.wait()
+	asker.stop()
+	store.stop()
 	return 0
 end 'main'
 ```
@@ -427,7 +421,7 @@ error E3221: <fragment>:43:2: the message 'ask' may wait on another party while 
 // this is a wait on another party while Asker is held.
 export typealias Amount = int(0 to 1000000)
 
-service Store
+service Store drains
 	var n as Amount
 
 	static function create() returns Self
@@ -452,7 +446,7 @@ type Probe
 	end 'toString'
 end 'Probe'
 
-service Asker implements Ends
+service Asker drains implements Ends
 	var store as Store.handle
 
 	static function create(consumes store Store.handle) returns Self
@@ -473,10 +467,8 @@ function main() returns ExitCode
 	let store = spawn Store.create()
 	let asker = spawn Asker.create(store.handle)
 	print("{try await asker.ping() otherwise 0}\n")
-	asker.handle.shutdown()
-	asker.wait()
-	store.handle.shutdown()
-	store.wait()
+	asker.stop()
+	store.stop()
 	return 0
 end 'main'
 ```
@@ -496,7 +488,7 @@ enum Refused implements Error
 	never
 end 'Refused'
 
-service Store
+service Store drains
 	var n as Amount
 
 	static function create() returns Self
@@ -521,7 +513,7 @@ type Probe
 	end 'toString'
 end 'Probe'
 
-service Asker
+service Asker drains
 	var seen as Amount
 
 	static function create(store Store.handle) returns Self throws Refused
@@ -540,10 +532,8 @@ function main() returns ExitCode
 	let store = spawn Store.create()
 	let asker = try spawn Asker.create(store.handle) otherwise panic("refused")
 	print("{try await asker.shown() otherwise 0}\n")
-	asker.handle.shutdown()
-	asker.wait()
-	store.handle.shutdown()
-	store.wait()
+	asker.stop()
+	store.stop()
 	return 0
 end 'main'
 ```

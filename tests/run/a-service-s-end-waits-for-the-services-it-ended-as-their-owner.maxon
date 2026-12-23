@@ -10,7 +10,7 @@ export typealias Amount = int(0 to 1000)
 // the log short.
 let finishSleepMs = 30 as Milliseconds
 
-service Log
+service Log drains
 	var n as Amount
 
 	static function create() returns Self
@@ -26,7 +26,7 @@ service Log
 	end 'count'
 end 'Log'
 
-service Leaf implements Ends
+service Leaf drains implements Ends
 	var log as Log.handle
 
 	static function create(consumes log Log.handle) returns Self
@@ -39,7 +39,7 @@ service Leaf implements Ends
 	end 'finish'
 end 'Leaf'
 
-service Branch implements Ends
+service Branch drains implements Ends
 	var log as Log.handle
 	var leaf as Leaf.owner
 
@@ -54,7 +54,7 @@ service Branch implements Ends
 	end 'finish'
 end 'Branch'
 
-service Root implements Ends
+service Root drains implements Ends
 	var branch as Branch.owner
 	var leaf as Leaf.owner
 
@@ -68,7 +68,7 @@ service Root implements Ends
 	end 'finish'
 end 'Root'
 
-service Starter
+service Starter drains
 	var log as Log.handle
 
 	static function create(consumes log Log.handle) returns Self
@@ -83,18 +83,15 @@ end 'Starter'
 function main() returns ExitCode
 	let log = spawn Log.create()
 	let root = spawn Root.create(log.handle)
-	root.handle.shutdown()
-	root.wait()
+	root.stop()
 	let afterRoot = try await log.count() otherwise 0
 	print("logged before the root's wait returned: {afterRoot}\n")
 	let starter = spawn Starter.create(log.handle)
 	try starter.start() otherwise panic("a running service takes the send")
-	starter.handle.shutdown()
-	starter.wait()
+	starter.stop()
 	let afterStarter = try await log.count() otherwise 0
 	print("logged before the starter's wait returned: {afterStarter}\n")
-	log.handle.shutdown()
-	log.wait()
+	log.stop()
 	return 0
 end 'main'
 

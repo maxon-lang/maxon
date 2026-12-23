@@ -28,7 +28,7 @@ answer: the connection reads nothing more until the answer arrives, and there is
 ```maxon
 typealias Looks = int(0 to 1000000)
 
-service Directory
+service Directory drains
 	var looked as Looks
 
 	static function create() returns Self
@@ -46,7 +46,7 @@ service Directory
 	end 'lookedUp'
 end 'Directory'
 
-service Auth
+service Auth drains
 	let directory as Directory.handle
 
 	static function create(directory Directory.handle) returns Self
@@ -104,10 +104,8 @@ function main() returns ExitCode
 	serving.stop(1000)
 	let looked = try await directory.lookedUp() otherwise panic("the directory answers")
 	print("{report} looked={looked}\n")
-	auth.handle.shutdown()
-	auth.wait()
-	directory.handle.shutdown()
-	directory.wait()
+	auth.stop()
+	directory.stop()
 	return 0
 end 'main'
 ```

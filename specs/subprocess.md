@@ -4105,7 +4105,7 @@ typealias PingArray = Array with ProcessIdentity
 
 // A ping is named by the identity of the handle its start gives, which opens only that ping, so a process that takes the id of a
 // ping that has ended is not mistaken for it.
-service Spawner
+service Spawner drains
 	var started as Tally
 	var pings as PingArray
 
@@ -4160,8 +4160,7 @@ function main() returns ExitCode
 	var answered = 0 as Tally
 	for _ in 0 upto rounds 'collect'
 		let result = try echo.run() otherwise 'spawnerEnded'
-			spawner.handle.shutdown()
-			spawner.wait()
+			spawner.stop()
 			return 2
 		end 'spawnerEnded'
 		if result.stdout.trim() == "hi" 'said'
@@ -4172,18 +4171,15 @@ function main() returns ExitCode
 		end 'late'
 	end 'collect'
 	let started = try await spawner.count() otherwise 'spawnerEnded'
-		spawner.handle.shutdown()
-		spawner.wait()
+		spawner.stop()
 		return 3
 	end 'spawnerEnded'
 	let running = try await spawner.stillRunningAfterWaiting() otherwise 'spawnerEnded'
-		spawner.handle.shutdown()
-		spawner.wait()
+		spawner.stop()
 		return 4
 	end 'spawnerEnded'
 	print("pings={started} collects={rounds} answered={answered} slow={slow} running={running}\n")
-	spawner.handle.shutdown()
-	spawner.wait()
+	spawner.stop()
 	return 0
 end 'main'
 ```

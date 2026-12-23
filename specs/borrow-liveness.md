@@ -3135,7 +3135,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner
+service Joiner drains
 	var seen as String
 
 	static function create() returns Self
@@ -3477,7 +3477,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner
+service Joiner drains
 	var seen as String
 
 	static function create() returns Self
@@ -3538,7 +3538,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner
+service Joiner drains
 	var seen as String
 
 	static function create() returns Self
@@ -3556,8 +3556,7 @@ function main() returns ExitCode
 	let v = x.inner.shape.clone()
 	let text = try await h.take(freeze(v), second: x.reset()) otherwise "failed"
 	print("{text} [{x.inner.shape.name()}]\n")
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -8984,7 +8983,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-service Joiner
+service Joiner drains
 	var seen as String
 
 	static function create() returns Self

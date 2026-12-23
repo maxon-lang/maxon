@@ -250,7 +250,7 @@ function thrv(c Code) returns Code throws Oops
 	return c
 end 'thrv'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -277,8 +277,7 @@ end 'send'
 function main() returns ExitCode
 	let s = spawn Sink.create()
 	try send(s) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -310,7 +309,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -332,8 +331,7 @@ function main() returns ExitCode
 			cancelled(back) then back.fin()
 		end 'why'
 	end 'refused'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -516,7 +514,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -533,8 +531,7 @@ function main() returns ExitCode
 	let r = Resp.create(1)
 	try s.bump() otherwise ignore
 	r.fin()
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1456,7 +1453,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Factory
+service Factory drains
 	var n as Code
 
 	static function create() returns Self
@@ -1473,8 +1470,7 @@ function main() returns ExitCode
 	let asked = try f.make() otherwise panic("sent")
 	let r = await asked
 	r.fin()
-	f.handle.shutdown()
-	f.wait()
+	f.stop()
 	return 0
 end 'main'
 ```
@@ -1605,7 +1601,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -1624,8 +1620,7 @@ function main() returns ExitCode
 	let n = try await s.bump() otherwise 0
 	print("{n}\n")
 	r.fin()
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -1798,7 +1793,7 @@ function thrv(c Code) returns Code throws Oops
 	return c
 end 'thrv'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -1851,7 +1846,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -1868,8 +1863,7 @@ function main() returns ExitCode
 	let s = spawn Sink.create()
 	let r = Resp.create(1)
 	try s.take(r) otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2069,7 +2063,7 @@ function ansNow(consumes waiting CodeReply)
 	waiting.answer(3)
 end 'ansNow'
 
-service Dr
+service Dr drains
 	var n as Code
 
 	static function create() returns Self
@@ -2089,8 +2083,7 @@ function main() returns ExitCode
 	let asked = try d.ask() otherwise panic("sent")
 	let answer = try await asked otherwise panic("answered")
 	print("{answer}\n")
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	return 0
 end 'main'
 ```
@@ -2618,7 +2611,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Doubler
+service Doubler drains
 	var n as Code
 
 	static function create() returns Self
@@ -2655,8 +2648,7 @@ end 'viaInterface'
 function main() returns ExitCode
 	let d = spawn Doubler.create()
 	print("{viaInterface(Waiting.create(d.handle), r: Resp.create(1))}\n")
-	d.handle.shutdown()
-	d.wait()
+	d.stop()
 	return 0
 end 'main'
 ```
@@ -2694,7 +2686,7 @@ enum SinkError implements Error
 	refused
 end 'SinkError'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create(consumes r Resp) returns Self throws SinkError
@@ -2714,8 +2706,7 @@ end 'Sink'
 function main() returns ExitCode
 	let s = try spawn Sink.create(Resp.create(1)) otherwise return 1
 	try s.bump() otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -3420,7 +3411,7 @@ type Resp
 	end 'fin'
 end 'Resp'
 
-service Sink
+service Sink drains
 	var n as Code
 
 	static function create() returns Self
@@ -3449,8 +3440,7 @@ function main() returns ExitCode
 	sendOne(s, code: 2)
 	s.handle.shutdown()
 	sendOne(s, code: 3)
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5328,7 +5318,7 @@ function settle(consumes m Maybe)
 	end 'which'
 end 'settle'
 
-service Desk
+service Desk drains
 	var served as Code
 
 	static function create() returns Self
@@ -5356,8 +5346,7 @@ function main() returns ExitCode
 			cancelled(back, _) then settle(back)
 		end 'why'
 	end 'refused'
-	desk.handle.shutdown()
-	desk.wait()
+	desk.stop()
 	return 0
 end 'main'
 ```
@@ -5494,7 +5483,7 @@ type Rl
 	end 'fin'
 end 'Rl'
 
-service Starter
+service Starter drains
 	var k as Num
 
 	static function create(consumes r Rl) returns Self
@@ -5512,8 +5501,7 @@ function main() returns ExitCode
 	let r = Rl.create(3)
 	let s = spawn Starter.create(r)
 	try s.poke() otherwise ignore
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5563,7 +5551,7 @@ function drain(consumes m Mp)
 	end 'drained'
 end 'drain'
 
-service Starter
+service Starter drains
 	var k as Num
 
 	static function create(consumes m Mp) returns Self
@@ -5582,8 +5570,7 @@ function main() returns ExitCode
 	let s = spawn Starter.create(m)
 	try s.poke() otherwise ignore
 	b.n = 2
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5687,7 +5674,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -5711,8 +5698,7 @@ function main() returns ExitCode
 		i = i + 1
 	end 'laps'
 	h.k.n = 4
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5749,7 +5735,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -5779,8 +5765,7 @@ function main() returns ExitCode
 	end 'outer'
 	h.k.n = 4
 	print("{h.k.n}\n")
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5812,7 +5797,7 @@ type Tp is noncopyable
 	end 'create'
 end 'Tp'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -5833,8 +5818,7 @@ function main() returns ExitCode
 		t = Tp.create(i)
 		i = i + 1
 	end 'laps'
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -5863,7 +5847,7 @@ union Sn
 	notSent(r Rl)
 end 'Sn'
 
-service Hq
+service Hq drains
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5900,8 +5884,7 @@ function main() returns ExitCode
 	relay(a, s: s)
 	relay(a, s: s)
 	drain(Sn.notSent(Rl.create(1)))
-	a.handle.shutdown()
-	a.wait()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -5933,7 +5916,7 @@ type Reply
 	end 'finish'
 end 'Reply'
 
-service Taker
+service Taker drains
 	var n as Count
 
 	static function create(n Count) returns Self
@@ -5958,8 +5941,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'failed'
 	print("sent\n")
-	t.handle.shutdown()
-	t.wait()
+	t.stop()
 	return 0
 end 'main'
 ```
@@ -6101,7 +6083,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -6123,8 +6105,7 @@ function main() returns ExitCode
 		h.k = t.b
 	end 'laps'
 	h.k.n = 4
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -6162,7 +6143,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-service TpTaker
+service TpTaker drains
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -6190,8 +6171,7 @@ function main() returns ExitCode
 		i = i + 1
 	end 'outer'
 	h.k.n = 4
-	s.handle.shutdown()
-	s.wait()
+	s.stop()
 	return 0
 end 'main'
 ```

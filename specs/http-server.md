@@ -2194,7 +2194,7 @@ let ReleaseSection = "maxon-spec-http-server-release"
 
 let Released = 1 as SegmentWord
 
-service Gate
+service Gate drains
 	var entered as bool
 
 	static function create() returns Gate
@@ -2258,8 +2258,7 @@ function main() returns ExitCode
 	let slowAnswered = await slow
 	print("quick answered beside the loop: {quickAnswered}, spin answered once released: {slowAnswered}\n")
 	serving.stop(1000)
-	gate.handle.shutdown()
-	gate.wait()
+	gate.stop()
 	return 0
 end 'main'
 ```
@@ -2274,7 +2273,7 @@ quick answered beside the loop: true, spin answered once released: true
 <!-- test: http-server.connections-share-state-through-a-service-the-handler-holds -->
 <!-- procs: 1 -->
 ```maxon
-service Tally
+service Tally drains
 	var seen as Count
 
 	static function create() returns Tally
@@ -2317,16 +2316,14 @@ function main() returns ExitCode
 	for _ in 0 upto 3 'eachRequest'
 		_ = try HttpClient.get("http://127.0.0.1:{port}/count") otherwise 'unanswered'
 			serving.stop(1000)
-			tally.handle.shutdown()
-			tally.wait()
+			tally.stop()
 			return 2
 		end 'unanswered'
 	end 'eachRequest'
 	serving.stop(1000)
 	let total = try await tally.total() otherwise panic("the tally is open")
 	print("{total}\n")
-	tally.handle.shutdown()
-	tally.wait()
+	tally.stop()
 	return 0
 end 'main'
 ```

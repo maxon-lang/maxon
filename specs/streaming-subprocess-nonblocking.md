@@ -176,7 +176,7 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-service LineService
+service LineService drains
 	var reader as ChildOutputReader
 
 	static function create(consumes reader ChildOutputReader) returns Self
@@ -231,8 +231,7 @@ function main() returns ExitCode
 	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
 	print("first={first} line={line} code={code}\n")
-	lines.handle.shutdown()
-	lines.wait()
+	lines.stop()
 	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
 ```
@@ -268,7 +267,7 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-service LineService
+service LineService drains
 	var reader as ChildOutputReader
 
 	static function create(consumes reader ChildOutputReader) returns Self
@@ -329,8 +328,7 @@ function main() returns ExitCode
 	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
 	print("first={first} line={line} code={code}\n")
-	lines.handle.shutdown()
-	lines.wait()
+	lines.stop()
 	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
 ```
