@@ -1315,6 +1315,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 02:25:36 | c6e9224f | A swap of two registers between a comparison and its branch keeps the flags | 365454 | 6209 | 7113 | 7047 | 16566052 | 1488.4 | 1555.2 | eric-pc x64-windows | C2 +9.2% since a255eb91, Cached +25.8% since a255eb91, Lint +6.4% since 110dad17 | 4715 | 90231 | 0.3 | 0.8 | 2.2 | 16886 | — |
 | 2026-12-23 02:26:08 | b8884c87 | Spilling settles where the parameters of a full block wait for their stores | 365473 | 6217 | 7225 | 7086 | 16567140 | 1474.5 | 1538.7 | eric-pc x64-windows | C2 +9.8% since a255eb91, Cached +26.8% since a255eb91, Lint +7.7% since 110dad17 | 4751 | 90231 | 0.7 | 0.8 | 1.1 | 17099 | — |
 | 2026-12-23 02:30:33 | 459a7261 | A view keeps its words past the branch that gives it, and a promise given a view stays with the frame that holds them | 365534 | 6270 | 7215 | 7094 | 16569252 | 1475.9 | 1541.8 | eric-pc x64-windows | C2 +9.9% since a255eb91, Cached +27.2% since a255eb91, Lint +7.2% since 110dad17 | 4767 | 90231 | 0.4 | 0.8 | 2.3 | 17024 | — |
+| 2026-12-23 02:43:36 | 017c5b05 | An async call of a function whose result holds a borrow gives it through its await, as the call without async does | 365967 | 6373 | 7182 | 7118 | 16598372 | 1478.8 | 1541.7 | eric-pc x64-windows | C2 +10.2% since a255eb91, Cached +26.7% since a255eb91, Lint +6.1% since 110dad17 | 4754 | 90231 | 1.1 | 1.9 | 0.4 | 16861 | — |
 
 ## Accepted rises
 
@@ -1801,6 +1802,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 02:25:36 | c6e9224f | eric-pc x64-windows | 6 | 81125179 | 11850.5 | 14031 | 1263.6 | 2.022 | 2.20 | 1.91 | — | 59553360 | 2.027 |
 | 2026-12-23 02:26:08 | b8884c87 | eric-pc x64-windows | 6 | 81125179 | 11850.5 | 14093 | 1263.7 | 2.022 | 2.38 | 1.95 | — | 59553360 | 2.027 |
 | 2026-12-23 02:30:33 | 459a7261 | eric-pc x64-windows | 6 | 81125179 | 11850.5 | 14140 | 1263.7 | 2.022 | 2.20 | 1.93 | — | 59553360 | 2.027 |
+| 2026-12-23 02:43:36 | 017c5b05 | eric-pc x64-windows | 6 | 81214258 | 11852.7 | 14156 | 1263.7 | 2.022 | 2.28 | 1.93 | — | 59616327 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
