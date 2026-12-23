@@ -105,7 +105,7 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 	var held = filesUnder(staged.temporaryArea)
 	match ending 'end'
 		inputClosed then compiler.closeStdin()
-		signalled(signal) then try compiler.signal(signal) otherwise panic("{what} could not be sent its signal")
+		signalled(signal) then sendCompilerSignal(compiler, signal: signal, what: what)
 	end 'end'
 	let code = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
 		// On macOS the program leads a group of its own, which no end of this test's tree reaches.
@@ -122,6 +122,25 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 	compiler.release()
 	return EndedCompiler.make(code, status: status, heldWhileRunning: held, outlived: outlived, errors: errors)
 end 'endedWhileItsProgramSleeps'
+
+function sendCompilerSignal(mutates compiler StreamingSubprocess, signal Signal, what String)
+	#if os(Windows)
+		// When the runner has no console, createChild gives this test a hidden one. Its two children share it.
+		// The compiler leads its own group. Ctrl-Break goes to that group, whereas signal targets a single process.
+		if signal != Signal.interrupt then panic("{what}: no console event for {signal}")
+		let group = try compiler.processId() otherwise (e) 'noGroup'
+			panic("{what}: cannot read the compiler's process group: {e.displayReason()}")
+		end 'noGroup'
+		if group == 0 then panic("{what}: refusing to send Ctrl-Break to the entire console")
+		let member = "[DllImport(\"kernel32.dll\", SetLastError=true)] public static extern bool GenerateConsoleCtrlEvent(uint control, uint group);"
+		let command = "$ErrorActionPreference = 'Stop'; Add-Type -Namespace Test -Name Console -MemberDefinition '{member}'; $CTRL_BREAK_EVENT = 1; if (-not [Test.Console]::GenerateConsoleCtrlEvent($CTRL_BREAK_EVENT, {group})) \{ throw [ComponentModel.Win32Exception]::new() \}"
+		_ = runSystemTool(WindowsShellName, arguments: [WindowsShellNoProfileFlag, WindowsShellCommandFlag, command], what: "sending Ctrl-Break to {what}, group {group}")
+	#else
+		try compiler.signal(signal) otherwise (e) 'unsent'
+			panic("{what} could not be sent {signal}: {e}")
+		end 'unsent'
+	#endif
+end 'sendCompilerSignal'
 
 // spawnedToEnd starts the compiler in the tree of staged, where a command with no path finds its files, as the leader of a group that a
 // Windows console gives a Ctrl-Break to alone.
