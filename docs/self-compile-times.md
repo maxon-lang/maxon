@@ -1304,6 +1304,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 00:16:19 | 110dad17 | The debug information of straight-line code took time quadratic in the values and the inlined calls of a block | 360636 | 6304 | 7242 | 7110 | 16349092 | 1471.6 | 1534.8 | eric-pc x64-windows | C2 +11.3% since a255eb91, Cached +24.5% since a255eb91, Lint +11.5% | 4616 | 90245 | 1.2 | 1.8 | 0.6 | 17522 | — |
 | 2026-12-23 00:31:31 | 4bfa01e3 | Walk through the signal handler to the interrupted program | 362064 | 7980 | 7897 | 7308 | 16423716 | 1478.8 | 1541.0 | eric-pc x64-windows | C2 +14.1% since a255eb91, Cached +26.7% since a255eb91, Peak MB +2.4% since 9fc50c13, Lint +12.1% since 110dad17 | 4714 | 90245 | 3.3 | 6.2 | 0.7 | 17668 | — |
 | 2026-12-23 00:48:38 | 9e6639a3 | The cache test edits a callee that hands its function parameter over | 362544 | 6739 | 7428 | 7549 | 16442788 | 1467.9 | 1533.1 | eric-pc x64-windows | busy machine | 4756 | 90231 | 63.8 | 3.5 | 0.2 | 20091 | — |
+| 2026-12-23 01:03:05 | c5d57405 | A function value typed by a type parameter is judged where the parameter is a function type | 363658 | 6916 | 8243 | 7235 | 16490532 | 1485.2 | 1550.9 | eric-pc x64-windows | C2 +12.5% since a255eb91, Cached +28.3% since a255eb91, Peak MB +2.5% since 9fc50c13, Lint +13.3% since 110dad17 | 4790 | 90231 | 2.4 | 2.2 | 0.3 | 17914 | — |
 
 ## Accepted rises
 
@@ -1779,6 +1780,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 00:16:19 | 110dad17 | eric-pc x64-windows | 6 | 79689832 | 11811.5 | 14546 | 1268.3 | 2.022 | 2.28 | 1.94 | — | 58841330 | 2.027 |
 | 2026-12-23 00:31:31 | 4bfa01e3 | eric-pc x64-windows | 6 | 80518347 | 11833.2 | 14312 | 1245.4 | 2.022 | 2.32 | 1.94 | — | 59250580 | 2.027 |
 | 2026-12-23 00:48:38 | 9e6639a3 | eric-pc x64-windows | 6 | 80748789 | 11839.3 | 14531 | 1258.0 | 2.022 | 2.07 | 1.90 | — | 59401709 | 2.027 |
+| 2026-12-23 01:03:05 | c5d57405 | eric-pc x64-windows | 6 | 80793808 | 11841.8 | 14437 | 1280.8 | 2.022 | 2.26 | 1.93 | — | 59455165 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
