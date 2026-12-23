@@ -1376,6 +1376,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 15:11:03 | 6bdddc27 | Give built-in functions one source of help for hover and the reference | 384670 | 6874 | 7924 | 7950 | 17618532 | 1558.2 | 1627.3 | eric-pc x64-windows | C2 +17.9%, Cached +29.8% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +13.1% since d7941d06 | 5080 | 91227 | 2.0 | 1.9 | 0.3 | 18758 | — | 192171561106 (index 99.851253, 4179e2d1) |
 | 2026-12-23 15:24:03 | e8974657 | Share the selector's register operation for string views | 385433 | 7043 | 8186 | 8037 | 17644196 | 1573.4 | 1643.7 | eric-pc x64-windows | C2 +19.0% since 6bdddc27, Cached +33.0% since c1b215c0, Peak MB +3.4% since 9fc50c13, Lint +12.9% since d7941d06 | 5213 | 91227 | 4.4 | 0.5 | 1.4 | 18751 | — | 193218133909 (index 100.172479, 6bdddc27) |
 | 2026-12-23 15:27:32 | e00d0585 | A map or a set whose keys share a hash grows in place, and its memory stays linear | 385433 | 7131 | 15217 | 8214 | 17650020 | 1560.3 | 1632.5 | eric-pc x64-windows | busy machine | 5444 | 91268 | 17.9 | 3.1 | 1.2 | 19825 | — | 193454987136 (index 100.146420, e8974657) |
+| 2026-12-23 15:44:38 | 07959f45 | Use maxon throughout the tree and guard the name in the gate | 385433 | 6653 | 7811 | 7703 | 17650020 | 1558.9 | 1631.4 | eric-pc x64-windows | C2 +14.1% since 6bdddc27, Cached +32.4% since c1b215c0, Peak MB +2.4% since 9fc50c13, Lint +12.8% since d7941d06 | 5192 | 91268 | 0.3 | 0.7 | 1.4 | 18734 | — | 193426007889 (index 100.128703, e8974657) |
 
 ## Accepted rises
 
@@ -1911,6 +1912,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 15:11:03 | 6bdddc27 | eric-pc x64-windows | 6 | 84463572 | 11267.3 | 13765 | 1209.2 | 2.021 | 2.33 | 1.83 | — | 62123993 | 2.026 |
 | 2026-12-23 15:24:03 | e8974657 | eric-pc x64-windows | 6 | 84613532 | 11273.6 | 13343 | 1208.0 | 2.021 | 2.14 | 1.84 | — | 62249470 | 2.026 |
 | 2026-12-23 15:27:32 | e00d0585 | eric-pc x64-windows | 6 | 84629978 | 11274.8 | 14171 | 1205.4 | 2.021 | 2.91 | 1.87 | — | 62261389 | 2.026 |
+| 2026-12-23 15:44:38 | 07959f45 | eric-pc x64-windows | 6 | 84629978 | 11274.8 | 13078 | 1209.2 | 2.021 | 1.98 | 1.80 | — | 62261389 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
