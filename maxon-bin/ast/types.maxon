@@ -1170,6 +1170,11 @@ export type FuncEntry
 	// for every other function; heldParams are the type parameters that code may name, which typeArgs binds.
 	export var holds as NodeID
 	export var heldParams as TypeIDList
+	// heldAs is, for the stub of a default, the type of the parameter or the field that the default goes to, and none for that of
+	// a constant or a case; heldGiven is whether the stub gives the default itself, alone or in its keeper, rather than lend it
+	// (defaultGives).
+	export var heldAs as TypeID
+	export var heldGiven as bool
 	// refused is whether an error that halts refused the function's signature, so that its entry may lack what the declaration
 	// writes: a call of it is a consequence of that error.
 	export var refused as bool
@@ -1197,7 +1202,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: 0 as NodeID, heldParams: TypeIDList.create(0), refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: 0 as NodeID, heldParams: TypeIDList.create(0), heldAs: noType, heldGiven: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	// declaredOn is the type or the interface that the function is a member of as a program writes it: for a method that
@@ -4679,6 +4684,16 @@ export function throughPlace(tree Tree, typing Typing, e NodeID) returns NodeID
 	return cur
 end 'throughPlace'
 
+// givenBy is the expression whose value e gives on to what takes it: throughPlace, and through the views of a value
+// (`xs.managed`), which are the value. It is what the ownership pass marks consumed where e is taken (check.consume).
+export function givenBy(tree Tree, typing Typing, e NodeID) returns NodeID
+	var cur = throughPlace(tree, typing: typing, e: e)
+	while tree.kindOf(cur) == NodeKind.memberExpr and typing.members.has(cur as Count) and typing.members.expect(cur as Count, what: "member").kind == MemberKind.memberView 'views'
+		cur = throughPlace(tree, typing: typing, e: memberExprObj(tree, id: cur))
+	end 'views'
+	return cur
+end 'givenBy'
+
 // isLentTry is whether e is a try over a call that lends a managed place, which gives a value on a failure: the try lends
 // the place on a success and the fallback on a failure, and copies neither (docs/SUBSET.md, "Ownership"). The checker finds them as
 // it types each try (check.holdFallback).
@@ -4992,18 +5007,28 @@ function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutate
 	return id
 end 'adapterStub'
 
-// valueStub is the function that gives the value of code, the stored code of a constant or a case, of the type t: other stored
-// code that reads it calls this function, where a function's own code has the value in place, so that a chain of values that
-// each read the one before again is lowered once a link. It takes nothing, and each call makes a value, which its caller owns.
-// holder is the constant or the case, and code.args and witnesses what its type parameters are bound to and given. There is one
-// for each in the slot of the module whose stage asks for it, as an instance is.
-export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses WitnessList, holder MemberCode, t TypeID) returns FuncID
+// keeperType is the type of a keeper, the value that the stub of a default that lends gives (valueStub): a closure that no code
+// of the program can name, which borrows what the default lends and owns what that lies in and what else its making left. ends is
+// whether a program sees the end of any of it (leavesSeen): the reader then calls the keeper, whose body ends each in turn.
+export function keeperType(mutates tt TypeSlot, reads TypeTable, b Builtins, ends bool) returns TypeID
+	return internFuncType(tt, reads: reads, params: TypeIDList.create(0), shape: FuncShape.make(ConventionList.create(0), mutatesCaptures: ends), result: b.erasedTy)
+end 'keeperType'
+
+// valueStub is the function that gives the value of code, the stored code of a constant, a case or a default, of the type t:
+// other stored code that reads it calls this function, where a function's own code has the value in place, so that a chain of
+// values that each read the one before again is lowered once a link. It takes nothing, and each call makes a value, which its
+// caller owns: the value of code, or, where the default lends, its keeper (keeperType), whose type result then is. holder is what holds
+// code, and code.args and witnesses what its type parameters are bound to and given. There is one for each in the slot of the
+// module whose stage asks for it, as an instance is.
+export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses WitnessList, holder MemberCode, t TypeID, result TypeID, given bool) returns FuncID
 	var stub = FuncEntry.make("{holder.name} value", visibility: "export", module: code.module, nodeID: holder.declared)
 	stub.holds = code.node
 	stub.heldParams = code.params.clone()
 	stub.typeArgs = code.args.clone()
 	stub.witnesses = witnesses.clone()
-	stub.retTy = t
+	stub.retTy = result
+	if code.isDefault() then stub.heldAs = t
+	stub.heldGiven = given
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(valueStubKey(code, witnesses: witnesses), value: id)
 	return id
@@ -5015,8 +5040,13 @@ export function madeValueStub(ft FuncSlot, code StoredCode, witnesses WitnessLis
 end 'madeValueStub'
 
 function valueStubKey(code StoredCode, witnesses WitnessList) returns String
-	return "value;{code.module};{code.node};{code.args.joined(separator: ",")}{witnessKey(witnesses)}"
+	return "value;{storedKey(code)}{witnessKey(witnesses)}"
 end 'valueStubKey'
+
+// storedKey names the text of code at its type arguments (StoredCode.isSameText).
+function storedKey(code StoredCode) returns String
+	return "{code.module};{code.node};{code.args.joined(separator: ",")}"
+end 'storedKey'
 
 // isStub is whether f is a function that the compiler makes in the place of one: a send stub, an adapter's or a value's.
 export function isStub(f FuncEntry) returns bool

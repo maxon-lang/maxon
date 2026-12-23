@@ -207,7 +207,9 @@ flag	Proven	Proven is on a CallRuntime of an entry that reads, writes, addresses
 flag	FloatResult	FloatResult is on a call whose result is a float, which native code returns in an xmm register.
 flag	Filled	Filled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
 flag	Character	Character is on a Str of a character literal, which native code holds in its two words when it has few enough bytes\n(runtime/characters.maxon).
-flag	Lends	Lends is on a CallWitness whose result is a place that the method lends, which the caller only reads and never owns.
+flag	Lends	Lends is on a CallWitness whose result is a place that the method lends, which the caller only reads and never owns, and on an\nAlloc of a box that owns none of what it holds.
+flag	Placed	Placed is on a CallValue or a CallWitness whose result is the address of the area that is the last of its arguments, which\nthe code it runs writes the result to; a Call's callee says so itself.
+flag	Raw	Raw is on a FrameArea that __Raw.frameBuffer gives the program, to which its address is a number.
 flag	OwnedResult	OwnedResult is on a CallValue, a CallWitness or a CallRuntime that gives its caller a value to own, whether or not a\nregister receives it.
 flag	Fallible	Fallible is on a CallWitness of a method that throws, whether or not a register receives its error.
 flag	Shell	Shell is on a Drop of a box that holds no value of its type, and only gives the box back: a literal's whose\nfields were not all computed, or one whose value a built-in has taken. The interpreter asks no destructor of it.
@@ -545,10 +547,11 @@ operand	UntagWord	Word	reg	a	-	-	-	-
 operand	UntagWord	Key	int	imm	-	-	-	-
 instr	WordTag	value	-	none	wordtag {Word}	WordTag gives the key of the tagged word Word, its low three bits: 0 for a vacant slot.
 operand	WordTag	Word	reg	a	-	-	-	-
-instr	Alloc	value	Calls Allocates	none	alloc {Bytes} {Ty}{Drop}	Alloc gives a new box of Bytes bytes, which holds a value of the type Ty, or of ast.noType where the box is words that no type owns. Drop, where it is there, is\nwhich of the library's native drops, from 1 (ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).\nNative code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box. A build given --sanitize\nnames the box by Ty in what it reports (rt.allocTyped); a plain build's native code ignores Ty as well.
+instr	Alloc	value	Calls Allocates	none	alloc {Bytes} {Ty}{Drop}{Lends}	Alloc gives a new box of Bytes bytes, which holds a value of the type Ty, or of ast.noType where the box is words that no type owns. Drop, where it is there, is\nwhich of the library's native drops, from 1 (ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).\nA box that Lends is words that no type owns, as a frame area is: what it holds others own, and its drop only frees it.\nNative code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box. A build given --sanitize\nnames the box by Ty in what it reports (rt.allocTyped); a plain build's native code ignores Ty as well.
 operand	Alloc	Bytes	int	imm	-	-	-	-
 operand	Alloc	Ty	type	c	-	-	-	-
 operand	Alloc	Drop	int	sub	-	-	-	" drop "
+operand	Alloc	Lends	flag	flags	-	-	Lends	" lends"
 instr	Call	optional	Reads Writes Calls Allocates Frees	none	call {Callee}({Args}){ErrReg}{Floats}{FloatResult}	Call applies Callee to Args.
 operand	Call	Callee	callee	c	-	-	-	-
 operand	Call	Args	regs	a	b	-	-	-
@@ -575,12 +578,13 @@ operand	Closure	Body	body	imm	-	-	-	-
 operand	Closure	Captures	regs	a	b	-	-	-
 instr	FuncValue	value	Calls Allocates	none	funcvalue {Callee}	FuncValue gives a new closure of the function Callee, which captures nothing.
 operand	FuncValue	Callee	callee	c	-	-	-	-
-instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}{Owns}{OwnedResult}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
+instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}{Owns}{OwnedResult}{Placed}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
 operand	CallValue	Args	regs	a	b	-	-	-
 operand	CallValue	Floats	floats	a	-	-	-	" floats "
 operand	CallValue	FloatResult	flag	flags	-	-	FloatResult	" returns float"
 operand	CallValue	Owns	ownership	a	-	-	-	" takes "
 operand	CallValue	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
+operand	CallValue	Placed	flag	flags	-	-	Placed	" placed"
 instr	Box	value	Calls Allocates	none	box {Table}, {Value}	Box gives a new interface value: a box on the heap of the address of the table Table and the value Value, which\nthe box owns.
 operand	Box	Table	table	c	-	-	-	-
 operand	Box	Value	reg	a	-	-	-	-
@@ -591,13 +595,17 @@ operand	FrameBox	Box	frameBox	imm	-	-	-	-
 instr	FrameCopy	value	Reads Writes	none	framecopy {Src} in frame box {Box}	FrameCopy gives an interface value whose box is the function's frame box Box, filled with the words of the box of the\ninterface value Src: the table and the value. It owns nothing and lends what Src lends, and the box lives as long as the frame.
 operand	FrameCopy	Src	reg	a	-	-	-	-
 operand	FrameCopy	Box	frameBox	imm	-	-	-	-
-instr	FrameArea	value	-	none	framearea {Words} in frame box {Box}	FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many\nboxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each\nelement. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
+instr	BoxCopy	-	Reads Writes	none	boxcopy {Src} into {Box}	BoxCopy fills Box, a box on the heap of as many words as an interface value's that no type owns (ast.noType), with the words of the\nbox of the interface value Src, as FrameCopy fills a frame box: Box is then an interface value that owns nothing and lends what Src lends.
+operand	BoxCopy	Src	reg	a	-	-	-	-
+operand	BoxCopy	Box	reg	b	-	-	-	-
+instr	FrameArea	value	-	none	framearea {Words} in frame box {Box}{Raw}	FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many\nboxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each\nelement. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
 operand	FrameArea	Words	int	c	-	-	-	-
 operand	FrameArea	Box	frameBox	imm	c	-	-	-
+operand	FrameArea	Raw	flag	flags	-	-	Raw	" raw"
 instr	FrameWipe	-	Writes	none	framewipe {Words} in frame box {Box}	FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same\nwords and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
 operand	FrameWipe	Words	int	c	-	-	-	-
 operand	FrameWipe	Box	frameBox	imm	c	-	-	-
-instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}{OwnedResult}{Fallible}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
+instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}{OwnedResult}{Placed}{Fallible}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
 operand	CallWitness	Recv	enum	sub	-	ReceiverConv	-	-
 operand	CallWitness	Slot	int	c	-	-	-	-
 operand	CallWitness	Args	regs	a	b	-	-	-
@@ -607,6 +615,7 @@ operand	CallWitness	FloatResult	flag	flags	-	-	FloatResult	" returns float"
 operand	CallWitness	Owns	ownership	a	-	-	-	" takes "
 operand	CallWitness	Lends	flag	flags	-	-	Lends	" lends"
 operand	CallWitness	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
+operand	CallWitness	Placed	flag	flags	-	-	Placed	" placed"
 operand	CallWitness	Fallible	flag	flags	-	-	Fallible	" may fail"
 instr	IsType	value	Reads Calls	none	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
 operand	IsType	Src	reg	a	-	-	-	-

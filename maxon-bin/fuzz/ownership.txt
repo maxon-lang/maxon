@@ -71,6 +71,86 @@ function showing(f Shower) returns String
 	return f()
 end 'showing'
 
+// Worth is what a value made of a number is worth: that number, or 0 where a part of it is not what was made. A function whose
+// name ends in Worth is the worth of a value that has no such method, n being the number it was made of.
+interface Worth requires service
+	function worth() returns Tag
+end 'Worth'
+
+function textWorth(s String, n Tag) returns Tag
+	return n if s == textOf(n, what: "nested") else 0
+end 'textWorth'
+
+function shownWorth(s Stringable, n Tag) returns Tag
+	return textWorth(s.toString(), n: n)
+end 'shownWorth'
+
+function textsWorth(words Texts, n Tag) returns Tag
+	return n if words.joined(separator: " ") == textsOf(n).joined(separator: " ") else 0
+end 'textsWorth'
+
+function tagsWorth(tags Tags, n Tag) returns Tag
+	return n if tags.count() == 4 and digestTags(tags) == digestTags(tagsOf(n)) else 0
+end 'tagsWorth'
+
+function viewWorth(v ArrayView with Tag, n Tag) returns Tag
+	return n if v.count() == 3 and digestTags(v) == digestTags(headOf(tagsOf(n))) else 0
+end 'viewWorth'
+
+function labelledWorth(w Labelled, n Tag) returns Tag
+	return n if w.label == textOf(digestTags(tagsOf(n)), what: "labelled") and viewWorth(w.seen, n: n) == n and viewWorth(w.rest, n: n) == n else 0
+end 'labelledWorth'
+
+function pairWorth(p (String, String), n Tag) returns Tag
+	return n if p.0 == textOf(n, what: "left") and p.1 == textOf(n, what: "right") else 0
+end 'pairWorth'
+
+function besideWorth(p DotAndWorth, n Tag) returns Tag
+	return p.0.worth() if p.1.worth() == n else 0
+end 'besideWorth'
+
+function insideWorth(p WorthInside, n Tag) returns Tag
+	return p.0.0.worth() if p.0.1.worth() == n and tagsWorth(p.1, n: n) == n else 0
+end 'insideWorth'
+
+function maybeWorth(m Option with T) uses T returns Tag where T implements Worth and Droppable
+	return match m 'm'
+		some(x) gives x.worth()
+		none gives 0
+	end 'm'
+end 'maybeWorth'
+
+function someWorth(pick Tag) returns MaybeWorth
+	return Option.some(Dot.make(pick) as Worth)
+end 'someWorth'
+
+function someBeside(pick Tag) returns DotAndWorth
+	return (Dot.make(pick), Stock.make(pick))
+end 'someBeside'
+
+function someInside(pick Tag) returns WorthInside
+	return ((Dot.make(pick), Line.make(pick)), tagsOf(pick))
+end 'someInside'
+
+// beside and inside lend their arguments in a tuple.
+function beside(d Dot, w Worth) returns borrowed DotAndWorth
+	return (d, w)
+end 'beside'
+
+function firstBeside(w Worth, l Line) returns borrowed (Worth, Line)
+	return (w, l)
+end 'firstBeside'
+
+function inside(w Worth, l Line, t Tags) returns borrowed WorthInside
+	return (firstBeside(w, l: l), t)
+end 'inside'
+
+// mustBeWorth ends the program where a value is not worth the number its case made it of.
+function mustBeWorth(got Tag, n Tag)
+	if got != n then panic("a value made of {n} is worth {got}")
+	print("{got}\n")
+end 'mustBeWorth'
+
 // mustRead ends the program where a value read back is not the one its case wrote, and prints what it read.
 function mustRead(got String, want String)
 	if got != want then panic("read {got}, want {want}")
@@ -396,6 +476,12 @@ function boost(n Tag) returns Tag throws Boom
 	return n
 end 'boost'
 
+// passed gives back what it takes, through a try that no run of a case fails.
+function passed(consumes value T) uses T returns T throws Boom where T implements Droppable
+	if neverBelow == 0 then throw Boom.bang
+	return value
+end 'passed'
+
 // Ticket cannot be dropped. Ending one reads it and adds its stub to the count of the ended.
 type Ticket
 	var stub as Tag
@@ -493,25 +579,33 @@ end 'Depot'
 
 // Dot, Line and Stock are what the unions of a function that returns what a match binds carry (returned.maxon), made from
 // pick: Line is held in place and Stock in a box.
-type Dot
+type Dot implements Worth
 	export var x as Tag
 	export var y as Tag
 
 	static function make(pick Tag) returns Dot
 		return Dot{x: pick, y: pick / 2}
 	end 'make'
+
+	function worth() returns Tag
+		return x if y == x / 2 else 0
+	end 'worth'
 end 'Dot'
 
-type Line
+type Line implements Worth
 	export var from as Dot
 	export var to as Dot
 
 	static function make(pick Tag) returns Line
 		return Line{from: Dot.make(pick / 3), to: Dot.make(pick)}
 	end 'make'
+
+	function worth() returns Tag
+		return to.worth() if from.worth() == to.x / 3 else 0
+	end 'worth'
 end 'Line'
 
-type Stock
+type Stock implements Worth
 	export var name as String
 	export var count as Tag
 	export var items as Texts
@@ -519,7 +613,37 @@ type Stock
 	static function make(pick Tag) returns Stock
 		return Stock{name: textOf(pick, what: "stock"), count: pick, items: textsOf(pick)}
 	end 'make'
+
+	function worth() returns Tag
+		return textsWorth(items, n: count) if name == textOf(count, what: "stock") else 0
+	end 'worth'
 end 'Stock'
+
+// Token has one owner.
+type Token is noncopyable implements Worth
+	var id as Tag
+	var tags as Tags
+
+	static function make(pick Tag) returns Token
+		return Token{id: pick, tags: tagsOf(pick)}
+	end 'make'
+
+	function worth() returns Tag
+		return tagsWorth(tags, n: id)
+	end 'worth'
+end 'Token'
+
+typealias MaybeDot = Option with Dot
+
+typealias MaybeStock = Option with Stock
+
+typealias MaybeWorth = Option with Worth
+
+typealias FrozenTags = frozen with Tags
+
+typealias DotAndWorth = (Dot, Worth)
+
+typealias WorthInside = ((Worth, Line), Tags)
 
 function shownDot(d Dot) returns String
 	return "{d.x},{d.y}"

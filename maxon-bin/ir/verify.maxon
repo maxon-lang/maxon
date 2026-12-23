@@ -38,8 +38,12 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 		some(decl) gives ast.funcEntry(ft, funcReads: funcReads, f: decl).result == ast.ResultConv.resultBorrowed
 		none gives false
 	end 'declared'
-	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
-	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
+	v.calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+	if v.problems.count() == 0 and namesFrame(f) 'frame'
+		let reach = FrameReach.of(p, f: f, tt: tt, reads: reads, ft: ft, funcReads: funcReads, b: b, calls: v.calls)
+		v.frameStaysHome(f, reach: reach, lends: lends)
+	end 'frame'
+	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, lends: lends)
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	if optimized and v.problems.count() == 0 then v.originsKept(f)
 	problems.append(v.problems)
@@ -75,12 +79,10 @@ export function strayDefinitions(f IrFunction, mutates flow Flow) returns ast.St
 	return texts
 end 'strayDefinitions'
 
-// Derivation is where the addresses that derivedRegs follows come from: the function's own frame, its caller, or the
-// executable's data. The frame's addresses are those of its slots and boxes, which only the compiler makes; a frame area is
-// also what __Raw.frameBuffer gives the program, whose address the program may give on as any number of raw memory's. The
-// data's are those of the datums (a module constant) and what a use projects out of one.
+// Derivation is where the addresses that derivedRegs follows come from: the function's caller, or the executable's data, whose
+// addresses are those of the datums (a module constant) and what a use projects out of one. FrameReach follows those of its own
+// frame.
 export enum Derivation
-	ofFrame
 	ofCaller
 	ofData
 end 'Derivation'
@@ -172,7 +174,6 @@ end 'clearDefined'
 // derives is whether the instruction x of f gives an address that from says, given the registers flags already holds as such.
 function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
 	return match from 'from'
-		ofFrame gives offsetsAddress(x, flags: flags) or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or x.op == Opcode.opFrameCopy or (x.op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
 		ofCaller gives offsetsAddress(x, flags: flags) or x.op == Opcode.opLoadParam or (x.op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (x.op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
 		ofData gives x.op == Opcode.opDatum or tagsAddress(x, flags: flags) or projectsDatum(f, x: x, flags: flags, calls: calls, reads: reads)
 	end 'from'
@@ -192,6 +193,19 @@ function offsetsAddress(x Instr, flags Array with bool) returns bool
 	end 'offset'
 	return false
 end 'offsetsAddress'
+
+// frameWordsText is what r is to a problem of frameStaysHome.
+function frameWordsText(reach FrameReach, r Reg) returns String
+	return "an address in the function's own frame" if reach.isAddress(r) else "which leads to an address in the function's own frame"
+end 'frameWordsText'
+
+// namesFrame is whether an instruction of f gives an address in its own frame.
+function namesFrame(f IrFunction) returns bool
+	for x in f.instrs 'instrs'
+		if x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameArea or x.op == Opcode.opFrameBox or x.op == Opcode.opFrameCopy then return true
+	end 'instrs'
+	return false
+end 'namesFrame'
 
 // tagsAddress is whether the instruction x gives the tagged word of a payload whose address flags holds.
 function tagsAddress(x Instr, flags Array with bool) returns bool
@@ -294,6 +308,7 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opLazyRelease or
 		opLoadField or
 		opFrameCopy or
+		opBoxCopy or
 		opFieldAddr or
 		opLoadAt or
 		opLoadByteAt or
@@ -644,39 +659,40 @@ type Verifier
 		end 'blocks'
 	end 'frameBoxesInFrame'
 
-	// frameStaysHome checks that no address in the function's own frame leaves it with the return: none is returned as the
-	// place a function lends (lends) or as a value that holds one, and none is stored through an address that its caller gave
-	// (a parameter, or what one leads to), such as the area a result held in place or a lent tuple is written to. The frame
+	// frameStaysHome checks that no address in the function's own frame leaves it with the return, itself or inside what does, at any
+	// depth (FrameReach): none is in what is returned as the place a function lends (lends) or as a value that may hold one, none in
+	// an error that is thrown, and none in what is stored through an address that its caller gave (a parameter, or what one leads
+	// to), such as the area a result held in place or a lent tuple is written to. The frame
 	// ends with the return, so what such an address names is the next frame's, or what the monitor's stop of the green thread
 	// saves below the stack pointer. A word returned by a function that lends nothing is a number to the program, which raw
 	// memory's code (__Raw.addressOf) may make of a slot of its own.
-	function frameStaysHome(mutates self, f IrFunction, lends bool)
-		let inFrame = derivedRegs(f, from: Derivation.ofFrame, calls: calls, join: ParamJoin.any)
+	function frameStaysHome(mutates self, f IrFunction, reach FrameReach, lends bool)
 		let callers = derivedRegs(f, from: Derivation.ofCaller, calls: calls, join: ParamJoin.any)
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
-				if not isStore(x) or not regFlag(inFrame, r: storedValue(x)) then continue 'instrs'
+				if not isStore(x) or not regFlag(callers, r: storedAddress(x)) then continue 'instrs'
 				let src = storedValue(x)
-				if regFlag(callers, r: storedAddress(x)) then self.problem("instruction {k} of b{b} stores %{src}, an address in the function's own frame, through %{storedAddress(x)}, which its caller gave")
+				if reach.leavesFrame(src) then self.problem("instruction {k} of b{b} stores %{src}, {frameWordsText(reach, r: src)}, through %{storedAddress(x)}, which its caller gave")
 			end 'instrs'
 			let t = f.blocks.get(b).term.clone()
-			if t.kind == TermKind.termRet and regFlag(inFrame, r: retValue(t)) and (lends or f.kindAt(retValue(t)) != IrKind.kindScalar) 'returned'
-				self.problem("b{b} returns %{retValue(t)}, an address in the function's own frame, which ends with the return")
-			end 'returned'
+			if t.kind != TermKind.termRet and t.kind != TermKind.termThrow then continue 'blocks'
+			let given = retValue(t) if t.kind == TermKind.termRet else throwErr(t)
+			if f.kindAt(given) == IrKind.kindScalar and not (lends and t.kind == TermKind.termRet) then continue 'blocks'
+			let verb = "returns" if t.kind == TermKind.termRet else "throws"
+			if reach.leavesFrame(given) then self.problem("b{b} {verb} %{given}, {frameWordsText(reach, r: given)}, which ends with the return")
 		end 'blocks'
 	end 'frameStaysHome'
 
 	// datumsStayFrozen checks that no use of a datum (derivedRegs of the data) writes into it, changes what it reaches or takes it, and that a
 	// function that lends nothing does not return one: a copy of a constant that an optimization took for the constant itself
 	// is lent only to what reads it. A terminator's read, but a return, is out of sight.
-	function datumsStayFrozen(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, lends bool)
+	function datumsStayFrozen(mutates self, f IrFunction, lends bool)
 		var any = false
 		for k in 0 upto f.instrs.count() 'find'
 			any = any or f.instrAt(k).op == Opcode.opDatum
 		end 'find'
 		if not any then return
-		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 		let datums = derivedRegs(f, from: Derivation.ofData, calls: calls, join: ParamJoin.any)
 		for blk in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(blk).first upto f.blocks.get(blk).endAt 'instrs'

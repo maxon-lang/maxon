@@ -1063,7 +1063,7 @@ function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 	let cells = readCells(vm, a: other, start: start, count: count)
 	for i in 0 upto count 'elements'
 		let dst = elementPlace(vm, a: a)
-		try copyCell(vm, dst: dst, source: try cells.get(i) otherwise panic("cells: index out of range"), through: 0, owns: false)
+		try copyCell(vm, dst: dst, source: try cells.get(i) otherwise panic("cells: index out of range"), through: 0, owns: false, m: untyped)
 		pushCell(vm, a: a, c: dst)
 	end 'elements'
 	growCapacity(vm, a: a)
@@ -1155,8 +1155,9 @@ end 'spanBytes'
 
 // copyObject is a deep copy of an object: a new object for each one inside it, in the same order. A string literal is never
 // freed, so it is shared; a view of another String's bytes is copied as the native copy copies them, after its lender is
-// found unchanged. through is the number word of the reference o is reached through, or 0.
-function copyObject(mutates vm Vm, o Count, through ir.Word) returns Count throws Halt
+// found unchanged. through is the number word of the reference o is reached through, or 0, and m the map of the copy, which says
+// what a frame area lends, or untyped.
+function copyObject(mutates vm Vm, o Count, through ir.Word, m Count) returns Count throws Halt
 	try requireLive(vm, o: o, what: "copied")
 	// A frame box taken anew since the reference was made is a stale borrow before the table that it names now allows or
 	// refuses a copy.
@@ -1189,7 +1190,7 @@ function copyObject(mutates vm Vm, o Count, through ir.Word) returns Count throw
 		// A frame area lends every element of its tuple, and an interface value in a frame box the value it holds, by its handle
 		// or by the address of its words: the copy of either owns a copy of what is lent, as the copy routine of its type makes.
 		let interfaceValue = vm.prog.places.lendsAt(vm.h.oTypeAt(o))
-		let owns = interfaceValue or vm.h.oFrameAreaAt(o)
+		let owns = interfaceValue or vm.h.oLendsWordsAt(o)
 		readBox(vm, o: o)
 		for i in 0 upto size 'fields'
 			let source = vm.h.field(o, i: i)
@@ -1198,7 +1199,12 @@ function copyObject(mutates vm Vm, o Count, through ir.Word) returns Count throw
 				try copyHeldRecord(vm, dst: dst, box: o, source: source, through: through)
 				continue 'fields'
 			end 'record'
-			try copyCell(vm, dst: dst, source: source, through: through, owns: owns)
+			let part = vm.prog.places.partType(m, index: i)
+			if owns and part != ast.noType and addressedCell(vm.h.cellWords.rAt(source)) != 0 'element'
+				try copyRecordAt(vm, dst: dst, source: source, m: vm.prog.places.boxMapOf(part))
+				continue 'fields'
+			end 'element'
+			try copyCell(vm, dst: dst, source: source, through: through, owns: owns, m: vm.prog.places.copyMapOf(part))
 		end 'fields'
 		return out
 	end 'box'
@@ -1208,7 +1214,7 @@ function copyObject(mutates vm Vm, o Count, through ir.Word) returns Count throw
 		vm.h.setType(out, m: vm.h.oTypeAt(o))
 		for source in cells 'elements'
 			let dst = elementPlace(vm, a: out)
-			try copyCell(vm, dst: dst, source: source, through: 0, owns: false)
+			try copyCell(vm, dst: dst, source: source, through: 0, owns: false, m: untyped)
 			vm.h.changingElementsAt(vm.h.oDataAt(out)).push(dst)
 		end 'elements'
 		return out
@@ -1218,43 +1224,46 @@ end 'copyObject'
 
 // copyCell fills a new place with a copy of what another place holds: a scalar as it is, and an object as a new one that the
 // place owns, but a lent one as the word is, unless owns says that the copy owns what its source lends. through is the
-// number word of the reference source is reached through, or 0.
-function copyCell(mutates vm Vm, dst Count, source Count, through ir.Word, owns bool) throws Halt
+// number word of the reference source is reached through, or 0, and m is copyObject's.
+function copyCell(mutates vm Vm, dst Count, source Count, through ir.Word, owns bool, m Count) throws Halt
 	let number = try numberRead(vm, c: source, through: through, what: "a copy")
 	let ref = vm.h.refOf(source)
 	if ref == 0 or (not owns and vm.h.cellWords.lentAt(source)) 'word'
 		try copyWords(vm, dst: dst, source: source, number: number)
 		return
 	end 'word'
-	let copy = try copyObject(vm, o: ref, through: number)
+	let copy = try copyObject(vm, o: ref, through: number, m: m)
 	// The copy of a frame area is a record, which no version names.
 	let kept = 0 as ir.Word if vm.h.oStampsAt(ref) != 0 else number
 	try adopt(vm, c: dst, o: copy, n: kept, what: "the copy")
 end 'copyCell'
 
-// copyHeldRecord gives dst, the value word of the copy of the interface value box, a record of its own: a copy of the one
-// whose words box holds the address of in source, a field of another record or of a frame area. through is the
-// number word of the reference box is reached through, or 0.
+// copyHeldRecord is copyRecordAt of source, the value word of the interface value box, which is reached through the reference of
+// the number word through, or 0.
 function copyHeldRecord(mutates vm Vm, dst Count, box Count, source Count, through ir.Word) throws Halt
-	let first = addressedCell(vm.h.cellWords.rAt(source))
-	if vm.h.cellHolderAt(first) == 0 then panic("interp: an interface value holds the address of a slot, not of a record's words")
-	let number = vm.h.cellWords.nAt(source)
-	try requireValid(vm, c: first, through: number, what: "a copy")
 	let index = try tableOf(vm, o: box, through: through, what: "a copy")
 	let witness = try vm.prog.tableSources.get(index) otherwise panic("Program.tableSources: an index past the end")
-	let m = vm.prog.places.boxMapOf(witness.concrete)
-	if m == untyped then panic("interp: an interface value holds the address of a value with no layout")
+	try copyRecordAt(vm, dst: dst, source: source, m: vm.prog.places.boxMapOf(witness.concrete))
+end 'copyHeldRecord'
+
+// copyRecordAt gives dst a record of its own, of the map m: a copy of the one whose words source holds the address of.
+function copyRecordAt(mutates vm Vm, dst Count, source Count, m Count) throws Halt
+	let first = addressedCell(vm.h.cellWords.rAt(source))
+	if vm.h.cellHolderAt(first) == 0 then panic("interp: a copy of the address of a slot, not of a record's words")
+	let number = vm.h.cellWords.nAt(source)
+	try requireValid(vm, c: first, through: number, what: "a copy")
+	if m == untyped then panic("interp: a copy of the address of a value with no layout")
 	let size = vm.prog.places.sizeAt(m)
 	let record = newBox(vm, words: size)
 	vm.h.setType(record, m: m)
-	let owns = vm.h.oFrameAreaAt(vm.h.cellHolderAt(first))
+	let owns = vm.h.oLendsWordsAt(vm.h.cellHolderAt(first))
 	for i in 0 upto size 'words'
 		let word = try first + i otherwise panic("interp: a word past memory")
 		raceCell(vm, c: word, write: false)
-		try copyCell(vm, dst: vm.h.field(record, i: i), source: word, through: number, owns: owns)
+		try copyCell(vm, dst: vm.h.field(record, i: i), source: word, through: number, owns: owns, m: untyped)
 	end 'words'
 	try adopt(vm, c: dst, o: record, n: 0, what: "the copy")
-end 'copyHeldRecord'
+end 'copyRecordAt'
 
 // copyWords makes one place hold the words of another, a scalar or a lent address, which neither owns.
 function copyWords(mutates vm Vm, dst Count, source Count, number ir.Word) throws Halt

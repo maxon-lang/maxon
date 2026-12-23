@@ -436,9 +436,9 @@ export type Builder
 
 	// callValueInstr calls the closure in target with args, by the float signature sig and the ownership owns of its
 	// function type, the closure at place 0.
-	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature, owns table.ArgSet) returns Instr
+	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature, owns table.ArgSet, placed bool = false) returns Instr
 		let start = self.callArguments(target, args: args, floats: sig.args, owns: owns)
-		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result, ownedResult: self.holdsOwned(dst))
+		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result, ownedResult: self.holdsOwned(dst), placed: placed)
 	end 'callValueInstr'
 
 	// holdsOwned is whether dst, the result of a call that lends none or noReg, is a register of a value that may own something.
@@ -485,17 +485,17 @@ export type Builder
 		return newFrameBox(dst, table: index, value: src, box: f.newFrameBox())
 	end 'frameBox'
 
-	// frameArea gives the address of a frame area of words words of its own, such as the box of a lent tuple.
+	// frameArea gives the address of a frame area of words words of its own that raw memory's code asks for (__Raw.frameBuffer).
 	export function frameArea(mutates self, dst Reg, words Count) returns Instr
-		return newFrameArea(dst, words: words, box: f.newFrameBoxes(frameAreaBoxes(words)))
+		return newFrameArea(dst, words: words, box: f.newFrameBoxes(frameAreaBoxes(words)), raw: true)
 	end 'frameArea'
 
 	// callWitness calls the method in place slot of the table of the interface value recv, with the value it holds given as
 	// conv says, and args, by the float signature sig and the ownership owns of the requirement, the value at place 0; err
 	// is noReg for a method that does not throw, and lends says the requirement lends its result.
-	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature, owns table.ArgSet, lends bool) returns Instr
+	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature, owns table.ArgSet, lends bool, placed bool = false) returns Instr
 		let start = self.callArguments(recv, args: args, floats: sig.args, owns: owns)
-		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result, lends: lends, ownedResult: not lends and self.holdsOwned(dst), fallible: err != noReg)
+		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result, lends: lends, ownedResult: not lends and self.holdsOwned(dst), placed: placed, fallible: err != noReg)
 	end 'callWitness'
 
 	// drop drops the owned value in a register, such as a temporary that nothing took, a removed element, or the old
@@ -528,8 +528,13 @@ export type Builder
 	// alloc is a new box of bytes bytes that holds a value of the type ty (ast.noType for words that no type owns), and
 	// drop is which of the library's native drops releases what it holds, or 0.
 	export function alloc(mutates self, dst Reg, bytes Count, ty ast.TypeID, drop Count) returns Instr
-		return newAlloc(dst, bytes: bytes, ty: self.typed(ty), drop: drop)
+		return newAlloc(dst, bytes: bytes, ty: self.typed(ty), drop: drop, lends: false)
 	end 'alloc'
+
+	// lentWords is a new box of words words that lends what it holds, as a frame area does: no type owns them.
+	export function lentWords(mutates self, dst Reg, words Count) returns Instr
+		return newAlloc(dst, bytes: wordOffset(words), ty: self.typed(ast.noType), drop: 0, lends: true)
+	end 'lentWords'
 
 	// switch is a terminator that goes to the target of the value that matches, or to def, passing no arguments.
 	export function switch(mutates self, value Reg, values WordList, targets BlockIDList, def BlockID) returns Term

@@ -1,0 +1,151 @@
+// What a default gives its taker costs no more on the heap than the same value written there: it is moved out of the function that
+// holds the default, whatever takes it, and copied nowhere, though its type can be copied.
+//> coroutine: same same
+//> parameter: same
+//> field: same
+//> message: same
+//> factory: same
+// native-only: heapCounts
+// unsupported-targets: wasm32-wasi
+typealias Tag = int(0 to 1000)
+
+typealias Tags = Array with Tag
+
+function made(n Tag) returns Tags
+	return [n, 5]
+end 'made'
+
+function first(items Tags) returns Tag
+	return try items.get(0) otherwise 0
+end 'first'
+
+function late(items Tags = made(5)) returns Tag
+	return first(items)
+end 'late'
+
+type Job
+	export var p as Promise with Tag
+
+	static function of(consumes p Promise with Tag) returns Self
+		return Self{p: p}
+	end 'of'
+end 'Job'
+
+function done(consumes j Job) returns Tag
+	let p = j.p
+	return await p
+end 'done'
+
+function taken(consumes items Tags = made(5)) returns Tag
+	return first(items)
+end 'taken'
+
+type Host
+	export var items = made(5) as Tags
+	export var n as Tag
+
+	static function left() returns Tag
+		return first(Self{n: 1}.items)
+	end 'left'
+
+	static function written() returns Tag
+		return first(Self{items: made(5) as Tags, n: 1}.items)
+	end 'written'
+end 'Host'
+
+service Keep
+	var n as Tag
+
+	static function create(items Tags = made(5)) returns Self
+		return Self{n: first(items)}
+	end 'create'
+
+	export function ask(items Tags = made(5)) returns Tag
+		return first(items) if n == 5 else 0
+	end 'ask'
+end 'Keep'
+
+typealias Asking = function(Keep.handle) returns Tag
+
+function served(ask Asking, consumes keep Keep.owner) returns Tag
+	let n = ask(keep.handle)
+	keep.handle.shutdown()
+	keep.wait()
+	return n
+end 'served'
+
+function asked(keep Keep.handle) returns Tag
+	return try await keep.ask(made(5)) otherwise 0
+end 'asked'
+
+// Each of these reads the default of a call in a default of its own, and its twin the same value written.
+function awaitsLeft(n Tag = await async late()) returns Tag
+	return n
+end 'awaitsLeft'
+
+function awaitsWritten(n Tag = await async late(made(5))) returns Tag
+	return n
+end 'awaitsWritten'
+
+function startsLeft(n Tag = done(Job.of(async late()))) returns Tag
+	return n
+end 'startsLeft'
+
+function startsWritten(n Tag = done(Job.of(async late(made(5))))) returns Tag
+	return n
+end 'startsWritten'
+
+function takesLeft(n Tag = taken()) returns Tag
+	return n
+end 'takesLeft'
+
+function takesWritten(n Tag = taken(made(5))) returns Tag
+	return n
+end 'takesWritten'
+
+function fieldLeft(n Tag = Host.left()) returns Tag
+	return n
+end 'fieldLeft'
+
+function fieldWritten(n Tag = Host.written()) returns Tag
+	return n
+end 'fieldWritten'
+
+function asksLeft(n Tag = served(function(k) gives (try await k.ask() otherwise 0), keep: spawn Keep.create())) returns Tag
+	return n
+end 'asksLeft'
+
+function asksWritten(n Tag = served(function(k) gives asked(k), keep: spawn Keep.create())) returns Tag
+	return n
+end 'asksWritten'
+
+function spawnsWritten(n Tag = served(function(k) gives (try await k.ask() otherwise 0), keep: spawn Keep.create(made(5)))) returns Tag
+	return n
+end 'spawnsWritten'
+
+typealias Reading = function() returns Tag
+
+// madeBy is how many allocations read makes, which gives 5.
+function madeBy(read Reading) returns Count
+	let before = HeapStats.allocationsMade()
+	if read() != 5 then panic("a default that is not what it was made of")
+	return try HeapStats.allocationsMade() - before otherwise panic("fewer allocations than before")
+end 'madeBy'
+
+function compared(left Reading, written Reading) returns String
+	// The first run of each fills what the runtime makes once.
+	_ = madeBy(left)
+	_ = madeBy(written)
+	let ofLeft = madeBy(left)
+	let ofWritten = madeBy(written)
+	return "same" if ofLeft == ofWritten else "{ofLeft} for {ofWritten}"
+end 'compared'
+
+function main() returns ExitCode
+	print("coroutine: {compared(function() gives awaitsLeft(), written: function() gives awaitsWritten())} {compared(function() gives startsLeft(), written: function() gives startsWritten())}\n")
+	print("parameter: {compared(function() gives takesLeft(), written: function() gives takesWritten())}\n")
+	print("field: {compared(function() gives fieldLeft(), written: function() gives fieldWritten())}\n")
+	print("message: {compared(function() gives asksLeft(), written: function() gives asksWritten())}\n")
+	print("factory: {compared(function() gives asksLeft(), written: function() gives spawnsWritten())}\n")
+	return 0
+end 'main'

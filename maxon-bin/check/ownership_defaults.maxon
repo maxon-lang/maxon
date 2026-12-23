@@ -121,6 +121,7 @@ function judgedDefault(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	// A default names no local of a function, so what it lies in or borrows is a hold of its own.
 	made.held = lentPaths(o, p: p, ms: ms, e: e).count() > 0
 	made.capturesNothing = capturesNothing(o, p: p, ms: ms, e: e)
+	made.givesOwn = not ast.isStorage(ms.tree(), typing: o.c.typing, node: e) and not o.c.typing.ownerHandles.has(e as Count) and not o.c.typing.rawReads.has(e as Count)
 	o.keeping = keeping
 	o.judging = judging
 	o.judged = judged
@@ -253,6 +254,27 @@ function declareDefault(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		none then return
 	end 'held'
 end 'declareDefault'
+
+// requireGivenDefault refuses, at at, a call at site that gives away the default of the let parameter at place, to the coroutine of an
+// async call (Ownership.ownedLets) or to the service that a spawn or a send runs on, where the default lends a value that no one can
+// copy. A parameter that consumes its argument was held to it where its default was checked.
+function requireGivenDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, at diag.U32, place Count)
+	let info = ownCall(o, node: site).clone()
+	let ty = info.paramSpecAt(place).ty
+	if info.fn == ast.noFunc or not ast.isManagedType(ms.types, reads: p.types, t: ty) or ast.ownsValue(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramAt(place).conv) then return
+	let omitted = omittedValue(o, p: p, ms: ms, site: site, place: place)
+	if omitted.expr == 0 or omitted.unsound or defaultGiven(o, p: p, ms: ms, omitted: omitted) then return
+	if not ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: ty).missing then return
+	let param = info.paramSpecAt(place).name.clone()
+	fail(o, p: p, site: at, code: diag.errMoveOutOfField, msg: "the default of '{param}', which this call leaves out, lends a place and gives no value of its own, so it cannot be moved into parameter '{param}', which the coroutine or the service that this call starts owns; '{nameOfType(p, ms: ms, t: ty)}' cannot be copied, so pass '{param}' a value made for the call")
+end 'requireGivenDefault'
+
+// defaultGiven is whether the default omitted gives a value that what takes it may own (ast.givesAs).
+function defaultGiven(o Ownership, p ast.Project, mutates ms ast.ModuleState, omitted OmittedValue) returns bool
+	if omitted.home == o.c.modID then return ast.givesAs(p, ms: ms, typing: o.c.typing, e: omitted.expr, have: ownType(o, node: omitted.expr), want: omitted.ty)
+	let typing = p.typingAt(ast.modIndex(omitted.home))
+	return ast.givesAs(p, ms: ms, typing: typing, e: omitted.expr, have: ast.nodeType(typing, node: omitted.expr), want: omitted.ty)
+end 'defaultGiven'
 
 // defaultLocals are the locals that stand for what the site holds or keeps of the default at place.
 function defaultLocals(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns ast.LocalIDList

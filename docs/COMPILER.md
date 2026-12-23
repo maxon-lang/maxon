@@ -2858,7 +2858,7 @@ other:
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`, an instance of an interface `export::Source with String`, a float range `export::Ratio=float(...)`, a bit pattern `Octet=bits(8)`, a function type `export::Handler=function(let Count=int(...)) Count=int(...)`, after its typealias where that makes it a type of its own, with `mutating ` before `function` where it mutates its captures; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
 | a stub that is called in place of a function | `export::Shelf.peek lent by value` (a load stub), `export::UpBag.createIterator widened by table export::UpCursor as export::Cursor with Integer by export` (a widening stub), `kinds::put[Small=int(0 to 200)] given the bytes 0` (a byte stub, with the places of its parameters): the function's link name and what the stub does besides, never the module that makes it |
-| a value stub, which gives the value of a constant or of a case (see "Constants in the data section") | `export::limit value`, `export::Op.add value`, `export::Crate.width value[bool]` of a static let of a generic type: the constant or the case, and the type arguments and the conformances that its value is given, as an instance has them |
+| a value stub, which gives the value of a constant or of a case, or a default (see "Constants in the data section") | `export::limit value`, `export::Op.add value`, `export::connect.port value` of the default of a parameter, `export::Point.x value` of a field's, `export::extension shapes::Point.size.unit value` of that of a method an extension of another module's type adds, `export::Crate.width value[bool]` of a static let of a generic type: what holds the code, and the type arguments and the conformances that the code is given, as an instance has them |
 | the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries, as an instance's has them, where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
@@ -4885,12 +4885,14 @@ what a later pass such as reference counting or an optimization changes.
   dominates its uses; an edge passes as many arguments as its target has parameters, each of the parameter's
   kind, and the entry has none; an edge that leaves its block before its end (an `else`) passes no arguments and is the
   only edge into its target; every frame box an instruction names is one the function's frame holds
-  (`Verifier.frameBoxesInFrame`); and no address in the function's own frame (a slot's, `slotaddr`, or a frame box's, and what an
-  offset, an element address or a block parameter makes of one) leaves with the return: none is returned by a function that
-  lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
-  leads to), such as the area a result held in place is written to (`Verifier.frameStaysHome`). A frame area is left out, being
-  also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
-  `__Raw.addressOf` may make of a slot. On the IR the optimizer leaves it also checks that a register holding a module
+  (`Verifier.frameBoxesInFrame`); and no address in the function's own frame (a slot's, or a word of a frame box or a frame area) leaves with the
+  return, itself or at any depth in what is given: none is returned by a function that lends its result or as a value that holds
+  it, none is thrown, and none is stored through an address its caller gave (a parameter or what one leads to), such as the area
+  a result held in place is written to (`Verifier.frameStaysHome`). `FrameReach` (`maxon-bin/ir/framereach.maxon`) says what each register and each word that the
+  function fills may lead to, along every path: through a store and a load, the box of an interface value, a closure and a
+  coroutine, an area that a callee fills, and what a call lends of its arguments. Left out are the area that `__Raw.frameBuffer`
+  gives the program (`raw`), whose address is a number to it, and a word that a function lending nothing returns, which raw
+  memory's `__Raw.addressOf` may make of a slot. On the IR the optimizer leaves it also checks that a register holding a module
   constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written, changed or taken, and
   is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`), and, of a function the fold ran
   on (one with no refusal), that no block but the entry has as its one edge in the jump of another block, which the fold
@@ -5215,22 +5217,52 @@ interpolated string, a map or a list, a function value or a closure, a value box
 conditional or a match, or an operator or a cast the checker does not fold. The raw values of an enum or a union are data
 only when every case's is, so a read has the same owner whatever the case.
 
-A function's own code builds such a value in place, in its own frame. Stored code (the value of a constant or a case, or a
-default) that reads one calls a **value stub** (`ast.valueStub`), a function of no parameters that builds the value and gives it
+A function's own code builds such a value in place, in its own frame, and so it does a default that it leaves out. Stored code
+(the value of a constant or a case, or a default) that reads one calls a **value stub** (`ast.valueStub`), a function of no parameters that builds the value and gives it
 to its caller to own. So each value is lowered once in place for each function that reads it and once as a stub, where built in
-place in one another a chain of constants that each read the one before twice would double the code at every link. Every read
-runs the value: one that prints prints at each, and a panic in it lists a call for each constant between it and the function.
+place in one another a chain of constants, or of defaults, that each read the one before twice would double the code at every
+link. Every read runs the value: one that prints prints at each, and a panic in it lists a call for each constant and default
+between it and the function.
 The search for instances makes the stubs in the reader's module (`ir.noteValueStub`), keyed by the module and the node of the
 value, its type arguments and its conformances, and the link keeps one of each name. A word, a datum, an integer that the check
 knows and that runs nothing (`ConstValue.known`) and a small value that runs and builds nothing (`ConstValue.inPlaceSize`,
-bounded so that a chain of them does not double) have no stub, and a default is built in place wherever it is left out:
-`ast.storedRead` says which, to the search for instances and to lowering alike. Whether a value runs where it is read, though
+bounded so that a chain of them does not double) have no stub, nor has a default that is one of these, `__line__` or
+`__file__`: `ast.storedRead` says which, and `ast.defaultRead` for a default, to the search for instances and to lowering alike. Whether a value runs where it is read, though
 the check knows what the read gives, is asked of a constant of any type (`ConstValue.runsWhereRead`): a conditional or a match
 runs only where something in it does (`ast.ConstantRuns`), and a part of a pair or a record that has to be built, `pair.0`,
 builds it.
 
 The constants stage also records what it knows of each part of a tuple or a record (`ConstValue.parts`, `check/constparts.maxon`),
 which every read of a part takes as a name of a constant takes the whole (`ast.constantHeld`).
+
+The stub of a default has the type of the parameter or the field that the default goes to, and converts and boxes as the
+place where it stands would. Where making the default gives a value that its reader may own, the stub gives that: the ownership
+pass says which defaults do (`DefaultLends.givesOwn`, asked through `ast.defaultGives`), and a cast, parentheses or a `try` around
+such a value hands it on (`ast.givenBy`). It is moved to what takes it and never copied, whatever takes it: a field, a
+`consumes` parameter, or the coroutine of an `async` call and a service, which own what a `let` parameter would be lent. A default that only lends has none to give: a coroutine that its statement does
+not await and a service are given a copy, `E3901` at the call where the type has none, and what is declared to own its value
+takes no such default.
+
+Where the default lends (a borrowed result, a view, an iterator, a part of what it made, the contents of a frozen value), what
+it lends lies in what the stub's scope would drop as it returns, so the stub gives a **keeper** (`ast.keeperType`,
+`maxon-bin/ir/keepers.maxon`): a closure that only the compiler makes and no code of the program can name. Its first capture
+is the default, which it borrows where the default lends, and the rest are what the scope held, owned, the last made first. The reader reads the default out
+of it and owns the keeper as it would have owned those values: until its statement ends, until its block ends where what is lent may lie
+in the hold of a lent `try`, or as long as the binding that keeps any of them, all of them together. So whether a default gives or
+lends, what it makes ends where its reader ends what it makes itself. A default that only gives leaves its temporaries to its
+stub, which drops them, but where a program may see the end of one (`ast.leavesSeen`: a value that holds a promise, or a record
+with a drop of its own): it gives a keeper as well, whose first capture it owns until a reader that owns the value takes it. The
+reader calls such a keeper before it drops it: its body drops each
+value in turn and settles the promises of each before the next, as a scope does (`ir.emitSettleDrops`). `ast.defaultRead` decides
+once for each default (`ModuleState.defaultReads`) which of these its stub gives, and the lowering of a stub that finds a value
+left whose end shows, where `ast.leavesSeen` found none, stops the compile (`ir.requireUnseen`).
+
+Nothing that a stub gives leads to an address in its frame, however deep: what it lends may be the box of an interface value
+over a record held in place, two addresses in a frame. So the stub that gives a keeper has no words in its frame to lend. Each
+frame area and frame box that the code of its default asks for (`ir.frameWords`, `ir.frameInterface`, `ir.copyInterface`) is a box on the
+heap, made as the stub starts (`alloc … lends`) and owned by the keeper as a capture of no type, whose drop is its free; `boxcopy`
+fills one with an interface value's words. The function's own code that leaves a default out makes neither: no keeper, and no box.
+
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
@@ -5483,6 +5515,7 @@ the address it is, and the interpreter passes the address of the box's cell to a
 | `%r = box table, %v` | a new interface value of the table and `%v`, in a box on the heap, which owns the value: one that is consumed (a binding, a `consumes` parameter, a field, an element, a `return`) |
 | `%r = framebox table, %v in frame box n` | an interface value whose box is the function's frame box `n`, words of its frame, which owns nothing: `%v` lent to what borrows it (a `let` parameter, a receiver), which its owner keeps, or a copy of a scalar |
 | `%r = framecopy %b in frame box n` | an interface value in the function's frame box `n` with the table and the value of the interface value `%b`; it owns nothing and lends what `%b` lends |
+| `boxcopy %b into %a` | gives the two words at `%a`, a box that a keeper holds in place of a frame box, the table and the value of the interface value `%b`; they own nothing and lend what `%b` lends |
 | `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` is lent the value |
 | `%r = callwitness.place n(%b, %x)` | the same for a receiver that is `mutates`, which is lent the value as a record's is, or given the address of the box's value word where it takes `self` by address |
 | `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
@@ -5833,7 +5866,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   which names the instruction that gave the word its contents. A store of the address of the inner area that the word
   holds already is no new contents, and a read of that word through an older reference gives the inner area at a version no
   newer than that reference, so an area copied onto itself is clean and an inner area filled again is still seen through
-  the older outer reference.
+  the older outer reference. A box that lends its words (`alloc … lends`, which the keeper of a default owns) is held as a frame area is, to one
+  difference: it ends with its free.
 - **Typed places** (`placetypes.maxon`). An object has the type that the IR gives it: a box that of its `alloc` or of the `copy`
   that made it, an interface value that of its table, a closure what its body captures, and an array the elements of the first
   typed place that held it, or of its `copy`. The word map of each such type (`ir.boxMap`) is computed once, as the program is
@@ -6433,6 +6467,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   record's address, as a tagged word, as its scalar, in a box of several payloads or as a record held in place, puts the
   union where the function may lend it or where it does not outlast the function; the caller writes over the stack and
   the freed heap between the lend and its use.
+  Every program ends with a case of defaults that leave out one another, one to three deep, each lent, copied, taken or read
+  late, and each made once or twice in the one around it (`maxon-bin/fuzz/nested.maxon`).
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the

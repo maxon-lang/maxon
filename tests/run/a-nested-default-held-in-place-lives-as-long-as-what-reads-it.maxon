@@ -1,0 +1,190 @@
+// What a nested default lends may lie in no box: a record held in place, the box of an interface value over it, a tuple of them, a
+// view. Each lives until its reader is done with it, at any depth, whichever call made it: a function's, a closure's or a method's
+// through an interface.
+//> given 32, lent 32 77, bound 32 77
+//> tuple 5 6 77
+//> in a tuple 5 6, in a tuple in a tuple 5 6 2
+//> text a long string that is on the heap 4, lent a long string that is on the heap 5
+//> of a closure 8, of a method 9
+//> view 11 12
+//> chosen 14 15
+typealias Tag = int(0 to 100000)
+
+typealias Tags = Array with Tag
+
+typealias Span = ArrayView with Tag
+
+typealias Placing = function(Tag) returns Point
+
+interface Shape
+	function size() returns Tag
+	function corner() returns Point
+end 'Shape'
+
+type Point
+	export var x as Tag
+	export var y as Tag
+
+	static function of(x Tag) returns Self
+		return Self{x: x, y: 2}
+	end 'of'
+end 'Point'
+
+type Circle implements Shape
+	export var r as Tag
+
+	static function of(r Tag) returns Self
+		return Self{r: r}
+	end 'of'
+
+	function size() returns Tag
+		return r
+	end 'size'
+
+	function corner() returns Point
+		return Point.of(r)
+	end 'corner'
+end 'Circle'
+
+// noise writes over the frame and the boxes that ended before it, and gives n.
+function noise(n Tag) returns Tag
+	let circle = Circle.of(77)
+	let point = Point.of(88)
+	let other = [99, 99, 99, 99] as Tags
+	return n if circle.size() == 77 and point.x == 88 and other.count() == 4 else 0
+end 'noise'
+
+function pick(s Shape, t Shape) returns borrowed Shape
+	if s.size() > 0 then return s
+	return t
+end 'pick'
+
+function given(s Shape = Circle.of(32)) returns Tag
+	return noise(77) if s.size() == 5 else noise(s.size())
+end 'given'
+
+function lent(s Shape = pick(Circle.of(32), t: Circle.of(33))) returns borrowed Shape
+	return s
+end 'lent'
+
+function sizes(n Tag = given(), m Tag = lent().size())
+	let other = Circle.of(77)
+	print("given {n}, lent {m} {other.size()}, ")
+end 'sizes'
+
+function bound(s Shape = lent())
+	let other = Circle.of(77)
+	print("bound {noise(s.size())} {other.size()}\n")
+end 'bound'
+
+function pair(a Point, b Point) returns borrowed (Point, Point)
+	return (a, b)
+end 'pair'
+
+function lentPair(p (Point, Point) = pair(Point.of(5), b: Point.of(6))) returns borrowed (Point, Point)
+	return p
+end 'lentPair'
+
+function readPair(p (Point, Point) = lentPair())
+	let other = Point.of(77)
+	print("tuple {noise(p.0.x)} {p.1.x} {other.x}\n")
+end 'readPair'
+
+function shapes(a Shape, b Shape) returns borrowed (Shape, Shape)
+	return (a, b)
+end 'shapes'
+
+function lentShapes(p (Shape, Shape) = shapes(Circle.of(5), b: Circle.of(6))) returns borrowed (Shape, Shape)
+	return p
+end 'lentShapes'
+
+function deeper(p (Shape, Shape), q Point) returns borrowed ((Shape, Shape), Point)
+	return (p, q)
+end 'deeper'
+
+function lentDeeper(p ((Shape, Shape), Point) = deeper(lentShapes(), q: Point.of(4))) returns borrowed ((Shape, Shape), Point)
+	return p
+end 'lentDeeper'
+
+function readShapes(p (Shape, Shape) = lentShapes(), q ((Shape, Shape), Point) = lentDeeper())
+	print("in a tuple {noise(p.0.size())} {p.1.size()}, ")
+	print("in a tuple in a tuple {noise(q.0.0.size())} {q.0.1.size()} {q.1.y}\n")
+end 'readShapes'
+
+function text(n Tag) returns String
+	return "a long string that is on the heap {n}"
+end 'text'
+
+function shown(a Stringable = text(4)) returns String
+	return a.toString()
+end 'shown'
+
+function either(a Stringable, b Stringable, first bool = false) returns borrowed Stringable
+	if first then return a
+	return b
+end 'either'
+
+function lentText(a Stringable = either(text(4), b: text(5))) returns borrowed Stringable
+	return a
+end 'lentText'
+
+function readText(s String = shown(), t Stringable = lentText())
+	print("text {s}, lent {t.toString()}\n")
+end 'readText'
+
+function placed(make Placing, at Tag) returns Point
+	return make(at)
+end 'placed'
+
+function near(p Point, q Point) returns borrowed Point
+	if p.x > q.x then return p
+	return q
+end 'near'
+
+function ofClosure(p Point = near((function() gives Point.of(8))(), q: placed(function(n) gives Point.of(n), at: 3))) returns borrowed Point
+	return p
+end 'ofClosure'
+
+function ofMethod(p Point = near(lent().corner(), q: Point.of(9))) returns borrowed Point
+	return p
+end 'ofMethod'
+
+function readPlaced(p Point = ofClosure(), q Point = ofMethod())
+	print("of a closure {noise(p.x)}, of a method {9 if q.x == 32 else 0}\n")
+end 'readPlaced'
+
+function view(items Tags) returns Span
+	return try items.slice(1, endIndex: 3) otherwise panic("range")
+end 'view'
+
+function lentView(v Span = view([10, 11, 12, 13])) returns Span
+	return try v.slice(0, endIndex: 2) otherwise panic("range")
+end 'lentView'
+
+function readView(v Span = lentView())
+	print("view {noise(try v.get(0) otherwise 0)} {try v.get(1) otherwise 0}\n")
+end 'readView'
+
+// The words that a default asks for stand in one place however often it asks.
+function chosen(p Point = near(Point.of(14) if noise(1) == 1 else Point.of(1), q: Point.of(2)), q Point = near(match noise(3) 'n'
+	3 gives Point.of(15)
+	default gives Point.of(1)
+end 'n', q: Point.of(2))) returns borrowed (Point, Point)
+	return (p, q)
+end 'chosen'
+
+function readChosen(p (Point, Point) = chosen())
+	print("chosen {noise(p.0.x)} {p.1.x}\n")
+end 'readChosen'
+
+function main() returns ExitCode
+	sizes()
+	bound()
+	readPair()
+	readShapes()
+	readText()
+	readPlaced()
+	readView()
+	readChosen()
+	return 0
+end 'main'

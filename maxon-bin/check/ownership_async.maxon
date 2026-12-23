@@ -179,7 +179,8 @@ function givesViewWords(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 end 'givesViewWords'
 
 // ownedLets is the let parameters of the async call's function whose values its coroutine owns, or none where it refused
-// one: a temporary the statement makes, which it would drop while the coroutine reads it, and a managed default. Each must
+// one: a temporary the statement makes, which it would drop while the coroutine reads it, and a managed default that what the call
+// makes of it does not outlast, which is given to the coroutine or, where it lends, copied. Each must
 // be Droppable, as what a consumes parameter takes is, since a cancel before the coroutine starts drops it. Where the promise
 // is a lent one (lent), what the call may lend its result from is not the coroutine's, which would drop it before the result is
 // read: it stays the statement's, as in the call without async. Where the result holds a borrow (holds), a value made here that it
@@ -193,7 +194,7 @@ function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		if spec.conv != ast.Convention.convLet then continue 'params'
 		let arg = info.ordered.get(i)
 		if passesLender(from, arg: arg, place: i) then continue 'params'
-		let moves = ast.isManagedType(ms.types, reads: p.types, t: spec.ty) if arg == 0 else movesIntoCoroutine(o, p: p, ms: ms, arg: arg)
+		let moves = defaultMovesIntoCoroutine(o, p: p, ms: ms, call: call, place: i) if arg == 0 else movesIntoCoroutine(o, p: p, ms: ms, arg: arg)
 		if not moves then continue 'params'
 		// The result may point into a constant, so the coroutine reads it where it lies and drops no copy of it.
 		if holds and not endsWithStatement(o, p: p, ms: ms, call: call, info: info, arg: arg, place: i) then continue 'params'
@@ -257,6 +258,14 @@ function movesIntoCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.M
 	if projectionOf(o, ms: ms, e: arg) != 0 then return temporaryIn(o, p: p, ms: ms, e: arg, fallback: false).isSome()
 	return not pathOf(o, p: p, ms: ms, e: arg).isPlace()
 end 'movesIntoCoroutine'
+
+// defaultMovesIntoCoroutine is movesIntoCoroutine of the default of the parameter at place, which the call leaves out: a managed
+// value that lies in anything the statement or the block of the call ends.
+function defaultMovesIntoCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, place Count) returns bool
+	if not ast.isManagedType(ms.types, reads: p.types, t: ownCall(o, node: call).paramSpecAt(place).ty) then return false
+	let made = defaultLends(o, p: p, ms: ms, site: call, place: place)
+	return made.place != ast.LentLife.lasts or made.held
+end 'defaultMovesIntoCoroutine'
 
 function isPlainLiteral(tree ast.Tree, e ast.NodeID) returns bool
 	return tree.kindOf(e) == ast.NodeKind.strLit and not hasInterpolation(tree, e: e)

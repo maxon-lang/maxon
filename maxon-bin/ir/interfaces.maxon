@@ -279,7 +279,7 @@ end 'checkedTable'
 // keeping it, and a scalar is copied in. The callee may lend the box back, and the next run of this code fills it again, so a
 // local that holds it keeps a copy of its words (keepLent).
 function lowerBoxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
-	let consumed = isConsumed(p, module: l.module, node: e)
+	let consumed = isTaken(l, p: p, e: e)
 	var value = v
 	if owning(regKind(l, v: v)) then value = settle(l, p: p, ms: ms, e: e, v: v, ty: ty, consumed: consumed)
 	if consumed then return boxConsumed(l, p: p, ms: ms, e: e, v: value, ty: ty, iface: iface)
@@ -293,15 +293,9 @@ function lowerBoxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		// A frozen value lent to a let parameter is boxed in the frame with its contents. One that is consumed moves into the
 		// box as any value does, an owner of it, with the table of the frozen type (witnessTable).
 		let lent = contentsLent(l, p: p, ms: ms, e: e, v: value, have: applied, want: ast.noType)
-		let lentBox = newReg(l, kind: IrKind.kindManaged)
-		let instr = l.b.frameBox(lentBox, t: table, src: lent)
-		emit(l, i: instr)
-		return lentBox
+		return frameInterface(l, t: table, src: lent)
 	end 'frozen'
-	let box = newReg(l, kind: IrKind.kindManaged)
-	let instr = l.b.frameBox(box, t: table, src: value)
-	emit(l, i: instr)
-	return box
+	return frameInterface(l, t: table, src: value)
 end 'lowerBoxed'
 
 // boxConsumed puts value, of the type ty, which the box takes, in a new interface value of iface, which is in flight until
@@ -334,11 +328,8 @@ end 'boxWith'
 function lentHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner Reg, handle ast.TypeID, iface ast.TypeID) returns Reg
 	if not isConsumed(p, module: l.module, node: e) 'lent'
 		if iface == ast.noType then return owner
-		let box = newReg(l, kind: IrKind.kindManaged)
 		let lentTable = tableOfBox(l, p: p, ms: ms, e: e, src: handle, iface: iface, lent: true)
-		let instr = l.b.frameBox(box, t: lentTable, src: owner)
-		emit(l, i: instr)
-		return box
+		return frameInterface(l, t: lentTable, src: owner)
 	end 'lent'
 	let v = copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: owner, t: handle)
 	if iface == ast.noType 'own'

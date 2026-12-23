@@ -4603,11 +4603,15 @@ callee may return a place in it (see "Ownership"), outlives the statement (bound
 an error that a handler names, read by the coroutine of an `async` call that the statement does not await) only where a
 binding keeps it, as it keeps a value reached through the fallback of a lent try, and is `E3927` or
 `E3926` otherwise. A binding keeps of a default only what its value lies in or borrows, as of an argument written there,
-through the defaults that the default leaves out in turn, and the statement ends the rest (`ast.keptInDefault`). A default
+and the statement ends the rest (`ast.keptInDefault`). What a default that this default leaves out in turn makes ends where
+this one ends what it makes itself, whether it gives a value or lends one, the last made first; a binding that keeps any of it
+keeps all of it (`ir.keepMade`). A default
 that lies in the executable's data lasts, which is the one way an argument left out is judged otherwise than the value
 written there: a constant of the data written as the argument is no place of the function's caller, `E3926` where it is
 returned borrowed. The module that declares the default judges it
-(`ast.DefaultLends`), a field's too, which a record literal leaves out. It is typed against the parameter's type where
+(`ast.DefaultLends`), a field's too, which a record literal leaves out. The coroutine of an `async` call that its statement does not
+await, a message and the factory of a service own the default they are given for a `let` parameter: the value it makes, or a copy of
+the place it lends, which is `E3901` at the call where the type has none (`check.requireGivenDefault`). It is typed against the parameter's type where
 the function is checked (ownership and ranges too, as the argument of a call), and the call keeps `0` in
 `CallInfo.ordered` for it, which lowering fills from `ParamSpec.defaultExpr`. What it may wait for and send is the
 reader's, and a default that is a function value is the

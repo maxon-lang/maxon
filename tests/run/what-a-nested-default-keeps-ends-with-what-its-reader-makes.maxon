@@ -1,0 +1,234 @@
+// What a default that another default leaves out makes ends where what the one that reads it makes ends, whether it gives a value
+// or lends one, the last made first, and once: after the last use of what is lent, on the way out of a throw, where a later
+// argument fails, at the end of each pass of a loop, and after an await. A binding that keeps any of what a nested default made
+// keeps all of it. A program sees the end of a value that holds a promise.
+// unsupported-targets: wasm32-wasi
+//> given 1 2; body 1; body 1; one 1; end 2; end 1; .
+//> lent 3 4; body 1; body 1; two 3; end 4; end 3; .
+//> both lent 3 4; given 1 2; three 4; end 2; end 1; end 4; end 3; .
+//> beside given 1 2; 1; end 2; end 1; four; end 5; .
+//> thrown lent 3 4; body 1; thrown; end 4; end 3; caught 7; end 5; .
+//> later lent 3 4; failing; end 4; end 3; 9; .
+//> loop lent 3 4; 3; end 4; end 3; pass 0; lent 3 4; 3; end 4; end 3; pass 1; .
+//> kept lent 3 4; end 4; pass 3; lent 3 4; end 3; end 4; pass 3; last 3; end 3; .
+//> kept whole lent 3 4; body 1; pass 3; lent 3 4; body 1; end 4; end 3; pass 3; last 3; end 4; end 3; .
+//> awaited lent 3 4; slow 3; 3; end 4; end 3; five; .
+//> lazy lent 3 4; end 4; end 3; 3; six; unread 0; .
+//> held lent 3 4; row 3; end 4; end 3; 6; seven; .
+typealias Tag = int(0 to 1000)
+
+typealias Tags = Array with Tag
+
+typealias Rows = Array with Tags
+
+enum Miss implements Error
+	absent
+end 'Miss'
+
+function nap(tag Tag) returns Tag
+	sleep(60000)
+	print("end {tag}; ")
+	return tag
+end 'nap'
+
+type Nap
+	export var tag as Tag
+	export var items as Tags
+	export var p as Promise with Tag
+
+	static function start(tag Tag) returns Self
+		return Self{tag: tag, items: [tag], p: async nap(tag)}
+	end 'start'
+end 'Nap'
+
+function tagOf(a Nap, b Nap) returns Tag
+	Scheduler.yield()
+	print("given {a.tag} {b.tag}; ")
+	return a.tag
+end 'tagOf'
+
+function itemsOf(a Nap, b Nap) returns borrowed Tags
+	Scheduler.yield()
+	print("lent {a.tag} {b.tag}; ")
+	return a.items
+end 'itemsOf'
+
+function first(items Tags) returns Tag
+	return try items.get(0) otherwise 0
+end 'first'
+
+function given(n Tag = tagOf(Nap.start(1), b: Nap.start(2))) returns Tag
+	return n
+end 'given'
+
+function lent(items Tags = itemsOf(Nap.start(3), b: Nap.start(4))) returns borrowed Tags
+	return items
+end 'lent'
+
+function given2(n Tag = given()) returns Tag
+	print("body {n}; ")
+	return n
+end 'given2'
+
+function given3(n Tag = given2()) returns Tag
+	print("body {n}; ")
+	return n
+end 'given3'
+
+function lent2(items Tags = lent()) returns borrowed Tags
+	print("body {items.count()}; ")
+	return items
+end 'lent2'
+
+function lent3(items Tags = lent2()) returns borrowed Tags
+	print("body {items.count()}; ")
+	return items
+end 'lent3'
+
+function both(items Tags = lent(), n Tag = given()) returns Tag
+	return try first(items) + n otherwise 0
+end 'both'
+
+function both2(n Tag = both()) returns Tag
+	return n
+end 'both2'
+
+function beside(own Nap, n Tag = given()) returns Tag
+	print("{n}; ")
+	return own.tag
+end 'beside'
+
+function besides()
+	let own = Nap.start(5)
+	Scheduler.yield()
+	_ = beside(own)
+	print("four; ")
+end 'besides'
+
+function throwing(items Tags = lent2()) returns Tag throws Miss
+	print("thrown; ")
+	if items.count() == 1 then throw Miss.absent
+	return 1
+end 'throwing'
+
+function caught()
+	let own = Nap.start(5)
+	Scheduler.yield()
+	print("caught {try throwing() otherwise 7}; ")
+	if own.tag == 0 then print("lost")
+end 'caught'
+
+function failing(n Tag) returns Tag throws Miss
+	print("failing; ")
+	if n == 1 then throw Miss.absent
+	return n
+end 'failing'
+
+function sized(items Tags, n Tag) returns Tag
+	return try first(items) + n otherwise 0
+end 'sized'
+
+function later(n Tag = try sized(lent(), n: try failing(1)) otherwise 9) returns Tag
+	return n
+end 'later'
+
+function later2(n Tag = later())
+	print("{n}; ")
+end 'later2'
+
+function each(items Tags = lent())
+	print("{first(items)}; ")
+end 'each'
+
+function eachPass(n Tag, items Tags = lent())
+	if n < 2 then print("{first(items)}; ")
+end 'eachPass'
+
+function loops(before Tag = 0)
+	for i in 0 upto 2 'passes'
+		eachPass(before)
+		print("pass {i}; ")
+	end 'passes'
+end 'loops'
+
+function kept(rows Rows)
+	var x = try rows.get(9) otherwise [0]
+	for i in 0 upto 2 'passes'
+		x = try rows.get(9) otherwise lent()
+		print("pass {first(x)}; ")
+		if i > 5 then break 'passes'
+	end 'passes'
+	print("last {first(x)}; ")
+end 'kept'
+
+function keptWhole(rows Rows)
+	var x = try rows.get(9) otherwise [0]
+	for i in 0 upto 2 'passes'
+		x = try rows.get(9) otherwise lent2()
+		print("pass {first(x)}; ")
+		if i > 5 then break 'passes'
+	end 'passes'
+	print("last {first(x)}; ")
+end 'keptWhole'
+
+function slow(items Tags) returns Tag
+	sleep(1)
+	print("slow {first(items)}; ")
+	return first(items)
+end 'slow'
+
+function awaited(n Tag = await async slow(lent()))
+	print("{n}; ")
+end 'awaited'
+
+function late(lazy items Tags = lent(), read bool = true) returns Tag
+	return first(items) if read else 0
+end 'late'
+
+function late2(n Tag = late()) returns Tag
+	print("{n}; ")
+	return n
+end 'late2'
+
+function unread(n Tag = late(read: false))
+	print("unread {n}; ")
+end 'unread'
+
+function row(items Tags = lent()) returns borrowed Tags
+	print("row {first(items)}; ")
+	return items
+end 'row'
+
+function held(items Tags = try ([[1]] as Rows).get(9) otherwise row().clone(), n Tag = 3) returns Tag
+	return try first(items) + n otherwise 0
+end 'held'
+
+function main() returns ExitCode
+	print("one {given3()}; ")
+	print(".\n")
+	print("two {first(lent3())}; ")
+	print(".\nboth ")
+	print("three {both2()}; ")
+	print(".\nbeside ")
+	besides()
+	print(".\nthrown ")
+	caught()
+	print(".\nlater ")
+	later2()
+	print(".\nloop ")
+	loops()
+	print(".\nkept ")
+	kept([[1]])
+	print(".\nkept whole ")
+	keptWhole([[1]])
+	print(".\nawaited ")
+	awaited()
+	print("five; .\nlazy ")
+	_ = late2()
+	print("six; ")
+	unread()
+	print(".\nheld ")
+	print("{held()}; ")
+	print("seven; .\n")
+	return 0
+end 'main'

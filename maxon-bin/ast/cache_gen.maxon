@@ -1480,6 +1480,7 @@ function storeDefaultLends(mutates w table.CacheWriter, v DefaultLends)
 	w.word8(v.borrows.ordinal as Word64)
 	w.flag(v.held)
 	w.flag(v.capturesNothing)
+	w.flag(v.givesOwn)
 end 'storeDefaultLends'
 
 extension DefaultLends
@@ -1488,7 +1489,8 @@ extension DefaultLends
 		let theBorrows = try LentLife.fromRawValue(r.word8At(at, offset: 1) as Count) otherwise panic("cache: a stored LentLife is out of its range")
 		let theHeld = r.flagAt(at, offset: 2)
 		let theCapturesNothing = r.flagAt(at, offset: 3)
-		return DefaultLends{place: thePlace, borrows: theBorrows, held: theHeld, capturesNothing: theCapturesNothing}
+		let theGivesOwn = r.flagAt(at, offset: 4)
+		return DefaultLends{place: thePlace, borrows: theBorrows, held: theHeld, capturesNothing: theCapturesNothing, givesOwn: theGivesOwn}
 	end 'cacheLoadAt'
 end 'DefaultLends'
 
@@ -1671,6 +1673,8 @@ function storeFuncEntry(mutates w table.CacheWriter, v FuncEntry)
 	storeArrayOfCount(w, v: v.byteParams)
 	w.word32(v.holds as Word64)
 	storeArrayOfTypeID(w, v: v.heldParams)
+	w.word64(v.heldAs as Word64)
+	w.flag(v.heldGiven)
 	w.flag(v.refused)
 	w.flag(v.boundsRefused)
 	w.flag(v.paramsKnown)
@@ -1730,6 +1734,8 @@ extension FuncEntry
 		let theByteParams = loadArrayOfCount(r)
 		let theHolds = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theHeldParams = loadArrayOfTypeID(r)
+		let theHeldAs = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theHeldGiven = r.flag()
 		let theRefused = r.flag()
 		let theBoundsRefused = r.flag()
 		let theParamsKnown = r.flag()
@@ -1737,7 +1743,7 @@ extension FuncEntry
 		let theThrowsUndeclared = r.flag()
 		let thePreconditions = loadArrayOfRequireTerm(r)
 		let theParamNames = MemberRoster.of(theParams)
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, byteParams: theByteParams, holds: theHolds, heldParams: theHeldParams, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, byteParams: theByteParams, holds: theHolds, heldParams: theHeldParams, heldAs: theHeldAs, heldGiven: theHeldGiven, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
 	end 'cacheLoad'
 end 'FuncEntry'
 
@@ -2095,12 +2101,12 @@ end 'storeIntMapOfDefaultLends'
 
 function loadIntMapOfDefaultLends(mutates r table.CacheReader) returns table.IntMap with DefaultLends
 	let length = r.items()
-	let first = r.block(12, count: length)
+	let first = r.block(13, count: length)
 	if r.broken then return table.IntMap.new()
 	var m as table.IntMap with DefaultLends
 	m = table.IntMap.sized(length)
 	for i in 0 upto length 'entries'
-		let at = try first + i * 12 otherwise panic("cache: a place past memory")
+		let at = try first + i * 13 otherwise panic("cache: a place past memory")
 		m.insert(r.word64At(at, offset: 0) as Count, value: DefaultLends.cacheLoadAt(r, at: try at + 8 otherwise panic("cache: a place past memory")))
 	end 'entries'
 	return m
@@ -4654,6 +4660,7 @@ function digestDefaultLends(mutates h table.Hasher, v DefaultLends)
 	h.addCount(v.borrows.ordinal)
 	h.addBool(v.held)
 	h.addBool(v.capturesNothing)
+	h.addBool(v.givesOwn)
 end 'digestDefaultLends'
 
 function digestFuncFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v FuncFacts)

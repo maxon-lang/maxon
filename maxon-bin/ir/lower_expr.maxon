@@ -6,6 +6,12 @@ end 'constantExpr'
 // exprIn lowers an expression that is in another module than the code around it.
 function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
 	if e.builtAs != ast.noType then return builtAgain(l, p: p, ms: ms, literal: e.node, ty: e.builtAs)
+	if e.site.isSome() and l.inStored 'nested'
+		let site = e.site.clone().unwrap()
+		let lit = structLitInfoAt(p, module: l.module, node: site.node)
+		let given = storedDefault(l, p: p, ms: ms, site: site, code: ast.fieldDefault(p, ms: ms, lit: lit, place: site.place), takes: true)
+		if given.isSome() then return given.unwrap().value
+	end 'nested'
 	let saved = l.module
 	let elsewhere = l.writtenElsewhere
 	l.writtenElsewhere = elsewhere or e.site.isSome()
@@ -28,6 +34,7 @@ function valueIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s
 		integer(value) then return konst(l, value: wordOf(value))
 		stub then return storedCall(l, p: p, ms: ms, site: site, code: code)
 		inPlace then break
+		keeper(_) then panic("lower: a constant or a case that lends")
 	end 'read'
 	let value = ExprRef.make(code.module, node: code.node)
 	if code.params.count() == 0 then return storedIn(l, p: p, ms: ms, e: value)
@@ -63,6 +70,72 @@ function storedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	emitCall(l, p: p, ms: ms, dst: v, target: target, args: RegList.create(0), err: noReg)
 	return v
 end 'storedCall'
+
+// GivenDefault is the value of a default as its place takes it, and whether what makes it gave it away already, so that it is in
+// flight where it owns something, or has no owner (settled).
+type GivenDefault
+	var value as Reg
+	var settled as bool
+
+	static function make(value Reg, settled bool) returns Self
+		return Self{value: value, settled: settled}
+	end 'make'
+end 'GivenDefault'
+
+// storedDefault is the default code, left out at site, where the code that leaves it out is stored code itself and so calls the
+// stub (ast.defaultRead), and none where it is built in place. takes is whether its place owns what it is given: what the stub gives
+// is then in flight until that place takes it, and any other value is kept as one made here would be (keepMade), alone or in its
+// keeper.
+function storedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.DefaultSite, code ast.StoredCode, takes bool) returns Option with GivenDefault
+	var bound = code.clone()
+	bound.args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: l.bindParams, args: l.bindArgs)
+	let read = ast.defaultRead(p, ms: ms, code: bound, inStored: l.inStored)
+	if not read.callsStub() then return Option.none
+	let given = takes and ast.defaultGives(p, ms: ms, code: bound)
+	let made = storedCall(l, p: p, ms: ms, site: Option.some(site.node), code: code)
+	let t = ast.substituteType(ms.types, reads: p.types, t: code.takenAs, params: code.params, args: bound.args)
+	let v = match read 'read'
+		stub or
+		inPlace or
+		integer gives madeDefault(l, p: p, ms: ms, site: site, code: code, v: made, t: t, takes: given)
+		keeper(ends) gives keptDefault(l, p: p, ms: ms, site: site, code: code, keeper: made, t: t, takes: given, ends: ends)
+	end 'read'
+	if given and owning(regKind(l, v: v)) then l.pending.push(PendingDrop.ofReg(v, ty: t))
+	return Option.some(GivenDefault.make(v, settled: given))
+end 'storedDefault'
+
+// madeDefault is v, the default code, of the type t, that its stub gives alone, kept where its place does not take it.
+function madeDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.DefaultSite, code ast.StoredCode, v Reg, t ast.TypeID, takes bool) returns Reg
+	if not takes then keepMade(l, p: p, ms: ms, site: site, code: code, v: v, t: t)
+	return v
+end 'madeDefault'
+
+// keptDefault is the default code, of the type t, that keeper holds, with the keeper kept: takes is heldByKeeper's.
+function keptDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.DefaultSite, code ast.StoredCode, keeper Reg, t ast.TypeID, takes bool, ends bool) returns Reg
+	let keeperTy = ast.keeperType(ms.types, reads: p.types, b: p.builtins, ends: ends)
+	if ends then l.endingKeeper = keeperTy
+	let v = heldByKeeper(l, p: p, ms: ms, keeper: keeper, t: t, takes: takes)
+	keepMade(l, p: p, ms: ms, site: site, code: code, v: keeper, t: keeperTy)
+	return v
+end 'keptDefault'
+
+// keepMade gives v, of the type t, which the stub of the default code made, its owner here: the binding, where it keeps anything of
+// the default, which site leaves out; the block, where what is lent may lie in the hold of a lent try, which a block owns; and else
+// the statement.
+function keepMade(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.DefaultSite, code ast.StoredCode, v Reg, t ast.TypeID)
+	if not owning(regKind(l, v: v)) then return
+	if keepingAt(l, p: p, site: site).keepsAny() 'binding'
+		keepValue(l, p: p, ms: ms, e: site.node, v: v, t: t)
+		return
+	end 'binding'
+	let lends = p.typingAt(ast.modIndex(code.module)).facts.defaultLends.copied(code.node as Count)
+	if lends.isSome() and lends.unwrap().held 'held'
+		let slot = spillAnew(l, p: p, ms: ms, v: v, ty: t)
+		l.scopeAt(enclosingBlockScope(l, below: l.scopes.count())).drops.push(PendingDrop.ofSlot(slot, ty: t))
+		return
+	end 'held'
+	ownTemp(l, p: p, ms: ms, v: v, t: t)
+end 'keepMade'
 
 // lowerExpr lowers an expression to the register that holds its value, and settles who owns that value. One that the
 // ownership pass marked consumed passes to its new owner, and a place that is consumed is moved out of (a whole local or a
@@ -114,7 +187,7 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'ownerHandle'
 	if boxes then return lowerBoxed(l, p: p, ms: ms, e: e, v: v, ty: ty, iface: iface)
 	if not owning(regKind(l, v: v)) then return v
-	let consumed = isConsumed(p, module: l.module, node: e)
+	let consumed = isTaken(l, p: p, e: e)
 	v = settle(l, p: p, ms: ms, e: e, v: v, ty: ty, consumed: consumed)
 	if consumed and not isImmortal(l, p: p, ms: ms, e: e, inStored: l.inStored) 'inFlight'
 		let dropTy = dropType(l, p: p, ms: ms, t: ty)
@@ -1246,10 +1319,11 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		end 'rest'
 		let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
+		let written = rest.count()
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
 		let owns = requirementOwnership(l, info: c.info)
-		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
+		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends, placed: rest.count() > written)
 		emit(l, i: instr)
 		return
 	end 'witness'
@@ -1356,12 +1430,10 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		var args = argsSince(l, base: base)
 		let fnTy = appliedTypeOf(l, p: p, ms: ms, node: ast.callExprCallee(p.moduleAt(l.mi).tree, id: node))
 		let result = ast.funcResult(ms.types, reads: p.types, t: fnTy)
+		let written = args.count()
 		pushResultArea(l, p: p, ms: ms, args: args, t: result)
-		let sig = valueSignature(p, ms: ms, t: fnTy, wide: l.b.f.wideArgs)
-		let owns = valueOwnership(p, ms: ms, t: fnTy, wide: l.b.f.wideArgs)
 		fillPlaces(l, mark: places)
-		let instr = l.b.callValueInstr(dst, target: closure, args: args, sig: sig, owns: owns)
-		emit(l, i: instr)
+		callClosure(l, p: p, ms: ms, target: closure, args: args, t: fnTy, dst: dst, placed: args.count() > written)
 		defineSetArguments(l, p: p, c: c)
 		popArgs(l, n: base)
 		writeBack(l, p: p, ms: ms, mark: places)
@@ -1430,21 +1502,30 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let ty = applyType(l, p: p, ms: ms, t: spec.ty)
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: l.bindParams, args: l.bindArgs)
 	let declaring = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
-	let code = ast.StoredCode.make(declaring, node: spec.defaultExpr, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics), args: ast.cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
+	let code = ast.parameterDefault(p, ms: ms, info: info, place: place)
+	let site = ast.DefaultSite.make(saved, node: node, place: place)
+	// A let parameter whose value an async call's coroutine owns takes it as a consumes parameter does (ast.Typing.asyncOwned).
+	let takes = spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes
+	if spec.callerLocation == ast.CallerLocation.none and l.inStored 'nested'
+		let nested = storedDefault(l, p: p, ms: ms, site: site, code: code, takes: takes)
+		if nested.isSome() 'stub'
+			let given = nested.unwrap()
+			if not takes then return given.value
+			let taken = ownedDefault(l, p: p, ms: ms, v: given.value, settled: given.settled, at: node, t: ty)
+			return consumedValue(l, p: p, ms: ms, given: taken, t: ty)
+		end 'stub'
+	end 'nested'
 	let reader = bindStored(l, p: p, ms: ms, node: node, code: code, args: args)
 	let written = ExprRef.make(declaring, node: spec.defaultExpr)
 	enterExpr(l, p: p, e: written)
 	let locals = enterValue(l, p: p, ms: ms, e: written)
-	let defaulted = enterDefault(l, p: p, site: Option.some(ast.DefaultSite.make(saved, node: node, place: place)))
+	let defaulted = enterDefault(l, p: p, site: Option.some(site))
 	let elsewhere = exchange(l.writtenElsewhere, value: true)
-	var v = match spec.callerLocation 'location'
-		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: ty)
+	let v = match spec.callerLocation 'location'
+		none gives consumedDefault(l, p: p, ms: ms, e: spec.defaultExpr, t: ty) if takes else lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: ty)
 		line gives callerLineReg(l, p: p, ms: ms, module: callerIndex, node: node)
 		file gives strReg(l, value: ast.callerFilePath(p.moduleAt(callerIndex), offset: callSiteOffset(p, module: callerIndex, node: node)))
 	end 'location'
-	// The default of a let parameter that an async call's coroutine owns (ast.Typing.asyncOwned) was checked as one the
-	// call lends, so the value is the statement's or the executable's until the coroutine takes it here.
-	if spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes then v = consumedDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: ty)
 	l.writtenElsewhere = elsewhere
 	leaveDefault(l, reader: defaulted)
 	leaveValue(l, outer: locals)
@@ -1453,20 +1534,49 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return v
 end 'lowerDefault'
 
-// consumedDefault is the value v of the default e, of the type t, as what consumes it takes it, in flight until then: a
-// temporary of the statement is taken off its drops, a string that lives in the executable is never dropped, and any other
-// value that e does not give away, which a constant or the data holds, is copied.
-function consumedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, t ast.TypeID) returns Reg
-	let given = isConsumed(p, module: l.module, node: e)
-	let settled = given or isImmortal(l, p: p, ms: ms, e: e, inStored: l.inStored)
-	let taken = v if settled or disownTemp(l, v: v) else copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: t)
-	let held = boxed(l, p: p, ms: ms, v: taken, t: t)
-	// Lowering e put a value that it gives away in flight itself.
-	if (settled and held == v) or not owning(regKind(l, v: held)) then return held
+// consumedDefault is the default e, of the type t, as what consumes it takes it, in flight until then.
+function consumedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Reg
+	let given = takenDefault(l, p: p, ms: ms, e: e, t: t)
+	return consumedValue(l, p: p, ms: ms, given: given, t: t)
+end 'consumedDefault'
+
+// takenDefault is the default e, lowered as a value of the type t that what takes it owns. What e makes is given to that owner,
+// whether the ownership pass checked e as one that is consumed or, for a let parameter, as one that is lent (ast.givesAs).
+function takenDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns GivenDefault
+	let through = ast.givenBy(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e)
+	let have = appliedTypeOf(l, p: p, ms: ms, node: e)
+	let want = applyType(l, p: p, ms: ms, t: t)
+	let outer = l.taken.clone()
+	if ast.givesAs(p, ms: ms, typing: p.typingAt(l.mi), e: e, have: have, want: want) then l.taken = Option.some(ExprRef.make(l.module, node: through))
+	let v = lowerConverted(l, p: p, ms: ms, e: e, target: t)
+	let settled = isTaken(l, p: p, e: through) or isImmortal(l, p: p, ms: ms, e: through, inStored: l.inStored)
+	l.taken = outer
+	return ownedDefault(l, p: p, ms: ms, v: v, settled: settled, at: e, t: t)
+end 'takenDefault'
+
+// ownedDefault is v, the value of a default written at node, of the type t, owned by what takes it, which settled says it is: a
+// temporary of the statement is taken off its drops, and any other value, which a constant, the data or a place holds, is copied.
+function ownedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, settled bool, at ast.NodeID, t ast.TypeID) returns GivenDefault
+	if settled or disownTemp(l, v: v) then return GivenDefault.make(v, settled: settled)
+	return GivenDefault.make(copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: at), v: v, t: t), settled: false)
+end 'ownedDefault'
+
+// isTaken is whether what is around the expression e of the code being lowered takes its value.
+function isTaken(l Lowerer, p ast.Project, e ast.NodeID) returns bool
+	if isConsumed(p, module: l.module, node: e) then return true
+	return match l.taken 'taken'
+		some(taken) gives taken.module == l.module and taken.node == e
+		none gives false
+	end 'taken'
+end 'isTaken'
+
+function consumedValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, given GivenDefault, t ast.TypeID) returns Reg
+	let held = boxed(l, p: p, ms: ms, v: given.value, t: t)
+	if (given.settled and held == given.value) or not owning(regKind(l, v: held)) then return held
 	let dropTy = dropType(l, p: p, ms: ms, t: t)
 	l.pending.push(PendingDrop.ofReg(held, ty: dropTy))
 	return held
-end 'consumedDefault'
+end 'consumedValue'
 
 // callSiteOffset is where the name a call calls starts, the position that `__line__` and `__file__` give: a call with no node
 // of its own (a stub the compiler writes) has none to give.

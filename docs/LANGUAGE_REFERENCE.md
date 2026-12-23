@@ -1625,8 +1625,6 @@ fill it.
   Ordering (`<`) on records with no usable `compare` is refused as `cannot compare Box with Box`.
 - `a == b` on two arrays of one type compares them element by element, through the element's own `equals`.
   It needs an element that is `Hashable` and `Equatable` (**E4006** otherwise).
-- `a is b` asks whether two names refer to the **same record**
-  (see [Reference Identity](#reference-identity-operators)).
 - A type whose fields are all cloneable gets `clone()` automatically, producing an independent deep copy
   (see [Memory Model](#copies-clone)).
 
@@ -1680,8 +1678,6 @@ Because the value is a word and not a box:
   holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
   while one it cannot fold runs its factory before `main` and stores the word into that slot.
 - `clone()` is the **identity** — the copy is the same word.
-- `is` and `is not` are refused with an error, the diagnostic every value gets: there is no record for
-  two names to share (see [Reference Identity](#reference-identity-operators)).
 - `==` is unchanged — it calls the type's own `equals`, and a type without one is **E3005**. `Hashable`
   and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
 
@@ -3788,13 +3784,21 @@ whose name (`a.x`, `Type.field`) is the least. Passing a value breaks the cycle,
 compiled call leaves out is never built. A generic type's default that calls itself on an ever deeper type
 argument is **E3906**.
 
-What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
+What a default makes ends with the statement of the call, as an argument made there does. A default that leaves out an argument
+of its own runs that one's default too, and what the inner one makes ends where what the outer one makes ends, the last made
+first, whether it gives a value or lends one: so a coroutine that the inner one started, and whose promise a value it made
+holds, is cancelled at the end of the statement, after the call. A binding that keeps any of what the inner one made keeps all
+of it. A call that gives a place or an
 iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or
 storing what it gives is **E3927** (**E3926** in a function that `returns borrowed`). A place lies in a defaulted argument only
 where the function may return a place in it (see [Returning a Borrowed Place](#returning-a-borrowed-place)), so `s.trim()` is
 kept and returned like `s` itself, while an iterator is taken to borrow the argument whatever the function does with it. Copy
 a returned place with `.clone()`, or pass the argument a variable that holds the value (in a function that `returns borrowed`,
 a place that the function was lent).
+
+A coroutine that the statement does not await, a message and the factory of a service own the default that the call leaves out,
+for a `let` parameter too. One that makes a value gives it to them, whether or not its type can be copied. One that lends a
+place gives them a copy of it, and is **E3901** at the call where the type has no `clone()`: write the argument there.
 
 ### Caller-Location Defaults (`__line__`, `__file__`)
 
@@ -4119,7 +4123,7 @@ From highest to lowest:
 4. **Multiplicative**: `*` `/` `mod`
 5. **Additive**: `+` `-`
 6. **Shift**: `shl` `shr`
-7. **Comparison**: `==` `!=` `<` `>` `<=` `>=` `is` `is not`
+7. **Comparison**: `==` `!=` `<` `>` `<=` `>=`
 8. **AND**: `and`
 9. **XOR**: `xor`
 10. **OR**: `or`
@@ -4262,18 +4266,6 @@ function it calls (**E3187**, reported at the method). Operands are only read, s
 `var`, a field or an expression compares alike; where an interface requires such a method with a receiver or an operand
 that is not `let`, the operator is **E3187** and the method is called by name. Where the method throws, the comparison
 throws as the written call does: it needs a `try` (**E3057**), as in `try a == b otherwise false`.
-
-### Reference Identity Operators
-
-`a is b` is `true` when two names refer to the **same** record; `a is not b` is its negation. They apply only
-to heap records — on numbers, on `bool`, and on an
-[inline packed record](#inline-packed-records) (whose value is a word, not a record) they are an error.
-
-```maxon fragment
-function sameRecord(a Point, b Point) returns bool
-	return a is b
-end 'sameRecord'
-```
 
 ### Logical and Bitwise Operators
 

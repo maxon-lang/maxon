@@ -1,0 +1,532 @@
+// What a function's own frame leads out to: the addresses of the frame that each register, and each word of memory that the
+// function fills, may hold, at any depth. Verifier.frameStaysHome asks it whether what a function gives its caller holds one.
+//
+// It follows places: a word of a frame box, a slot, or a box that an instruction of the function makes, which stands for all of
+// its words. It follows each store into them and each read out of them, whatever the order they run in, so what it finds is what
+// may be there on some path. A frame area that __Raw.frameBuffer gives (FrameArea.Raw) is a number to the program that asked for
+// it, and is no place.
+
+typealias FramePlace = int(0 to u32.max)
+
+typealias FramePlaces = Array with FramePlace
+
+typealias HeldPlaces = table.IntMap with FramePlaces
+
+// CallReach is what a call says of where its result reaches: lends is whether that is what its arguments do, a place it lends or a
+// value that borrows them; address whether it gives the address of the place that holds what it lends, a slot among them, rather than
+// that (ast.lendsByAddress); placed whether the result is the address of the area that is its last argument; and owned whether the
+// caller owns it.
+type CallReach
+	var lends as bool
+	var address as bool
+	var placed as bool
+	var owned as bool
+	// result is the type of what the call gives, or ast.noType where only the code it runs says it.
+	var result as ast.TypeID
+	// parts are the arguments, the leading one counted, of which the result may hold the words and never the address (givesParts).
+	var parts as project.CountList
+
+	static function make(lends bool, address bool, placed bool) returns Self
+		return Self{lends: lends, address: address, placed: placed, owned: false, result: ast.noType, parts: project.CountList.create(0)}
+	end 'make'
+
+	static function ofCallee(entry ast.FuncEntry, lends bool, address bool, placed bool, consumes parts project.CountList) returns Self
+		return Self{lends: lends, address: address, placed: placed, owned: entry.result != ast.ResultConv.resultBorrowed, result: entry.retTy, parts: parts}
+	end 'ofCallee'
+end 'CallReach'
+
+typealias CallReaches = table.IntMap with CallReach
+
+// FrameReach is the walk of one function. The places are the words of its frame boxes, from 0, then its slots, and then what each
+// instruction makes.
+type FrameReach
+	var words as Count
+	var slots as Count
+	// regs are the places that each register may name, and held those that the words of each place may.
+	var regs as Array with FramePlaces
+	var held as HeldPlaces
+	// extents are how many words of the frame each area takes, by its first, and areas the first word of the area of each word.
+	var extents as table.IntMap with Count
+	var areas as project.CountList
+	var callees as CallReaches
+	var changed as bool
+
+	static function of(p ast.Project, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, b ast.Builtins, calls CallUses) returns Self
+		var regs = Array.create(0) as Array with FramePlaces
+		for _ in 0 upto f.regs.count() 'regs'
+			regs.push(FramePlaces.create(0))
+		end 'regs'
+		let words = try f.frameBoxes * interfaceWords otherwise panic("ir: a frame past memory")
+		var reach = Self{words: words, slots: f.slots.count(), regs: regs, held: HeldPlaces.new(), extents: table.IntMap.new(), areas: project.CountList.create(0), callees: CallReaches.new(), changed: true}
+		reach.learnAreas(f)
+		reach.learnCalls(p, f: f, tt: tt, reads: reads, ft: ft, funcReads: funcReads, b: b)
+		reach.follow(f, tt: tt, reads: reads, b: b, calls: calls)
+		return reach
+	end 'of'
+
+	function learnAreas(mutates self, f IrFunction)
+		for word in 0 upto words 'words'
+			areas.push(word)
+		end 'words'
+		for x in f.instrs 'instrs'
+			if x.op == Opcode.opFrameBox then self.learnArea(frameBoxBox(x), count: interfaceWords)
+			if x.op == Opcode.opFrameCopy then self.learnArea(frameCopyBox(x), count: interfaceWords)
+			if x.op == Opcode.opFrameArea and not frameAreaRaw(x) then self.learnArea(frameAreaBox(x), count: frameAreaWords(x))
+		end 'instrs'
+	end 'learnAreas'
+
+	function learnArea(mutates self, box Count, count Count)
+		let first = self.wordPlace(box, word: 0) as Count
+		if extents.has(first) and extents.expect(first, what: "area") >= count then return
+		extents.insert(first, value: count)
+		for w in 0 upto count 'words'
+			try areas.set(try first + w otherwise panic("ir: a frame area past memory"), value: first) otherwise panic("ir: a frame area past the frame")
+		end 'words'
+	end 'learnArea'
+
+	function learnCalls(mutates self, p ast.Project, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, b ast.Builtins)
+		for x in f.instrs 'instrs'
+			if x.op != Opcode.opCall then continue 'instrs'
+			let callee = callCallee(f, x: x)
+			if callees.has(callee as Count) then continue 'instrs'
+			let entry = ast.funcEntry(ft, funcReads: funcReads, f: callee)
+			let lends = entry.result == ast.ResultConv.resultBorrowed or mayBorrow(tt, reads: reads, t: entry.retTy)
+			let home = p.moduleAt(0).id
+			let address = ast.lendsByAddress(p, typing: p.typingAt(0), module: home, ft: ft, funcReads: funcReads, f: callee)
+			let leading = ast.leadingParams(entry)
+			var parts = project.CountList.create(0)
+			if entry.hasReceiver and givesParts(tt, reads: reads, entry: entry, t: entry.ownerTy, conv: entry.selfConv) then parts.push(0)
+			for (i, param) in entry.params.enumerated() 'params'
+				if givesParts(tt, reads: reads, entry: entry, t: param.ty, conv: param.conv) then parts.push(try leading + i as Count otherwise panic("ir: a parameter past memory"))
+			end 'params'
+			let placed = resultAreas(tt, reads: reads, b: b, result: entry.result, t: entry.retTy) > 0
+			callees.insert(callee as Count, value: CallReach.ofCallee(entry, lends: lends, address: address, placed: placed, parts: parts))
+		end 'instrs'
+	end 'learnCalls'
+
+	function follow(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, calls CallUses)
+		var edges = SuccessorVisitor.new()
+		while changed 'fixpoint'
+			changed = false
+			for at in 0 upto f.blocks.count() 'blocks'
+				for k in f.blocks.get(at).first upto f.blocks.get(at).endAt 'instrs'
+					self.step(f, k: k, tt: tt, reads: reads, b: b, calls: calls)
+				end 'instrs'
+				visitBlock(edges, f: f, b: at)
+				for e in 0 upto edges.out.count() 'edges'
+					let start = try edges.argsStart.get(e) otherwise panic("ir: an edge without its arguments")
+					let count = try edges.argsCount.get(e) otherwise panic("ir: an edge without its arguments")
+					self.pass(f, to: blockIndex(edges.out.get(e)), start: start, count: count)
+				end 'edges'
+			end 'blocks'
+		end 'fixpoint'
+	end 'follow'
+
+	// pass gives the parameters of the block to the places of the count arguments of an edge from start on.
+	function pass(mutates self, f IrFunction, to Count, start Count, count Count)
+		for i in 0 upto count 'args'
+			let given = self.placesOf(f.argAt(try start + i otherwise panic("ir: an edge's arguments past memory"))).clone()
+			self.reachReg(f.blockParam(to, i: i), places: given)
+		end 'args'
+	end 'pass'
+
+	function placesOf(r Reg) returns borrowed FramePlaces
+		return try regs.get(regIndex(r)) otherwise panic("ir: a register past the function's")
+	end 'placesOf'
+
+	function reachReg(mutates self, r Reg, places FramePlaces)
+		if r == noReg then return
+		if addPlaces(try regs.get(regIndex(r)) otherwise panic("ir: a register past the function's"), places: places) then changed = true
+	end 'reachReg'
+
+	function slotPlace(slot Count) returns FramePlace
+		return placeAt(try words + slot otherwise panic("ir: a slot past memory"))
+	end 'slotPlace'
+
+	// madePlace is what the instruction k makes.
+	function madePlace(k Count) returns FramePlace
+		return placeAt(try words + slots + k otherwise panic("ir: an instruction past memory"))
+	end 'madePlace'
+
+	function wordPlace(box Count, word Count) returns FramePlace
+		return placeAt(try box * interfaceWords + word otherwise panic("ir: a frame box past memory"))
+	end 'wordPlace'
+
+	function isInBoxes(place FramePlace) returns bool
+		return place as Count < words
+	end 'isInBoxes'
+
+	// isInFrame is whether place is the function's own frame's, and no box that it makes.
+	function isInFrame(place FramePlace) returns bool
+		return self.isInBoxes(place) or place < self.madePlace(0)
+	end 'isInFrame'
+
+	// past is each of places at offset bytes past it, or where offset is none every word of its area, one of which it is.
+	function past(places FramePlaces, offset Option with Count) returns FramePlaces
+		var out = FramePlaces.create(0)
+		for place in places 'places'
+			if not self.isInBoxes(place) 'whole'
+				out.push(place)
+				continue 'places'
+			end 'whole'
+			let first = try areas.get(place as Count) otherwise panic("ir: a word past the frame")
+			let last = try first + extents.expect(first, what: "area") otherwise panic("ir: a frame area past memory")
+			var word = last
+			if offset.isSome() then word = place as Count + offset.clone().unwrap() / wordBytes
+			if word < last 'constant'
+				_ = addPlaces(out, places: [placeAt(word)])
+				continue 'places'
+			end 'constant'
+			for each in first upto last 'words'
+				_ = addPlaces(out, places: [placeAt(each)])
+			end 'words'
+		end 'places'
+		return out
+	end 'past'
+
+	// store puts what places name into the word that each of into names.
+	function store(mutates self, into FramePlaces, places FramePlaces)
+		if places.count() == 0 then return
+		for place in into 'into'
+			self.hold(place, places: places)
+		end 'into'
+	end 'store'
+
+	function hold(mutates self, at FramePlace, places FramePlaces)
+		if not held.has(at as Count) then held.insert(at as Count, value: FramePlaces.create(0))
+		var slot as Count
+		if not held.find(at as Count, slot: slot) then panic("ir: a place that holds nothing")
+		if addPlaces(held.valueAt(slot), places: places) then changed = true
+	end 'hold'
+
+	// load is what the word that each of from names may hold.
+	function load(from FramePlaces) returns FramePlaces
+		var out = FramePlaces.create(0)
+		for place in from 'from'
+			if held.has(place as Count) then _ = addPlaces(out, places: held.expect(place as Count, what: "place"))
+		end 'from'
+		return out
+	end 'load'
+
+	// reached is places and all that they lead to.
+	function reached(places FramePlaces) returns FramePlaces
+		var out = places.clone()
+		var next = 0 as Count
+		while next < out.count() 'places'
+			let at = out.get(next)
+			if held.has(at as Count) then _ = addPlaces(out, places: held.expect(at as Count, what: "place"))
+			next = table.successor(next)
+		end 'places'
+		return out
+	end 'reached'
+
+	// leavesFrame is whether r may hold an address in the function's own frame, itself or at any depth.
+	function leavesFrame(r Reg) returns bool
+		for place in self.reached(self.placesOf(r)) 'places'
+			if self.isInFrame(place) then return true
+		end 'places'
+		return false
+	end 'leavesFrame'
+
+	// isAddress is whether r may itself be an address in the function's own frame.
+	function isAddress(r Reg) returns bool
+		for place in self.placesOf(r) 'places'
+			if self.isInFrame(place) then return true
+		end 'places'
+		return false
+	end 'isAddress'
+
+	// step follows the instruction k: every operation that gives an address, moves a word that may be one, or makes a box.
+	function step(mutates self, f IrFunction, k Count, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, calls CallUses)
+		let x = f.instrAt(k)
+		let op = x.op
+		if op == Opcode.opFrameArea 'area'
+			if frameAreaRaw(x) then return
+			self.reachReg(x.dst, places: [self.wordPlace(frameAreaBox(x), word: 0)])
+		end 'area' else if op == Opcode.opFrameBox 'box'
+			self.reachReg(x.dst, places: [self.wordPlace(frameBoxBox(x), word: 0)])
+			let given = self.placesOf(frameBoxValue(x)).clone()
+			self.store([self.wordPlace(frameBoxBox(x), word: ifaceValueOffset / wordBytes)], places: given)
+		end 'box' else if op == Opcode.opFrameCopy 'copied'
+			self.reachReg(x.dst, places: [self.wordPlace(frameCopyBox(x), word: 0)])
+			let given = self.interfaceContent(frameCopySrc(x))
+			self.store([self.wordPlace(frameCopyBox(x), word: ifaceValueOffset / wordBytes)], places: given)
+		end 'copied' else if op == Opcode.opBoxCopy 'filled'
+			let given = self.interfaceContent(boxCopySrc(x))
+			let into = self.past(self.placesOf(boxCopyBox(x)), offset: Option.some(ifaceValueOffset))
+			self.store(into, places: given)
+		end 'filled' else if op == Opcode.opSlotAddr 'slot'
+			self.reachReg(x.dst, places: [self.slotPlace(slotAddrSlot(x))])
+		end 'slot' else if op == Opcode.opLoadSlot or op == Opcode.opMoveSlot 'slotRead'
+			let given = self.load([self.slotPlace(instrSlot(x))])
+			self.reachReg(x.dst, places: given)
+		end 'slotRead' else if op == Opcode.opStoreSlot 'slotWrite'
+			let given = self.placesOf(storeSlotSrc(x)).clone()
+			self.store([self.slotPlace(storeSlotSlot(x))], places: given)
+		end 'slotWrite' else if isStore(x) 'write'
+			let offset = Option.some(storeFieldOffset(x)) if op == Opcode.opStoreField else Option.some(0 as Count)
+			let into = self.past(self.placesOf(storedAddress(x)), offset: offset)
+			let given = self.placesOf(storedValue(x)).clone()
+			self.store(into, places: given)
+		end 'write' else if op == Opcode.opTakeAt 'taken'
+			let given = self.placesOf(takeAtSrc(x)).clone()
+			self.reachReg(x.dst, places: given)
+		end 'taken' else if readsMemory(op) 'read'
+			let from = self.past(self.placesOf(readAddress(x)), offset: readOffset(x))
+			let given = self.load(from)
+			self.reachReg(x.dst, places: given)
+		end 'read' else if op == Opcode.opAlloc 'made'
+			self.reachReg(x.dst, places: [self.madePlace(k)])
+		end 'made' else if op == Opcode.opCopy 'shared'
+			if not ast.sharesOnCopy(tt, reads: reads, t: copyTy(f, x: x)) then return
+			let given = self.placesOf(copySrc(x)).clone()
+			self.reachReg(x.dst, places: given)
+		end 'shared' else if op == Opcode.opBox or op == Opcode.opClosure or op == Opcode.opAsync 'holder'
+			self.make(f, k: k, gives: self.argumentsReach(f, x: x))
+		end 'holder' else if isCall(op) 'call'
+			self.called(f, k: k, tt: tt, reads: reads, b: b, calls: calls)
+		end 'call' else 'address'
+			self.derived(x)
+		end 'address'
+	end 'step'
+
+	// interfaceContent is what the value of the interface value at src may name.
+	function interfaceContent(src Reg) returns FramePlaces
+		return self.load(self.past(self.placesOf(src), offset: Option.some(ifaceValueOffset)))
+	end 'interfaceContent'
+
+	// derived follows the instructions that give an address at an offset of another, or the same one in another form.
+	function derived(mutates self, x Instr)
+		let op = x.op
+		if op == Opcode.opFieldAddr 'field'
+			let at = self.past(self.placesOf(fieldAddrObj(x)), offset: Option.some(fieldAddrOffset(x)))
+			self.reachReg(x.dst, places: at)
+		end 'field' else if op == Opcode.opElemAddrAt 'element'
+			let at = self.past(self.placesOf(elemAddrAtData(x)), offset: Option.none)
+			self.reachReg(x.dst, places: at)
+		end 'element' else if op == Opcode.opBin and (binOp(x) == BinOp.binAdd or binOp(x) == BinOp.binSub) 'sum'
+			var at = self.past(self.placesOf(binLeft(x)), offset: Option.none)
+			if binOp(x) == BinOp.binAdd then _ = addPlaces(at, places: self.past(self.placesOf(binRight(x)), offset: Option.none))
+			self.reachReg(x.dst, places: at)
+		end 'sum' else if op == Opcode.opTagWord 'tag'
+			let at = self.placesOf(tagWordPayload(x)).clone()
+			self.reachReg(x.dst, places: at)
+		end 'tag' else if op == Opcode.opUntagWord 'untag'
+			let at = self.placesOf(untagWordWord(x)).clone()
+			self.reachReg(x.dst, places: at)
+		end 'untag' else if op == Opcode.opStrMake 'text'
+			let at = self.placesOf(strMakeBytes(x)).clone()
+			self.reachReg(x.dst, places: at)
+		end 'text' else if op == Opcode.opStrPtr 'bytes'
+			let at = self.placesOf(strPtrSrc(x)).clone()
+			self.reachReg(x.dst, places: at)
+		end 'bytes'
+	end 'derived'
+
+	// make gives the result of the instruction k a box that holds gives.
+	function make(mutates self, f IrFunction, k Count, gives FramePlaces)
+		self.reachReg(f.instrAt(k).dst, places: [self.madePlace(k)])
+		self.store([self.madePlace(k)], places: gives)
+	end 'make'
+
+	// argumentsReach is what the registers that x reads name.
+	function argumentsReach(f IrFunction, x Instr) returns FramePlaces
+		var out = FramePlaces.create(0)
+		for r in readRegs(f, x: x) 'reads'
+			_ = addPlaces(out, places: self.placesOf(r))
+		end 'reads'
+		return out
+	end 'argumentsReach'
+
+	// called follows the call k. What it takes may go into the value that it gives, and into what it changes; a call that lends gives
+	// what its other arguments lead to, in its area where it has one.
+	function called(mutates self, f IrFunction, k Count, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, calls CallUses)
+		let x = f.instrAt(k)
+		let says = self.callReach(f, x: x)
+		let passed = readRegs(f, x: x)
+		let area = passed.count() if not says.placed else table.predecessor(passed.count())
+		var taken = FramePlaces.create(0)
+		var lent = FramePlaces.create(0)
+		for (i, r) in passed.enumerated() 'args'
+			if i as Count == area then continue 'args'
+			var given = self.placesOf(r).clone()
+			if says.parts.contains(i as Count) then given = self.contentOf(given)
+			if operandUse(f, x: x, operand: Operand.read(i as Count), calls: calls) == OperandUse.takes 'takes'
+				_ = addPlaces(taken, places: given)
+			end 'takes' else 'lends'
+				_ = addPlaces(lent, places: given)
+			end 'lends'
+		end 'args'
+		var reaches = FramePlaces.create(0)
+		if says.lends then reaches = self.lentBy(lent, address: says.address)
+		if says.placed 'area'
+			let at = self.placesOf(try passed.get(area) otherwise panic("ir: a call with no area for its result")).clone()
+			_ = addPlaces(reaches, places: taken)
+			self.fill(at, places: reaches, t: says.result, tt: tt, reads: reads, b: b)
+			self.reachReg(x.dst, places: at)
+			return
+		end 'area'
+		if x.op == Opcode.opCallRuntime then self.store(self.reached(lent), places: taken)
+		if x.dst == noReg then return
+		if says.lends and not says.owned 'lends'
+			self.reachReg(x.dst, places: reaches)
+			return
+		end 'lends'
+		_ = addPlaces(reaches, places: taken)
+		if owning(f.kindAt(x.dst)) then self.make(f, k: k, gives: reaches)
+	end 'called'
+
+	// contentOf is what the words of the value held in place at the address that places name, or that a slot there holds, lead to.
+	function contentOf(places FramePlaces) returns FramePlaces
+		var at = FramePlaces.create(0)
+		for place in places 'places'
+			let slot = self.isInFrame(place) and not self.isInBoxes(place)
+			_ = addPlaces(at, places: self.load([place]) if slot else [place])
+		end 'places'
+		return self.load(self.past(at, offset: Option.none))
+	end 'contentOf'
+
+	// lentBy is what a call that is passed what names places may lend: what they lead to, and a slot only by its address.
+	function lentBy(places FramePlaces, address bool) returns FramePlaces
+		let all = self.reached(places)
+		if address then return all
+		var out = FramePlaces.create(0)
+		for place in all 'places'
+			if self.isInBoxes(place) or not self.isInFrame(place) then out.push(place)
+		end 'places'
+		return out
+	end 'lentBy'
+
+	// fill puts places into each word that may hold an address of the areas that at names, which a value of the type t is lent in: a
+	// tuple's word is a number, or the address of the area of a tuple inside it, or may hold one.
+	function fill(mutates self, at FramePlaces, places FramePlaces, t ast.TypeID, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
+		if t == ast.noType or not ast.isTupleType(tt, reads: reads, t: t) 'whole'
+			self.store(self.past(self.reached(at), offset: Option.none), places: places)
+			return
+		end 'whole'
+		var word = 0 as Count
+		for i in 0 upto fieldsOf(tt, reads: reads, owner: t) 'elements'
+			let element = ast.typeArgAt(tt, reads: reads, t: t, index: i)
+			let count = holdingWords(holding(tt, reads: reads, b: b, t: element, holder: Holder.inField(t, index: i)))
+			for w in 0 upto count 'words'
+				let into = self.past(at, offset: Option.some(wordOffset(try word + w otherwise panic("ir: a frame area past memory"))))
+				if ast.isTupleType(tt, reads: reads, t: element) 'inner'
+					self.fill(self.load(into), places: places, t: element, tt: tt, reads: reads, b: b)
+				end 'inner' else if not isNumber(tt, reads: reads, t: element) 'address'
+					self.store(into, places: places)
+				end 'address'
+			end 'words'
+			word = try word + count otherwise panic("ir: a frame area past memory")
+		end 'elements'
+	end 'fill'
+
+	function callReach(f IrFunction, x Instr) returns CallReach
+		if x.op == Opcode.opCall then return callees.expect(callCallee(f, x: x) as Count, what: "callee").clone()
+		if x.op == Opcode.opCallValue then return CallReach.make(false, address: false, placed: callValuePlaced(x))
+		if x.op == Opcode.opCallWitness then return CallReach.make(callWitnessLends(x), address: callWitnessRecv(x) == ReceiverConv.receiverPlace, placed: callWitnessPlaced(x))
+		// An entry gives a word or a place in what it is passed; only a place that holds a value is followed.
+		return CallReach.make(x.dst != noReg and owning(f.kindAt(x.dst)) and not callRuntimeOwnedResult(x), address: false, placed: false)
+	end 'callReach'
+end 'FrameReach'
+
+// givesParts is whether what a call of the function entry gives holds the words of its argument of the type t and never their
+// address: one held in place that it takes, or that lends what it borrows and owns nothing that a result may lie in, but itself
+// where the result may be a place in it.
+function givesParts(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry, t ast.TypeID, conv ast.Convention) returns bool
+	if not ast.heldInPlace(tt, reads: reads, t: t) then return false
+	if ast.ownsValue(conv) then return true
+	return mayBorrow(tt, reads: reads, t: t) and (entry.result != ast.ResultConv.resultBorrowed or not holdsInPlace(tt, reads: reads, t: t, want: entry.retTy))
+end 'givesParts'
+
+// holdsInPlace is whether the words of a value of the type t, held in place, are those of one of the type want or hold them.
+function holdsInPlace(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, want ast.TypeID) returns bool
+	if t == want then return true
+	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.record then return false
+	for field in ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: t)).fields 'fields'
+		if holdsInPlace(tt, reads: reads, t: ast.boundType(tt, reads: reads, owner: t, declared: field.ty), want: want) then return true
+	end 'fields'
+	return false
+end 'holdsInPlace'
+
+// isNumber is whether a value of the type t is a word that is no address.
+function isNumber(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	let kind = ast.typeKind(tt, reads: reads, t: t)
+	return kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy or kind == ast.TypeKind.intRange or kind == ast.TypeKind.constInt or kind == ast.TypeKind.floatRange or kind == ast.TypeKind.constFloat
+end 'isNumber'
+
+function placeAt(at Count) returns FramePlace
+	return try at as FramePlace otherwise panic("ir: more places than a walk of a frame counts")
+end 'placeAt'
+
+// addPlaces adds places to into, and says whether into lacked any.
+function addPlaces(mutates into FramePlaces, places FramePlaces) returns bool
+	let before = into.count()
+	for place in places 'places'
+		if not into.contains(place) then into.push(place)
+	end 'places'
+	return into.count() > before
+end 'addPlaces'
+
+function readRegs(f IrFunction, x Instr) returns RegList
+	var out = RegList.create(0)
+	instrReads(f, x: x, out: out)
+	return out
+end 'readRegs'
+
+function isCall(op Opcode) returns bool
+	return op == Opcode.opCall or op == Opcode.opCallValue or op == Opcode.opCallWitness or op == Opcode.opCallRuntime
+end 'isCall'
+
+// readsMemory is whether the operation op gives the word at an address that it reads (readAddress).
+function readsMemory(op Opcode) returns bool
+	return op == Opcode.opLoadField or op == Opcode.opLoadAt or op == Opcode.opLoadRaw or op == Opcode.opLoadAcquire or op == Opcode.opMoveAt or op == Opcode.opElemAt or op == Opcode.opBuffer
+end 'readsMemory'
+
+function readAddress(x Instr) returns Reg
+	let op = x.op
+	if op == Opcode.opLoadField then return loadFieldObj(x)
+	if op == Opcode.opLoadAt then return loadAtAddr(x)
+	if op == Opcode.opLoadRaw then return loadRawAddr(x)
+	if op == Opcode.opLoadAcquire then return loadAcquireAddr(x)
+	if op == Opcode.opMoveAt then return moveAtAddr(x)
+	if op == Opcode.opElemAt then return elemAtData(x)
+	if op == Opcode.opBuffer then return bufferSrc(x)
+	panic("ir: {op.name} reads no word at an address")
+end 'readAddress'
+
+// readOffset is how far past its address (readAddress) x reads, or none where a register says.
+function readOffset(x Instr) returns Option with Count
+	if x.op == Opcode.opLoadField then return Option.some(loadFieldOffset(x))
+	if x.op == Opcode.opBuffer then return Option.some(arrayDataOffset)
+	if x.op == Opcode.opElemAt then return Option.none
+	return Option.some(0 as Count)
+end 'readOffset'
+
+// mayBorrow is whether a value of the type t may borrow, as ast.holdsBorrow says of one whose every part is looked up at the
+// instance: here each part is asked as its declaration writes it, and each type argument beside them.
+function mayBorrow(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	var met = ast.TypeIDList.create(0)
+	return mayBorrowIn(tt, reads: reads, t: t, met: met)
+end 'mayBorrow'
+
+function mayBorrowIn(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, mutates met ast.TypeIDList) returns bool
+	if t == ast.noType or met.contains(t) then return false
+	met.push(t)
+	let kind = ast.typeKind(tt, reads: reads, t: t)
+	if kind == ast.TypeKind.builtinCursor or kind == ast.TypeKind.builtinView then return true
+	if kind == ast.TypeKind.funcTy or kind == ast.TypeKind.builtinPromise or kind == ast.TypeKind.builtinReply or kind == ast.TypeKind.builtinService or kind == ast.TypeKind.builtinOwner then return false
+	for arg in ast.typeEntry(tt, reads: reads, t: t).typeArgs 'args'
+		if mayBorrowIn(tt, reads: reads, t: arg, met: met) then return true
+	end 'args'
+	if kind != ast.TypeKind.record and kind != ast.TypeKind.unionTy then return false
+	let origin = ast.typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	for field in ast.typeEntry(tt, reads: reads, t: origin).fields 'fields'
+		if mayBorrowIn(tt, reads: reads, t: field.ty, met: met) then return true
+	end 'fields'
+	for case in ast.typeEntry(tt, reads: reads, t: origin).cases 'cases'
+		for part in case.payload 'payload'
+			if mayBorrowIn(tt, reads: reads, t: part.ty, met: met) then return true
+		end 'payload'
+	end 'cases'
+	return false
+end 'mayBorrowIn'

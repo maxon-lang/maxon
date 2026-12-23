@@ -1,0 +1,207 @@
+// The coroutine of an async call, and a service, own the default that the call leaves out: one that gives a value gives it to them,
+// Copyable or not, an interface value among them, and what else making it left ends where the reader ends what it makes.
+// unsupported-targets: wasm32-wasi
+//> own code: token 5 5, shape 6 in place, shape 7
+//> nested: make 20; token 20 20; true; end 20; .
+//> nested shape: shape 5; true; .
+//> lent and copied: 8 8; .
+//> to a service: 9 10 11; .
+//> written: token 12 12; .
+typealias Tag = int(0 to 100000)
+
+typealias Tags = Array with Tag
+
+function first(items Tags) returns Tag
+	return try items.get(0) otherwise 0
+end 'first'
+
+function nap(tag Tag) returns Tag
+	sleep(60000)
+	print("end {tag}; ")
+	return tag
+end 'nap'
+
+type Nap
+	export var tag as Tag
+	export var p as Promise with Tag
+
+	static function start(tag Tag) returns Self
+		print("make {tag}; ")
+		return Self{tag: tag, p: async nap(tag)}
+	end 'start'
+end 'Nap'
+
+type Token is noncopyable
+	export var n as Tag
+	export var items as Tags
+
+	static function of(n Tag) returns Self
+		return Self{n: n, items: [n, 7]}
+	end 'of'
+
+	static function after(nap Nap) returns Self
+		Scheduler.yield()
+		return Self.of(nap.tag)
+	end 'after'
+end 'Token'
+
+interface Shape requires service
+	function size() returns Tag
+end 'Shape'
+
+type Circle implements Shape
+	export var items as Tags
+
+	static function of(r Tag) returns Self
+		return Self{items: [r]}
+	end 'of'
+
+	function size() returns Tag
+		return first(items)
+	end 'size'
+end 'Circle'
+
+type Dot implements Shape
+	export var r as Tag
+
+	static function of(r Tag) returns Self
+		return Self{r: r}
+	end 'of'
+
+	function size() returns Tag
+		return r
+	end 'size'
+end 'Dot'
+
+type Job
+	export var p as Promise with Tag
+
+	static function of(consumes p Promise with Tag) returns Self
+		return Self{p: p}
+	end 'of'
+end 'Job'
+
+function done(consumes j Job) returns bool
+	sleep(20)
+	let ended = j.p.isComplete()
+	let p = j.p
+	_ = await p
+	return ended
+end 'done'
+
+function told(t Token = Token.of(5)) returns Tag
+	sleep(1)
+	print("token {t.n} {first(t.items)}")
+	return t.n
+end 'told'
+
+function dotted(s Shape = Dot.of(6)) returns Tag
+	sleep(1)
+	return s.size()
+end 'dotted'
+
+function round(s Shape = Circle.of(7)) returns Tag
+	sleep(1)
+	return s.size()
+end 'round'
+
+function ownCode()
+	print("own code: ")
+	let p = async told()
+	_ = await p
+	let q = async dotted()
+	print(", shape {await q} in place, ")
+	let r = async round()
+	print("shape {await r}\n")
+end 'ownCode'
+
+function toldAfter(t Token = Token.after(Nap.start(20))) returns Tag
+	sleep(1)
+	print("token {t.n} {first(t.items)}; ")
+	return t.n
+end 'toldAfter'
+
+function nested(b bool = done(Job.of(async toldAfter())))
+	print("{b}; ")
+end 'nested'
+
+function sized(s Shape = Dot.of(5)) returns Tag
+	sleep(1)
+	print("shape {s.size()}; ")
+	return s.size()
+end 'sized'
+
+function nestedShape(b bool = done(Job.of(async sized())))
+	print("{b}; ")
+end 'nestedShape'
+
+function either(a Tags, b Tags) returns borrowed Tags
+	if first(a) > first(b) then return a
+	return b
+end 'either'
+
+function counted(items Tags = either([8], b: [3])) returns Tag
+	sleep(1)
+	return first(items)
+end 'counted'
+
+function awaited(consumes j Job = Job.of(async counted())) returns Tag
+	let p = j.p
+	return await p
+end 'awaited'
+
+function copied(n Tag = awaited())
+	let p = async counted()
+	print("{n} {await p}; ")
+end 'copied'
+
+service Keep
+	var n as Tag
+
+	static function create(t Token = Token.of(9)) returns Self
+		return Self{n: t.n}
+	end 'create'
+
+	export function ask() returns Tag
+		return n
+	end 'ask'
+
+	export function token(t Token = Token.of(10)) returns Tag
+		return first(t.items)
+	end 'token'
+
+	export function shape(s Shape = Dot.of(11)) returns Tag
+		return s.size()
+	end 'shape'
+end 'Keep'
+
+typealias Asking = function(Keep.handle) returns Tag
+
+function served(ask Asking) returns Tag
+	let keep = spawn Keep.create()
+	let n = ask(keep.handle)
+	keep.handle.shutdown()
+	keep.wait()
+	return n
+end 'served'
+
+function toService(a Tag = served(function(k) gives (try await k.ask() otherwise 0)), b Tag = served(function(k) gives (try await k.token() otherwise 0)), c Tag = served(function(k) gives (try await k.shape() otherwise 0)))
+	print("{a} {b} {c}; ")
+end 'toService'
+
+function main() returns ExitCode
+	ownCode()
+	print("nested: ")
+	nested()
+	print(".\nnested shape: ")
+	nestedShape()
+	print(".\nlent and copied: ")
+	copied()
+	print(".\nto a service: ")
+	toService()
+	print(".\nwritten: ")
+	let p = async told(Token.of(12))
+	_ = await p
+	print("; .\n")
+	return 0
+end 'main'

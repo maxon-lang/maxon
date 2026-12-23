@@ -214,13 +214,20 @@ test 'a constant for the address of a parameter by reference is refused'
 	expectVerified("a value that is a constant, and an address", p: made.p, f: f, optimized: true)
 end 'a constant for the address of a parameter by reference is refused'
 
+// slotAddress is the address of a new slot of the frame.
+function slotAddress(mutates b BpFn, block BlockID) returns Reg
+	let address = b.b.f.newReg(IrKind.kindScalar)
+	let held = b.b.f.newSlot(IrKind.kindScalar)
+	b.b.emit(block, i: newSlotAddr(address, slot: held))
+	return address
+end 'slotAddress'
+
 // A function that lends a byte by address once returned the slot of its frame that held a copy of it (775bad53).
 test 'a returned address of a slot of the frame is refused'
 	var p = irProject()
 	var b = BpFn.lending(p)
 	let entry = b.block()
-	let slot = b.b.f.newReg(IrKind.kindScalar)
-	b.b.emit(entry, i: newSlotAddr(slot, slot: 0))
+	let slot = slotAddress(b, block: entry)
 	let past = b.konst(entry, value: 1)
 	let byte = b.bin(entry, op: BinOp.binAdd, left: slot, right: past, fail: noBlock)
 	let exit = b.block()
@@ -235,12 +242,235 @@ test 'an address of the frame stored where the caller reads it is refused'
 	let entry = b.block()
 	let area = b.b.f.newReg(IrKind.kindScalar)
 	b.b.emit(entry, i: newLoadParam(area, param: 0))
-	let slot = b.b.f.newReg(IrKind.kindScalar)
-	b.b.emit(entry, i: newSlotAddr(slot, slot: 0))
+	let slot = slotAddress(b, block: entry)
 	b.b.emit(entry, i: newStoreField(area, offset: 8, src: slot, borrow: true))
 	b.b.terminate(entry, t: newRet(area))
 	bpRefused("stored", p: p, f: b.b.finish(), fragment: "stores %1, an address in the function's own frame, through %0")
 end 'an address of the frame stored where the caller reads it is refused'
+
+// FramePlant builds the function main, which gives a closure that captures what a test plants: a value that leads to an address of
+// main's frame, as the keeper of a default may not.
+type FramePlant
+	var p as ast.Project
+	var b as BpFn
+	var entry as BlockID
+
+	static function new() returns FramePlant
+		var p = irProject()
+		var b = BpFn.new(p)
+		let entry = b.block()
+		return FramePlant{p: p, b: b, entry: entry}
+	end 'new'
+
+	function reg(mutates self, kind IrKind) returns Reg
+		return b.b.f.newReg(kind)
+	end 'reg'
+
+	function emit(mutates self, consumes x Instr)
+		b.b.emit(entry, i: x)
+	end 'emit'
+
+	// area is the address of a frame area of words words.
+	function area(mutates self, words Count) returns Reg
+		let at = self.reg(IrKind.kindScalar)
+		let box = b.b.f.newFrameBoxes(frameAreaBoxes(words))
+		self.emit(newFrameArea(at, words: words, box: box, raw: false))
+		return at
+	end 'area'
+
+	// box is a box of words words, which lends what it holds where lends says so.
+	function box(mutates self, words Count, lends bool) returns Reg
+		let at = self.reg(IrKind.kindManaged)
+		if lends 'lent'
+			let made = b.b.lentWords(at, words: words)
+			self.emit(made)
+			return at
+		end 'lent'
+		let made = b.b.alloc(at, bytes: wordOffset(words), ty: ast.noType, drop: 0)
+		self.emit(made)
+		return at
+	end 'box'
+
+	function store(mutates self, obj Reg, word Count, src Reg)
+		self.emit(newStoreField(obj, offset: wordOffset(word), src: src, borrow: true))
+	end 'store'
+
+	function load(mutates self, obj Reg, word Count) returns Reg
+		let v = self.reg(IrKind.kindScalar)
+		self.emit(newLoadField(v, obj: obj, offset: wordOffset(word)))
+		return v
+	end 'load'
+
+	// interfaceOf is an interface value in the frame that is lent value.
+	function interfaceOf(mutates self, value Reg) returns Reg
+		let made = self.reg(IrKind.kindManaged)
+		let methods = ast.FuncIDList.create(0)
+		let instr = b.b.frameBox(made, t: WitnessTable.make("table", concrete: p.builtins.countTy, iface: p.builtins.countTy, methods: methods), src: value)
+		self.emit(instr)
+		return made
+	end 'interfaceOf'
+
+	// shape is an interface value over a record of one word held in place.
+	function shape(mutates self) returns Reg
+		let record = self.area(1)
+		return self.interfaceOf(record)
+	end 'shape'
+
+	// call gives what a function that takes given lends, where lends says so, or a count that it makes.
+	function call(mutates self, given Reg, lends bool) returns Reg
+		var convs = ConvList.create(0)
+		convs.push(ast.Convention.convLet)
+		var callee = interpEntry(p, name: "callee", convs: convs)
+		callee.retTy = p.builtins.countTy
+		if lends then callee.result = ast.ResultConv.resultBorrowed
+		let decl = ast.makeFunc(p, module: 0 as diag.ModuleID, f: callee)
+		let v = self.reg(IrKind.kindScalar)
+		let instr = b.b.call(v, target: decl, args: regs1(given), area: noReg, err: noReg, sig: FloatSignature.words())
+		self.emit(instr)
+		return v
+	end 'call'
+
+	// closure captures captured.
+	function closure(mutates self, captured Reg) returns Reg
+		var body = Builder.new()
+		body.start(b.b.f.decl, name: "keeper", paramCount: 1)
+		body.f.declIsEnclosing = true
+		let inside = body.newBlock()
+		body.terminate(inside, t: newTrap())
+		var made = body.finish()
+		made.captureTypes.push(ast.noType)
+		made.captureOwned.push(false)
+		let index = b.b.body(made)
+		let keeper = self.reg(IrKind.kindManaged)
+		let instr = b.b.closureInstr(keeper, body: index, captures: regs1(captured))
+		self.emit(instr)
+		return keeper
+	end 'closure'
+
+	// problems is what the verifier says of main where it returns r.
+	function problems(mutates self, r Reg) returns ast.StringList
+		b.b.terminate(entry, t: newRet(r))
+		return bpProblems(p, f: b.b.finish())
+	end 'problems'
+end 'FramePlant'
+
+function keepsNoFrame(mutates plant FramePlant, r Reg, what String)
+	let problems = plant.problems(r)
+	if problems.count() > 0 then panic("{what}: the verifier refuses it: {problems.get(0)}")
+end 'keepsNoFrame'
+
+// refusesKept holds that a closure that captures r is refused where it is returned.
+function refusesKept(mutates plant FramePlant, r Reg, what String)
+	let keeper = plant.closure(r)
+	refusesGiven(plant, r: keeper, what: what)
+end 'refusesKept'
+
+function refusesGiven(mutates plant FramePlant, r Reg, what String)
+	let problems = plant.problems(r)
+	if problems.count() == 0 then panic("{what}: the verifier accepts a returned value that leads to the frame")
+	let said = problems.get(0)
+	if not said.contains("which leads to an address in the function's own frame") then panic("{what}: the verifier says {said}")
+end 'refusesGiven'
+
+test 'a value that leads to an address of the frame is refused where a function returns it, whatever it lies in'
+	var record = FramePlant.new()
+	let inPlace = record.area(2)
+	refusesKept(record, r: inPlace, what: "a value held in place, a record or a view")
+	var words = FramePlant.new()
+	let shape = words.shape()
+	let value = words.load(shape, word: 1)
+	refusesKept(words, r: value, what: "the words of an interface value that holds a record in place")
+	var tuple = FramePlant.new()
+	let element = tuple.area(1)
+	let pair = tuple.area(2)
+	tuple.store(pair, word: 1, src: element)
+	let leaf = tuple.load(pair, word: 1)
+	refusesKept(tuple, r: leaf, what: "an element of a lent tuple")
+	var nested = FramePlant.new()
+	let inner = nested.shape()
+	let around = nested.area(2)
+	nested.store(around, word: 0, src: inner)
+	let outer = nested.interfaceOf(around)
+	let tupleOf = nested.load(outer, word: 1)
+	let innerOf = nested.load(tupleOf, word: 0)
+	let deepOf = nested.load(innerOf, word: 1)
+	refusesKept(nested, r: deepOf, what: "an interface value in a tuple in an interface value")
+	var payload = FramePlant.new()
+	let held = payload.area(3)
+	let some = payload.box(2, lends: false)
+	payload.store(some, word: 1, src: held)
+	refusesGiven(payload, r: some, what: "the payload of an Option or a union")
+	var frozen = FramePlant.new()
+	let contents = frozen.area(1)
+	let holder = frozen.box(1, lends: false)
+	frozen.store(holder, word: 0, src: contents)
+	let ice = frozen.reg(IrKind.kindManaged)
+	let start = regOf(frozen.b.b.f.args.count())
+	frozen.b.b.f.args.push(holder)
+	frozen.emit(newCallRuntime(ice, symbol: Rt.rtFrozenFreeze, argsStart: start, argsCount: 1 as Reg, routine: noRoutine, proven: false, ownedResult: true))
+	refusesGiven(frozen, r: ice, what: "the contents of a frozen value")
+	var twice = FramePlant.new()
+	let far = twice.area(1)
+	let first = twice.closure(far)
+	refusesKept(twice, r: first, what: "a keeper in a keeper")
+end 'a value that leads to an address of the frame is refused where a function returns it, whatever it lies in'
+
+test 'a value that leads to an address of the frame is refused where a function returns it, whatever road it took'
+	var lent = FramePlant.new()
+	let given = lent.area(2)
+	let place = lent.call(given, lends: true)
+	refusesKept(lent, r: place, what: "what a call lends of a value held in place")
+	var through = FramePlant.new()
+	let shape = through.shape()
+	let shown = through.call(shape, lends: true)
+	let word = through.load(shown, word: 1)
+	refusesKept(through, r: word, what: "a word of what a call lends of an interface value")
+	var after = FramePlant.new()
+	let box = after.box(1, lends: true)
+	let keeper = after.closure(box)
+	let late = after.area(1)
+	after.store(box, word: 0, src: late)
+	refusesGiven(after, r: keeper, what: "a store into a box that is captured already")
+	var copied = FramePlant.new()
+	let source = copied.shape()
+	let into = copied.box(interfaceWords, lends: true)
+	copied.emit(newBoxCopy(source, box: into))
+	refusesKept(copied, r: into, what: "the copy of an interface value in a box of the heap")
+	var slotted = FramePlant.new()
+	let kept = slotted.area(1)
+	let slot = slotted.b.b.f.newSlot(IrKind.kindScalar)
+	slotted.emit(newStoreSlot(slot, src: kept, borrow: false))
+	let read = slotted.reg(IrKind.kindScalar)
+	slotted.emit(newLoadSlot(read, slot: slot))
+	refusesKept(slotted, r: read, what: "a slot that holds the address")
+	var offset = FramePlant.new()
+	let start = offset.area(4)
+	let past = offset.reg(IrKind.kindScalar)
+	offset.emit(newFieldAddr(past, obj: start, offset: wordOffset(2)))
+	refusesKept(offset, r: past, what: "the address of a part of a value held in place")
+end 'a value that leads to an address of the frame is refused where a function returns it, whatever road it took'
+
+test 'a value that only read the frame is accepted where a function returns it'
+	var number = FramePlant.new()
+	let area = number.area(2)
+	let one = number.b.konst(number.entry, value: 1)
+	number.store(area, word: 0, src: one)
+	number.store(area, word: 1, src: area)
+	let counted = number.load(area, word: 0)
+	let keeper = number.closure(counted)
+	keepsNoFrame(number, r: keeper, what: "a number beside an address in one area")
+	var called = FramePlant.new()
+	let given = called.area(2)
+	let made = called.call(given, lends: false)
+	let kept = called.closure(made)
+	keepsNoFrame(called, r: kept, what: "a number that a call made of the area")
+	var held = FramePlant.new()
+	let box = held.box(1, lends: true)
+	let value = held.box(1, lends: false)
+	held.store(box, word: 0, src: value)
+	let holds = held.closure(box)
+	keepsNoFrame(held, r: holds, what: "a box of the heap in place of the area")
+end 'a value that only read the frame is accepted where a function returns it'
 
 // chunkOfLender is a function that lends its result, with the chunk of a loop of it, which returns word, a datum or else the
 // address of a slot of its own frame.

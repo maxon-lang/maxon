@@ -109,8 +109,10 @@ function withOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return table.withArg(owned, place: place, places: places, wide: l.b.f.wideArgs)
 end 'withOwned'
 
-// functionLocals are the locals of the function whose body the lowerer is lowering, by handle.
+// functionLocals are the locals of the function whose body the lowerer is lowering, by handle: none for a value stub, whose
+// value declares its own (enterValue).
 function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).holds != 0 then return ast.LocalIDList.create(0)
 	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
 	var hitSlot as Count
 	if p.typingAt(ast.modIndex(l.fnModule)).funcLocals.find(node as Count, slot: hitSlot) then return p.typingAt(ast.modIndex(l.fnModule)).funcLocals.valueAt(hitSlot).clone()
@@ -213,6 +215,7 @@ end 'lowerBody'
 
 // lowerHeldValue lowers the body of a value stub (ast.valueStub), as a function whose one statement returns the value at node.
 function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns IrFunction
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).heldAs != ast.noType then return lowerHeldDefault(l, p: p, ms: ms, node: node)
 	pushScope(l, block: true)
 	let v = storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
 	let result = placedResult(l, p: p, ms: ms, v: v, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy)
@@ -1440,9 +1443,10 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
 		if text != noReg then rest.push(text)
+		let written = rest.count()
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: given)
 		let owns = requirementOwnership(l, info: info)
-		let call = l.b.callWitness(result, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
+		let call = l.b.callWitness(result, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends, placed: rest.count() > written)
 		emit(l, i: call)
 	end 'table' else 'direct'
 		var args = argsOf1(recv)

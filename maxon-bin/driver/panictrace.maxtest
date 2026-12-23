@@ -132,6 +132,12 @@ function requireInOrder(text String, parts StringArray, what String)
 	end 'parts'
 end 'requireInOrder'
 
+// requireInOrderWithout is requireInOrder of a text that holds no left.
+function requireInOrderWithout(text String, parts StringArray, left String, what String)
+	requireInOrder(text, parts: parts, what: what)
+	if text.contains(left) then panic("panic trace: {what} has `{left}`: {text}")
+end 'requireInOrderWithout'
+
 // recursiveCall is the body of a function of a depth that calls itself down to 0, so that no call of it is inlined whole, and does
 // last there.
 function recursiveCall(name String, last String) returns String
@@ -153,18 +159,33 @@ test 'a panic without the scheduler lists the calls of the main thread'
 	requireInOrder(run.named, parts: ["\nmain thread: ", "(in export::inner)", "(in export::middle)", "(in export::outer)", "(in export::main)"], what: "the named panic")
 end 'a panic without the scheduler lists the calls of the main thread'
 
+// requireValuesNamed requires that the panic named deep of the program nested, whose main reaches it through two others of the kind,
+// lists parts, and that of the program read, whose main reads the kind itself, names no call of a value.
+function requireValuesNamed(kind String, nested String, parts StringArray, read String)
+	let alone = programTraced("read-{kind}", source: read)
+	requireInOrderWithout(alone.named, parts: ["panic at <fragment>:", ": deep\n", "(in export::main)"], left: " value", what: "the panic of the {kind} that main reads")
+	let deep = programTraced("nested-{kind}", source: nested)
+	requireInOrder(deep.named, parts: ["panic at <fragment>:", ": deep\n"], what: "the panic two {kind}s deep")
+	requireInOrder(deep.named, parts: parts, what: "the calls of the panic two {kind}s deep")
+end 'requireValuesNamed'
+
 // panickingConstant is a constant whose value panics, and constantsAround one that reads it and one that reads that.
 let panickingConstant = "typealias Num = int(0 to 1000)\n\ntype Info\n\texport var a as Num\n\texport var b as Num\n\n\tstatic function of(a Num, b Num) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Info'\n\nlet base = 3\n\nlet deep = Info.of(1 if base > 5 else panic(\"deep\"), b: 1)\n\n"
 
 let constantsAround = "let middle = Info.of(deep.a, b: 2)\n\nlet outer = middle.a if middle.b > 0 else 2\n\n"
 
 test 'a panic in a constant that others read names each of them, and in one that a function reads the function alone'
-	let nested = programTraced("nested-constants", source: "{panickingConstant}{constantsAround}{mainEnding("outer")}")
-	requireInOrder(nested.named, parts: ["panic at <fragment>:", ": deep\n", "(in export::main)", "inlined export::deep value called at ", "<fragment>:17:", "inlined export::middle value called at ", "<fragment>:22:"], what: "the panic two constants deep")
-	let read = programTraced("read-constant", source: "{panickingConstant}{mainEnding("deep.b")}")
-	requireInOrder(read.named, parts: ["panic at <fragment>:", ": deep\n", "(in export::main)"], what: "the panic of the constant that main reads")
-	if read.named.contains(" value") then panic("panic trace: a constant that main reads has a call of its own: {read.named}")
+	requireValuesNamed("constant", nested: "{panickingConstant}{constantsAround}{mainEnding("outer")}", parts: ["(in export::main)", "inlined export::deep value called at ", "<fragment>:17:", "inlined export::middle value called at ", "<fragment>:22:"], read: "{panickingConstant}{mainEnding("deep.b")}")
 end 'a panic in a constant that others read names each of them, and in one that a function reads the function alone'
+
+// panickingDefault is a function whose default panics, and defaultsAround two whose defaults each leave out the one before.
+let panickingDefault = "typealias Num = int(0 to 1000)\n\ntypealias Nums = Array with Num\n\nlet base = 3\n\nfunction checked(n Num) returns Num\n\tif n == base then panic(\"deep\")\n\treturn n\nend 'checked'\n\nfunction first(n Num = checked(3)) returns Num\n\treturn n\nend 'first'\n\n"
+
+let defaultsAround = "function second(items Nums = [first()]) returns borrowed Nums\n\treturn items\nend 'second'\n\nfunction third(items Nums = second()) returns Count\n\treturn items.count()\nend 'third'\n\n"
+
+test 'a panic in a default that others leave out names each of them, and in one that a function leaves out the function alone'
+	requireValuesNamed("default", nested: "{panickingDefault}{defaultsAround}{mainEnding("third()")}", parts: ["(in export::second.items value)", "inlined export::checked called at ", "<fragment>:13:", "inlined export::first.n value called at ", "<fragment>:17:", "(in export::main)"], read: "{panickingDefault}{mainEnding("first()")}")
+end 'a panic in a default that others leave out names each of them, and in one that a function leaves out the function alone'
 
 // callsBeside is how many calls a list holds, those only likely not counted, before and after the calls it leaves out, and how many those are.
 type CallsBeside
@@ -252,8 +273,7 @@ test 'a failure on a thread of the scheduler lists a runtime stack, and a deadlo
 	let run = runtimeTraced("runtime-stack", source: failsOnThreadSource)
 	requireInOrder(run.stderr, parts: ["fatal error: raised on a thread\nstack trace, build ", "\nruntime stack: 0x", "\ngreen thread 0x"], what: "a failure on a thread of the scheduler")
 	let deadlock = programTraced("deadlock", source: heldServiceSource)
-	requireInOrder(deadlock.stderr, parts: ["fatal error: all green threads are asleep - deadlock!\n", "\nstack trace, build ", "\ngreen thread 0x"], what: "a deadlock")
-	if deadlock.stderr.contains(runtimeStackHead) then panic("panic trace: a deadlock lists a runtime stack: {deadlock.stderr}")
+	requireInOrderWithout(deadlock.stderr, parts: ["fatal error: all green threads are asleep - deadlock!\n", "\nstack trace, build ", "\ngreen thread 0x"], left: runtimeStackHead, what: "a deadlock")
 end 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
 
 // requireFaultWhileListing holds a test of the runtime that faults while it writes a trace to exit 2, the parts of what it was writing,

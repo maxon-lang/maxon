@@ -891,7 +891,7 @@ end 'neededConditions'
 
 // visitStored follows the stored code that site runs (ast.storedCodeAt) to the uses of each, in the module that holds it, with
 // its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so, or
-// where stored code reads a value, in the value's stub (noteValueStub).
+// where other stored code reads it, in its stub (noteValueStub).
 // Such code runs inside the code that reads it, so code met inside itself at the same type arguments is refused
 // (refuseEndless), and so is a parameter's default whose type arguments nest without end, which never meets itself again.
 function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
@@ -918,7 +918,7 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			continue 'each'
 		end 'growing'
 		let given = witnesses.unwrap()
-		if ast.storedRead(p, ms: ms, code: code, inStored: found.stored.inside.count() > 0).callsStub() then noteValueStub(p, ms: ms, code: code, given: given, found: found)
+		if readOf(p, ms: ms, code: code, inStored: found.stored.inside.count() > 0).callsStub() then noteValueStub(p, ms: ms, code: code, given: given, found: found)
 		ast.enterExpr(p, module: code.module, node: code.node)
 		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
 		// A step where the code is read again too, so that how many come before a use does not hang on what was read before.
@@ -944,7 +944,13 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	found.stored.read.truncate(from)
 end 'visitStored'
 
-// noteValueStub adds the stub of code, a value that stored code reads, to those found. What the value needs is found where the
+// readOf is how a read of code takes it, a value (ast.storedRead) or a default (ast.defaultRead).
+function readOf(p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, inStored bool) returns ast.StoredRead
+	if code.isDefault() then return ast.defaultRead(p, ms: ms, code: code, inStored: inStored)
+	return ast.storedRead(p, ms: ms, code: code, inStored: inStored)
+end 'readOf'
+
+// noteValueStub adds the stub of code, which other stored code reads, to those found. What the value needs is found where the
 // search follows the read, as the stub's lowering runs it.
 function noteValueStub(p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, given ast.WitnessList, mutates found InstanceSet)
 	let stub = valueStubOf(p, ms: ms, code: code, given: given)
@@ -959,9 +965,18 @@ function valueStubOf(p ast.Project, mutates ms ast.ModuleState, code ast.StoredC
 		some(stub) then return stub
 		none then break
 	end 'made'
-	let typing = p.typingAt(ast.modIndex(code.module))
-	let t = ast.substituteType(ms.types, reads: p.types, t: ast.nodeType(typing, node: code.node), params: code.params, args: code.args)
-	return ast.valueStub(ms.funcs, code: code, witnesses: witnesses, holder: codeHolder(p, code: code), t: t)
+	let written = code.takenAs if code.isDefault() else ast.nodeType(p.typingAt(ast.modIndex(code.module)), node: code.node)
+	let t = ast.substituteType(ms.types, reads: p.types, t: written, params: code.params, args: code.args)
+	let result = match readOf(p, ms: ms, code: code, inStored: true) 'read'
+		keeper(ends) gives ast.keeperType(ms.types, reads: p.types, b: p.builtins, ends: ends)
+		stub gives t
+		inPlace or
+		integer gives panic("ir: a stub of stored code that has none")
+	end 'read'
+	var holder = codeHolder(p, ms: ms, code: code)
+	if code.declaredBy != ast.noFunc then holder.name = "{ast.nameInModule(p, ms: ms, f: code.declaredBy)}.{holder.name}"
+	let given = not code.isDefault() or ast.defaultGives(p, ms: ms, code: code)
+	return ast.valueStub(ms.funcs, code: code, witnesses: witnesses, holder: holder, t: t, result: result, given: given)
 end 'valueStubOf'
 
 // useRunning is the call at site of module that runs a default of the function declaredBy, by leaving its argument out, and
@@ -1016,17 +1031,21 @@ end 'storedBefore'
 // storedName is how a diagnostic names stored code: a parameter's default by its function and the parameter, a field's by its
 // type and the field, a raw value by its type and the case, and a constant by its name.
 function storedName(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns String
+	let name = codeHolder(p, ms: ms, code: code).name.clone()
+	if code.declaredBy == ast.noFunc then return name
+	return "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: code.declaredBy)}.{name}"
+end 'storedName'
+
+// codeHolder is the constant, the parameter, the field or the case that holds code: a parameter by its own name, and any other
+// as a diagnostic names it.
+function codeHolder(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns ast.MemberCode
 	if code.declaredBy != ast.noFunc 'parameter'
-		for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: code.declaredBy).params 'params'
-			if param.defaultExpr == code.node then return "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: code.declaredBy)}.{param.name}"
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: code.declaredBy)
+		for param in entry.params 'params'
+			if param.defaultExpr == code.node then return ast.MemberCode.make(param.name.clone(), declared: entry.nodeID, node: code.node)
 		end 'params'
 		panic("ir: a function's stored code is the default of none of its parameters")
 	end 'parameter'
-	return codeHolder(p, code: code).name.clone()
-end 'storedName'
-
-// codeHolder is the constant, the field or the case that holds code, no parameter's default, as a diagnostic names it.
-function codeHolder(p ast.Project, code ast.StoredCode) returns ast.MemberCode
 	for decl in p.moduleAt(ast.modIndex(code.module)).decls 'decls'
 		let held = heldAt(decl, node: code.node)
 		if held.isSome() then return held.unwrap()

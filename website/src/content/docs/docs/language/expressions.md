@@ -15,7 +15,7 @@ From highest to lowest:
 4. **Multiplicative**: `*` `/` `mod`
 5. **Additive**: `+` `-`
 6. **Shift**: `shl` `shr`
-7. **Comparison**: `==` `!=` `<` `>` `<=` `>=` `is` `is not`
+7. **Comparison**: `==` `!=` `<` `>` `<=` `>=`
 8. **AND**: `and`
 9. **XOR**: `xor`
 10. **OR**: `or`
@@ -158,18 +158,6 @@ function it calls (**E3187**, reported at the method). Operands are only read, s
 `var`, a field or an expression compares alike; where an interface requires such a method with a receiver or an operand
 that is not `let`, the operator is **E3187** and the method is called by name. Where the method throws, the comparison
 throws as the written call does: it needs a `try` (**E3057**), as in `try a == b otherwise false`.
-
-## Reference Identity Operators
-
-`a is b` is `true` when two names refer to the **same** record; `a is not b` is its negation. They apply only
-to heap records — on numbers, on `bool`, and on an
-[inline packed record](/docs/language/composite-types/#inline-packed-records) (whose value is a word, not a record) they are an error.
-
-```maxon fragment
-function sameRecord(a Point, b Point) returns bool
-	return a is b
-end 'sameRecord'
-```
 
 ## Logical and Bitwise Operators
 

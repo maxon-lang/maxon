@@ -5,6 +5,8 @@
 function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList)
 	let fi = prog.symbols.count()
 	let declared = f.ownDecl()
+	// Only a closure captures: one with no declaration of its own is the body of a keeper (ir.keeperBody).
+	let takesClosure = f.captureOwned.count() > 0
 	var accesses = ir.ParamAccessList.create(0)
 	if declared.isSome() 'declared'
 		let decl = declared.clone().unwrap()
@@ -13,9 +15,12 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 		end 'closure' else 'function'
 			accesses = ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl)
 		end 'function'
-	end 'declared'
+	end 'declared' else if takesClosure 'keeper'
+		accesses.push(ir.ParamAccess.changes)
+	end 'keeper'
 	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), regs: f.regs.count(), frameBoxes: f.frameBoxes, accesses: accesses)
 	try prog.fnPlacesResult.set(fi, value: f.takesArea and not f.lendsResult) otherwise panic("Program.fnPlacesResult: an index past the end")
+	try prog.fnTakesClosure.set(fi, value: takesClosure) otherwise panic("Program.fnTakesClosure: an index past the end")
 	if declared.isSome() then addDeclared(prog, p: p, f: f, fi: fi, decl: declared.unwrap())
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
 	try prog.fnEndsState.set(fi, value: f.endsState) otherwise panic("Program.fnEndsState: an index past the end")

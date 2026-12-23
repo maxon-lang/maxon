@@ -34,12 +34,17 @@ function visitClosureExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		body.captureTypes.push(t)
 		body.captureOwned.push(owned)
 	end 'captures'
+	return closureOf(l, body: body, captures: captures)
+end 'visitClosureExpr'
+
+// closureOf makes a closure of body that holds captures.
+function closureOf(mutates l Lowerer, consumes body IrFunction, captures RegList) returns Reg
 	let index = l.b.body(body)
 	let d = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.closureInstr(d, body: index, captures: captures)
 	emit(l, i: instr)
 	return d
-end 'visitClosureExpr'
+end 'closureOf'
 
 // functionValue makes a closure of a function named as a value, which captures nothing.
 function functionValue(mutates l Lowerer, fn ast.FuncID) returns Reg
@@ -49,13 +54,22 @@ function functionValue(mutates l Lowerer, fn ast.FuncID) returns Reg
 	return d
 end 'functionValue'
 
+// callClosure calls target, a function value of the type t, with args, and leaves its result in dst: placed is whether the last of
+// args is the area it writes it to.
+function callClosure(mutates l Lowerer, p ast.Project, ms ast.ModuleState, target Reg, args RegList, t ast.TypeID, dst Reg, placed bool)
+	let sig = valueSignature(p, ms: ms, t: t, wide: l.b.f.wideArgs)
+	let owns = valueOwnership(p, ms: ms, t: t, wide: l.b.f.wideArgs)
+	let instr = l.b.callValueInstr(dst, target: target, args: args, sig: sig, owns: owns, placed: placed)
+	emit(l, i: instr)
+end 'callClosure'
+
 // captureRead is the word a closure's body reads of what the closure captured: a borrow of the value the closure holds,
 // which it keeps for every call, or the address of a variable that a mutating closure changes.
 function captureRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
 	let closure = paramReg(l, index: 0, kind: IrKind.kindManaged)
 	var kind = IrKind.kindScalar
 	if not capturesAddress(l, loc: loc) then kind = kindOf(l, p: p, ms: ms, t: loc.ty)
-	return readField(l, obj: closure, offset: captureOffset(loc), kind: kind)
+	return readField(l, obj: closure, offset: captureOffset(loc.paramIndex), kind: kind)
 end 'captureRead'
 
 // capturesAddress is whether the closure holds, for its body's local loc, the address of what it captured rather than the
@@ -64,9 +78,9 @@ function capturesAddress(l Lowerer, loc ast.LocalEntry) returns bool
 	return loc.captureConv == ast.Convention.convMutates or (loc.isSelf and isByRef(l, local: loc))
 end 'capturesAddress'
 
-// captureOffset is where the closure holds what its body's local loc captured.
-function captureOffset(loc ast.LocalEntry) returns Count
-	return try closureCapturesOffset + loc.paramIndex * closureCaptureBytes otherwise panic("lower: a capture past memory")
+// captureOffset is where a closure holds its capture at index.
+function captureOffset(index Count) returns Count
+	return try closureCapturesOffset + index * closureCaptureBytes otherwise panic("lower: a capture past memory")
 end 'captureOffset'
 
 // refAddress is the address of the caller's place that a local passed by address stands for: a parameter's, the one a
@@ -75,7 +89,7 @@ function refAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	if loc.isCapture and loc.captureConv == ast.Convention.convConsumes 'owned'
 		let closure = paramReg(l, index: 0, kind: IrKind.kindManaged)
 		let d = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newFieldAddr(d, obj: closure, offset: captureOffset(loc)))
+		emit(l, i: newFieldAddr(d, obj: closure, offset: captureOffset(loc.paramIndex)))
 		return d
 	end 'owned'
 	if loc.isCapture then return captureRead(l, p: p, ms: ms, loc: loc)

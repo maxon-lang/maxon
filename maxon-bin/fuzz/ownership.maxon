@@ -100,6 +100,7 @@ enum OwnershipDoor
 	markedKept
 	markedNested
 	valueInFlight
+	nestedDefault
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
@@ -177,6 +178,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		markedKept gives "a borrow from a payload lent to change, held while the payload is written"
 		markedNested gives "a lent payload matched again, and written while its own payload is lent"
 		valueInFlight gives "a value in flight while a failure after it is handled"
+		nestedDefault gives "a default that leaves out others in turn"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -248,6 +250,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		markedKept gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated, and a part of a string until it is joined: a change of an overlapping place meanwhile, the write of a lent payload p among them, is E3186"
 		markedNested gives "The subject ... is not used in that arm, read or written (E3186): a lent payload p that is matched with mutates is such a subject of the inner arm"
 		valueInFlight gives "A failure drops only what was computed inside its own try: values computed before it, for a call or a literal that has not run, stay in flight while the handler runs, and each way out answers for what it leaves, a throw down to what the try that catches it leaves, or everything where it leaves the function, a return everything but its own operand, break and continue what came into flight since the loop or match they leave, and a panic nothing. A literal takes its parts as a call takes its arguments: what a value moved into an argument or a part lent may be read by the later ones and in their handlers, and is stale past the call or the literal that takes it, and past the exit that drops it (E3186). An error thrown may not borrow from a value that is dropped before the error is handled (E3927)."
+		nestedDefault gives "What the default makes lives as long as an argument written there would: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement only where a binding keeps it, as it keeps a value reached through the fallback of a lent try"
 	end 'door'
 end 'ownershipDoorRule'
 
@@ -324,7 +327,8 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		hookScope or
 		lazyBeside or
 		constantChanged or
-		valueInFlight gives false
+		valueInFlight or
+		nestedDefault gives false
 	end 'door'
 end 'ownershipDoorSeen'
 
@@ -398,7 +402,8 @@ function takesCondition(door OwnershipDoor) returns bool
 		markedMoved or
 		markedKept or
 		markedNested or
-		valueInFlight gives false
+		valueInFlight or
+		nestedDefault gives false
 	end 'door'
 end 'takesCondition'
 
@@ -1105,7 +1110,8 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		markedMoved or
 		markedKept or
 		markedNested or
-		valueInFlight gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		valueInFlight or
+		nestedDefault gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -1438,7 +1444,8 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		markedMoved or
 		markedKept or
 		markedNested or
-		valueInFlight gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		valueInFlight or
+		nestedDefault gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -1732,6 +1739,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		markedKept gives markedKeptCase(d, calm: calm)
 		markedNested gives markedNestedCase(d, calm: calm)
 		valueInFlight gives valueInFlightCase(d, helper: helper, calm: calm)
+		nestedDefault gives nestedDefaultCase(d, helper: helper)
 	end 'door'
 end 'caseText'
 
@@ -1875,7 +1883,7 @@ type OwnershipGen
 		return OwnershipGen{rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine}
 	end 'new'
 
-	// draw chooses the seed's doors and its cases.
+	// draw chooses the seed's doors and its cases, the last ones of nested defaults whatever the doors.
 	function draw(mutates self)
 		let doors = everyOwnershipDoor()
 		for at in rng.swarm(doors.count()) 'enabled'
@@ -1886,6 +1894,9 @@ type OwnershipGen
 			let door = try enabled.get(rng.pick(enabled.count())) otherwise panic("fuzz: a draw past the enabled doors")
 			draws.push(CaseDraw.draw(rng, door: door))
 		end 'cases'
+		for _ in 0 upto nestedCases 'nested'
+			draws.push(CaseDraw.draw(rng, door: OwnershipDoor.nestedDefault))
+		end 'nested'
 	end 'draw'
 
 	// line is the line of the source the next line written is.

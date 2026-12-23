@@ -44,6 +44,14 @@ type DefaultKeeping
 	static function make(consumes sites ast.DefaultSites, consumes values ast.KeptValues) returns DefaultKeeping
 		return DefaultKeeping{sites: sites, values: values}
 	end 'make'
+
+	// keepsAny is whether a value that the binding keeps is made in the default that the sites lead to.
+	function keepsAny() returns bool
+		for value in values 'values'
+			if value.isUnder(sites) then return true
+		end 'values'
+		return false
+	end 'keepsAny'
 end 'DefaultKeeping'
 
 typealias ExprRefList = Array with ExprRef
@@ -521,9 +529,18 @@ type Lowerer
 	var constantRuns as ast.ConstantRuns
 	// inStored is whether the code being lowered is stored code (ast.StoredCode), in place or in the function that holds it.
 	var inStored as bool
+	// endingKeeper is the type of a keeper that is called where it ends (ast.keeperType), and none where the function owns none.
+	var endingKeeper as ast.TypeID
+	// taken is the expression that gives the default being lowered to what takes it there, where the ownership pass, which
+	// judges a default once for every site, did not mark it consumed (takenDefault).
+	var taken as Option with ExprRef
+	// outlives is whether what the function gives may name what its code keeps in its frame, as a keeper's default may: heldBoxes
+	// are the boxes of the heap that stand for it (frameWords).
+	var outlives as bool
+	var heldBoxes as HeldBoxes
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, endingKeeper: ast.noType, taken: Option.none, outlives: false, heldBoxes: HeldBoxes.create(0)}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -617,16 +634,20 @@ end 'DefaultReader'
 function enterDefault(mutates l Lowerer, p ast.Project, site Option with ast.DefaultSite) returns DefaultReader
 	let reader = DefaultReader.make(l.inStored, keeping: l.keeping.clone())
 	if not site.isSome() then return reader
-	let left = site.clone().unwrap()
 	l.inStored = true
-	let recorded = ast.keptInDefault(p.typingAt(ast.modIndex(left.module)), site: left)
-	var sites = ast.DefaultSites.create(0)
-	if recorded.count() == 0 then sites = l.keeping.sites.clone()
-	sites.push(left)
-	let values = l.keeping.values.clone() if recorded.count() == 0 else recorded
-	l.keeping = DefaultKeeping.make(sites, values: values)
+	l.keeping = keepingAt(l, p: p, site: site.clone().unwrap())
 	return reader
 end 'enterDefault'
+
+// keepingAt is what a binding keeps of the default that site leaves out.
+function keepingAt(l Lowerer, p ast.Project, site ast.DefaultSite) returns DefaultKeeping
+	let recorded = ast.keptInDefault(p.typingAt(ast.modIndex(site.module)), site: site)
+	var sites = ast.DefaultSites.create(0)
+	if recorded.count() == 0 then sites = l.keeping.sites.clone()
+	sites.push(site.clone())
+	let values = l.keeping.values.clone() if recorded.count() == 0 else recorded
+	return DefaultKeeping.make(sites, values: values)
+end 'keepingAt'
 
 function leaveDefault(mutates l Lowerer, consumes reader DefaultReader)
 	var outer = reader
@@ -1015,12 +1036,14 @@ end 'emitWhen'
 // emitDropReg, emitDropSlot and emitDropAt are the door of every drop the compiled code makes: the drop, and after it the
 // settling of the promises it queued (emitSettleDrops).
 function emitDropReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, src Reg, ty ast.TypeID, shell bool = false)
+	if l.endingKeeper != ast.noType and ty == l.endingKeeper then callKeeper(l, p: p, ms: ms, keeper: src, ty: ty)
 	let instr = l.b.drop(src, ty: ty, shell: shell)
 	emit(l, i: instr)
 	emitSettleDrops(l, p: p, ms: ms, ty: ty)
 end 'emitDropReg'
 
 function emitDropSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count, ty ast.TypeID)
+	if l.endingKeeper != ast.noType and ty == l.endingKeeper then callHeldKeeper(l, p: p, ms: ms, slot: slot, ty: ty)
 	let instr = l.b.dropSlot(slot, ty: ty)
 	emit(l, i: instr)
 	emitSettleDrops(l, p: p, ms: ms, ty: ty)

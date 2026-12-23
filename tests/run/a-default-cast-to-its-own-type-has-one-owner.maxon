@@ -1,0 +1,110 @@
+// A default written with a cast to the type it has, through a try that hands its value on or not, gives its value to the parameter or
+// the field that takes it, once: in a function's own code, and in the default that leaves it out.
+// unsupported-targets: wasm32-wasi
+//> consumed 7 7
+//> fields 2 2 7 4 4
+//> ends make 2; end 2; 2; make 3; 3; end 3; .
+typealias Tag = int(0 to 100000)
+
+typealias Tags = Array with Tag
+
+typealias Names = Array with String
+
+enum Miss implements Error
+	absent
+end 'Miss'
+
+function made(n Tag) returns Tags
+	return [n, 5]
+end 'made'
+
+function first(items Tags) returns Tag
+	return try items.get(0) otherwise 0
+end 'first'
+
+function found(n Tag) returns Tags throws Miss
+	if n == 0 then throw Miss.absent
+	return [n, 5]
+end 'found'
+
+function text(n Tag) returns String
+	return "a long string of no inline kind {n}"
+end 'text'
+
+function takes(consumes t Tags = made(1) as Tags, consumes s String = "a long string of no inline kind {made(1).count()}" as String, consumes u Tags = [7, 8] as Tags, v Tags = made(4) as Tags, consumes w Tags = try found(1) otherwise panic("absent"), consumes x Tags = (try found(1) otherwise panic("absent")) as Tags, consumes y String = "plain" as String) returns Tag
+	let counted = t.count() == 2 and u.count() == 2 and v.count() == 2 and w.count() == 2 and x.count() == 2
+	return 7 if counted and s.count() > 3 and y == "plain" else 0
+end 'takes'
+
+function consumed(n Tag = takes())
+	print("consumed {n} {takes()}\n")
+end 'consumed'
+
+type Fields
+	export var a = made(1) as Tags
+	export var b = (try found(1) otherwise panic("absent")) as Tags
+	export var c = text(1) as String
+	export var d = [text(1), text(2), text(3), text(4)] as Names
+	export var e as Tag
+
+	static function of(e Tag) returns Self
+		return Self{e: e}
+	end 'of'
+
+	function digest() returns Tag
+		return 7 if a.count() == 2 and b.count() == 2 and c == text(1) and d.count() == 4 else 0
+	end 'digest'
+
+	static function shown(a Count = (function() gives Self{e: 1}.a.count())(), b Count = (function() gives Self{e: 1}.b.count())(), c Tag = (function() gives Self{e: 1}.digest())(), d Count = (function() gives Self{e: 1}.d.count())())
+		print("fields {a} {b} {c} {d} {Self.of(1).d.count()}\n")
+	end 'shown'
+end 'Fields'
+
+function nap(tag Tag) returns Tag
+	sleep(60000)
+	print("end {tag}; ")
+	return tag
+end 'nap'
+
+type Nap
+	export var tag as Tag
+	export var items as Tags
+	export var p as Promise with Tag
+
+	static function start(tag Tag) returns Self
+		print("make {tag}; ")
+		return Self{tag: tag, items: [tag], p: async nap(tag)}
+	end 'start'
+end 'Nap'
+
+function itemsOf(n Nap) returns borrowed Tags
+	Scheduler.yield()
+	return n.items
+end 'itemsOf'
+
+type Ending
+	export var c = itemsOf(Nap.start(2)).clone() as Tags
+	export var d as Tag
+
+	static function shown(n Tag = (function() gives first(Self{d: 1}.c))())
+		print("{n}; ")
+	end 'shown'
+end 'Ending'
+
+function given(consumes items Tags = itemsOf(Nap.start(3)).clone() as Tags) returns Tag
+	return first(items)
+end 'given'
+
+function ends(n Tag = given())
+	print("{n}; ")
+end 'ends'
+
+function main() returns ExitCode
+	consumed()
+	Fields.shown()
+	print("ends ")
+	Ending.shown()
+	ends()
+	print(".\n")
+	return 0
+end 'main'

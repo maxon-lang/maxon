@@ -1,0 +1,275 @@
+// A default that other stored code reads is a call of its stub (ast.valueStub, ast.defaultRead). One that lends gives a keeper
+// (ast.keeperType), since what it lends lies in what the stub's scope would drop: a closure that only the compiler makes. Its
+// first capture is the default, which it owns where making the default gives a value (ast.defaultGives), until a reader that owns
+// what it reads takes it, and borrows otherwise; the rest are what the scope held, the last made first, so that the end of the
+// keeper drops them as the scope would have. The reader owns the keeper as long as it would have owned those values, had it made
+// the default in place.
+//
+// The stub's frame ends as it returns, and what a default lends may name words of the frame at any depth: the box of an
+// interface value, whose value is the address of a record held in place. So the stub that gives a keeper has no words of its
+// frame to lend: each frame area and frame box that the code of the default asks for (frameWords, frameInterface,
+// copyInterface) is a box of the heap, which the keeper owns too. Verifier.frameStaysHome holds every stub to it.
+
+// lowerHeldDefault lowers the body of the stub of a default, which gives the default at node or its keeper.
+function lowerHeldDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns IrFunction
+	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).clone()
+	pushScope(l, block: true)
+	l.inStored = true
+	l.writtenElsewhere = true
+	let keeps = stub.retTy != stub.heldAs
+	let ends = keeps and ast.funcMutatesCaptures(ms.types, reads: p.types, t: stub.retTy)
+	if ends then l.endingKeeper = stub.retTy
+	let entry = l.cur
+	if keeps 'keeps'
+		l.outlives = true
+		l.cur = l.b.newBlock()
+	end 'keeps'
+	let body = l.cur
+	let e = ExprRef.make(l.module, node: node)
+	enterExpr(l, p: p, e: e)
+	let locals = enterValue(l, p: p, ms: ms, e: e)
+	var v as Reg
+	if stub.heldGiven 'given'
+		v = takenDefault(l, p: p, ms: ms, e: node, t: stub.heldAs).value
+	end 'given' else 'lent'
+		v = lowerConverted(l, p: p, ms: ms, e: node, target: stub.heldAs)
+	end 'lent'
+	if not ends then requireUnseen(l, p: p, ms: ms)
+	if keeps then v = keeperOf(l, p: p, ms: ms, v: v, t: stub.heldAs, given: stub.heldGiven)
+	popPending(l, n: 0)
+	leaveValue(l, outer: locals)
+	let result = placedResult(l, p: p, ms: ms, v: v, t: stub.retTy)
+	leaveReturn(l, p: p, ms: ms, value: Option.some(result), storeSlot: l.resultWords == 0)
+	if keeps then makeHeldBoxes(l, entry: entry, body: body)
+	return l.b.finish()
+end 'lowerHeldDefault'
+
+// requireUnseen holds that the scope of the stub of a default is left with nothing whose drop a program may see: ast.leavesSeen,
+// which finds what is left in the text of the default, said so to every reader.
+function requireUnseen(l Lowerer, p ast.Project, mutates ms ast.ModuleState)
+	for d in l.scopeAt(table.predecessor(l.scopes.count())).drops 'drops'
+		if ast.releasesOnDrop(ms.types, reads: p.types, t: d.ty) then panic("lower: the default that {irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)} gives leaves a {ast.typeName(ms.types, reads: p.types, t: d.ty)}, whose end a program sees and ast.leavesSeen did not find")
+	end 'drops'
+end 'requireUnseen'
+
+// keeperOf is a new keeper of v, a default of the type t, which the keeper owns where given says so, and of all that the scope
+// of the stub holds, which it takes over.
+function keeperOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID, given bool) returns Reg
+	var held = Captures.create(0)
+	held.push(Capture.make(v, ty: capturedAs(l, p: p, ms: ms, t: t), owned: given and owning(regKind(l, v: v))))
+	let top = table.predecessor(l.scopes.count())
+	var drops = exchange(l.scopeAt(top).drops, value: PendingList.create(0))
+	l.scopeAt(top).ladders.clear()
+	while drops.count() > 0 'drops'
+		let d = drops.pop()
+		if d.inSlot 'slot'
+			let kept = keeperOfSlot(l, p: p, ms: ms, slot: d.slot, ty: d.ty)
+			held.push(Capture.make(kept, ty: ownKeeperType(l, p: p, ms: ms), owned: true))
+		end 'slot' else 'reg'
+			held.push(Capture.make(d.reg, ty: d.ty, owned: true))
+		end 'reg'
+	end 'drops'
+	for box in l.heldBoxes 'boxes'
+		held.push(Capture.make(box.owner, ty: ast.noType, owned: true))
+	end 'boxes'
+	return newKeeper(l, p: p, ms: ms, held: held)
+end 'keeperOf'
+
+// capturedAs is the type of a keeper's capture of a default of the type t, which is no more than an address, of no type, where the
+// default is held in place.
+function capturedAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	return match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(_) gives ast.noType
+		heldWord or
+		heldString or
+		heldBox or
+		heldTagged gives t
+		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'capturedAs'
+
+// ownKeeperType is the type of the keeper that the stub being lowered gives.
+function ownKeeperType(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.TypeID
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
+end 'ownKeeperType'
+
+// keeperOfSlot is a keeper of what slot holds, of the type ty, or of nothing where the path taken put nothing there.
+function keeperOfSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count, ty ast.TypeID) returns Reg
+	let made = l.b.f.newSlot(IrKind.kindManaged)
+	let filled = l.b.newBlock()
+	let vacant = l.b.newBlock()
+	let join = l.b.newBlock()
+	let there = isHeld(l, slot: slot)
+	branch(l, cond: there, ifTrue: filled, ifFalse: vacant, next: filled)
+	var held = Captures.create(0)
+	held.push(Capture.make(fetch(l, slot: slot), ty: ty, owned: true))
+	let full = newKeeper(l, p: p, ms: ms, held: held)
+	emit(l, i: newStoreSlot(made, src: full, borrow: false))
+	goTo(l, target: join)
+	l.cur = vacant
+	let none = newKeeper(l, p: p, ms: ms, held: Captures.create(0))
+	emit(l, i: newStoreSlot(made, src: none, borrow: false))
+	goTo(l, target: join)
+	return fetch(l, slot: made)
+end 'keeperOfSlot'
+
+// Capture is a value of the type ty that a keeper holds, and whether the keeper owns it: of none (ast.noType), it is the address of
+// words, or, where the keeper owns it, a box of words that no type owns, whose drop is its free.
+type Capture
+	var value as Reg
+	var ty as ast.TypeID
+	var owned as bool
+
+	static function make(value Reg, ty ast.TypeID, owned bool) returns Self
+		return Self{value: value, ty: ty, owned: owned}
+	end 'make'
+end 'Capture'
+
+typealias Captures = Array with Capture
+
+// newKeeper is a new keeper of held.
+function newKeeper(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, held Captures) returns Reg
+	let body = keeperBody(l, p: p, ms: ms, held: held)
+	var captures = RegList.create(0)
+	for capture in held 'captures'
+		captures.push(capture.value)
+	end 'captures'
+	return closureOf(l, body: body, captures: captures)
+end 'newKeeper'
+
+// keeperBody is the body of a keeper of held: where a program sees the end of what the keeper owns (ast.keeperType), it ends each
+// value in turn, as a scope does, and leaves its place empty for the drop of the keeper. It is never called in any other.
+function keeperBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, held Captures) returns IrFunction
+	var inner = Lowerer.new(exchange(l.instances, value: InstanceSet.new()))
+	inner.module = l.module
+	inner.mi = l.mi
+	inner.endingKeeper = l.endingKeeper
+	inner.b.keepsSpans = l.b.keepsSpans
+	inner.b.start(l.fn, name: closureBodyName(l, p: p, ms: ms), paramCount: 1)
+	inner.b.f.declIsEnclosing = true
+	positionAt(inner, p: p, offset: p.moduleAt(l.mi).tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).nodeID))
+	inner.cur = inner.b.newBlock()
+	if l.endingKeeper != ast.noType 'ends'
+		let keeper = paramReg(inner, index: 0, kind: IrKind.kindManaged)
+		for (i, capture) in held.enumerated() 'captures'
+			if capture.owned and capture.ty != ast.noType then endCapture(inner, p: p, ms: ms, keeper: keeper, at: i as Count, ty: capture.ty)
+		end 'captures'
+	end 'ends'
+	let none = konst(inner, value: 0 as Word)
+	inner.b.terminate(inner.cur, t: newRet(none))
+	var body = inner.b.finish()
+	for capture in held 'held'
+		body.captureTypes.push(capture.ty)
+		body.captureOwned.push(capture.owned)
+	end 'held'
+	adoptBody(l, inner: inner, body: body)
+	return body
+end 'keeperBody'
+
+// endCapture ends the capture at, of the type ty, of keeper, whose body l lowers, and leaves its place empty. A reader may have
+// taken it.
+function endCapture(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, keeper Reg, at Count, ty ast.TypeID)
+	if ty == l.endingKeeper 'keeper'
+		let held = takeField(l, box: keeper, offset: captureOffset(at), kind: IrKind.kindManaged)
+		emitDropReg(l, p: p, ms: ms, src: held, ty: ty)
+		return
+	end 'keeper'
+	let place = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFieldAddr(place, obj: keeper, offset: captureOffset(at)))
+	emitDropAt(l, p: p, ms: ms, addr: place, ty: ty)
+end 'endCapture'
+
+// callKeeper ends what keeper, of the type ty, owns.
+function callKeeper(mutates l Lowerer, p ast.Project, ms ast.ModuleState, keeper Reg, ty ast.TypeID)
+	callClosure(l, p: p, ms: ms, target: keeper, args: RegList.create(0), t: ty, dst: noReg, placed: false)
+end 'callKeeper'
+
+// callHeldKeeper is callKeeper of the keeper that slot holds, if it holds one.
+function callHeldKeeper(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, ty ast.TypeID)
+	let there = isHeld(l, slot: slot)
+	let done = whenBegin(l, cond: there)
+	let keeper = load(l, slot: slot)
+	callKeeper(l, p: p, ms: ms, keeper: keeper, ty: ty)
+	goTo(l, target: done)
+end 'callHeldKeeper'
+
+// heldByKeeper is the default of the type t that keeper holds: what the reader takes, where takes says so, leaves its place empty.
+function heldByKeeper(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, keeper Reg, t ast.TypeID, takes bool) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	return takeField(l, box: keeper, offset: captureOffset(0), kind: kind) if takes else readField(l, obj: keeper, offset: captureOffset(0), kind: kind)
+end 'heldByKeeper'
+
+// HeldBox is the box of the heap that stands for the words words of the frame from its frame box box on, where the frame does not
+// outlive what the code lends (Lowerer.outlives). owner is the box, and place the address of its words.
+type HeldBox
+	var box as Count
+	var words as Count
+	var owner as Reg
+	var place as Reg
+
+	static function make(box Count, words Count, owner Reg, place Reg) returns Self
+		return Self{box: box, words: words, owner: owner, place: place}
+	end 'make'
+end 'HeldBox'
+
+typealias HeldBoxes = Array with HeldBox
+
+// heldBoxAt is the box that stands for the words words of the frame from its frame box box on, the same one each time.
+function heldBoxAt(mutates l Lowerer, box Count, words Count) returns HeldBox
+	for held in l.heldBoxes 'boxes'
+		if held.box != box then continue 'boxes'
+		if held.words != words then panic("lower: the words from frame box {box} on are {held.words} and {words}")
+		return held.clone()
+	end 'boxes'
+	let made = HeldBox.make(box, words: words, owner: newReg(l, kind: IrKind.kindManaged), place: newReg(l, kind: IrKind.kindScalar))
+	l.heldBoxes.push(made.clone())
+	return made
+end 'heldBoxAt'
+
+// makeHeldBoxes makes, in the block entry, which the function enters by, the boxes that the code asked for, and goes on in body.
+function makeHeldBoxes(mutates l Lowerer, entry BlockID, body BlockID)
+	l.cur = entry
+	for held in l.heldBoxes.clone() 'boxes'
+		let made = l.b.lentWords(held.owner, words: held.words)
+		emit(l, i: made)
+		emit(l, i: newFieldAddr(held.place, obj: held.owner, offset: 0))
+	end 'boxes'
+	l.b.terminate(entry, t: newJump(body))
+end 'makeHeldBoxes'
+
+// frameWords is the address, in a register of the kind kind, of the words words of the frame from its frame box box on, or of the
+// box that stands for them. It, frameInterface and copyInterface are the doors of what the code keeps in its frame and may lend.
+function frameWords(mutates l Lowerer, words Count, kind IrKind, box Count) returns Reg
+	if l.outlives 'held'
+		let held = heldBoxAt(l, box: box, words: words)
+		return held.place if kind == IrKind.kindScalar else held.owner
+	end 'held'
+	let area = newReg(l, kind: kind)
+	emit(l, i: newFrameArea(area, words: words, box: box, raw: false))
+	return area
+end 'frameWords'
+
+// frameInterface is an interface value of the table t that is lent src, in a frame box of its own, or in the box that stands for it.
+function frameInterface(mutates l Lowerer, consumes t WitnessTable, src Reg) returns Reg
+	let made = newReg(l, kind: IrKind.kindManaged)
+	let instr = l.b.frameBox(made, t: t, src: src)
+	let box = frameBoxBox(instr)
+	emit(l, i: instr)
+	return copyInterface(l, src: made, box: box) if l.outlives else made
+end 'frameInterface'
+
+// copyInterface copies the box of the interface value at src into the frame box box, or into the box that stands for it, and gives
+// its address.
+function copyInterface(mutates l Lowerer, src Reg, box Count) returns Reg
+	if l.outlives 'held'
+		let held = heldBoxAt(l, box: box, words: interfaceWords)
+		emit(l, i: newBoxCopy(src, box: held.owner))
+		return held.owner
+	end 'held'
+	let d = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newFrameCopy(d, src: src, box: box))
+	return d
+end 'copyInterface'
+
+let interfaceWords = ifaceBoxBytes / wordBytes

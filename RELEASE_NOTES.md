@@ -135,6 +135,14 @@ release's version as its heading when the release is cut.
 - A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
   changed a copy, and the element kept its value.
   Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
+- A binding that keeps, as the fallback of a lent `try`, what a default made that another default leaves out keeps all that
+  default made, until the binding's block ends or a later run of its statement replaces it. With
+  `function lent(items Tags = itemsOf(Nap.start(3), b: Nap.start(4))) returns borrowed Tags` and
+  `function outer(items Tags = lent()) returns borrowed Tags`, `let x = try rows.get(9) otherwise outer()` cancels the
+  coroutines of both `Nap`s where the block ends; 0.7.0 cancelled that of the one `x` does not lie in at the end of the
+  statement.
+  Fix: make the value in the function that binds it and pass it, `outer(itemsOf(first, b: second))`, and end what must end
+  sooner there.
 
 #### Loops, iterators and views
 
@@ -322,7 +330,9 @@ release's version as its heading when the release is cut.
 - With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
   27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
 - The stack trace of a panic in the value of a constant that another constant, a raw value or a default reads lists a call for each
-  constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone.
+  constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone. So
+  does that of a panic in a default that another default, a constant or a raw value leaves out: `export::connect.port value`
+  for the default of the parameter `port` of `connect`, and `export::Point.x value` for that of a field.
 
 ### Fixed
 
@@ -362,6 +372,11 @@ release's version as its heading when the release is cut.
 - A `Map` or `Set` holding about 900 or more keys that all gave one `hash()` value, or a handful of values, took memory
   without bound until the program ended with `out of memory`, and keys whose hashes were much alike left empty tables
   behind. Such keys now share a table that grows in place. A program needs no change.
+- A chain of defaults that each leave out the one before twice (`function f2(x Num = add(f1(), b: f1()))`) doubled the time
+  and the memory of the build at every link: 18 ran out of memory.
+- A default of a `consumes` parameter written with a cast to its own type, `consumes items Tags = made(1) as Tags`, leaked its value.
+- An interface value, or a value that is `is noncopyable`, that a default gives a coroutine that its statement does not await, a
+  message or the factory of a service ended the build with a panic. A default that only lends one there is `E3901` at the call.
 
 ## 0.7.0 — 2026-12-23
 

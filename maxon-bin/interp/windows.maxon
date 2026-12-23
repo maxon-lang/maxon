@@ -12,6 +12,15 @@ function borrowsStorage(x ir.Instr) returns bool
 	return false
 end 'borrowsStorage'
 
+// namesOwnWords is whether x takes the address of the words of a box that the function made to lend them (ir.Alloc), which are its own
+// to fill as a frame area is. defOf is 1 more than the instruction that defines each register.
+function namesOwnWords(f ir.IrFunction, x ir.Instr, defOf project.CountList) returns bool
+	if x.op != ir.Opcode.opFieldAddr then return false
+	let made = try defOf.get(try ir.fieldAddrObj(x) as Count otherwise panic("interp: a register that does not exist")) otherwise panic("defOf: index out of range")
+	if made == 0 or f.instrAt(made - 1).op != ir.Opcode.opAlloc then return false
+	return ir.allocLends(f.instrAt(made - 1))
+end 'namesOwnWords'
+
 // buildInfo finds, for each instruction of a function, the calls that hold its result as an argument while the arguments after
 // it are evaluated.
 function buildInfo(mutates vm Vm, f ir.IrFunction, fi Count)
@@ -39,7 +48,7 @@ function buildInfo(mutates vm Vm, f ir.IrFunction, fi Count)
 				let def = try defOf.get(try arg as Count otherwise panic("interp: a register that does not exist")) otherwise panic("defOf: index out of range")
 				if def != 0 'defined'
 					let at = def - 1
-					if borrowsStorage(f.instrAt(at)) 'borrows'
+					if borrowsStorage(f.instrAt(at)) and not namesOwnWords(f, x: f.instrAt(at), defOf: defOf) 'borrows'
 						let entry = info.calls.count()
 						info.calls.push(k)
 						info.blocks.push(bi)

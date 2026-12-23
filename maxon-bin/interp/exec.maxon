@@ -328,6 +328,7 @@ function execAlloc(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if words == 0 then words = 1
 	let o = newBox(vm, words: words)
 	try giveBoxMap(vm, o: o, m: vm.prog.places.boxMapOf(ir.allocTy(f, x: x)), what: "an allocation")
+	if ir.allocLends(x) then vm.h.setLendsWords(o)
 	if ir.allocHasDrop(x) then vm.nativeBoxes.insert(o, value: ir.allocDrop(x).unwrap())
 	vm.setRef(x.dst, o: o)
 end 'execAlloc'
@@ -360,8 +361,9 @@ function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'vacant'
 	let o = try live(vm, o: vm.ref(ir.copySrc(x)), what: "a copy")
-	let copy = try copyObject(vm, o: o, through: vm.num(ir.copySrc(x)))
-	try giveCopyType(vm, o: copy, t: ir.copyTy(f, x: x), what: "a copy")
+	let t = ir.copyTy(f, x: x)
+	let copy = try copyObject(vm, o: o, through: vm.num(ir.copySrc(x)), m: vm.prog.places.copyMapOf(t))
+	try giveCopyType(vm, o: copy, t: t, what: "a copy")
 	let key = keyOf(vm, f: f, r: ir.copySrc(x))
 	vm.setWords(x.dst, n: key, w: handleWord(copy))
 end 'execCopy'
@@ -658,7 +660,7 @@ function frameRecord(mutates vm Vm, at Count, words Count, area bool) returns Co
 	if known != 0 then return known
 	let made = newBox(vm, words: words)
 	vm.h.stampWords(made)
-	if area then try vm.h.oFrameArea.set(made, value: true) otherwise panic("Heap.oFrameArea: an index past the end")
+	if area then vm.h.setLendsWords(made)
 	try vm.fr.boxAt(vm.top).set(at, value: made) otherwise panic("boxAt: index out of range")
 	return made
 end 'frameRecord'
@@ -719,6 +721,21 @@ function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	vm.h.cellWords.set(c, n: n, r: r, lent: true)
 	vm.nameRecord(x.dst, o: o, version: version)
 end 'execFrameCopy'
+
+// execBoxCopy fills a box of the heap that no type owns as execFrameCopy fills a frame box.
+function execBoxCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a copy of an interface value"
+	let from = try live(vm, o: vm.ref(ir.boxCopySrc(x)), what: what)
+	let o = try live(vm, o: vm.ref(ir.boxCopyBox(x)), what: what)
+	let through = vm.num(ir.boxCopySrc(x))
+	let table = try tableOf(vm, o: from, through: through, what: what)
+	let (n, r) = try heldWords(vm, dst: ir.noReg, c: vm.h.field(from, i: boxValueWord), through: through, moves: false, what: what)
+	setBoxTable(vm, o: o, index: table)
+	let c = vm.h.field(o, i: boxValueWord)
+	try changed(vm, c: c, o: 0)
+	raceCell(vm, c: c, write: true)
+	vm.h.cellWords.set(c, n: n, r: r, lent: true)
+end 'execBoxCopy'
 
 // execFrameArea gives the frame area of the frame that runs, a record of as many words as the tuple it holds the borrows
 // of (frameRecord), as the executable's is the same words of the frame. It owns nothing and nothing owns it: the frame keeps

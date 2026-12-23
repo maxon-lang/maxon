@@ -167,9 +167,7 @@ function holdInner(mutates l Lowerer, shape TupleShape, kind IrKind, box Count, 
 end 'holdInner'
 
 function areaAt(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) returns Reg
-	let area = newReg(l, kind: kind)
-	emit(l, i: newFrameArea(area, words: shape.size, box: box))
-	return area
+	return frameWords(l, words: shape.size, kind: kind, box: box)
 end 'areaAt'
 
 // lentTupleArea is a new frame area of the shape shape of a tuple a call lends, which the callee fills (lentTuple), in a
@@ -216,18 +214,9 @@ function innerAt(mutates l Lowerer, tuple Reg, path TupleWords) returns Reg
 	return at
 end 'innerAt'
 
-// copyBox copies the box of the interface value at src into the frame box box, and gives its address.
-function copyBox(mutates l Lowerer, src Reg, box Count) returns Reg
-	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newFrameCopy(d, src: src, box: box))
-	return d
-end 'copyBox'
-
 // boxAddress names the address of the frame box box, which holds an interface value.
 function boxAddress(mutates l Lowerer, box Count) returns Reg
-	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newFrameArea(d, words: ifaceBoxBytes / wordBytes, box: box))
-	return d
+	return frameWords(l, words: interfaceWords, kind: IrKind.kindManaged, box: box)
 end 'boxAddress'
 
 // stageBoxes copies the box of each interface value that the lent tuple src, of the shape shape, holds into a frame box of its
@@ -237,7 +226,7 @@ function stageBoxes(mutates l Lowerer, src Reg, shape TupleShape, first Count)
 	for leaf in shape.leaves() 'leaves'
 		if not leaf.word.content.isInterfaceBox() then continue 'leaves'
 		let from = readLeaf(l, tuple: src, leaf: leaf)
-		_ = copyBox(l, src: from, box: box)
+		_ = copyInterface(l, src: from, box: box)
 		box = table.successor(box)
 	end 'leaves'
 end 'stageBoxes'
@@ -303,7 +292,7 @@ end 'keepLent'
 // keepInterface is keepLent of an interface value.
 function keepInterface(mutates l Lowerer, slot Count, v Reg, borrow bool)
 	let box = slotBoxes(l, slot: slot, count: 1)
-	let kept = copyBox(l, src: v, box: box)
+	let kept = copyInterface(l, src: v, box: box)
 	l.b.emit(l.cur, i: newStoreSlot(slot, src: kept, borrow: borrow))
 end 'keepInterface'
 
@@ -327,7 +316,7 @@ function keepTuple(mutates l Lowerer, slot Count, v Reg, shape TupleShape, borro
 			continue 'leaves'
 		end 'word'
 		let from = boxAddress(l, box: stage) if staged else readLeaf(l, tuple: v, leaf: leaf)
-		let kept = copyBox(l, src: from, box: own)
+		let kept = copyInterface(l, src: from, box: own)
 		storeLeaf(l, tuple: area, leaf: leaf, v: kept)
 		own = table.successor(own)
 		stage = table.successor(stage)
