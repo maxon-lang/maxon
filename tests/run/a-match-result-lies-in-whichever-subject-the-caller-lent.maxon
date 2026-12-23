@@ -1,0 +1,527 @@
+// Pins where a borrowed result that a match binds lies: in a view's element, a tuple's element, a cursor's element, what a
+// try falls back to, what a match or a destructuring chose, one of several parameters through calls and recursion, a
+// throwing function and the handler of its error, a constant, a default made for the call, a literal or a temporary, beside
+// a lazy parameter, and in what a closure captures. An argument that the result does not lie in may change while it is used.
+// with: overwrites
+//> names zero in text of its own that is long enough to lie on the heap
+//> cell zero in text of its own that is long enough to lie on the heap
+//> cell zero in text of its own that is long enough to lie on the heap
+//> other zero in text of its own that is long enough to lie on the heap
+//> tagged in text of its own that is long enough to lie on the heap
+//> other zero in text of its own that is long enough to lie on the heap
+//> other zero in text of its own that is long enough to lie on the heap
+//> other zero in text of its own that is long enough to lie on the heap
+//> cell zero in text of its own that is long enough to lie on the heap
+//> 7
+//> y in text of its own that is long enough to lie on the heap
+//> x in text of its own that is long enough to lie on the heap
+//> y in text of its own that is long enough to lie on the heap
+//> element in text of its own that is long enough to lie on the heap
+//> fallback in text of its own that is long enough to lie on the heap
+//> 7
+//> x in text of its own that is long enough to lie on the heap
+//> 7
+//> x in text of its own that is long enough to lie on the heap
+//> words in text of its own that is long enough to lie on the heap
+//> 7
+//> left in text of its own that is long enough to lie on the heap
+//> nesting in text of its own that is long enough to lie on the heap
+//> trimmed text that is long enough to lie on the heap
+//> field in text of its own that is long enough to lie on the heap
+//> wrapped in text of its own that is long enough to lie on the heap
+//> called in text of its own that is long enough to lie on the heap
+//> 7
+//> paired in text of its own that is long enough to lie on the heap / paired view in text of its own that is long enough to lie on the heap
+//> paired in text of its own that is long enough to lie on the heap / listed one in text of its own that is long enough to lie on the heap
+//> single in text of its own that is long enough to lie on the heap / listed zero in text of its own that is long enough to lie on the heap
+//> single in text of its own that is long enough to lie on the heap / paired view in text of its own that is long enough to lie on the heap
+//> 7
+//> 7 constant text that is quite long enough for the heap
+//> constant text that is quite long enough for the heap 7
+//> second constant text that is quite long
+//> literal fallback
+//> 7 default in text of its own that is long enough to lie on the heap
+//> 7 temporary in text of its own that is long enough to lie on the heap
+//> 7 literal fallback
+//> lazy note
+//> held in text of its own that is long enough to lie on the heap 7
+//> made note in text of its own that is long enough to lie on the heap
+//> 7 made in text of its own that is long enough to lie on the heap
+//> record in text of its own that is long enough to lie on the heap
+//> oneth in text of its own that is long enough to lie on the heap
+//> kept in text of its own that is long enough to lie on the heap 7
+//> captured in text of its own that is long enough to lie on the heap
+
+typealias CellView = ArrayView with Cell
+
+typealias Cells = Array with Cell
+
+typealias CellWalk = ArrayIterator with Cell
+
+typealias TaggedCell = (Cell, Names)
+
+typealias Part = ArrayView with String
+
+typealias Pieces = (String, Part)
+
+typealias Turns = int(0 to 100)
+
+typealias Made = function() returns String
+
+typealias Deeps = Array with Deep
+
+typealias TextList = Array with Text
+
+union Cell
+	rec(r Rec)
+	names(n Names)
+	pair(r Rec, n Names)
+	blank
+end 'Cell'
+
+union Walker
+	one(c CellWalk)
+	none
+end 'Walker'
+
+union Wrap
+	cells(c Cells)
+	tagged(t TaggedCell)
+	nothing
+end 'Wrap'
+
+union Text
+	words(value String)
+	blank
+end 'Text'
+
+union Deep
+	one(value Rec)
+	two(value Rec, more Rec)
+	text(value Text)
+	nothing
+end 'Deep'
+
+union Nested
+	inner(t Text)
+	rec(r Rec)
+	paired(p (Text, Rec))
+	nothing
+end 'Nested'
+
+union Miss implements Error
+	miss
+end 'Miss'
+
+function nameOf(c Cell) returns borrowed String
+	match c 'held'
+		rec(r) then return r.name
+		names(n) then return try n.get(0) otherwise panic("range")
+		pair(r, _) then return r.name
+		blank then panic("blank")
+	end 'held'
+end 'nameOf'
+
+function firstOfAView(view CellView, unused Names) returns borrowed String
+	match try view.get(0) otherwise panic("range") 'held'
+		rec(r) then return r.name
+		names(n) then return try n.get(0) otherwise panic("range")
+		pair(_, n) then return try n.get(0) otherwise panic("range")
+		blank then panic("blank")
+	end 'held'
+end 'firstOfAView'
+
+function throughALocalView(cells Cells, unused Names) returns borrowed String
+	let view = try cells.slice(0, endIndex: 1) otherwise panic("range")
+	return nameOf(try view.get(0) otherwise panic("range"))
+end 'throughALocalView'
+
+function throughAReassignedView(cells Cells, unused Names) returns borrowed String
+	var view = try cells.slice(0, endIndex: 1) otherwise panic("range")
+	view = try view.slice(0, endIndex: 1) otherwise panic("range")
+	return nameOf(try view.get(0) otherwise panic("range"))
+end 'throughAReassignedView'
+
+function throughATupleElement(tagged TaggedCell, other Names) returns borrowed String
+	match tagged.0 'held'
+		rec(r) then return r.name
+		names(_) then return try tagged.1.get(0) otherwise panic("range")
+		pair(r, _) then return r.name
+		blank then panic("blank")
+	end 'held'
+end 'throughATupleElement'
+
+function throughAPayload(wrap Wrap, other Names) returns borrowed String
+	match wrap 'held'
+		cells(c) then return firstOfAView(try c.slice(0, endIndex: 1) otherwise panic("range"), unused: other)
+		tagged(t) then return throughATupleElement(t, other: other)
+		nothing then return try other.get(0) otherwise panic("range")
+	end 'held'
+end 'throughAPayload'
+
+function throughACursorsElement(walker Walker, unused Names) returns borrowed String
+	match walker 'held'
+		one(c) then return nameOf(c.current())
+		none then panic("none")
+	end 'held'
+end 'throughACursorsElement'
+
+function throughATryBetweenTwoViews(a Cells, b Cells, at ElementIndex) returns borrowed String
+	let view = try a.slice(at, endIndex: 9) otherwise try b.slice(0, endIndex: 1) otherwise panic("range")
+	return nameOf(try view.get(0) otherwise panic("range"))
+end 'throughATryBetweenTwoViews'
+
+function throughAViewAMatchChose(a Cells, b Cells, first bool) returns borrowed String
+	let view = match first 'which'
+		true gives try a.slice(0, endIndex: 1) otherwise panic("range")
+		false gives try b.slice(0, endIndex: 1) otherwise panic("range")
+	end 'which'
+	return nameOf(try view.get(0) otherwise panic("range"))
+end 'throughAViewAMatchChose'
+
+function throughDestructuredViews(a Cells, b Cells, first bool) returns borrowed String
+	let (left, right) = (try a.slice(0, endIndex: 1) otherwise panic("range"), try b.slice(0, endIndex: 1) otherwise panic("range"))
+	if first then return nameOf(try left.get(0) otherwise panic("range"))
+	return nameOf(try right.get(0) otherwise panic("range"))
+end 'throughDestructuredViews'
+
+function eitherOf(a Deep, b Deep, first bool) returns borrowed Deep
+	if first then return a
+	return b
+end 'eitherOf'
+
+function wordsOf(t Text) returns borrowed String
+	match t 'held'
+		words(w) then return w
+		blank then return "no words"
+	end 'held'
+end 'wordsOf'
+
+function ofThreeLenders(a Deep, b Deep, words Text, first bool) returns borrowed String
+	match eitherOf(a, b: b, first: first) 'held'
+		one(r) then return r.name
+		two(_, more) then return try more.items.get(0) otherwise panic("range")
+		text(_) then return wordsOf(words)
+		nothing then panic("nothing")
+	end 'held'
+end 'ofThreeLenders'
+
+function even(x Deep, y Deep, turns Turns) returns borrowed String
+	if turns > 0 then return odd(y, y: x, turns: 2)
+	match x 'held'
+		one(r) then return r.name
+		two(r, _) then return r.name
+		text(t) then return wordsOf(t)
+		nothing then return odd(y, y: x, turns: 1)
+	end 'held'
+end 'even'
+
+function odd(x Deep, y Deep, turns Turns) returns borrowed String
+	if turns > 5 then panic("too deep")
+	match y 'held'
+		one(r) then return r.name
+		two(_, _) then return even(x, y: y, turns: 0)
+		text(t) then return wordsOf(t)
+		nothing then return even(x, y: y, turns: 3)
+	end 'held'
+end 'odd'
+
+function ofAnElementOrAFallback(all Deeps, at ElementIndex, fallback Deep) returns borrowed String
+	match try all.get(at) otherwise fallback 'held'
+		one(r) then return r.name
+		two(r, _) then return r.name
+		text(t) then return wordsOf(t)
+		nothing then panic("nothing")
+	end 'held'
+end 'ofAnElementOrAFallback'
+
+function ofItselfTurnedAround(x Deep, y Deep, unused Text) returns borrowed String
+	match x 'held'
+		one(r) then return r.name
+		two(_, _) then return ofItselfTurnedAround(y, y: x, unused: unused)
+		text(_) then return ofItselfTurnedAround(x, y: y, unused: unused)
+		nothing then panic("nothing")
+	end 'held'
+end 'ofItselfTurnedAround'
+
+function orThrow(x Deep, words Text) returns borrowed String throws Miss
+	match x 'held'
+		one(r) then return r.name
+		two(_, _) then throw Miss.miss
+		text(_) then return wordsOf(words)
+		nothing then panic("nothing")
+	end 'held'
+end 'orThrow'
+
+function orWhatTheHandlerMatches(x Deep, words Text) returns borrowed String
+	try 'thrown'
+		return try orThrow(x, words: words)
+	end 'thrown' otherwise 'handled'
+		match words 'held'
+			words(w) then return w
+			blank then panic("blank")
+		end 'held'
+	end 'handled'
+end 'orWhatTheHandlerMatches'
+
+function ofATupleParameter(p (Text, Text)) returns borrowed String
+	match p.1 'held'
+		words(w) then return w
+		blank then return wordsOf(p.0)
+	end 'held'
+end 'ofATupleParameter'
+
+function ofANesting(n Nested) returns borrowed String
+	match n 'held'
+		inner(t) then return wordsOf(t)
+		rec(r) then return r.name
+		paired(p) then return wordsOf(p.0)
+		nothing then panic("nothing")
+	end 'held'
+end 'ofANesting'
+
+function trimmed(t Text) returns borrowed String
+	match t 'held'
+		words(w) then return w.trim()
+		blank then panic("blank")
+	end 'held'
+end 'trimmed'
+
+type Holder
+	var one as Text
+	var many as TextList
+
+	static function make(consumes one Text) returns Self
+		return Self{one: one, many: TextList.create(0)}
+	end 'make'
+
+	function elementOrField() returns borrowed String
+		match try many.get(0) otherwise one 'held'
+			words(w) then return w
+			blank then panic("blank")
+		end 'held'
+	end 'elementOrField'
+end 'Holder'
+
+type Wrapper
+	export var held as Text
+
+	static function make(consumes held Text) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Wrapper'
+
+function sameText(t Text) returns borrowed Text
+	return t
+end 'sameText'
+
+function sameWrapper(w Wrapper) returns borrowed Wrapper
+	return w
+end 'sameWrapper'
+
+function ofAFieldOfACall(w Wrapper) returns borrowed String
+	match sameWrapper(w).held 'held'
+		words(found) then return found
+		blank then panic("blank")
+	end 'held'
+end 'ofAFieldOfACall'
+
+function ofACallOfACall(t Text) returns borrowed String
+	match sameText(sameText(t)) 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'ofACallOfACall'
+
+function viewOf(c Cell) returns Part
+	match c 'held'
+		names(n) then return try n.slice(0, endIndex: 1) otherwise panic("range")
+		pair(_, n) then return try n.slice(0, endIndex: 1) otherwise panic("range")
+		default panic("another case")
+	end 'held'
+end 'viewOf'
+
+function nameAndView(c Cell, d Cell) returns borrowed Pieces
+	match c 'held'
+		pair(r, n) then return (r.name, try n.slice(0, endIndex: 1) otherwise panic("range"))
+		names(n) then return (nameOf(d), try n.slice(1, endIndex: 2) otherwise panic("range"))
+		rec(r) then return (r.name, viewOf(d))
+		blank then panic("blank")
+	end 'held'
+end 'nameAndView'
+
+function shown(pieces Pieces) returns String
+	return "{pieces.0} / {try pieces.1.get(0) otherwise "none"}"
+end 'shown'
+
+let constantWords = Text.words("constant text that is quite long enough for the heap")
+
+let constantTexts = [Text.words("first constant text that is quite long"), Text.words("second constant text that is quite long")]
+
+function wordsOr(t Text, fallback String = "default literal") returns borrowed String
+	match t 'held'
+		words(w) then return w
+		blank then return fallback
+	end 'held'
+end 'wordsOr'
+
+function wordsOfADefault(t Text = Text.words(long("default"))) returns borrowed String
+	return wordsOf(t)
+end 'wordsOfADefault'
+
+function wordsBesideALazy(lazy note String, t Text, show bool) returns borrowed String
+	if show then print("{note}\n")
+	match t 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'wordsBesideALazy'
+
+function wordsOrALiteral(t Text) returns borrowed String
+	return wordsOr(t, fallback: "literal fallback")
+end 'wordsOrALiteral'
+
+// written overwrites the stack before it reads what its caller lends it for the statement.
+function written(text String) returns String
+	return "{overwrite()} {text}"
+end 'written'
+
+function apply(f Made) returns String
+	return f()
+end 'apply'
+
+function nameThroughAClosure(c Cell) returns String
+	match c 'held'
+		rec(r) then return apply(function() gives r.name.clone())
+		names(n) then return apply(function() gives (try n.get(1) otherwise panic("range")).clone())
+		pair(r, _) then return apply(function() gives r.name.clone())
+		blank then panic("blank")
+	end 'held'
+end 'nameThroughAClosure'
+
+function keptName(consumes c Cell) returns Made
+	return function() gives nameOf(c).clone()
+end 'keptName'
+
+function constants()
+	print("{written(wordsOr(constantWords))}\n")
+	let constant = wordsOr(constantWords)
+	let element = wordsOr(try constantTexts.get(1) otherwise panic("range"))
+	let blank = Text.blank
+	let literal = wordsOrALiteral(blank)
+	let over = overwrite()
+	print("{constant} {over}\n{element}\n{literal}\n")
+	print("{written(wordsOfADefault())}\n")
+	print("{written(wordsOr(Text.words(long("temporary"))))}\n")
+	print("{written(wordsOrALiteral(Text.blank))}\n")
+	let held = Text.words(long("held"))
+	let lent = wordsBesideALazy("lazy note", t: held, show: true)
+	let after = overwrite()
+	print("{lent} {after}\n")
+	print("{written(wordsBesideALazy(long("made note"), t: Text.words(long("made")), show: true))}\n")
+end 'constants'
+
+function closures()
+	let record = Cell.rec(Rec.make("record"))
+	let listed = Cell.names([long("zeroth"), long("oneth")])
+	print("{nameThroughAClosure(record)}\n{nameThroughAClosure(listed)}\n")
+	let kept = keptName(Cell.rec(Rec.make("kept")))
+	let over = overwrite()
+	print("{kept()} {over}\n")
+	let captured = Cell.rec(Rec.make("captured"))
+	let lent = nameOf(captured)
+	let shows = function() gives "{lent}"
+	print("{shows()}\n")
+end 'closures'
+
+function viewsAndCursors()
+	var cells = [Cell.rec(Rec.make("cell zero")), Cell.names([long("names zero")])] as Cells
+	var others = [Cell.names([long("other zero")])] as Cells
+	var unused = [long("unused")] as Names
+	let spare = [long("spare")] as Names
+	let view = try cells.slice(1, endIndex: 2) otherwise panic("range")
+	let wrapped = Wrap.cells(others.clone())
+	let tagged = Wrap.tagged((Cell.names([long("tag")]), [long("tagged")] as Names) as TaggedCell)
+	let walker = Walker.one(try cells.cursor() otherwise panic("empty"))
+	let a = firstOfAView(view, unused: unused)
+	let b = throughALocalView(cells, unused: unused)
+	let c = throughAReassignedView(cells, unused: spare)
+	let d = throughAPayload(wrapped, other: spare)
+	let e = throughAPayload(tagged, other: spare)
+	let f = throughATryBetweenTwoViews(cells, b: others, at: 5)
+	let g = throughAViewAMatchChose(cells, b: others, first: false)
+	let h = throughDestructuredViews(cells, b: others, first: false)
+	let i = throughACursorsElement(walker, unused: unused)
+	unused.clear()
+	let over = overwrite()
+	print("{a}\n{b}\n{c}\n{d}\n{e}\n{f}\n{g}\n{h}\n{i}\n{over}\n")
+end 'viewsAndCursors'
+
+function severalLenders()
+	var x = Deep.one(Rec.make("x"))
+	var y = Deep.one(Rec.make("y"))
+	var words = Text.words(long("words"))
+	var all = [Deep.one(Rec.make("element"))] as Deeps
+	var fallback = Deep.one(Rec.make("fallback"))
+	let three = ofThreeLenders(x, b: y, words: words, first: false)
+	let evened = even(x, y: y, turns: 0)
+	let odded = odd(x, y: y, turns: 0)
+	let held = ofAnElementOrAFallback(all, at: 0, fallback: fallback)
+	let fallen = ofAnElementOrAFallback(all, at: 9, fallback: fallback)
+	let over = overwrite()
+	print("{three}\n{evened}\n{odded}\n{held}\n{fallen}\n{over}\n")
+	var unused = Text.blank
+	let turned = ofItselfTurnedAround(x, y: y, unused: unused)
+	unused = Text.words("changed beside what is lent")
+	let after = overwrite()
+	print("{turned}\n{after}\n")
+	let thrown = try orThrow(x, words: unused) otherwise "none"
+	let twice = Deep.two(Rec.make("first"), more: Rec.make("second"))
+	let caught = orWhatTheHandlerMatches(twice, words: words)
+	let last = overwrite()
+	print("{thrown}\n{caught}\n{last}\n")
+	x = Deep.nothing
+	y = Deep.nothing
+	words = Text.blank
+	fallback = Deep.nothing
+	all.clear()
+end 'severalLenders'
+
+function subjects()
+	let pair = (Text.words(long("left")), Text.blank)
+	let nesting = Nested.paired((Text.words(long("nesting")), Rec.make("beside")))
+	let padded = Text.words("  trimmed text that is long enough to lie on the heap  ")
+	let holder = Holder.make(Text.words(long("field")))
+	let wrapper = Wrapper.make(Text.words(long("wrapped")))
+	let held = Text.words(long("called"))
+	let a = ofATupleParameter(pair)
+	let b = ofANesting(nesting)
+	let c = trimmed(padded)
+	let d = holder.elementOrField()
+	let e = ofAFieldOfACall(wrapper)
+	let f = ofACallOfACall(held)
+	let over = overwrite()
+	print("{a}\n{b}\n{c}\n{d}\n{e}\n{f}\n{over}\n")
+end 'subjects'
+
+function twoSubjectsInATuple()
+	let paired = Cell.pair(Rec.make("paired"), n: [long("paired view")])
+	let listed = Cell.names([long("listed zero"), long("listed one")])
+	let record = Cell.rec(Rec.make("single"))
+	let a = nameAndView(paired, d: listed)
+	let b = nameAndView(listed, d: paired)
+	let c = nameAndView(record, d: listed)
+	let d = nameAndView(record, d: paired)
+	let over = overwrite()
+	print("{shown(a)}\n{shown(b)}\n{shown(c)}\n{shown(d)}\n{over}\n")
+end 'twoSubjectsInATuple'
+
+function main() returns ExitCode
+	viewsAndCursors()
+	severalLenders()
+	subjects()
+	twoSubjectsInATuple()
+	constants()
+	closures()
+	return 0
+end 'main'

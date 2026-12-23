@@ -1,0 +1,466 @@
+// Pins a borrowed result that lies in what a match binds, at each type a payload may have: a generic type's field, element and
+// record payloads lent to be changed and read at each instance, a float, a function value, an interface value, a scalar of an
+// Option, a tuple that only an instance makes, a union in a tuple, an Option that is itself a payload, and frozen records,
+// Strings, elements and points, of which thaw gives a copy.
+// with: overwrites
+//> 11 12 13 7000
+//> 21 22 23 7000
+//> A in text of its own that is long enough to lie on the heap
+//> B in text of its own that is long enough to lie on the heap
+//> C in text of its own that is long enough to lie on the heap
+//> 7000
+//> false false false 7000
+//> point 11 1 point 12 1 point 13 1 7000
+//> point 31 1 point 32 1 point 33 1 7000
+//> 41 42 43 7000
+//> pair in text of its own that is long enough to lie on the heap 17 7
+//> 2.5 6 point 3 4 3 true 7
+//> 50
+//> frozen text in text of its own that is long enough to lie on the heap
+//> tupled in text of its own that is long enough to lie on the heap
+//> optional in text of its own that is long enough to lie on the heap
+//> none
+//> 7
+//> fixed in text of its own that is long enough to lie on the heap
+//> many in text of its own that is long enough to lie on the heap
+//> 4 3
+//> free in text of its own that is long enough to lie on the heap 41 2
+//> listed in text of its own that is long enough to lie on the heap
+//> free in text of its own that is long enough to lie on the heap
+//> free in text of its own that is long enough to lie on the heap
+//> 7
+//> 4
+
+typealias Small = int(0 to 100)
+
+typealias Smalls = Array with Small
+
+typealias Level = float(-100.0 to 100.0)
+
+typealias Change = function(Word) returns Word
+
+typealias SmallCase = Case with Small
+
+typealias NumberCase = Case with Word
+
+typealias TextCase = Case with String
+
+typealias FlagCase = Case with bool
+
+typealias PointCase = Case with Point
+
+typealias ShownCase = Case with Shows
+
+typealias OptionalCase = Case with Option with Point
+
+typealias Pair = (String, Word)
+
+typealias PairReading = Reading with Pair
+
+typealias FrozenRecs = Array with frozen with Rec
+
+enum Color
+	red
+	green
+end 'Color'
+
+interface Shows
+	function show() returns String
+end 'Shows'
+
+extension Point implements Shows
+	function show() returns String
+		return "point {x} {y}"
+	end 'show'
+end 'Point'
+
+type Pack uses T
+	export var value as T
+
+	static function of(consumes value T) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Pack'
+
+union Slot uses T
+	full(value Pack with T)
+	at(p Point)
+	raw(value T)
+	many(values Array with T)
+	empty
+end 'Slot'
+
+union OnePack uses T
+	full(value Pack with T)
+	empty
+end 'OnePack'
+
+union PointOr uses T
+	at(p Point)
+	raw(value T)
+end 'PointOr'
+
+type Case uses T where T implements Droppable
+	var held as Slot with T
+	var one as OnePack with T
+	var point as PointOr with T
+	var list as Slot with T
+
+	static function of(consumes a T, consumes b T, consumes values Array with T) returns Self
+		return Self{held: Slot.full(Pack.of(a)), one: OnePack.full(Pack.of(b)), point: PointOr.at(Point.make(1, y: 2)), list: Slot.many(values)}
+	end 'of'
+
+	function lentPackedValue(mutates self) returns borrowed T
+		match held 'held'
+			full(mutates pack) then return pack.value
+			default panic("another case")
+		end 'held'
+	end 'lentPackedValue'
+
+	function lentValueOfTwoCases(mutates self) returns borrowed T
+		match one 'held'
+			full(mutates pack) then return pack.value
+			default panic("another case")
+		end 'held'
+	end 'lentValueOfTwoCases'
+
+	function lentElement(mutates self) returns borrowed T
+		match list 'held'
+			many(mutates values) then return try values.get(1) otherwise panic("range")
+			default panic("another case")
+		end 'held'
+	end 'lentElement'
+
+	function lentRecord(mutates self) returns borrowed Point
+		match point 'held'
+			at(mutates p) then return p
+			default panic("another case")
+		end 'held'
+	end 'lentRecord'
+
+	function packedValue() returns borrowed T
+		match held 'held'
+			full(pack) then return pack.value
+			raw(v) then return v
+			default panic("another case")
+		end 'held'
+	end 'packedValue'
+
+	function valueOfTwoCases() returns borrowed T
+		match one 'held'
+			full(pack) then return pack.value
+			default panic("another case")
+		end 'held'
+	end 'valueOfTwoCases'
+
+	function element() returns borrowed T
+		match list 'held'
+			many(values) then return try values.get(1) otherwise panic("range")
+			default panic("another case")
+		end 'held'
+	end 'element'
+
+	function record() returns borrowed Point
+		match point 'held'
+			at(p) then return p
+			default panic("another case")
+		end 'held'
+	end 'record'
+end 'Case'
+
+union Full uses T
+	full(value Pack with T)
+	empty
+end 'Full'
+
+type Reading uses T
+	var held as Full with T
+
+	static function of(consumes value T) returns Self
+		return Self{held: Full.full(Pack.of(value))}
+	end 'of'
+
+	function value() returns borrowed T
+		match held 'held'
+			full(pack) then return pack.value
+			empty then panic("empty")
+		end 'held'
+	end 'value'
+end 'Reading'
+
+union Label
+	words(value String)
+	blank
+end 'Label'
+
+typealias Labelled = (Word, Label)
+
+union Wrapped
+	octets(values Smalls)
+	frozenText(value frozen with String)
+	tupled(t Labelled)
+	optional(o Option with Rec)
+	nothing
+end 'Wrapped'
+
+function wrappedOctet(w Wrapped) returns borrowed Small
+	match w 'held'
+		octets(values) then return try values.get(1) otherwise panic("range")
+		default panic("another case")
+	end 'held'
+end 'wrappedOctet'
+
+function wrappedText(w Wrapped) returns borrowed String
+	match w 'held'
+		frozenText(s) then return s
+		tupled(t) then return labelText(t.1)
+		optional(o) then return recordName(o)
+		default panic("another case")
+	end 'held'
+end 'wrappedText'
+
+function labelText(label Label) returns borrowed String
+	match label 'held'
+		words(w) then return w
+		blank then return "blank"
+	end 'held'
+end 'labelText'
+
+function recordName(record Option with Rec) returns borrowed String
+	match record 'held'
+		some(r) then return r.name
+		none then return "none"
+	end 'held'
+end 'recordName'
+
+union Bare
+	real(n Level)
+	change(f Change)
+	shown(s Shows)
+	nothing
+end 'Bare'
+
+type Holder
+	export var bare as Bare
+	export var small as Option with Small
+	export var color as Option with Color
+
+	static function make(consumes bare Bare) returns Self
+		return Self{bare: bare, small: Option.some(3), color: Option.some(Color.green)}
+	end 'make'
+
+	function theReal() returns borrowed Level
+		match bare 'held'
+			real(n) then return n
+			default panic("another case")
+		end 'held'
+	end 'theReal'
+
+	function theFunction() returns borrowed Change
+		match bare 'held'
+			change(f) then return f
+			default panic("another case")
+		end 'held'
+	end 'theFunction'
+
+	function theInterfaceValue() returns borrowed Shows
+		match bare 'held'
+			shown(s) then return s
+			default panic("another case")
+		end 'held'
+	end 'theInterfaceValue'
+
+	function theSmall() returns borrowed Small
+		match small 'held'
+			some(n) then return n
+			none then panic("none")
+		end 'held'
+	end 'theSmall'
+
+	function theColor() returns borrowed Color
+		match color 'held'
+			some(c) then return c
+			none then panic("none")
+		end 'held'
+	end 'theColor'
+end 'Holder'
+
+type Pieces
+	export let fixed as Rec
+	export let list as Array with Rec
+	export var free as Rec
+
+	static function make() returns Self
+		return Self{fixed: Rec.make("fixed"), list: [Rec.make("listed")], free: Rec.make("free")}
+	end 'make'
+end 'Pieces'
+
+union Stored
+	open(value Pieces)
+	shut(value frozen with Pieces)
+	many(values FrozenRecs)
+	at(p frozen with Point)
+end 'Stored'
+
+type Vault
+	var held as Stored
+
+	static function make(consumes held Stored) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function name() returns borrowed String
+		match held 'held'
+			shut(v) then return v.free.name
+			open(v) then return v.fixed.name
+			many(v) then return (try v.get(0) otherwise panic("range")).name
+			at(_) then panic("another case")
+		end 'held'
+	end 'name'
+
+	function frozenPoint() returns borrowed Point
+		match held 'held'
+			at(p) then return p
+			default panic("another case")
+		end 'held'
+	end 'frozenPoint'
+
+	function frozenX() returns borrowed Word
+		match held 'held'
+			at(p) then return p.x
+			default panic("another case")
+		end 'held'
+	end 'frozenX'
+
+	function firstListed() returns borrowed Rec
+		match held 'held'
+			open(v) then return try v.list.get(0) otherwise panic("range")
+			default panic("another case")
+		end 'held'
+	end 'firstListed'
+
+	function thawedPoint(mutates self) returns Point
+		match held 'held'
+			at(mutates p) then return thaw(p)
+			default panic("another case")
+		end 'held'
+	end 'thawedPoint'
+
+	function thawedPieces() returns Pieces
+		match held 'held'
+			shut(v) then return thaw(v)
+			default panic("another case")
+		end 'held'
+	end 'thawedPieces'
+
+	function stored() returns borrowed Stored
+		return held
+	end 'stored'
+
+	function freeNameThroughACall() returns borrowed String
+		match self.stored() 'held'
+			open(v) then return v.free.name
+			shut(v) then return v.free.name
+			default panic("another case")
+		end 'held'
+	end 'freeNameThroughACall'
+end 'Vault'
+
+// write assigns through a place that its caller lent before what overwrites the stack ran.
+function write(mutates place T, consumes value T, over Word) uses T where T implements Droppable
+	if over == 7 then place = value
+end 'write'
+
+function change(mutates case Case with T, consumes a T, consumes b T, consumes c T) uses T where T implements Droppable
+	write(case.lentPackedValue(), value: a, over: overwrite())
+	write(case.lentValueOfTwoCases(), value: b, over: overwrite())
+	write(case.lentElement(), value: c, over: overwrite())
+	setPoint(case.lentRecord(), over: overwrite())
+end 'change'
+
+function instances()
+	var numbers = NumberCase.of(1, b: 2, values: [3, 4])
+	change(numbers, a: 11, b: 12, c: 13)
+	print("{numbers.packedValue()} {numbers.valueOfTwoCases()} {numbers.element()} {numbers.record().x}\n")
+	var smalls = SmallCase.of(1, b: 2, values: [3, 4])
+	change(smalls, a: 21, b: 22, c: 23)
+	print("{smalls.packedValue()} {smalls.valueOfTwoCases()} {smalls.element()} {smalls.record().x}\n")
+	var texts = TextCase.of(long("a"), b: long("b"), values: [long("c"), long("d")])
+	change(texts, a: long("A"), b: long("B"), c: long("C"))
+	print("{texts.packedValue()}\n{texts.valueOfTwoCases()}\n{texts.element()}\n{texts.record().x}\n")
+	var flags = FlagCase.of(true, b: true, values: [true, true])
+	change(flags, a: false, b: false, c: false)
+	print("{flags.packedValue()} {flags.valueOfTwoCases()} {flags.element()} {flags.record().x}\n")
+	var points = PointCase.of(Point.make(1, y: 1), b: Point.make(2, y: 1), values: [Point.make(3, y: 1), Point.make(4, y: 1)])
+	change(points, a: Point.make(11, y: 1), b: Point.make(12, y: 1), c: Point.make(13, y: 1))
+	print("{points.packedValue().show()} {points.valueOfTwoCases().show()} {points.element().show()} {points.record().x}\n")
+	var shown = ShownCase.of(Point.make(1, y: 2), b: Point.make(3, y: 4), values: [Point.make(5, y: 6), Point.make(7, y: 8)])
+	change(shown, a: Point.make(31, y: 1), b: Point.make(32, y: 1), c: Point.make(33, y: 1))
+	print("{shown.packedValue().show()} {shown.valueOfTwoCases().show()} {shown.element().show()} {shown.record().x}\n")
+	var optionals = OptionalCase.of(Option.none, b: Option.none, values: [Option.none, Option.none])
+	change(optionals, a: Option.some(Point.make(41, y: 1)), b: Option.some(Point.make(42, y: 1)), c: Option.some(Point.make(43, y: 1)))
+	print("{optionals.packedValue().clone().unwrap().x} {optionals.valueOfTwoCases().clone().unwrap().x} {optionals.element().clone().unwrap().x} {optionals.record().x}\n")
+	let pairs = PairReading.of((long("pair"), 17))
+	let pair = pairs.value()
+	let over = overwrite()
+	print("{pair.0} {pair.1} {over}\n")
+end 'instances'
+
+function payloads()
+	let key = overwrite()
+	var real = Holder.make(Bare.real(2.5))
+	let function_ = Holder.make(Bare.change(function(x Word) gives x xor key))
+	let boxed = Holder.make(Bare.shown(Point.make(3, y: 4)))
+	let a = real.theReal()
+	let b = function_.theFunction()
+	let c = boxed.theInterfaceValue()
+	let d = real.theSmall()
+	let e = real.theColor()
+	real.bare = Bare.nothing
+	real.small = Option.none
+	real.color = Option.some(Color.red)
+	let over = overwrite()
+	print("{a} {b(1)} {c.show()} {d} {e == Color.green} {over}\n")
+end 'payloads'
+
+function wrappedPayloads()
+	let octets = Wrapped.octets([1, 50])
+	let frozenText = Wrapped.frozenText(freeze(long("frozen text")))
+	let tupled = Wrapped.tupled((5, Label.words(long("tupled"))))
+	let optional = Wrapped.optional(Option.some(Rec.make("optional")))
+	let absent = Wrapped.optional(Option.none)
+	let a = wrappedOctet(octets)
+	let b = wrappedText(frozenText)
+	let c = wrappedText(tupled)
+	let d = wrappedText(optional)
+	let e = wrappedText(absent)
+	let over = overwrite()
+	print("{a}\n{b}\n{c}\n{d}\n{e}\n{over}\n")
+end 'wrappedPayloads'
+
+function frozenPayloads()
+	let open = Vault.make(Stored.open(Pieces.make()))
+	var shut = Vault.make(Stored.shut(freeze(Pieces.make())))
+	let many = Vault.make(Stored.many([freeze(Rec.make("many"))]))
+	var at = Vault.make(Stored.at(freeze(Point.make(3, y: 4))))
+	let a = open.name()
+	let b = many.name()
+	let c = at.frozenPoint()
+	let d = shut.thawedPieces()
+	let e = at.frozenX()
+	let f = open.firstListed()
+	let g = open.freeNameThroughACall()
+	let h = shut.name()
+	let over = overwrite()
+	print("{a}\n{b}\n{c.y} {e}\n{d.free.shown()}\n{f.name}\n{g}\n{h}\n{over}\n")
+	let copy = at.thawedPoint()
+	print("{copy.y}\n")
+end 'frozenPayloads'
+
+function main() returns ExitCode
+	instances()
+	payloads()
+	wrappedPayloads()
+	frozenPayloads()
+	return 0
+end 'main'

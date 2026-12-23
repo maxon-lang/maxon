@@ -6245,7 +6245,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   every field read back. The doors of a payload that a match arm lends to change (`maxon-bin/fuzz/marked.maxon`), over a union
   held in a box, as its record's address, as a tagged word or as its String, replace or move the subject or what holds it in the
   arm, move the payload out of it, borrow from the payload while the same statement writes it, or match the payload again and
-  write it while the inner payload is lent; each has a twin made legal, which reads back the value written. One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
+  write it while the inner payload is lent; each has a twin made legal, which reads back the value written. The door of a function that returns as borrowed what a match binds, or a place
+  inside it, to be read or to be changed (`maxon-bin/fuzz/returned.maxon`), over a union held as its String, as its
+  record's address, as a tagged word, as its scalar, in a box of several payloads or as a record held in place, puts the
+  union where the function may lend it or where it does not outlast the function; the caller writes over the stack and
+  the freed heap between the lend and its use.
+  One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
   generator runs the case as it writes it, and the program panics where a read is not what that run gave. Each seed enables half

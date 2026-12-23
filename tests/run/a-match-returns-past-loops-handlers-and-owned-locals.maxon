@@ -1,0 +1,177 @@
+// Pins a borrowed result that a match binds, returned from inside loops and nested blocks, beside a parenthesized subject, out
+// of a handler and by recursion, while the function's own locals are dropped on the way out, alone and in a tuple that two
+// subjects give.
+// with: overwrites
+//> passed 41 2
+//> passed blank
+//> inner in text of its own that is long enough to lie on the heap
+//> z2 in text of its own that is long enough to lie on the heap
+//> v0 in text of its own that is long enough to lie on the heap
+//> inner in text of its own that is long enough to lie on the heap inner in text of its own that is long enough to lie on the heap 41 2
+//> 7
+//> record in text of its own that is long enough to lie on the heap
+//> words in text of its own that is long enough to lie on the heap
+//> words in text of its own that is long enough to lie on the heap
+//> 7
+//> record in text of its own that is long enough to lie on the heap
+//> paired in text of its own that is long enough to lie on the heap 41 2
+//> record in text of its own that is long enough to lie on the heap
+//> paired in text of its own that is long enough to lie on the heap 41 2
+//> 7
+
+typealias Named = (String, Rec)
+
+typealias Cells = Array with Cell
+
+typealias Part = ArrayView with String
+
+union Cell
+	rec(r Rec)
+	paired(p Named)
+	cells(c Cells)
+	listed(r Rec, n Names)
+	names(n Names)
+	blank
+end 'Cell'
+
+union Text
+	words(value String)
+	rec(r Rec)
+	blank
+end 'Text'
+
+union Miss implements Error
+	miss(why String)
+end 'Miss'
+
+function fromNestedBlocks(cells Cells, want String) returns borrowed String throws Miss
+	var made = [long("local")] as Names
+	let kept = Names.create(0)
+	for at in 0 upto cells.count() 'each'
+		let temporary = long("temporary {at}")
+		made.push(temporary)
+		if at > 0 'deep'
+			let other = [long("x"), long("y")] as Names
+			if other.count() > 1 'deeper'
+				match cells.get(at) 'held'
+					rec(r) then return r.name
+					paired(p) then return p.0
+					cells(inner) then return try fromNestedBlocks(inner, want: want)
+					listed(r, _) then return r.name
+					names(n) then return try n.get(made.count() as ElementIndex) otherwise throw Miss.miss("short")
+					blank then made.clear()
+				end 'held'
+			end 'deeper'
+		end 'deep'
+	end 'each'
+	throw Miss.miss("{kept.count()}{want}")
+end 'fromNestedBlocks'
+
+function fromAWhileLoop(cells Cells) returns borrowed String throws Miss
+	var at = 0 as ElementIndex
+	while at < cells.count() 'each'
+		let made = [long("made"), long("made too")] as Names
+		match cells.get(at) 'held'
+			rec(r) then print("passed {r.n} {made.count()}\n")
+			paired(p) then return p.0
+			cells(_) then print("passed cells\n")
+			listed(r, _) then return r.name
+			names(n) then return try n.get(made.count() as ElementIndex) otherwise throw Miss.miss("short")
+			blank then print("passed blank\n")
+		end 'held'
+		at = at + 1
+	end 'each'
+	throw Miss.miss("none")
+end 'fromAWhileLoop'
+
+function viewPastTheFirst(cells Cells) returns Part throws Miss
+	for (at, cell) in cells.enumerated() 'each'
+		if at > 0 'later'
+			match cell 'held'
+				names(n) then return try n.slice(0, endIndex: 1) otherwise throw Miss.miss("empty")
+				default throws Miss.miss("another case")
+			end 'held'
+		end 'later'
+	end 'each'
+	throw Miss.miss("none")
+end 'viewPastTheFirst'
+
+function fromEitherBranch(t Text, u Text, first bool) returns borrowed String
+	if first 'taken'
+		while first 'once'
+			match t 'held'
+				words(w) then return (w)
+				rec(r) then return (r).name
+				blank then return fromEitherBranch(u, u: u, first: first)
+			end 'held'
+		end 'once'
+	end 'taken' else 'other'
+		match (u) 'there'
+			words(w) then return w.trim()
+			rec(r) then return (r.name)
+			blank then return "blank"
+		end 'there'
+	end 'other'
+	panic("unreached")
+end 'fromEitherBranch'
+
+function namedOf(cell Cell) returns borrowed Named
+	match cell 'held'
+		paired(p) then return p
+		rec(r) then return (r.name, r)
+		cells(inner) then return namedOf(try inner.get(1) otherwise panic("range"))
+		listed(r, _) then return (r.name, r)
+		names(_) then panic("names")
+		blank then panic("blank")
+	end 'held'
+end 'namedOf'
+
+function mixedOf(a Cell, b Cell) returns borrowed Named
+	match a 'held'
+		paired(p) then return (namedOf(b).0, p.1)
+		rec(r) then return (r.name, namedOf(b).1)
+		default panic("another case")
+	end 'held'
+end 'mixedOf'
+
+function loops()
+	var inner = [Cell.blank, Cell.rec(Rec.make("inner"))] as Cells
+	var cells = [Cell.blank, Cell.blank, Cell.cells(inner.clone())] as Cells
+	let listed = [Cell.rec(Rec.make("passed")), Cell.blank, Cell.names([long("z0"), long("z1"), long("z2")])] as Cells
+	let found = try fromNestedBlocks(cells, want: "w") otherwise "missed"
+	let walked = try fromAWhileLoop(listed) otherwise "missed"
+	let second = [Cell.blank, Cell.names([long("v0"), long("v1")])] as Cells
+	let view = try viewPastTheFirst(second) otherwise panic("a view")
+	let held = namedOf(try cells.get(2) otherwise panic("range"))
+	let over = overwrite()
+	print("{found}\n{walked}\n{try view.get(0) otherwise "none"}\n{held.0} {held.1.shown()}\n{over}\n")
+	cells.clear()
+	inner.clear()
+end 'loops'
+
+function branches()
+	let words = Text.words(long("words"))
+	let record = Text.rec(Rec.make("record"))
+	let blank = Text.blank
+	let a = fromEitherBranch(blank, u: record, first: true)
+	let b = fromEitherBranch(blank, u: words, first: false)
+	let c = fromEitherBranch(words, u: blank, first: true)
+	let over = overwrite()
+	print("{a}\n{b}\n{c}\n{over}\n")
+end 'branches'
+
+function tuples()
+	let a = Cell.paired((long("pair"), Rec.make("paired")))
+	let b = Cell.rec(Rec.make("record"))
+	let t = mixedOf(a, b: b)
+	let u = mixedOf(b, b: a)
+	let over = overwrite()
+	print("{t.0}\n{t.1.shown()}\n{u.0}\n{u.1.shown()}\n{over}\n")
+end 'tuples'
+
+function main() returns ExitCode
+	loops()
+	branches()
+	tuples()
+	return 0
+end 'main'

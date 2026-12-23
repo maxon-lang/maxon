@@ -1,0 +1,497 @@
+// A value that borrows is refused past the function where what it borrows ends with it, and its source is not changed while
+// the value is used, however it is reached: through a let or a var of a borrowed result, a chain of them, a fallback, a
+// match statement or expression, a binding lent to change, a call given a binding, a view, a walk of what owns its elements
+// or of a temporary, or an error that is thrown.
+typealias Names = Array with String
+
+typealias Lists = Array with Names
+
+typealias Walk = ArrayIterator with String
+
+typealias Turns = int(0 to 100)
+
+typealias Counted = (Names, Turns)
+
+typealias CountedList = Array with Counted
+
+typealias Maker = function() returns String
+
+typealias WalkMaker = function() returns Walk
+
+typealias ListWalk = ArrayIterator with Names
+
+union Held
+	some(value Names)
+	nothing
+end 'Held'
+
+typealias Helds = Array with Held
+
+union Cursor
+	one(c Walk)
+	none
+end 'Cursor'
+
+union Failed implements Error
+	at(s StringIterator)
+	none
+end 'Failed'
+
+interface Lends
+	function look() returns borrowed Names
+end 'Lends'
+
+type Shelf implements Lends
+	var names as Names
+
+	static function make() returns Self
+		return Self{names: ["shelf"]}
+	end 'make'
+
+	function look() returns borrowed Names
+		return names
+	end 'look'
+end 'Shelf'
+
+union Wrapped
+	lender(x Lends)
+	nothing
+end 'Wrapped'
+
+type Generic uses T implements Iterator with T
+	var walk as ArrayIterator with T
+	var at as T
+
+	static function make(all Array with T, consumes first T) returns Self
+		return Self{walk: try all.cursor() otherwise panic("empty"), at: first}
+	end 'make'
+
+	function current() returns borrowed T
+		return at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		try walk.advance()
+	end 'advance'
+end 'Generic'
+
+type Optional implements Iterator with Names
+	var walk as Walk
+	var at as Option with Names
+
+	static function make(names Names) returns Self
+		return Self{walk: try names.cursor() otherwise panic("empty"), at: Option.some(["own"])}
+	end 'make'
+
+	function current() returns borrowed Names
+		match at 'held'
+			some(n) then return n
+			none then panic("none")
+		end 'held'
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		try walk.advance()
+	end 'advance'
+end 'Optional'
+
+type Calling implements Iterator with Names
+	var walk as ListWalk
+	var maker as Maker
+
+	static function make(lists Lists, consumes make Maker) returns Self
+		return Self{walk: try lists.cursor() otherwise panic("empty"), maker: make}
+	end 'make'
+
+	function current() returns borrowed Names
+		return walk.current()
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		try walk.advance()
+	end 'advance'
+end 'Calling'
+
+function walkOf(names Names) returns Walk
+	return try names.cursor() otherwise panic("empty")
+end 'walkOf'
+
+function textOf(text String) returns StringIterator
+	return try text.createIterator() otherwise panic("empty")
+end 'textOf'
+
+function firstOf(lists Lists) returns borrowed Names
+	return try lists.get(0) otherwise panic("empty")
+end 'firstOf'
+
+function same(names Names) returns borrowed Names
+	return names
+end 'same'
+
+function made() returns Names
+	return ["made"]
+end 'made'
+
+function run(walk WalkMaker) returns Walk
+	return walk()
+end 'run'
+
+function aVarGivenALocalLend(given Names) returns Walk
+	var walk = walkOf(given)
+	let lists = [["a"]] as Lists
+	let lent = firstOf(lists)
+	walk = walkOf(lent)
+	return walk
+end 'aVarGivenALocalLend'
+
+function aVarOfALendGivenAnother(lists Lists) returns Walk
+	let local = [["a"]] as Lists
+	var lent = firstOf(lists)
+	lent = firstOf(local)
+	return walkOf(lent)
+end 'aVarOfALendGivenAnother'
+
+function aLoopThatGivesAVarALocalLend(lists Lists) returns Walk
+	var walk = walkOf(firstOf(lists))
+	for at in 0 upto 3 'each'
+		if at == 2 then return walk
+		let local = [["a"]] as Lists
+		walk = walkOf(firstOf(local))
+	end 'each'
+	panic("unreached")
+end 'aLoopThatGivesAVarALocalLend'
+
+function aVarGivenAMadeFallback(lists Lists) returns Walk
+	var lent = firstOf(lists)
+	lent = try lists.get(9) otherwise made()
+	return walkOf(lent)
+end 'aVarGivenAMadeFallback'
+
+function aChainOfLends() returns Walk
+	let local = [["a"]] as Lists
+	let first = firstOf(local)
+	let second = same(first)
+	let third = same(second)
+	return walkOf(third)
+end 'aChainOfLends'
+
+function aFallbackWalk(given Lists) returns Walk
+	let local = [["a"]] as Lists
+	let lent = firstOf(local)
+	return try lent.cursor() otherwise walkOf(firstOf(given))
+end 'aFallbackWalk'
+
+function aLendOfAClone(lists Lists) returns Walk
+	let lent = firstOf(lists.clone())
+	return walkOf(lent)
+end 'aLendOfAClone'
+
+function aMatchOfALentTry(all Helds) returns Walk
+	match try all.get(9) otherwise Held.some(["made"]) 'held'
+		some(n) then return walkOf(n)
+		nothing then panic("nothing")
+	end 'held'
+end 'aMatchOfALentTry'
+
+function aWalkOfATemporaryFallback(lists Lists) returns StringIterator
+	for name in (try lists.get(9) otherwise made()) 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'aWalkOfATemporaryFallback'
+
+function aClosureThatWalksABinding(held Held) returns Walk
+	match held 'held'
+		some(n) then return run(function() gives walkOf(n))
+		nothing then panic("nothing")
+	end 'held'
+end 'aClosureThatWalksABinding'
+
+function aMatchExpressionReturned() returns Walk
+	let held = Held.some(["a"])
+	return match held 'held'
+		some(n) gives walkOf(n)
+		nothing panic("nothing")
+	end 'held'
+end 'aMatchExpressionReturned'
+
+function aMatchExpressionInALet() returns Walk
+	let held = Held.some(["a"])
+	let walk = match held 'held'
+		some(n) gives walkOf(n)
+		nothing panic("nothing")
+	end 'held'
+	return walk
+end 'aMatchExpressionInALet'
+
+function aBindingLentToChange(given Names) returns Walk
+	let local = ["a"] as Names
+	var cursor = Cursor.one(walkOf(given))
+	match cursor 'held'
+		one(mutates c) then c = walkOf(local)
+		none then panic("none")
+	end 'held'
+	match cursor 'again'
+		one(c) then return c.clone()
+		none then panic("none")
+	end 'again'
+end 'aBindingLentToChange'
+
+function aThrowingFunction(fail bool) returns Walk throws IterationError
+	let held = Held.some(["a"])
+	if fail then throw IterationError.exhausted
+	match held 'held'
+		some(n) then return try n.cursor() otherwise throw IterationError.exhausted
+		nothing then panic("nothing")
+	end 'held'
+end 'aThrowingFunction'
+
+function anEnumeratedWalkOfALocal() returns Walk
+	let lists = [["a"]] as Lists
+	for (at, names) in lists.enumerated() 'each'
+		if at >= 0 then return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'anEnumeratedWalkOfALocal'
+
+function aGenericIteratorThatOwnsWhatItLends(lists Lists) returns Walk
+	for names in Generic.make(lists, first: ["own"]) 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'aGenericIteratorThatOwnsWhatItLends'
+
+function anIteratorThatLendsWhatItsMatchBinds(names Names) returns Walk
+	for own in Optional.make(names) 'each'
+		return walkOf(own)
+	end 'each'
+	panic("no list")
+end 'anIteratorThatLendsWhatItsMatchBinds'
+
+function anIteratorThatHoldsAFunction(lists Lists) returns Walk
+	for names in Calling.make(lists, make: function() gives "a") 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'anIteratorThatHoldsAFunction'
+
+function aViewOfAConsumedArray(consumes lists Lists) returns Walk
+	for names in try lists.slice(0, endIndex: 1) otherwise panic("range") 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'aViewOfAConsumedArray'
+
+function aUnionOfALocalsCursor() returns StringIterator
+	let names = ["a"] as Names
+	let text = match Cursor.one(walkOf(names)) 'held'
+		one(c) gives textOf(c.current())
+		none panic("none")
+	end 'held'
+	return text
+end 'aUnionOfALocalsCursor'
+
+function aTemporaryUnionThatOwns() returns StringIterator
+	match Held.some(["a"]) 'held'
+		some(n) then return textOf(try n.get(0) otherwise panic("range"))
+		nothing then panic("nothing")
+	end 'held'
+end 'aTemporaryUnionThatOwns'
+
+function aTemporaryInterfacePayload() returns Walk
+	match Wrapped.lender(Shelf.make()) 'held'
+		lender(x) then return walkOf(x.look())
+		nothing then panic("nothing")
+	end 'held'
+end 'aTemporaryInterfacePayload'
+
+function aWalkOfALocalString() returns StringIterator
+	let text = "a local string that is long enough".clone()
+	for character in text 'each'
+		return textOf(character)
+	end 'each'
+	panic("no character")
+end 'aWalkOfALocalString'
+
+function aDestructuredElementOfALocal() returns Walk
+	let all = [(["a"] as Names, 1)] as CountedList
+	for (names, count) in try all.slice(0, endIndex: 1) otherwise panic("range") 'each'
+		if count > 0 then return walkOf(names)
+	end 'each'
+	panic("no names")
+end 'aDestructuredElementOfALocal'
+
+function aConditionalView(lists Lists, first bool) returns Walk
+	let local = [["a"]] as Lists
+	let view = (try lists.slice(0, endIndex: 1) otherwise panic("range")) if first else (try local.slice(0, endIndex: 1) otherwise panic("range"))
+	for names in view 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'aConditionalView'
+
+function aFallbackView(lists Lists) returns Walk
+	let local = [["a"]] as Lists
+	for names in try lists.slice(5, endIndex: 9) otherwise (try local.slice(0, endIndex: 1) otherwise panic("range")) 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'aFallbackView'
+
+function firstNameIn(part ArrayView with String) returns StringIterator
+	for name in part 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'firstNameIn'
+
+function aViewOfALocalPassedOn() returns StringIterator
+	let names = ["a"] as Names
+	return firstNameIn(try names.slice(0, endIndex: 1) otherwise panic("range"))
+end 'aViewOfALocalPassedOn'
+
+function aForThatGivesAnOuterVarALocalLend()
+	var lists = [["a"]] as Lists
+	var walk = walkOf(firstOf(lists))
+	for names in try lists.slice(0, endIndex: 1) otherwise panic("range") 'each'
+		walk = walkOf(names)
+	end 'each'
+	lists.clear()
+	print("{walk.current()}\n")
+end 'aForThatGivesAnOuterVarALocalLend'
+
+function theSourceOfATemporaryUnionChanged()
+	var names = ["a"] as Names
+	let text = match Cursor.one(walkOf(names)) 'held'
+		one(c) gives textOf(c.current())
+		none panic("none")
+	end 'held'
+	names.clear()
+	print("{text.current()}\n")
+end 'theSourceOfATemporaryUnionChanged'
+
+function theSourceOfALetUnionChanged()
+	var names = ["a"] as Names
+	let cursor = Cursor.one(walkOf(names))
+	let text = match cursor 'held'
+		one(c) gives textOf(c.current())
+		none panic("none")
+	end 'held'
+	names.clear()
+	print("{text.current()}\n")
+end 'theSourceOfALetUnionChanged'
+
+function thrownFromAWalkOfALocal()
+	try 'thrown'
+		let names = ["a"] as Names
+		for name in walkOf(names) 'each'
+			throw Failed.at(textOf(name))
+		end 'each'
+	end 'thrown' otherwise (e) 'handled'
+		match e 'failed'
+			at(s) then print("{s.current()}\n")
+			none then print("none\n")
+		end 'failed'
+	end 'handled'
+end 'thrownFromAWalkOfALocal'
+
+function throwsFromAWalk(names Names) throws Failed
+	for name in walkOf(names) 'each'
+		throw Failed.at(textOf(name))
+	end 'each'
+end 'throwsFromAWalk'
+
+function thrownByACallGivenALocal()
+	try 'thrown'
+		let names = ["a"] as Names
+		throwsFromAWalk(names)
+	end 'thrown' otherwise (e) 'handled'
+		match e 'failed'
+			at(s) then print("{s.current()}\n")
+			none then print("none\n")
+		end 'failed'
+	end 'handled'
+end 'thrownByACallGivenALocal'
+
+function theSourceOfAThrownErrorChanged()
+	var names = ["a"] as Names
+	try 'thrown'
+		let cursor = Cursor.one(walkOf(names))
+		match cursor 'held'
+			one(c) then throw Failed.at(textOf(c.current()))
+			none then print("none\n")
+		end 'held'
+	end 'thrown' otherwise (e) 'handled'
+		names.clear()
+		match e 'failed'
+			at(s) then print("{s.current()}\n")
+			none then print("none\n")
+		end 'failed'
+	end 'handled'
+end 'theSourceOfAThrownErrorChanged'
+
+function aUnionOverATemporaryUsedLater()
+	let text = match Cursor.one(walkOf(["a"] as Names)) 'held'
+		one(c) gives textOf(c.current())
+		none panic("none")
+	end 'held'
+	print("{text.current()}\n")
+end 'aUnionOverATemporaryUsedLater'
+
+function theWalkedArrayReplaced()
+	var lists = [["a"]] as Lists
+	for names in try lists.slice(0, endIndex: 1) otherwise panic("range") 'each'
+		let walk = walkOf(names)
+		lists = [["b"]]
+		print("{walk.current()}\n")
+	end 'each'
+end 'theWalkedArrayReplaced'
+
+function aTupleOfAViewOfALocal() returns borrowed (String, ArrayView with String)
+	let held = Held.some(["a"])
+	match held 'held'
+		some(n) then return ("literal", try n.slice(0, endIndex: 1) otherwise panic("range"))
+		nothing then panic("nothing")
+	end 'held'
+end 'aTupleOfAViewOfALocal'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 143:2 containing this stores a value that borrows 'lent' in 'walk'
+// expect-error: E3927 at 150:9 containing 'lent' holds only what it was bound to lends from
+// expect-error: E3927 at 159:3 containing this stores a value that borrows 'local' in 'walk'
+// expect-error: E3927 at 167:9 containing this value borrows 'made()'
+// expect-error: E3927 at 175:9 containing this value borrows 'local'
+// expect-error: E3927 at 181:9 containing this value borrows 'local'
+// expect-error: E3927 at 185:27 containing 'lent' is bound to what 'firstOf' lends from this value
+// expect-error: E3927 at 191:23 containing this value borrows 'Held.some(["made"])'
+// expect-error: E3927 at 198:10 containing this value borrows 'made()'
+// expect-error: E3927 at 205:23 containing this value holds a borrow that the compiler cannot follow
+// expect-error: E3927 at 212:9 containing this value borrows 'held'
+// expect-error: E3927 at 224:9 containing this value borrows 'held'
+// expect-error: E3927 at 231:23 containing this stores a value that borrows 'local' in 'c'
+// expect-error: E3927 at 244:29 containing this value borrows 'held'
+// expect-error: E3927 at 252:26 containing this value borrows 'lists'
+// expect-error: E3927 at 259:10 containing this value holds a borrow that the compiler cannot follow
+// expect-error: E3927 at 266:10 containing this value holds a borrow that the compiler cannot follow
+// expect-error: E3927 at 273:10 containing this value holds a borrow that the compiler cannot follow
+// expect-error: E3927 at 280:10 containing this value borrows 'lists'
+// expect-error: E3927 at 291:9 containing this value borrows 'names'
+// expect-error: E3927 at 296:23 containing this value holds a borrow that the compiler cannot follow
+// expect-error: E3927 at 303:25 containing this value holds a borrow that the compiler cannot follow
+// expect-error: E3927 at 311:10 containing this value borrows 'text'
+// expect-error: E3927 at 319:28 containing this value borrows 'all'
+// expect-error: E3927 at 328:10 containing this value borrows 'local'
+// expect-error: E3927 at 336:10 containing this value borrows 'local'
+// expect-error: E3927 at 350:9 containing this value borrows 'names'
+// expect-error: E3927 at 357:3 containing this stores a value that borrows 'names' in 'walk'
+// expect-error: E3186 at 369:2 containing 'names' is borrowed by 'text', which holds a borrow of it
+// expect-error: E3186 at 380:2 containing 'names' is borrowed by 'cursor', which holds a borrow of it
+// expect-error: E3927 at 388:17 containing the thrown error borrows 'names'
+// expect-error: E3927 at 407:3 containing the error of this call borrows 'names'
+// expect-error: E3186 at 425:3 containing 'names' is borrowed by 'e', which holds a borrow of it
+// expect-error: E3927 at 434:13 containing 'text' holds a borrow of a value that ends with this statement
+// expect-error: E3186 at 445:3 containing 'lists' is borrowed by the view this loop walks
+// expect-error: E3927 at 453:35 containing this value borrows 'held'

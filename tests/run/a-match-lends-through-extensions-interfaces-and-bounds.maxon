@@ -1,0 +1,258 @@
+// Pins a borrowed result that lies in what a match binds, asked for through an extension, a bound and an interface value: an
+// extension of an interface matches what a requirement lends, an extension of a union or of Option matches self at each
+// instance, and a requirement that takes 'mutates self' is met through a mutates binding.
+// with: overwrites
+//> in in text of its own that is long enough to lie on the heap 7
+//> other in text of its own that is long enough to lie on the heap 7
+//> more in text of its own that is long enough to lie on the heap 7
+//> other in text of its own that is long enough to lie on the heap 7
+//> 77 6 77 1 2 9 9
+//> iface in text of its own that is long enough to lie on the heap 41 2
+//> tuple in text of its own that is long enough to lie on the heap 6
+//> nested in text of its own that is long enough to lie on the heap true 7
+//> deep in text of its own that is long enough to lie on the heap
+//> was union zero in text of its own that is long enough to lie on the heap
+//> union in text of its own that is long enough to lie on the heap 41 2 7
+//> was record in text of its own that is long enough to lie on the heap
+//> written 7 7 in text of its own that is long enough to lie on the heap 41 2 7
+//> 98
+//> was record in text of its own that is long enough to lie on the heap
+//> written 7 7 in text of its own that is long enough to lie on the heap 41 2 7 record zero in text of its own that is long enough to lie on the heap
+//> was boxed zero in text of its own that is long enough to lie on the heap
+//> boxed in text of its own that is long enough to lie on the heap 41 2 7 written 7 7 in text of its own that is long enough to lie on the heap
+//> 7000
+
+typealias Tagged = (String, Point)
+
+union Slot uses T
+	full(value T)
+	twin(value T, more T)
+	empty
+end 'Slot'
+
+union Text
+	words(value String)
+	blank
+end 'Text'
+
+interface Shows
+	function show() returns String
+end 'Shows'
+
+extension Rec implements Shows
+	function show() returns String
+		return self.shown()
+	end 'show'
+end 'Rec'
+
+interface HoldsASlot
+	function slot() returns borrowed Slot with String
+end 'HoldsASlot'
+
+extension HoldsASlot
+	function slotTextOr(other String) returns borrowed String
+		match self.slot() 'held'
+			full(v) then return v
+			twin(_, v) then return v
+			empty then return other
+		end 'held'
+	end 'slotTextOr'
+end 'HoldsASlot'
+
+type Box implements HoldsASlot
+	var held as Slot with String
+
+	static function make(consumes held Slot with String) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function slot() returns borrowed Slot with String
+		return held
+	end 'slot'
+end 'Box'
+
+extension Slot
+	function payloadOr(other T) returns borrowed T
+		match self 'held'
+			full(v) then return v
+			twin(_, v) then return v
+			empty then return other
+		end 'held'
+	end 'payloadOr'
+end 'Slot'
+
+extension Option
+	function valueOr(other T) returns borrowed T
+		match self 'held'
+			some(v) then return v
+			none then return other
+		end 'held'
+	end 'valueOr'
+end 'Option'
+
+function firstPayloadOr(slot Slot with T, other T) uses T returns borrowed T
+	match slot 'held'
+		full(v) then return v
+		twin(v, _) then return v
+		empty then return other
+	end 'held'
+end 'firstPayloadOr'
+
+function textThroughABound(x B, other String) uses B returns String where B implements HoldsASlot
+	let lent = x.slotTextOr(other)
+	let over = overwrite()
+	return "{lent} {over}"
+end 'textThroughABound'
+
+function textThroughAnInterfaceValue(x HoldsASlot, other String) returns String
+	let lent = x.slotTextOr(other)
+	let over = overwrite()
+	return "{lent} {over}"
+end 'textThroughAnInterfaceValue'
+
+interface LendsToChange
+	function text(mutates self) returns borrowed String
+	function point(mutates self) returns borrowed Point
+	function record() returns borrowed Rec
+end 'LendsToChange'
+
+union Cell implements LendsToChange
+	rec(r Rec)
+	blank
+
+	function text(mutates self) returns borrowed String
+		match self 'held'
+			rec(mutates r) then return try r.items.get(0) otherwise panic("range")
+			blank then panic("blank")
+		end 'held'
+	end 'text'
+
+	function point(mutates self) returns borrowed Point
+		panic("a Cell lends no point")
+	end 'point'
+
+	function record() returns borrowed Rec
+		match self 'held'
+			rec(r) then return r
+			blank then panic("blank")
+		end 'held'
+	end 'record'
+end 'Cell'
+
+union Spot
+	at(p Point)
+	nowhere
+end 'Spot'
+
+type Holder implements LendsToChange
+	var cell as Cell
+	var spot as Spot
+
+	static function make() returns Self
+		return Self{cell: Cell.rec(Rec.make("record")), spot: Spot.at(Point.make(1, y: 2))}
+	end 'make'
+
+	function text(mutates self) returns borrowed String
+		match cell 'held'
+			rec(mutates r) then return r.name
+			blank then panic("blank")
+		end 'held'
+	end 'text'
+
+	function point(mutates self) returns borrowed Point
+		match spot 'held'
+			at(mutates p) then return p
+			nowhere then panic("nowhere")
+		end 'held'
+	end 'point'
+
+	function record() returns borrowed Rec
+		match cell 'held'
+			rec(r) then return r
+			blank then panic("blank")
+		end 'held'
+	end 'record'
+end 'Holder'
+
+function changeTextThroughABound(mutates x T) uses T where T implements LendsToChange
+	setText(x.text(), over: overwrite())
+	let record = x.record()
+	let over = overwrite()
+	print("{record.shown()} {over}\n")
+end 'changeTextThroughABound'
+
+function changeTextThroughAnInterfaceValue(mutates x LendsToChange)
+	setText(x.text(), over: overwrite())
+	let record = x.record()
+	let over = overwrite()
+	print("{record.shown()} {over} {try record.items.get(0) otherwise "none"}\n")
+end 'changeTextThroughAnInterfaceValue'
+
+function changePointThroughABound(mutates x T) uses T where T implements LendsToChange
+	setPoint(x.point(), over: overwrite())
+	x.point().y = 98
+	print("{x.point().y}\n")
+end 'changePointThroughABound'
+
+function changePointThroughAnInterfaceValue(mutates x LendsToChange)
+	setPoint(x.point(), over: overwrite())
+	x.point().y = 99
+	print("{x.point().x}\n")
+end 'changePointThroughAnInterfaceValue'
+
+function main() returns ExitCode
+	let filled = Box.make(Slot.full(long("in")))
+	let empty = Box.make(Slot.empty)
+	let both = Box.make(Slot.twin(long("less"), more: long("more")))
+	let other = long("other")
+	print("{textThroughABound(filled, other: other)}\n")
+	print("{textThroughABound(empty, other: other)}\n")
+	print("{textThroughAnInterfaceValue(both, other: other)}\n")
+	print("{textThroughAnInterfaceValue(empty, other: other)}\n")
+	let number = Slot.full(77 as Word) as Slot with Word
+	let noNumber = Slot.empty as Slot with Word
+	let points = Slot.twin(Point.make(1, y: 2), more: Point.make(3, y: 4)) as Slot with Point
+	let spare = Point.make(9, y: 9)
+	let a = firstPayloadOr(number, other: 5)
+	let b = firstPayloadOr(noNumber, other: 6)
+	let c = number.payloadOr(8)
+	let d = firstPayloadOr(points, other: spare)
+	let noPoint = Slot.empty as Slot with Point
+	let e = noPoint.payloadOr(spare)
+	let shown = Slot.full(Rec.make("iface") as Shows) as Slot with Shows
+	let noShown = Rec.make("no") as Shows
+	let f = shown.payloadOr(noShown)
+	let tagged = Slot.full((long("tuple"), Point.make(5, y: 6)) as Tagged) as Slot with Tagged
+	let untagged = ("untagged", Point.make(0, y: 0)) as Tagged
+	let g = tagged.payloadOr(untagged)
+	let nested = Option.some(Option.some(long("nested"))) as Option with Option with String
+	let noName = Option.none as Option with String
+	let inner = nested.valueOr(noName)
+	let fallback = long("fallback")
+	let h = inner.valueOr(fallback)
+	let flag = Slot.full(true) as Slot with bool
+	let i = flag.payloadOr(false)
+	let texts = Slot.full(Text.words(long("deep"))) as Slot with Text
+	let blank = Text.blank
+	let j = texts.payloadOr(blank)
+	let over = overwrite()
+	print("{a} {b} {c} {d.x} {d.y} {e.x} {e.y}\n")
+	print("{f.show()}\n")
+	print("{g.0} {g.1.y}\n")
+	print("{h} {i} {over}\n")
+	match j 'held'
+		words(w) then print("{w}\n")
+		blank then print("blank\n")
+	end 'held'
+	var cell = Cell.rec(Rec.make("union"))
+	var holder = Holder.make()
+	changeTextThroughABound(cell)
+	changeTextThroughABound(holder)
+	changePointThroughABound(holder)
+	var asHolder = Holder.make() as LendsToChange
+	var asCell = Cell.rec(Rec.make("boxed")) as LendsToChange
+	changeTextThroughAnInterfaceValue(asHolder)
+	changeTextThroughAnInterfaceValue(asCell)
+	changePointThroughAnInterfaceValue(asHolder)
+	return 0
+end 'main'

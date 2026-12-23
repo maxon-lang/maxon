@@ -1,0 +1,128 @@
+// What a match binds is not returned as borrowed where its subject ends with the function: a constant or an element of
+// one, a lazy parameter, an element of a local tuple, a receiver the method consumes, or a let bound to what a call lends,
+// however that is then matched, and nor is such a let where another call would lend from it.
+typealias Names = Array with String
+
+union Text
+	words(value String)
+	blank
+end 'Text'
+
+typealias Texts = Array with Text
+
+let constantWords = Text.words("constant text")
+
+let constantTexts = [Text.words("first"), Text.words("second")]
+
+type Wrapper
+	export var held as Text
+
+	static function make() returns Self
+		return Self{held: Text.blank}
+	end 'make'
+end 'Wrapper'
+
+function sameText(t Text) returns borrowed Text
+	return t
+end 'sameText'
+
+function sameWrapper(w Wrapper) returns borrowed Wrapper
+	return w
+end 'sameWrapper'
+
+function ofAConstant() returns borrowed String
+	match constantWords 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'ofAConstant'
+
+function ofAnElementOfAConstant() returns borrowed String
+	match try constantTexts.get(1) otherwise panic("range") 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'ofAnElementOfAConstant'
+
+function ofALazyParameter(lazy t Text) returns borrowed String
+	match t 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'ofALazyParameter'
+
+function ofAnElementOfALocalTuple() returns borrowed String
+	let pair = (Text.words("left"), Text.blank)
+	match pair.0 'held'
+		words(w) then return w.trim()
+		blank then panic("blank")
+	end 'held'
+end 'ofAnElementOfALocalTuple'
+
+type Holder
+	var text as Text
+
+	static function make() returns Self
+		return Self{text: Text.words("held")}
+	end 'make'
+
+	function ofAConsumedReceiver(consumes self) returns borrowed String
+		match self.text 'held'
+			words(w) then return w
+			blank then panic("blank")
+		end 'held'
+	end 'ofAConsumedReceiver'
+end 'Holder'
+
+function ofALetOfALentTry(texts Texts) returns borrowed String
+	let it = try texts.get(9) otherwise Text.blank
+	match it 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'ofALetOfALentTry'
+
+function ofAFieldOfALetOfACall(w Wrapper) returns borrowed String
+	let it = sameWrapper(w)
+	match it.held 'held'
+		words(found) then return found
+		blank then panic("blank")
+	end 'held'
+end 'ofAFieldOfALetOfACall'
+
+function ofACallOnALocal() returns borrowed String
+	let local = Text.blank
+	match sameText(local) 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'ofACallOnALocal'
+
+function throughALetPassedOn(t Text) returns borrowed String
+	let lent = sameText(t)
+	match t 'held'
+		words(w) then return w
+		blank then return eitherOf(lent, b: t)
+	end 'held'
+end 'throughALetPassedOn'
+
+function eitherOf(a Text, b Text) returns borrowed String
+	match a 'held'
+		words(w) then return w
+		blank then return eitherOf(b, b: a)
+	end 'held'
+end 'eitherOf'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3926 at 35:24 containing 'ofAConstant' returns a borrowed place, and that subject is a value made here
+// expect-error: E3926 at 42:24 containing 'ofAnElementOfAConstant' returns a borrowed place, and that subject is a value made here
+// expect-error: E3986 at 49:24 containing 't' lies in the lazy parameter 't'
+// expect-error: E3926 at 57:24 containing 'pair.0' lies in the local 'pair'
+// expect-error: E3926 at 71:25 containing 'self.text' lies in 'self', which 'ofAConsumedReceiver' takes 'consumes self'
+// expect-error: E3926 at 80:24 containing 'it' lies in the local 'it'
+// expect-error: E3926 at 88:28 containing 'it.held' lies in the local 'it'
+// expect-error: E3926 at 96:24 containing 'local' lies in the local 'local'
+// expect-error: E3926 at 105:30 containing 'lent' lies in the local 'lent'

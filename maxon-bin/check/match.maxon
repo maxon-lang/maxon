@@ -142,7 +142,7 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) 'unfit'
 		return ast.noType
 	end 'unfit'
-	noteLentSubjects(c, ms: ms, core: core)
+	noteMatchSubjects(c, ms: ms, core: core)
 	let expect = c.expect
 	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core), subject: operandBrand(c, p: p, ms: ms, e: subject, t: st))
 	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), givesValue: isExpr, node: core)
@@ -171,18 +171,22 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	return state.result
 end 'checkMatch'
 
-// noteLentSubjects records, for each payload a pattern of the match binds with 'mutates', that it is lent from the subject
-// (Typing.lentSubjects), which the analyses after the check follow a change through it to.
-function noteLentSubjects(mutates c Checker, ms ast.ModuleState, core ast.NodeID)
+// noteMatchSubjects records the subject of each payload that a pattern of the match names (Typing.matchSubjects).
+function noteMatchSubjects(mutates c Checker, ms ast.ModuleState, core ast.NodeID)
 	if ast.matchCoreConsumes(ms.tree(), id: core) then return
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
 	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
 	for i in 0 upto ms.tree().listLen(arms) 'arms'
-		for binding in ast.mutatesBindings(ms.tree(), arm: ms.tree().listAt(arms, index: i) as ast.NodeID) 'bindings'
-			c.typing.lentSubjects.insert(binding as Count, value: subject)
-		end 'bindings'
+		for pattern in ast.casePatterns(ms.tree(), arm: ms.tree().listAt(arms, index: i) as ast.NodeID) 'patterns'
+			let bindings = ast.patternBindingsRef(ms.tree(), id: pattern)
+			for j in 0 upto ms.tree().listLen(bindings) 'bindings'
+				let binding = ms.tree().listAt(bindings, index: j) as ast.NodeID
+				if ast.patternBindingName(ms.tree(), id: binding) == ast.discardName then continue 'bindings'
+				c.typing.matchSubjects.insert(binding as Count, value: subject)
+			end 'bindings'
+		end 'patterns'
 	end 'arms'
-end 'noteLentSubjects'
+end 'noteMatchSubjects'
 
 // checkFallthrough refuses an arm that falls through after a 'return', and one that falls into an arm that binds a payload: the
 // arm it falls into is reached from a case it does not name, so its bindings would take apart a case the value does not hold.

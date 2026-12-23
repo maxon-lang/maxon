@@ -1,0 +1,475 @@
+// Pins a value that borrows, returned by value from what a match or a for gives over what the caller lends: it borrows what
+// the walked or matched value borrows, whichever of the two gives it, through a tuple, a view, a collection's own cursor, an
+// iterator the program declares, a consumed union and a lent union's payload.
+// with: overwrites
+//> blank
+//> blank
+//> q in text of its own that is long enough to lie on the heap
+//> l1 in text of its own that is long enough to lie on the heap
+//> l0 in text of its own that is long enough to lie on the heap
+//> t0 in text of its own that is long enough to lie on the heap
+//> t1 in text of its own that is long enough to lie on the heap
+//> t0 in text of its own that is long enough to lie on the heap
+//> l0 in text of its own that is long enough to lie on the heap
+//> l1 in text of its own that is long enough to lie on the heap
+//> l1 in text of its own that is long enough to lie on the heap
+//> l1 in text of its own that is long enough to lie on the heap
+//> l1 in text of its own that is long enough to lie on the heap
+//> l
+//> l
+//> l
+//> l
+//> 7
+//> counted in text of its own that is long enough to lie on the heap
+//> counted in text of its own that is long enough to lie on the heap
+//> value in text of its own that is long enough to lie on the heap
+//> k
+//> linked in text of its own that is long enough to lie on the heap
+//> n
+//> n
+//> é
+//> n
+//> n0 in text of its own that is long enough to lie on the heap
+//> 9
+//> 7
+//> n0 in text of its own that is long enough to lie on the heap
+//> n0 in text of its own that is long enough to lie on the heap
+//> n0 in text of its own that is long enough to lie on the heap
+//> n0 in text of its own that is long enough to lie on the heap
+//> n0 in text of its own that is long enough to lie on the heap
+//> n0 in text of its own that is long enough to lie on the heap
+//> literal
+//> one in text of its own that is long enough to lie on the heap
+//> other in text of its own that is long enough to lie on the heap
+//> other in text of its own that is long enough to lie on the heap
+//> 7
+
+typealias Walk = ArrayIterator with String
+
+typealias Part = ArrayView with String
+
+typealias Lists = Array with Names
+
+typealias WalkAndPart = (Walk, Part)
+
+typealias NameAndPart = (String, Part)
+
+typealias Counted = (Names, Word)
+
+typealias CountedList = Array with Counted
+
+typealias Dictionary = Map with String, Names
+
+typealias NameList = List with Names
+
+union Text
+	listed(n Names)
+	blank
+end 'Text'
+
+typealias TextList = Array with Text
+
+union Cursors
+	one(c Walk)
+	text(s StringIterator)
+	both(c Walk, d StringIterator)
+	none
+end 'Cursors'
+
+type Stepper implements Iterator with String
+	var walk as Walk
+	var steps as Word
+
+	static function make(names Names) returns Self
+		return Self{walk: try names.cursor() otherwise panic("empty"), steps: 0}
+	end 'make'
+
+	function current() returns borrowed String
+		return walk.current()
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		steps = 6
+		try walk.advance()
+	end 'advance'
+end 'Stepper'
+
+type Nested implements Iterator with String
+	var inner as Stepper
+
+	static function make(names Names) returns Self
+		return Self{inner: Stepper.make(names)}
+	end 'make'
+
+	function current() returns borrowed String
+		return inner.current()
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		try inner.advance()
+	end 'advance'
+end 'Nested'
+
+type Owner
+	export var walk as Walk
+	export var names as Names
+
+	static function make(names Names) returns Self
+		return Self{walk: try names.cursor() otherwise panic("empty"), names: [long("own")]}
+	end 'make'
+end 'Owner'
+
+union Owned
+	owner(o Owner)
+	walking(w Walk)
+	nothing
+end 'Owned'
+
+function walkOf(names Names) returns Walk
+	return try names.cursor() otherwise panic("empty")
+end 'walkOf'
+
+function textOf(text String) returns StringIterator
+	return try text.createIterator() otherwise panic("empty")
+end 'textOf'
+
+function fromAMatchExpression(text Text) returns Walk
+	let walk = match text 'held'
+		listed(n) gives walkOf(n)
+		blank panic("blank")
+	end 'held'
+	return walk
+end 'fromAMatchExpression'
+
+function fromAnEnumeratedElement(lists Lists) returns Walk
+	for (at, names) in lists.enumerated() 'each'
+		if at > 0 then return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'fromAnEnumeratedElement'
+
+function fromAViewOfAView(lists Lists) returns Part
+	for names in lists 'each'
+		let view = try names.slice(0, endIndex: 1) otherwise panic("range")
+		let inner = try view.slice(0, endIndex: 1) otherwise panic("range")
+		return inner
+	end 'each'
+	panic("no list")
+end 'fromAViewOfAView'
+
+function fromABindingInALoop(texts TextList) returns WalkAndPart
+	for text in texts 'each'
+		match text 'held'
+			listed(n) then return (walkOf(n), try n.slice(1, endIndex: 2) otherwise panic("range"))
+			blank then print("blank\n")
+		end 'held'
+	end 'each'
+	panic("no text")
+end 'fromABindingInALoop'
+
+function fromAReturnedTuple(texts TextList) returns Walk
+	let both = fromABindingInALoop(texts)
+	return both.0.clone()
+end 'fromAReturnedTuple'
+
+function fromALetView(lists Lists) returns Walk
+	let view = try lists.slice(0, endIndex: 1) otherwise panic("range")
+	for names in view 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'fromALetView'
+
+function fromAConditionalView(lists Lists, last bool) returns Walk
+	let view = (try lists.slice(1, endIndex: 2) otherwise panic("range")) if last else (try lists.slice(0, endIndex: 1) otherwise panic("range"))
+	for names in view 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'fromAConditionalView'
+
+function fromAFallbackView(lists Lists) returns Walk
+	for names in try lists.slice(5, endIndex: 9) otherwise (try lists.slice(1, endIndex: 2) otherwise panic("range")) 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'fromAFallbackView'
+
+function fromAnElementOfAView(lists Lists) returns Walk
+	let view = try lists.slice(1, endIndex: 2) otherwise panic("range")
+	return walkOf(try view.get(0) otherwise panic("range"))
+end 'fromAnElementOfAView'
+
+function listInAView(lists Lists) returns borrowed Names
+	let view = try lists.slice(1, endIndex: 2) otherwise panic("range")
+	return try view.get(0) otherwise panic("range")
+end 'listInAView'
+
+function fromAVarOfWhatACallLends(lists Lists) returns Walk
+	var names = listInAView(lists)
+	return walkOf(names)
+end 'fromAVarOfWhatACallLends'
+
+function fromATrimmedElement(lists Lists) returns StringIterator
+	for names in lists 'each'
+		for name in names 'inner'
+			return textOf(name.trim())
+		end 'inner'
+	end 'each'
+	panic("no name")
+end 'fromATrimmedElement'
+
+function fromAViewParameter(part Part) returns StringIterator
+	for name in part 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'fromAViewParameter'
+
+function fromAVarCursor(lists Lists) returns StringIterator
+	var walk = walkOf(try lists.get(0) otherwise panic("range"))
+	for name in walk 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'fromAVarCursor'
+
+function fromAConsumedCursor(consumes walk Walk) returns StringIterator
+	var walked = walk
+	for name in walked 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'fromAConsumedCursor'
+
+function walkOfTheFirst(lists Lists) returns Walk
+	return walkOf(try lists.get(0) otherwise panic("range"))
+end 'walkOfTheFirst'
+
+function fromATupleOfASlice(all CountedList) returns Walk
+	for (names, count) in try all.slice(0, endIndex: 1) otherwise panic("range") 'each'
+		if count > 0 then return walkOf(names)
+	end 'each'
+	panic("no names")
+end 'fromATupleOfASlice'
+
+function fromACursorOfTuples(all CountedList) returns Walk
+	for counted in try all.cursor() otherwise panic("empty") 'each'
+		return walkOf(counted.0)
+	end 'each'
+	panic("no names")
+end 'fromACursorOfTuples'
+
+function fromAMapsValue(dictionary Dictionary) returns Walk
+	for (key, names) in try dictionary.createIterator() otherwise panic("empty") 'each'
+		if key.byteLength() > 0 then return walkOf(names)
+	end 'each'
+	panic("no entry")
+end 'fromAMapsValue'
+
+function fromAMapsKey(dictionary Dictionary) returns StringIterator
+	for entry in try dictionary.createIterator() otherwise panic("empty") 'each'
+		return textOf(entry.0)
+	end 'each'
+	panic("no entry")
+end 'fromAMapsKey'
+
+function fromAList(lists NameList) returns Walk
+	for names in try lists.createIterator() otherwise panic("empty") 'each'
+		return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'fromAList'
+
+function fromADeclaredIterator(names Names) returns StringIterator
+	for name in Nested.make(names) 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'fromADeclaredIterator'
+
+function fromAnAdvancedIterator(names Names) returns StringIterator
+	var iterator = Nested.make(names)
+	try iterator.advance() otherwise panic("one name")
+	for name in iterator 'each'
+		return textOf(name)
+	end 'each'
+	panic("no name")
+end 'fromAnAdvancedIterator'
+
+function fromACharactersWalk(text String) returns StringIterator
+	for character in textOf(text) 'each'
+		return textOf(character)
+	end 'each'
+	panic("no character")
+end 'fromACharactersWalk'
+
+function fromTheLaterOf(walk Walk, chars StringIterator) returns StringIterator
+	if walk.current().byteLength() > 1 then return textOf(chars.current())
+	return textOf(walk.current())
+end 'fromTheLaterOf'
+
+function fromTwoPayloads(names Names) returns StringIterator
+	match Cursors.both(walkOf(names), d: textOf(try names.get(0) otherwise panic("range"))) 'held'
+		both(c, d) then return fromTheLaterOf(c, chars: d)
+		one(c) then return textOf(c.current())
+		text(s) then return s.clone()
+		none then panic("none")
+	end 'held'
+end 'fromTwoPayloads'
+
+function fromAnEnumeratedView(lists Lists) returns Walk
+	for (at, names) in (try lists.slice(0, endIndex: 1) otherwise panic("range")).enumerated() 'each'
+		if at == 0 then return walkOf(names)
+	end 'each'
+	panic("no list")
+end 'fromAnEnumeratedView'
+
+function fromATemporaryArrayOfStrings() returns ByteView
+	for name in [long("temporary")] 'each'
+		return name.sliceBytes(0, endPos: 9).bytes()
+	end 'each'
+	panic("no name")
+end 'fromATemporaryArrayOfStrings'
+
+function fromAConsumedUnion(consumes owned Owned) returns Walk
+	match owned 'held'
+		owner(o) then return o.walk.clone()
+		walking(w) then return w.clone()
+		nothing then panic("nothing")
+	end 'held'
+end 'fromAConsumedUnion'
+
+function fromAConsumedUnionsValue(consumes owned Owned) returns Walk
+	return match owned 'held'
+		owner(o) gives o.walk.clone()
+		walking(w) gives w.clone()
+		nothing panic("nothing")
+	end 'held'
+end 'fromAConsumedUnionsValue'
+
+function fromALocalUnion(names Names) returns Walk
+	let owned = Owned.owner(Owner.make(names))
+	match owned 'held'
+		owner(o) then return o.walk.clone()
+		walking(w) then return w.clone()
+		nothing then panic("nothing")
+	end 'held'
+end 'fromALocalUnion'
+
+function currentOfAPayload(owned Owned) returns borrowed String
+	match owned 'held'
+		owner(o) then return o.walk.current()
+		walking(w) then return w.current()
+		nothing then panic("nothing")
+	end 'held'
+end 'currentOfAPayload'
+
+function cursorInAPayload(owned Owned) returns borrowed Walk
+	match owned 'held'
+		owner(o) then return o.walk
+		walking(w) then return w
+		nothing then panic("nothing")
+	end 'held'
+end 'cursorInAPayload'
+
+union Listed
+	listed(n Names)
+	nothing
+end 'Listed'
+
+function literalAndView(of Listed) returns borrowed NameAndPart
+	match of 'held'
+		listed(n) then return ("literal", try n.slice(0, endIndex: 1) otherwise panic("range"))
+		nothing then panic("nothing")
+	end 'held'
+end 'literalAndView'
+
+function firstThroughATuple(of Listed) returns borrowed String
+	return try literalAndView(of).1.get(0) otherwise panic("range")
+end 'firstThroughATuple'
+
+function viewOfAPayload(of Listed) returns Part
+	match of 'held'
+		listed(n) then return try n.slice(0, endIndex: 1) otherwise panic("range")
+		nothing then panic("nothing")
+	end 'held'
+end 'viewOfAPayload'
+
+function first(part Part) returns String
+	return "{try part.get(0) otherwise "none"}"
+end 'first'
+
+function overElements()
+	let lists = [[long("l0")], [long("l1")]] as Lists
+	let texts = [Text.blank, Text.listed([long("t0"), long("t1")])] as TextList
+	let one = Text.listed([long("q")])
+	let a = fromAMatchExpression(one)
+	let b = fromAnEnumeratedElement(lists)
+	let c = fromAViewOfAView(lists)
+	let d = fromABindingInALoop(texts)
+	let e = fromAReturnedTuple(texts)
+	let f = fromALetView(lists)
+	let g = fromAConditionalView(lists, last: true)
+	let h = fromAFallbackView(lists)
+	let i = fromAnElementOfAView(lists)
+	let j = fromAVarOfWhatACallLends(lists)
+	let k = fromATrimmedElement(lists)
+	let m = fromAViewParameter(try (try lists.get(0) otherwise panic("range")).slice(0, endIndex: 1) otherwise panic("range"))
+	let n = fromAVarCursor(lists)
+	let p = fromAConsumedCursor(walkOfTheFirst(lists))
+	let over = overwrite()
+	print("{a.current()}\n{b.current()}\n{first(c)}\n{d.0.current()}\n{first(d.1)}\n{e.current()}\n{f.current()}\n{g.current()}\n")
+	print("{h.current()}\n{i.current()}\n{j.current()}\n{k.current()}\n{m.current()}\n{n.current()}\n{p.current()}\n{over}\n")
+end 'overElements'
+
+function overCollections()
+	let counted = [([long("counted")] as Names, 1)] as CountedList
+	var dictionary = Dictionary.create()
+	try dictionary.insert(long("key"), value: [long("value")]) otherwise panic("a new key")
+	let listed = NameList from [[long("linked")]]
+	let names = [long("n0"), long("n1")] as Names
+	let lists = [names.clone()] as Lists
+	let accented = "é{names.count()}"
+	let a = fromATupleOfASlice(counted)
+	let b = fromACursorOfTuples(counted)
+	let c = fromAMapsValue(dictionary)
+	let d = fromAMapsKey(dictionary)
+	let e = fromAList(listed)
+	let f = fromADeclaredIterator(names)
+	let g = fromAnAdvancedIterator(names)
+	let h = fromACharactersWalk(accented)
+	let i = fromTwoPayloads(names)
+	let j = fromAnEnumeratedView(lists)
+	let k = fromATemporaryArrayOfStrings()
+	let over = overwrite()
+	print("{a.current()}\n{b.current()}\n{c.current()}\n{d.current()}\n{e.current()}\n{f.current()}\n{g.current()}\n")
+	print("{h.current()}\n{i.current()}\n{j.current()}\n{k.count()}\n{over}\n")
+end 'overCollections'
+
+function overUnions()
+	let names = [long("n0"), long("n1")] as Names
+	let a = fromAConsumedUnion(Owned.owner(Owner.make(names)))
+	let b = fromAConsumedUnionsValue(Owned.walking(walkOf(names)))
+	let c = fromALocalUnion(names)
+	let owning = Owned.owner(Owner.make(names))
+	let walking = Owned.walking(walkOf(names))
+	let d = currentOfAPayload(owning)
+	let e = cursorInAPayload(owning)
+	let f = currentOfAPayload(walking)
+	var one = Listed.listed([long("one")])
+	let other = Listed.listed([long("other")])
+	let g = literalAndView(one)
+	let h = firstThroughATuple(other)
+	let i = viewOfAPayload(other)
+	let over = overwrite()
+	print("{a.current()}\n{b.current()}\n{c.current()}\n{d}\n{e.current()}\n{f}\n{g.0}\n{first(g.1)}\n{h}\n{first(i)}\n{over}\n")
+	one = Listed.nothing
+end 'overUnions'
+
+function main() returns ExitCode
+	overElements()
+	overCollections()
+	overUnions()
+	return 0
+end 'main'

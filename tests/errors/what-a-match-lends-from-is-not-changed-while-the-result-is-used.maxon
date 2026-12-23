@@ -1,0 +1,381 @@
+// Whatever a borrowed result that a match binds may lie in is held until the result's last use: each of several lenders
+// through calls, recursion, a fallback and a throwing function, each view a result may come through, a tuple of two
+// subjects, a lazy call's subject, and the receiver, the subject and the lent place inside the arm that binds them.
+typealias Names = Array with String
+
+typealias Lists = Array with Names
+
+typealias Part = ArrayView with String
+
+typealias CellView = ArrayView with Text
+
+typealias Cells = Array with Text
+
+typealias Turns = int(0 to 100)
+
+typealias Pieces = (String, Part)
+
+union Text
+	words(value String)
+	listed(n Names)
+	blank
+end 'Text'
+
+union Miss implements Error
+	miss
+end 'Miss'
+
+union Wrap
+	cells(c Cells)
+	nothing
+end 'Wrap'
+
+function wordsOf(t Text) returns borrowed String
+	match t 'held'
+		words(w) then return w
+		listed(n) then return try n.get(0) otherwise panic("range")
+		blank then panic("blank")
+	end 'held'
+end 'wordsOf'
+
+function eitherOf(a Text, b Text, first bool) returns borrowed Text
+	if first then return a
+	return b
+end 'eitherOf'
+
+function ofThreeLenders(a Text, b Text, c Text) returns borrowed String
+	match eitherOf(a, b: b, first: false) 'held'
+		words(w) then return w
+		listed(n) then return try n.get(0) otherwise panic("range")
+		blank then return wordsOf(c)
+	end 'held'
+end 'ofThreeLenders'
+
+function even(x Text, y Text, turns Turns) returns borrowed String
+	if turns > 0 then return odd(y, y: x, turns: 0)
+	match x 'held'
+		words(w) then return w
+		listed(_) then return wordsOf(x)
+		blank then return odd(y, y: x, turns: 0)
+	end 'held'
+end 'even'
+
+function odd(x Text, y Text, turns Turns) returns borrowed String
+	match y 'held'
+		words(w) then return w
+		listed(_) then return even(x, y: y, turns: turns)
+		blank then return even(x, y: y, turns: 0)
+	end 'held'
+end 'odd'
+
+function ofAnElementOrAFallback(all Cells, fallback Text) returns borrowed String
+	match try all.get(0) otherwise fallback 'held'
+		words(w) then return w
+		listed(n) then return try n.get(0) otherwise panic("range")
+		blank then panic("blank")
+	end 'held'
+end 'ofAnElementOrAFallback'
+
+function orThrow(x Text, y Text) returns borrowed String throws Miss
+	match x 'held'
+		words(w) then return w
+		listed(_) then throw Miss.miss
+		blank then return wordsOf(y)
+	end 'held'
+end 'orThrow'
+
+function firstOfAView(view CellView) returns borrowed String
+	return wordsOf(try view.get(0) otherwise panic("range"))
+end 'firstOfAView'
+
+function throughAPayload(wrap Wrap) returns borrowed String
+	match wrap 'held'
+		cells(c) then return firstOfAView(try c.slice(0, endIndex: 1) otherwise panic("range"))
+		nothing then panic("nothing")
+	end 'held'
+end 'throughAPayload'
+
+function throughATryBetweenTwoViews(a Cells, b Cells) returns borrowed String
+	let view = try a.slice(5, endIndex: 9) otherwise try b.slice(0, endIndex: 1) otherwise panic("range")
+	return firstOfAView(view)
+end 'throughATryBetweenTwoViews'
+
+function throughAReassignedView(cells Cells) returns borrowed String
+	var view = try cells.slice(0, endIndex: 1) otherwise panic("range")
+	view = try view.slice(0, endIndex: 1) otherwise panic("range")
+	return firstOfAView(view)
+end 'throughAReassignedView'
+
+function throughAViewAMatchChose(a Cells, b Cells, first bool) returns borrowed String
+	let view = match first 'which'
+		true gives try a.slice(0, endIndex: 1) otherwise panic("range")
+		false gives try b.slice(0, endIndex: 1) otherwise panic("range")
+	end 'which'
+	return firstOfAView(view)
+end 'throughAViewAMatchChose'
+
+function throughDestructuredViews(a Cells, b Cells, first bool) returns borrowed String
+	let (left, right) = (try a.slice(0, endIndex: 1) otherwise panic("range"), try b.slice(0, endIndex: 1) otherwise panic("range"))
+	if first then return firstOfAView(left)
+	return firstOfAView(right)
+end 'throughDestructuredViews'
+
+function wordsAndView(a Text, b Text) returns borrowed Pieces
+	match a 'held'
+		listed(n) then return (wordsOf(b), try n.slice(0, endIndex: 1) otherwise panic("range"))
+		default panic("another case")
+	end 'held'
+end 'wordsAndView'
+
+function viewOf(t Text) returns Part
+	match t 'held'
+		listed(n) then return try n.slice(0, endIndex: 1) otherwise panic("range")
+		default panic("another case")
+	end 'held'
+end 'viewOf'
+
+function besideALazy(lazy note String, t Text) returns borrowed String
+	match t 'held'
+		words(w) then return w
+		listed(_) then panic("listed")
+		blank then return "blank"
+	end 'held'
+end 'besideALazy'
+
+function severalLenders()
+	var x = Text.words("x")
+	var y = Text.words("y")
+	var z = Text.words("z")
+	let three = ofThreeLenders(x, b: y, c: z)
+	x = Text.blank
+	y = Text.blank
+	z = Text.blank
+	print("{three}\n")
+	let evened = even(x, y: y, turns: 0)
+	y = Text.blank
+	print("{evened}\n")
+	let odded = odd(x, y: y, turns: 0)
+	x = Text.blank
+	print("{odded}\n")
+	var all = [Text.words("element")] as Cells
+	var fallback = Text.words("fallback")
+	let held = ofAnElementOrAFallback(all, fallback: fallback)
+	all.clear()
+	print("{held}\n")
+	let fallen = ofAnElementOrAFallback(all, fallback: fallback)
+	fallback = Text.blank
+	print("{fallen}\n")
+	let thrown = try orThrow(x, y: y) otherwise "none"
+	y = Text.blank
+	print("{thrown}\n")
+end 'severalLenders'
+
+function severalViews()
+	var a = [Text.words("a")] as Cells
+	var b = [Text.words("b")] as Cells
+	var wrap = Wrap.cells(a.clone())
+	let wrapped = throughAPayload(wrap)
+	wrap = Wrap.nothing
+	print("{wrapped}\n")
+	let tried = throughATryBetweenTwoViews(a, b: b)
+	b.clear()
+	print("{tried}\n")
+	let reassigned = throughAReassignedView(a)
+	a.clear()
+	print("{reassigned}\n")
+	let chosen = throughAViewAMatchChose(a, b: b, first: false)
+	b.clear()
+	print("{chosen}\n")
+	let destructured = throughDestructuredViews(a, b: b, first: true)
+	a.clear()
+	print("{destructured}\n")
+end 'severalViews'
+
+function tuplesAndCalls()
+	var listed = Text.listed(["listed"])
+	var words = Text.words("words")
+	let pieces = wordsAndView(listed, b: words)
+	listed = Text.blank
+	print("{try pieces.1.get(0) otherwise "none"}\n")
+	let again = wordsAndView(listed, b: words)
+	words = Text.blank
+	print("{again.0}\n")
+	let view = viewOf(listed)
+	listed = Text.blank
+	print("{try view.get(0) otherwise "none"}\n")
+	let lazily = besideALazy("note", t: words)
+	words = Text.blank
+	print("{lazily}\n")
+end 'tuplesAndCalls'
+
+type Entry
+	export var name as String
+	export var items as Names
+
+	static function make(name String) returns Self
+		return Self{name: "{name}", items: ["{name}"]}
+	end 'make'
+end 'Entry'
+
+union Record
+	named(entry Entry)
+	blank
+end 'Record'
+
+type Holder
+	export var one as Record
+	export var two as Record
+
+	static function make() returns Self
+		return Self{one: Record.named(Entry.make("one")), two: Record.named(Entry.make("two"))}
+	end 'make'
+
+	function clear(mutates self) returns Turns
+		one = Record.blank
+		return 0
+	end 'clear'
+
+	function lentName(mutates self) returns borrowed String
+		match one 'held'
+			named(mutates entry) then return entry.name
+			blank then panic("blank")
+		end 'held'
+	end 'lentName'
+
+	function lentItems(mutates self) returns borrowed Names
+		match one 'held'
+			named(mutates entry) then return entry.items
+			blank then panic("blank")
+		end 'held'
+	end 'lentItems'
+
+	function items() returns borrowed Names
+		match one 'held'
+			named(entry) then return entry.items
+			blank then panic("blank")
+		end 'held'
+	end 'items'
+end 'Holder'
+
+function write(mutates place String, over Turns)
+	place = "{over}"
+end 'write'
+
+function writeBoth(mutates a String, mutates b String)
+	a = b.clone()
+end 'writeBoth'
+
+function writeBeside(mutates a String, b String)
+	a = b.clone()
+end 'writeBeside'
+
+function clearBeside(mutates holder Holder, name String)
+	holder.two = Record.blank
+	print("{name}\n")
+end 'clearBeside'
+
+function usesOfALentResult()
+	var holder = Holder.make()
+	write(holder.lentName(), over: holder.clear())
+	for mutates item in holder.lentItems() 'changed'
+		holder.one = Record.blank
+		item = "changed"
+	end 'changed'
+	for item in holder.items() 'walked'
+		holder.one = Record.blank
+		print("{item}\n")
+	end 'walked'
+	let items = holder.items()
+	for item in items 'kept'
+		print("{item}\n")
+		_ = holder.clear()
+	end 'kept'
+	match holder.lentName() 'matched'
+		"one" then holder.one = Record.blank
+		default then print("another\n")
+	end 'matched'
+	var other = Holder.make()
+	let lent = other.items()
+	let taken = other
+	print("{lent.count()} {taken.items().count()}\n")
+end 'usesOfALentResult'
+
+function aCursorOfALentResult()
+	var holder = Holder.make()
+	let cursor = try holder.items().cursor() otherwise panic("empty")
+	holder.one = Record.blank
+	print("{cursor.current()}\n")
+end 'aCursorOfALentResult'
+
+function changesInsideAMatchOfTheCaller(mutates holder Holder)
+	match holder.one 'held'
+		named(entry) then write(holder.lentName(), over: 1)
+		blank then panic("blank")
+	end 'held'
+	match holder.one 'changed'
+		named(mutates entry) then writeBeside(entry.name, b: holder.lentName())
+		blank then panic("blank")
+	end 'changed'
+	writeBoth(holder.lentName(), b: holder.lentName())
+	writeBeside(holder.lentName(), b: holder.lentName())
+	clearBeside(holder, name: holder.lentName())
+	let items = holder.items()
+	write(holder.lentName(), over: 1)
+	print("{items.count()}\n")
+end 'changesInsideAMatchOfTheCaller'
+
+function consumed(consumes t Text)
+	print("consumed\n")
+end 'consumed'
+
+function consumedWhileLent()
+	let t = Text.words("t")
+	let lent = wordsOf(t)
+	consumed(t)
+	print("{lent}\n")
+end 'consumedWhileLent'
+
+function main() returns ExitCode
+	severalLenders()
+	severalViews()
+	tuplesAndCalls()
+	usesOfALentResult()
+	aCursorOfALentResult()
+	var holder = Holder.make()
+	changesInsideAMatchOfTheCaller(holder)
+	consumedWhileLent()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 150:2 containing 'x' is lent to 'three'
+// expect-error: E3186 at 155:2 containing 'y' is lent to 'evened'
+// expect-error: E3186 at 158:2 containing 'x' is lent to 'odded'
+// expect-error: E3186 at 163:2 containing 'all' is lent to 'held'
+// expect-error: E3186 at 166:2 containing 'fallback' is lent to 'fallen'
+// expect-error: E3186 at 169:2 containing 'y' is lent to 'thrown'
+// expect-error: E3186 at 178:2 containing 'wrap' is lent to 'wrapped'
+// expect-error: E3186 at 181:2 containing 'b' is lent to 'tried'
+// expect-error: E3186 at 184:2 containing 'a' is lent to 'reassigned'
+// expect-error: E3186 at 187:2 containing 'b' is lent to 'chosen'
+// expect-error: E3186 at 190:2 containing 'a' is lent to 'destructured'
+// expect-error: E3186 at 198:2 containing 'listed' is lent to 'pieces'
+// expect-error: E3186 at 201:2 containing 'words' is lent to 'again'
+// expect-error: E3186 at 204:2 containing 'listed' is borrowed by 'view', which holds a borrow of it
+// expect-error: E3186 at 207:2 containing 'words' is lent to 'lazily'
+// expect-error: E3186 at 279:33 containing 'holder' is borrowed by the argument 'holder'
+// expect-error: E3186 at 281:3 containing 'holder.one' is held by the enclosing 'for mutates'
+// expect-error: E3186 at 285:3 containing 'holder.one' is borrowed by the enclosing loop over 'holder'
+// expect-error: E3186 at 291:7 containing 'holder' is lent to 'items'
+// expect-error: E3186 at 299:14 containing 'other' is lent to 'lent'
+// expect-error: E3186 at 306:2 containing 'holder' is borrowed by 'cursor', which holds a borrow of it
+// expect-error: E3186 at 312:27 containing 'holder' is borrowed by a binding of an enclosing match on 'holder.one'
+// expect-error: E3186 at 316:56 containing 'holder.one' is lent to a 'mutates' binding of the enclosing match
+// expect-error: E3186 at 316:63 containing 'entry.name' and 'holder' overlap
+// expect-error: E3186 at 319:34 containing 'holder' is borrowed by the argument 'holder'
+// expect-error: E3186 at 319:41 containing 'holder' and 'holder' overlap
+// expect-error: E3186 at 320:36 containing 'holder' is borrowed by the argument 'holder'
+// expect-error: E3186 at 320:43 containing 'holder' and 'holder' overlap
+// expect-error: E3186 at 321:28 containing 'holder' is borrowed by the argument 'holder'
+// expect-error: E3186 at 321:35 containing 'holder' and 'holder' overlap
+// expect-error: E3186 at 323:8 containing 'holder' is lent to 'items'
+// expect-error: E3186 at 334:11 containing 't' is lent to 'lent'

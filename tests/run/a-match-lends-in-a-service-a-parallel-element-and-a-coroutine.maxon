@@ -1,0 +1,141 @@
+// Pins a borrowed result that lies in what a match binds beside other green threads: of the state of a service, lent to be
+// read and to be changed, of an element of a parallel loop, of the argument an async call reads until it is awaited, and a
+// cursor that an await gives walked into a value that borrows what the cursor does.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+//> record in text of its own that is long enough to lie on the heap 7 in text of its own that is long enough to lie on the heap
+//> first in text of its own that is long enough to lie on the heap 7 in text of its own that is long enough to lie on the heap
+//> 70
+//> w 7
+//> was item one in text of its own that is long enough to lie on the heap
+//> state in text of its own that is long enough to lie on the heap 7
+//> item one in text of its own that is long enough to lie on the heap
+//> changed in text of its own that is long enough to lie on the heap 7
+//> written 7 7 in text of its own that is long enough to lie on the heap
+//> 7
+
+typealias Lists = Array with Names
+
+typealias Walk = ArrayIterator with String
+
+union Cell
+	rec(r Rec)
+	names(n Names)
+	blank
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+union Text
+	words(value String)
+	blank
+end 'Text'
+
+function nameOf(c Cell) returns borrowed String
+	match c 'held'
+		rec(r) then return r.name
+		names(n) then return try n.get(0) otherwise panic("range")
+		blank then panic("blank")
+	end 'held'
+end 'nameOf'
+
+service Store
+	var one as Text
+	var list as Cell
+
+	static function create() returns Self
+		return Self{one: Text.words(long("state")), list: Cell.names([long("item zero"), long("item one")])}
+	end 'create'
+
+	function lentItem(mutates self) returns borrowed String
+		match list 'held'
+			names(mutates n) then return try n.get(1) otherwise panic("range")
+			default panic("another case")
+		end 'held'
+	end 'lentItem'
+
+	function words() returns borrowed String
+		match one 'held'
+			words(w) then return w
+			blank then panic("blank")
+		end 'held'
+	end 'words'
+
+	function item(at ElementIndex) returns borrowed String
+		match list 'held'
+			names(n) then return try n.get(at) otherwise panic("range")
+			default panic("another case")
+		end 'held'
+	end 'item'
+
+	export function readWords() returns String
+		let lent = self.words()
+		let over = overwrite()
+		return "{lent} {over}"
+	end 'readWords'
+
+	export function readItem(at ElementIndex) returns String
+		return self.item(at).clone()
+	end 'readItem'
+
+	export function change(mutates self)
+		setText(self.lentItem(), over: overwrite())
+		one = Text.words(long("changed"))
+		list = Cell.names([long("moved"), self.lentItem().clone()])
+	end 'change'
+end 'Store'
+
+function lengthOfAName(cell Cell) returns Word
+	return overwrite() xor (nameOf(cell).byteLength() as Word)
+end 'lengthOfAName'
+
+function walkOfTheFirst(lists Lists) returns Walk
+	return try (try lists.get(0) otherwise panic("range")).cursor() otherwise panic("empty")
+end 'walkOfTheFirst'
+
+function fromAnAwaitedCursor(lists Lists) returns StringIterator
+	let walking = async walkOfTheFirst(lists)
+	for name in await walking 'each'
+		return try name.createIterator() otherwise panic("empty")
+	end 'each'
+	panic("no name")
+end 'fromAnAwaitedCursor'
+
+function parallelElements()
+	var cells = [Cell.rec(Rec.make("record")), Cell.names([long("first"), long("second")])] as Cells
+	parallel cell in cells 'each'
+		let name = nameOf(cell)
+		let over = overwrite()
+		let both = "{name} {over}"
+		cell = Cell.rec(Rec.make(both))
+	end 'each'
+	for cell in cells 'shown'
+		print("{nameOf(cell)}\n")
+	end 'shown'
+end 'parallelElements'
+
+function coroutines()
+	var cell = Cell.rec(Rec.make("awaited"))
+	let measuring = async lengthOfAName(cell)
+	let length = await measuring
+	cell = Cell.blank
+	let lists = [[long("walked")]] as Lists
+	let walk = fromAnAwaitedCursor(lists)
+	let over = overwrite()
+	print("{length}\n{walk.current()} {over}\n")
+end 'coroutines'
+
+function main() returns ExitCode
+	parallelElements()
+	coroutines()
+	let store = spawn Store.create()
+	let words = try await store.readWords() otherwise panic("read")
+	let item = try await store.readItem(1) otherwise panic("read")
+	try store.change() otherwise panic("change")
+	let over = overwrite()
+	let changedWords = try await store.readWords() otherwise panic("read")
+	let changedItem = try await store.readItem(1) otherwise panic("read")
+	print("{words}\n{item}\n{changedWords}\n{changedItem}\n{over}\n")
+	store.shutdown()
+	return 0
+end 'main'

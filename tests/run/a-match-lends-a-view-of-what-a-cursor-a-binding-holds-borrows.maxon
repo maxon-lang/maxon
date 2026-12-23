@@ -1,0 +1,89 @@
+// Pins a borrowed result that lies in a view made from what a match binds: what a cursor the binding holds borrows is what
+// the subject borrows, and a view of the binding's array lies in the subject. A call that returns such a place lends from
+// the arguments the subject lies in alone, so another of its arguments may change while the result is used.
+// with: overwrites
+//> beta in text of its own that is long enough to lie on the heap
+//> beta in text of its own that is long enough to lie on the heap
+//> gamma in text of its own that is long enough to lie on the heap
+//> gamma in text of its own that is long enough to lie on the heap
+//> 7
+
+typealias Walk = ArrayIterator with String
+
+typealias Part = ArrayView with String
+
+union Walker
+	one(c Walk)
+	none
+end 'Walker'
+
+union Held
+	some(value Names)
+	nothing
+end 'Held'
+
+function rest(c Walk, of Names) returns Part
+	let from = 0 if c.current().count() == 0 else 1
+	return try of.slice(from as ElementIndex, endIndex: of.count() as ElementIndex) otherwise panic("range")
+end 'rest'
+
+function partOf(names Names) returns Part
+	return try names.slice(0, endIndex: 1) otherwise panic("range")
+end 'partOf'
+
+function firstOf(part Part) returns borrowed String
+	return try part.get(0) otherwise panic("range")
+end 'firstOf'
+
+function throughACursor(walker Walker, names Names) returns borrowed String
+	match walker 'held'
+		one(c) then return firstOf(rest(c, of: names))
+		none then panic("none")
+	end 'held'
+end 'throughACursor'
+
+function throughALocal(names Names) returns borrowed String
+	let walker = Walker.one(try names.cursor() otherwise panic("empty"))
+	match walker 'held'
+		one(c) then return try rest(c, of: names).get(0) otherwise panic("range")
+		none then panic("none")
+	end 'held'
+end 'throughALocal'
+
+function throughAView(held Held) returns borrowed String
+	match held 'held'
+		some(n) then return firstOf(partOf(n))
+		nothing then panic("nothing")
+	end 'held'
+end 'throughAView'
+
+function chosen(held Held, mutates other Held) returns borrowed String
+	match held 'held'
+		some(n) then return try n.get(0) otherwise panic("range")
+		nothing then return emptied(other)
+	end 'held'
+end 'chosen'
+
+function emptied(mutates other Held) returns borrowed String
+	other = Held.nothing
+	panic("nothing")
+end 'emptied'
+
+function main() returns ExitCode
+	let names = [long("alpha"), long("beta")] as Names
+	let walker = Walker.one(try names.cursor() otherwise panic("empty"))
+	let held = Held.some([long("gamma")])
+	var other = Held.some([long("delta")])
+	let cursored = throughACursor(walker, names: names)
+	let local = throughALocal(names)
+	let viewed = throughAView(held)
+	let both = chosen(held, other: other)
+	other = Held.nothing
+	let over = overwrite()
+	print("{cursored}\n")
+	print("{local}\n")
+	print("{viewed}\n")
+	print("{both}\n")
+	print("{over}\n")
+	return 0
+end 'main'

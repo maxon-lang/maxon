@@ -156,6 +156,7 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		exclusiveElements or
 		destructs or
 		borrowReturned or
+		payloadReturned or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -219,6 +220,7 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		payloadReturned or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -316,6 +318,7 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		payloadReturned or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -381,6 +384,7 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		payloadReturned or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -461,9 +465,9 @@ function shapeSeen(facts StringList, shape String) returns bool
 end 'shapeSeen'
 
 // requireShapes draws cases of the door and fails where the facts of none say one of shapes.
-function requireShapes(mutates rng Rand, door OwnershipDoor, shapes StringList)
+function requireShapes(mutates rng Rand, door OwnershipDoor, shapes StringList, draws Count = drawnCases * 4)
 	var facts = StringList.create(0)
-	for _ in 0 upto drawnCases * 4 'draws'
+	for _ in 0 upto draws 'draws'
 		facts.push(drawnCase(rng, door: door).facts.clone())
 	end 'draws'
 	for shape in shapes 'shapes'
@@ -602,6 +606,28 @@ test 'every taker, catch, exit, place and read of a value in flight is drawn'
 	shapes.append(crossed(["a var given what an array lent, read after a break", "an error that borrows what an array lent"], between: ", the array ", rights: ["in flight", "not in flight"]))
 	requireShapes(rng, door: OwnershipDoor.valueInFlight, shapes: shapes)
 end 'every taker, catch, exit, place and read of a value in flight is drawn'
+
+// returnedDraws is how many cases of the door of a returned payload are drawn for every shape of it to be written, the rarest
+// being one draw in hundreds.
+let returnedDraws = 8000 as Count
+
+test 'every union, subject, place and lend of a returned payload is drawn'
+	var rng = Rand.new(1)
+	var shapes = StringList.create(0)
+	for form in PayloadForm.allCases 'forms'
+		for changed in [false, true] 'lends'
+			if changed and form == PayloadForm.stringed then continue 'lends'
+			for spot in payloadSpots(form, changed: changed) 'spots'
+				for subject in payloadSubjects(spot, changed: changed) 'subjects'
+					let use = "lent to be changed" if changed else "lent to be read"
+					shapes.push("{form.rawValue} {subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use}")
+				end 'subjects'
+			end 'spots'
+		end 'lends'
+	end 'forms'
+	shapes.push("the union emptied after the read")
+	requireShapes(rng, door: OwnershipDoor.payloadReturned, shapes: shapes, draws: returnedDraws)
+end 'every union, subject, place and lend of a returned payload is drawn'
 
 // heldDraws is how many cases of each held door are drawn for every shape of it to be written by each of its calls: the door that has
 // the most shapes has seven. Each door is drawn by itself, so that what is seen of it does not rest on the other doors.

@@ -1425,7 +1425,7 @@ A function value that holds a borrow escapes it: it is stored, returned, consume
 
 ### E3926 — `borrowedReturn`
 
-A function that returns a borrowed place returns something that is not a place rooted in one of its 'let' or 'mutates' parameters or 'self', or a 'mutates self' method lends a place to be changed that is not one there, one that lies in a 'let' field or in a frozen value, or one whose type is not the declared result's: declare the result with the place's type, declare the field 'var', or lend the place from a method without 'mutates self', which lends it to be read.
+A function that returns a borrowed place returns something that is not a place rooted in one of its 'let' or 'mutates' parameters or 'self', or a 'mutates self' method lends a place to be changed that is not one there, one that lies in a 'let' field or in a frozen value, or one whose type is not the declared result's: declare the result with the place's type, declare the field 'var', or lend the place from a method without 'mutates self', which lends it to be read. A binding of a 'match' stands for a part of its subject, and one of 'match consumes' is the arm's own and is refused; a 'mutates self' method lends through a binding only where it is written 'mutates', and lends the payload itself only where its type names no type parameter and is held in place.
 
 ### E3927 — `borrowEscapes`
 

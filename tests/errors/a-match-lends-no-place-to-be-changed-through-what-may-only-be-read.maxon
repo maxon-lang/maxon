@@ -1,0 +1,188 @@
+// A method that takes 'mutates self' lends no place to be changed through a match where something on the way is only read:
+// a generic record that is the whole payload, a lender with a 'let' receiver as the result or as the subject, a frozen
+// subject or element, a fallback, a 'for mutates' variable, or what a method of the binding lends from a 'let' field or
+// from a 'let' receiver.
+typealias Names = Array with String
+
+type Item
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "item"}
+	end 'make'
+
+	function changedName(mutates self) returns borrowed String
+		return name
+	end 'changedName'
+end 'Item'
+
+union Held
+	item(value Item)
+	list(values Array with frozen with Item)
+	nothing
+end 'Held'
+
+typealias Helds = Array with Held
+
+union Outer
+	some(value Held)
+	nothing
+end 'Outer'
+
+type Fixed
+	export let inner as Item
+	export var free as Item
+
+	static function make() returns Self
+		return Self{inner: Item.make(), free: Item.make()}
+	end 'make'
+
+	function read() returns borrowed Item
+		return inner
+	end 'read'
+end 'Fixed'
+
+union Around
+	fixed(value Fixed)
+	nothing
+end 'Around'
+
+union Pack uses T
+	full(value Box with T)
+	nothing
+end 'Pack'
+
+type Box uses T
+	export var value as T
+
+	static function of(consumes value T) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Box'
+
+type Packed uses T
+	var pack as Pack with T
+
+	static function of(consumes value T) returns Self
+		return Self{pack: Pack.full(Box.of(value))}
+	end 'of'
+
+	function wholeRecord(mutates self) returns borrowed Box with T
+		match pack 'held'
+			full(mutates record) then return record
+			nothing then panic("nothing")
+		end 'held'
+	end 'wholeRecord'
+end 'Packed'
+
+function same(h Held) returns borrowed Held
+	return h
+end 'same'
+
+type Holder
+	var held as Held
+	var all as Helds
+	var around as Around
+	var outer as Outer
+	let frozen as frozen with Held
+
+	static function make() returns Self
+		return Self{held: Held.item(Item.make()), all: [Held.nothing], around: Around.fixed(Fixed.make()), outer: Outer.nothing, frozen: freeze(Held.nothing)}
+	end 'make'
+
+	function look() returns borrowed Held
+		match outer 'held'
+			some(found) then return found
+			nothing then panic("nothing")
+		end 'held'
+	end 'look'
+
+	function direct() returns borrowed String
+		match held 'held'
+			item(i) then return i.name
+			default panic("another case")
+		end 'held'
+	end 'direct'
+
+	function throughAReadMethod(mutates self) returns borrowed String
+		return self.direct()
+	end 'throughAReadMethod'
+
+	function bindingOfAReadLender(mutates self) returns borrowed String
+		match self.look() 'held'
+			item(mutates i) then return i.name
+			default panic("another case")
+		end 'held'
+	end 'bindingOfAReadLender'
+
+	function subjectOfAReadLender(mutates self) returns borrowed String
+		match same(held) 'held'
+			item(i) then return i.name
+			default panic("another case")
+		end 'held'
+	end 'subjectOfAReadLender'
+
+	function frozenSubject(mutates self) returns borrowed String
+		match frozen 'held'
+			item(i) then return i.name
+			default panic("another case")
+		end 'held'
+	end 'frozenSubject'
+
+	function frozenElement(mutates self) returns borrowed Item
+		match held 'held'
+			list(mutates values) then return try values.get(0) otherwise panic("range")
+			default panic("another case")
+		end 'held'
+	end 'frozenElement'
+
+	function fallback(mutates self) returns borrowed String
+		match try all.get(0) otherwise held 'held'
+			item(mutates i) then return i.name
+			default panic("another case")
+		end 'held'
+	end 'fallback'
+
+	function walkedVariable(mutates self) returns borrowed String
+		for mutates element in all 'each'
+			match element 'held'
+				item(mutates i) then return i.name
+				default panic("another case")
+			end 'held'
+		end 'each'
+		panic("empty")
+	end 'walkedVariable'
+
+	function methodOfALetField(mutates self) returns borrowed String
+		match around 'held'
+			fixed(mutates f) then return f.inner.changedName()
+			nothing then panic("nothing")
+		end 'held'
+	end 'methodOfALetField'
+
+	function readLenderOfTheBinding(mutates self) returns borrowed String
+		match around 'held'
+			fixed(mutates f) then return f.read().name
+			nothing then panic("nothing")
+		end 'held'
+	end 'readLenderOfTheBinding'
+end 'Holder'
+
+typealias PackedNames = Packed with Names
+
+function main() returns ExitCode
+	var packed = PackedNames.of(["a"])
+	print("{packed.wholeRecord().value.count()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3926 at 72:37 containing 'record' is the whole payload, of the type 'Box with T'
+// expect-error: E3926 at 108:15 containing 'direct' lends this one only to be read
+// expect-error: E2013 at 113:9 containing 'look' returns a borrowed place to be read
+// expect-error: E3926 at 120:26 containing 'same' lends this one only to be read
+// expect-error: E3926 at 127:26 containing 'self.frozen' is part of a frozen value
+// expect-error: E3926 at 134:37 containing this one is a 'frozen with Item', not the 'Item' declared
+// expect-error: E2013 at 141:9 containing cannot be lent to a 'mutates' binding
+// expect-error: E3926 at 149:35 containing 'element' lies in 'element'
+// expect-error: E2013 at 158:35 containing 'inner' is a let field and cannot be changed in place
+// expect-error: E3926 at 165:42 containing 'read' lends this one only to be read

@@ -1,0 +1,123 @@
+// Pins a borrowed result that lies in what a match binds: the union whose payload is an interface value, the address of a box that the union owns.
+// with: overwrites
+//> woof from rex in text of its own that is long enough to lie on the heap
+//> rex in text of its own that is long enough to lie on the heap
+//> tick 12 of clock in text of its own that is long enough to lie on the heap
+//> woof from rex in text of its own that is long enough to lie on the heap
+//> rex in text of its own that is long enough to lie on the heap
+//> 7
+
+interface Speaks
+	function speak() returns String
+	function name() returns borrowed String
+	function rename(mutates self, to String)
+end 'Speaks'
+
+type Dog implements Speaks
+	var called as String
+
+	static function make(name String) returns Self
+		return Self{called: long(name)}
+	end 'make'
+
+	function speak() returns String
+		return "woof from {called}"
+	end 'speak'
+
+	function name() returns borrowed String
+		return called
+	end 'name'
+
+	function rename(mutates self, to String)
+		called = to.clone()
+	end 'rename'
+end 'Dog'
+
+type Clock implements Speaks
+	var ticks as Word
+	var label as String
+
+	static function make(ticks Word) returns Self
+		return Self{ticks: ticks, label: long("clock")}
+	end 'make'
+
+	function speak() returns String
+		return "tick {ticks} of {label}"
+	end 'speak'
+
+	function name() returns borrowed String
+		return label
+	end 'name'
+
+	function rename(mutates self, to String)
+		label = to.clone()
+	end 'rename'
+end 'Clock'
+
+union Pet
+	some(value Speaks)
+	nothing
+
+	function own() returns borrowed Speaks
+		match self 'held'
+			some(p) then return p
+			nothing then panic("another case")
+		end 'held'
+	end 'own'
+end 'Pet'
+
+union Pair
+	first(value Speaks)
+	second(value Speaks)
+	nothing
+end 'Pair'
+
+type Holder
+	export var pet as Pet
+	export var pair as Pair
+
+	static function make() returns Self
+		return Self{pet: Pet.some(Dog.make("rex")), pair: Pair.second(Clock.make(12))}
+	end 'make'
+
+	function whole() returns borrowed Speaks
+		match pet 'held'
+			some(p) then return p
+			nothing then panic("another case")
+		end 'held'
+	end 'whole'
+
+	function name() returns borrowed String
+		match pet 'held'
+			some(p) then return p.name()
+			nothing then panic("another case")
+		end 'held'
+	end 'name'
+
+	function paired() returns borrowed Speaks
+		match pair 'held'
+			second(p) then return p
+			first(_) then panic("another case")
+			nothing then panic("another case")
+		end 'held'
+	end 'paired'
+end 'Holder'
+
+function petOf(subject Pet) returns borrowed Speaks
+	match subject 'held'
+		some(p) then return p
+		nothing then panic("another case")
+	end 'held'
+end 'petOf'
+
+function main() returns ExitCode
+	let h = Holder.make()
+	let a = h.whole()
+	let b = h.name()
+	let c = h.paired()
+	let d = petOf(h.pet)
+	let e = h.pet.own()
+	let over = overwrite()
+	print("{a.speak()}\n{b}\n{c.speak()}\n{d.speak()}\n{e.name()}\n{over}\n")
+	return 0
+end 'main'
