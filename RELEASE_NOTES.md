@@ -182,6 +182,13 @@ release's version as its heading when the release is cut.
   `h.lent().0 = 2`, where `lent() returns borrowed T` returns a field and an instance binds `T` to a tuple. 0.7.0 changed a
   copy, so the value kept its number, or a `String` that the assignment had freed.
   Fix: where the value is to stay as it is, change a copy: `var item = h.lent().clone()`.
+- What is taken out of a tuple that is bound to a borrowed result holds what the tuple is lent from (`E3186`): after
+  `let t = pair(names)`, where `pair` returns `borrowed (Part, String)` and `Part` is an `ArrayView with String`, the view of
+  `let p = t.0` or of `let (p, s) = t`, and a clone, a slice, an iterator, a record or a tuple made from it, keep `names`
+  from being changed or moved until their own scope ends. A tuple lent from two values holds both, whichever item is taken
+  out. 0.7.0 compiled such a change, and the view then read freed memory.
+  Fix: change the array after that scope, give what is taken out a block of its own that ends before the change, or copy out
+  what is used later: `.toArray()` of a view, `.clone()` of a `String`.
 
 #### Loops, iterators and views
 

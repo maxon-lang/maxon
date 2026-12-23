@@ -1,0 +1,181 @@
+// The cases of the ownership generator (ownership.maxon) that take a view or a cursor out of a value that holds a borrow: by
+// its place in a tuple or a record, by a destructured name, out of a union's payload, or by a name that a loop then walks.
+// What is taken out borrows what the value does, so the array is neither changed nor moved while it lives.
+
+// TakenHolder is the value that holds the borrow.
+enum TakenHolder
+	lent = "a lent tuple"
+	lentNested = "a nested lent tuple"
+	made = "a tuple that a function gives"
+	record = "a record"
+	recordItem = "a record in a tuple"
+	payload = "a union of a cursor"
+end 'TakenHolder'
+
+// TakenWay is how the view or the cursor is taken out of it.
+enum TakenWay
+	item = "by its place"
+	bound = "by a destructured name"
+	direct = "by a destructured name of what the call gives"
+	walked = "by a name that a loop walks"
+end 'TakenWay'
+
+typealias TakenWays = Array with TakenWay
+
+// TakenChange is what becomes of the array while what was taken out lives.
+enum TakenChange
+	grown = "grown"
+	replaced = "replaced"
+	moved = "moved"
+end 'TakenChange'
+
+function takenWaysOf(holder TakenHolder) returns TakenWays
+	return match holder 'holder'
+		lent gives [TakenWay.item, TakenWay.bound, TakenWay.direct, TakenWay.walked]
+		lentNested or
+		made gives [TakenWay.item, TakenWay.bound, TakenWay.walked]
+		record gives [TakenWay.item, TakenWay.walked]
+		recordItem gives [TakenWay.item, TakenWay.bound]
+		payload gives [TakenWay.item]
+	end 'holder'
+end 'takenWaysOf'
+
+// TakenCase is what was drawn for a case, and the names it declares.
+type TakenCase
+	var holder as TakenHolder
+	var way as TakenWay
+	var change as TakenChange
+	var helper as String
+	var part as String
+
+	static function draw(mutates rng Rand, condition OwnershipCondition, helper String, number Count) returns TakenCase
+		var holder = chosen(rng, from: TakenHolder.allCases)
+		// A lent tuple is held only as long as it is used, which what is taken out of it outlives: it is drawn the most.
+		if rng.chance(halfTheTime) then holder = chosen(rng, from: [TakenHolder.lent, TakenHolder.lentNested])
+		let way = chosen(rng, from: takenWaysOf(holder))
+		var change = chosen(rng, from: TakenChange.allCases)
+		// A move is made once, so it is not put where a loop would make it again.
+		if change == TakenChange.moved and (way == TakenWay.walked or condition == OwnershipCondition.onceLoop) then change = TakenChange.replaced
+		return TakenCase{holder: holder, way: way, change: change, helper: helper.clone(), part: "Own{number}Part"}
+	end 'draw'
+
+	// pair declares the function that gives a view of the array it is given beside a number, as a tuple of kind.
+	function pair(kind String) returns StringList
+		return block("{kwFunction} {helper}Pair(names Texts) {kwReturns} {kind}({part}, Tag)", label: "{helper}Pair", body: ["{kwReturn} ({slice("names", count: 1)}, 1)"])
+	end 'pair'
+
+	function boxed() returns StringList
+		var body = ["{kwExport} {kwVar} view {kwAs} {part}", ""]
+		body.append(block("{kwStatic} {kwFunction} make(view {part}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("view: view")}"]))
+		return block("{kwType} {helper}Box", label: "{helper}Box", body: body)
+	end 'boxed'
+
+	// cursorHeld declares the union of a cursor and the function that makes one over the array it is given.
+	function cursorHeld() returns Blocks
+		let walk = "{helper}Walk"
+		var out = [["{kwTypealias} {walk} = ArrayIterator {kwWith} String"]]
+		out.push(block("{kwUnion} {helper}Held", label: "{helper}Held", body: ["some(w {walk})", "empty"]))
+		out.push(block("{kwFunction} {helper}Of(names Texts) {kwReturns} {helper}Held", label: "{helper}Of", body: ["{kwReturn} {helper}Held.some({tried("names.cursor()", fallback: panicking("empty"))})"]))
+		return out
+	end 'cursorHeld'
+
+	function declarations() returns Blocks
+		if holder == TakenHolder.payload then return self.cursorHeld()
+		var out = [["{kwTypealias} {part} = ArrayView {kwWith} String"]]
+		match holder 'holder'
+			lent then out.push(self.pair("{kwBorrowed} "))
+			lentNested then out.append([self.pair("{kwBorrowed} "), block("{kwFunction} {helper}Nest(names Texts) {kwReturns} {kwBorrowed} (({part}, Tag), Tag)", label: "{helper}Nest", body: ["{kwReturn} ({helper}Pair(names), 2)"])])
+			made then out.push(self.pair(""))
+			record then out.push(self.boxed())
+			recordItem then out.append([self.boxed(), block("{kwFunction} {helper}Pair(names Texts) {kwReturns} ({helper}Box, Tag)", label: "{helper}Pair", body: ["{kwReturn} ({helper}Box.make({slice("names", count: 1)}), 1)"])])
+			payload then panic("fuzz: a union's payload declares no view")
+		end 'holder'
+		return out
+	end 'declarations'
+
+	// binding are the statements that make the value that holds, and take p out of it. A union's payload is taken in its arm.
+	function binding() returns StringList
+		return match holder 'holder'
+			lent or
+			made gives self.fromPair()
+			lentNested gives self.fromNest()
+			record gives ["{kwLet} w = {helper}Box.make({slice("a", count: 1)})", "{kwLet} p = w.view"]
+			recordItem gives ["{kwLet} t = {helper}Pair(a)", "{kwLet} p = t.0.view"] if way == TakenWay.item else ["{kwLet} t = {helper}Pair(a)", "{kwLet} (w, _) = t", "{kwLet} p = w.view"]
+			payload gives panic("fuzz: a payload is taken in its arm")
+		end 'holder'
+	end 'binding'
+
+	function fromPair() returns StringList
+		let made = "{kwLet} t = {helper}Pair(a)"
+		return match way 'way'
+			item gives [made, "{kwLet} p = t.0"]
+			bound gives [made, "{kwLet} (p, _) = t"]
+			direct or
+			walked gives ["{kwLet} (p, _) = {helper}Pair(a)"]
+		end 'way'
+	end 'fromPair'
+
+	function fromNest() returns StringList
+		let made = "{kwLet} t = {helper}Nest(a)"
+		return match way 'way'
+			item or
+			walked gives [made, "{kwLet} p = t.0.0"]
+			bound gives [made, "{kwLet} (u, _) = t", "{kwLet} (p, _) = u"]
+			direct gives panic("fuzz: a nested tuple is bound before it is taken apart")
+		end 'way'
+	end 'fromNest'
+
+	// taking is the case's statements from the value that holds to its reads of what was taken out, the conflict between them.
+	function taking(d CaseDraw, conflict StringList) returns StringList
+		if holder == TakenHolder.payload 'matched'
+			let reads = arranged(d, conflict: conflict, read: self.matched("again"))
+			return joined(joined(["{kwLet} h = {helper}Of(a)"], after: self.matched("taken")), after: reads)
+		end 'matched'
+		var out = self.binding()
+		let name = "s" if way == TakenWay.walked else "p"
+		let read = readText("s" if way == TakenWay.walked else tried("p.get(0)", fallback: panicking("empty")))
+		let reads = joined([read.clone()], after: arranged(d, conflict: conflict, read: [read]))
+		if way == TakenWay.walked 'walk'
+			out.append(labelled("{kwFor} {name} {kwIn} p", label: "walked", body: reads))
+			return out
+		end 'walk'
+		out.append(reads)
+		return out
+	end 'taking'
+
+	// matched reads the cursor that the payload of h holds, in the one statement that an arm is.
+	function matched(label String) returns StringList
+		return labelled("{kwMatch} h", label: label, body: ["some(w) {kwThen} {readText("w.current()")}", "empty {kwThen} {panicking("empty")}"])
+	end 'matched'
+
+	// changing is the statement by which the case changes or moves the array.
+	function changing() returns String
+		return match change 'change'
+			grown gives "a.push({quoted("more")})"
+			replaced gives "a = textsOf(pick)"
+			moved gives "{helper}End(a)"
+		end 'change'
+	end 'changing'
+end 'TakenCase'
+
+// takenOutCase takes a view or a cursor out of a value that holds a borrow of an array, and changes or moves the array while
+// it lives, which is E3186, or leaves it alone. It breaks where what it reads through is gone: a view and a cursor read through
+// the array's box, which a growth keeps, and a loop's name is a place in its buffer. Calmed, the array is left alone.
+function takenOutCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let c = TakenCase.draw(rng, condition: d.condition, helper: helper, number: number)
+	// What is taken out is read after the conflict, or how long it holds would decide the case.
+	var drawn = d.clone()
+	drawn.readsAfter = true
+	let writes = d.changes and not calm
+	var helpers = c.declarations()
+	if writes and c.change == TakenChange.moved then helpers.push(block("{kwFunction} {helper}End({kwConsumes} names Texts)", label: "{helper}End", body: [printed("names.count()")]))
+	var body = ["{introducer(writes and c.change != TakenChange.moved)} a = textsOf(pick)"]
+	body.append(c.taking(drawn, conflict: onlyIf(writes, line: c.changing())))
+	let became = c.change.rawValue if d.changes else "left alone"
+	var out = CaseText.make(body, facts: "{c.way.rawValue} out of {c.holder.rawValue}, the array {became}")
+	out.helpers = helpers
+	let gone = drawn.straightRead() if c.way == TakenWay.walked else drawn.viewBroken(c.change != TakenChange.grown)
+	out.judged(d.changes, broken: gone, code: diag.errExclusivity, shown: staleKinds())
+	return out
+end 'takenOutCase'

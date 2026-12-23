@@ -96,6 +96,8 @@ type OwnFact implements table.Keyed
 	// moved is the expression a whole local moved out at into a consumes parameter, a field or a binding, where its type can
 	// be copied, and 0 for any other fact: a later use's fix copies it there (movedCloneFix).
 	var moved as ast.NodeID
+	// changed is the local whose place the change that left a let stale lies in, or noLocal for any other fact.
+	var changed as ast.LocalID
 	// aroundLoop is whether the fact reached where it is over a loop's back edge, from a later iteration's code: a use that
 	// comes before the move in the source then meets the move of an earlier iteration.
 	var aroundLoop as bool
@@ -107,16 +109,20 @@ type OwnFact implements table.Keyed
 	var said as bool
 
 	static function make(local ast.LocalID, site diag.U32, kind OwnFactKind, consumes dest OwnDest) returns OwnFact
-		return OwnFact{local: local, site: site, kind: kind, dest: dest, moves: OwnMoves.create(0), moved: 0, aroundLoop: false, maybe: false, said: false}
+		return OwnFact{local: local, site: site, kind: kind, dest: dest, moves: OwnMoves.create(0), moved: 0, changed: ast.noLocal, aroundLoop: false, maybe: false, said: false}
 	end 'make'
 
 	// movedAt is the fact of a whole local moved out into dest, at the expression e that a later use's fix copies, or 0.
 	static function movedAt(local ast.LocalID, site diag.U32, e ast.NodeID, consumes dest OwnDest) returns OwnFact
-		return OwnFact{local: local, site: site, kind: OwnFactKind.factMoved, dest: dest, moves: OwnMoves.create(0), moved: e, aroundLoop: false, maybe: false, said: false}
+		var fact = OwnFact.make(local, site: site, kind: OwnFactKind.factMoved, dest: dest)
+		fact.moved = e
+		return fact
 	end 'movedAt'
 
 	static function partly(local ast.LocalID, site diag.U32, consumes moves OwnMoves) returns OwnFact
-		return OwnFact{local: local, site: site, kind: OwnFactKind.factPartlyMoved, dest: OwnDest.of(OwnDestKind.destVariable), moves: moves, moved: 0, aroundLoop: false, maybe: false, said: false}
+		var fact = OwnFact.make(local, site: site, kind: OwnFactKind.factPartlyMoved, dest: OwnDest.of(OwnDestKind.destVariable))
+		fact.moves = moves
+		return fact
 	end 'partly'
 
 	function isPartial() returns bool
@@ -1484,6 +1490,16 @@ function failCopyAdvised(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
 	failAdvised(o, p: p, ms: ms, site: site, code: code, lead: lead, t: t, ifCopyable: ifCopyable, fallback: fallback, fix: fix)
 end 'failCopyAdvised'
+
+// failApartAdvised is failCopyAdvised where the copy must live apart from root, or, where that is noLocal, from what the
+// statement drops: fallback alone is offered where a copy of e would not (copyBorrows).
+function failApartAdvised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, lead String, e ast.NodeID, t ast.TypeID, root ast.LocalID, ifCopyable String, fallback String)
+	if copyBorrows(o, p: p, ms: ms, e: e, root: root) 'borrows'
+		fail(o, p: p, site: site, code: code, msg: "{lead}; {fallback}")
+		return
+	end 'borrows'
+	failCopyAdvised(o, p: p, ms: ms, site: site, code: code, lead: lead, e: e, t: t, ifCopyable: ifCopyable, fallback: fallback)
+end 'failApartAdvised'
 
 // oblige records a local that owns a value of a type that cannot be dropped.
 function oblige(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32)

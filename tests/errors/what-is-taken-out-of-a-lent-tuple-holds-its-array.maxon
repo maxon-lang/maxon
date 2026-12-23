@@ -1,0 +1,324 @@
+// What is taken out of a lent tuple that holds a view borrows the array that the tuple is lent from, for as long as it
+// lives: an item by a name, a destructured name, a clone, a value a call or an await makes of it, a record, a tuple or a
+// union that holds it, an iterator, the error of a call that is given it, and what a loop walks. A copy of the tuple borrows
+// the array still, so the refusal advises none.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 9)
+
+type Held
+	export var name as String
+	export var part as Part
+
+	static function make(consumes name String, part Part) returns Self
+		return Self{name: name, part: part}
+	end 'make'
+end 'Held'
+
+type Bare
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function both() returns borrowed (Part, Turns)
+		return (part, 1)
+	end 'both'
+end 'Bare'
+
+type Walk
+	export var part as Part
+	export var left as Turns
+
+	static function make(part Part) returns Self
+		return Self{part: part, left: 1}
+	end 'make'
+
+	function current() returns Part
+		return part
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if left == 0 then throw IterationError.exhausted
+		left = 0
+	end 'advance'
+end 'Walk'
+
+union Kept
+	empty
+	full(letters StringIterator)
+end 'Kept'
+
+union Bad implements Error
+	plain
+	held(letters StringIterator)
+end 'Bad'
+
+function made(text String) returns Names
+	return ["{text} in text of its own that is long enough to lie on the heap"]
+end 'made'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: 1) otherwise panic("range")
+end 'whole'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function pair(names Names) returns borrowed (Part, Turns)
+	return (whole(names), 1)
+end 'pair'
+
+function nested(t (Part, Turns)) returns borrowed ((Part, Turns), Turns)
+	return (t, 2)
+end 'nested'
+
+function again(t (Part, Turns)) returns borrowed (Part, Turns)
+	return (t.0, 2)
+end 'again'
+
+function same(p Part) returns Part
+	return p
+end 'same'
+
+function letters(p Part) returns StringIterator
+	let first = try p.get(0) otherwise panic("range")
+	return try first.createIterator() otherwise panic("empty")
+end 'letters'
+
+function fail(p Part) returns Turns throws Bad
+	if p.count() == 1 then throw Bad.held(letters(p))
+	return 1
+end 'fail'
+
+function show(kept Kept) returns String
+	return match kept 'kept'
+		empty gives "empty"
+		full(found) gives "{found.current()}"
+	end 'kept'
+end 'show'
+
+function take(consumes names Names) returns Turns
+	return 1 if names.count() == 1 else 2
+end 'take'
+
+function item() returns String
+	var names = made("a")
+	let t = pair(names)
+	let p = t.0
+	names = made("b")
+	return read(p)
+end 'item'
+
+function destructured() returns String
+	var names = made("a")
+	let (p, n) = pair(names)
+	names = made("b")
+	return "{read(p)} {n}"
+end 'destructured'
+
+function boundToAVar() returns String
+	var names = made("a")
+	let t = pair(names)
+	var p = t.0
+	p = same(p)
+	names = made("b")
+	return read(p)
+end 'boundToAVar'
+
+function ofANestedTuple() returns String
+	var names = made("a")
+	let t = pair(names)
+	let u = nested(t)
+	let p = u.0.0
+	names = made("b")
+	return read(p)
+end 'ofANestedTuple'
+
+function destructuredTwice() returns String
+	var names = made("a")
+	let t = pair(names)
+	let (u, m) = nested(t)
+	let (p, n) = u
+	names = made("b")
+	return "{read(p)} {m} {n}"
+end 'destructuredTwice'
+
+function ofATupleLentOn() returns String
+	var names = made("a")
+	let t = pair(names)
+	let u = again(t)
+	let p = u.0
+	names = made("b")
+	return read(p)
+end 'ofATupleLentOn'
+
+function cloned() returns String
+	var names = made("a")
+	let t = pair(names)
+	let p = t.0.clone()
+	names = made("b")
+	return read(p)
+end 'cloned'
+
+function clonedTuple() returns String
+	var names = made("a")
+	let t = pair(names)
+	let u = t.clone()
+	names = made("b")
+	return read(u.0)
+end 'clonedTuple'
+
+function sliced() returns String
+	var names = made("a")
+	let t = pair(names)
+	let p = try t.0.slice(0, endIndex: 1) otherwise panic("range")
+	names = made("b")
+	return read(p)
+end 'sliced'
+
+function inARecord() returns String
+	var names = made("a")
+	let t = pair(names)
+	let h = Held.make("n", part: t.0)
+	names = made("b")
+	return read(h.part)
+end 'inARecord'
+
+function ofAMethodOfARecord() returns String
+	var names = made("a")
+	let t = pair(names)
+	let h = Bare.make(t.0)
+	let u = h.both()
+	let p = u.0
+	names = made("b")
+	return read(p)
+end 'ofAMethodOfARecord'
+
+function inATuple() returns String
+	var names = made("a")
+	let t = pair(names)
+	let u = (t.0, 3)
+	names = made("b")
+	return read(u.0)
+end 'inATuple'
+
+function inAUnion() returns String
+	var names = made("a")
+	let t = pair(names)
+	let kept = Kept.full(letters(t.0))
+	names = made("b")
+	return show(kept)
+end 'inAUnion'
+
+function givenByAMatch() returns String
+	var names = made("a")
+	let t = pair(names)
+	let found = match Kept.full(letters(t.0)) 'kept'
+		empty gives panic("empty")
+		full(held) gives held.clone()
+	end 'kept'
+	names = made("b")
+	return "{found.current()}"
+end 'givenByAMatch'
+
+function byACall() returns String
+	var names = made("a")
+	let t = pair(names)
+	let p = same(t.0)
+	names = made("b")
+	return read(p)
+end 'byACall'
+
+function byAnAwait() returns String
+	var names = made("a")
+	let t = pair(names)
+	let q = async same(t.0)
+	let p = await q
+	names = made("b")
+	return read(p)
+end 'byAnAwait'
+
+function inAnError() returns String
+	var names = made("a")
+	let t = pair(names)
+	let n = try fail(t.0) otherwise (e) 'caught'
+		names = made("b")
+		return match e 'e'
+			plain gives "plain"
+			held(found) gives "{found.current()}"
+		end 'e'
+	end 'caught'
+	return "{n}"
+end 'inAnError'
+
+function walkedAsAView() returns Turns
+	var names = made("a")
+	let t = pair(names)
+	for text in same(t.0) 'each'
+		names = made("b")
+		print("{text}\n")
+	end 'each'
+	return 0
+end 'walkedAsAView'
+
+function givenByACursor() returns Turns
+	var names = made("a")
+	let t = pair(names)
+	for part in Walk.make(t.0) 'each'
+		names = made("b")
+		print("{read(part)}\n")
+	end 'each'
+	return 0
+end 'givenByACursor'
+
+function moved() returns String
+	let names = made("a")
+	let t = pair(names)
+	let p = t.0
+	return "{take(names)} {read(p)}"
+end 'moved'
+
+function readOnlyAfter() returns String
+	var names = made("a")
+	let t = pair(names)
+	names = made("b")
+	return read(t.0)
+end 'readOnlyAfter'
+
+function ofATemporary() returns String
+	let t = pair(made("a"))
+	return read(t.0)
+end 'ofATemporary'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 113:2 containing 'names' is lent to 't', and 't' is borrowed by 'p', which lives until its scope ends, so 'names' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own, or copy out what is used later ('.toArray()' copies a view); a '.clone()' of 't' still borrows
+// expect-error: E3186 at 120:2 containing 'names' is lent to '(p, n)', and '(p, n)' is borrowed by 'p'
+// expect-error: E3186 at 129:2 containing 'names' is lent to 't', and 't' is borrowed by 'p'
+// expect-error: E3186 at 138:2 containing 'names' is lent to 'u', and 'u' is borrowed by 'p', which lives until its scope ends, so 'names' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own, or copy out what is used later ('.toArray()' copies a view); a '.clone()' of 'u' still borrows
+// expect-error: E3186 at 147:2 containing 'names' is lent to 'u', and 'u' is borrowed by 'p'
+// expect-error: E3186 at 156:2 containing 'names' is lent to 'u', and 'u' is borrowed by 'p'
+// expect-error: E3186 at 164:2 containing 'names' is lent to 't', and 't' is borrowed by 'p'
+// expect-error: E3186 at 172:2 containing 'names' is lent to 't', and 't' is borrowed by 'u'
+// expect-error: E3186 at 180:2 containing 'names' is lent to 't', and 't' is borrowed by 'p'
+// expect-error: E3186 at 188:2 containing 'names' is lent to 't', and 't' is borrowed by 'h'
+// expect-error: E3186 at 198:2 containing 'names' is lent to 't', and 't' is borrowed by 'h'
+// expect-error: E3186 at 206:2 containing 'names' is lent to 't', and 't' is borrowed by 'u'
+// expect-error: E3186 at 214:2 containing 'names' is lent to 't', and 't' is borrowed by 'kept'
+// expect-error: E3186 at 225:2 containing 'names' is lent to 't', and 't' is borrowed by 'found'
+// expect-error: E3186 at 233:2 containing 'names' is lent to 't', and 't' is borrowed by 'p'
+// expect-error: E3186 at 242:2 containing 'names' is lent to 't', and 't' is borrowed by 'p'
+// expect-error: E3186 at 250:3 containing 'names' is lent to 't', and 't' is borrowed by 'e'
+// expect-error: E3186 at 263:3 containing 'names' is lent to 't', and 't' is borrowed by the view this loop walks
+// expect-error: E3186 at 273:3 containing 'names' is lent to 't', and 't' is borrowed by the cursor this loop walks
+// expect-error: E3186 at 283:16 containing 'names' is lent to 't', and 't' is borrowed by 'p'
+// expect-error: E3186 at 289:2 containing 'names' is lent to 't', which is still used at line 290, so 'names' cannot be changed or moved here; change it after the last use of 't', or copy out what is used later ('.toArray()' copies a view); a '.clone()' of 't' still borrows
+// expect-error: E3927 at 294:15 containing 't' is bound to what 'pair' lends from this value, which ends with the statement, so 't' would outlive it; bind the value to a variable first
+// unsupported-targets: wasm32-wasi

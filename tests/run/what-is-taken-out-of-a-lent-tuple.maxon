@@ -1,0 +1,177 @@
+// What is taken out of a lent tuple that holds a view reads the array while that stands, and the array changes once the
+// scope of what was taken ends. A copy that borrows nothing outlives the change, and an array that the tuple is not lent from
+// changes at any time, as does a parameter that what was taken out of it does not lie in.
+//> one in text of its own that is long enough to lie on the heap
+//> two in text of its own that is long enough to lie on the heap
+//> 0 1 three in text of its own that is long enough to lie on the heap
+//> 1 1 four in text of its own that is long enough to lie on the heap
+//> five in text of its own that is long enough to lie on the heap
+//> five in text of its own that is long enough to lie on the heap
+//> six in text of its own that is long enough to lie on the heap
+//> seven in text of its own that is long enough to lie on the heap
+//> nine in text of its own that is long enough to lie on the heap
+//> ten in text of its own that is long enough to lie on the heap
+//> ten in text of its own that is long enough to lie on the heap
+//> ten in text of its own that is long enough to lie on the heap
+//> eleven in text of its own that is long enough to lie on the heap
+//> eleven in text of its own that is long enough to lie on the heap
+//> fixed
+//> twelve in text of its own that is long enough to lie on the heap
+//> twelve in text of its own that is long enough to lie on the heap
+//> 0 thirteen in text of its own that is long enough to lie on the heap
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 9)
+
+let fixed = ["fixed"] as Names
+
+type Bare
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function both() returns borrowed (Part, Turns)
+		return (part, 1)
+	end 'both'
+end 'Bare'
+
+type Walk
+	export var part as Part
+	export var left as Turns
+
+	static function make(part Part) returns Self
+		return Self{part: part, left: 1}
+	end 'make'
+
+	function current() returns Part
+		return part
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if left == 0 then throw IterationError.exhausted
+		left = 0
+	end 'advance'
+end 'Walk'
+
+function made(text String) returns Names
+	return ["{text} in text of its own that is long enough to lie on the heap"]
+end 'made'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: 1) otherwise panic("range")
+end 'whole'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function pair(names Names) returns borrowed (Part, Turns)
+	return (whole(names), 1)
+end 'pair'
+
+function counted(names Names, others Names) returns borrowed (Part, Turns)
+	return (whole(names), 1 if others.count() == 1 else 2)
+end 'counted'
+
+function firstOf(names Names) returns Part
+	let t = pair(names)
+	let p = t.0
+	return p
+end 'firstOf'
+
+function lentFirstOf(names Names) returns borrowed Part
+	let (p, n) = pair(names)
+	if n != 1 then panic("the turns")
+	return p
+end 'lentFirstOf'
+
+function changedAfterAScope()
+	var names = made("one")
+	let t = pair(names)
+	if t.1 == 1 'inner'
+		let p = t.0
+		print("{read(p)}\n")
+	end 'inner'
+	names = made("two")
+	print("{read(whole(names))}\n")
+end 'changedAfterAScope'
+
+function changedAfterEachPass()
+	var names = made("three")
+	for i in 0 upto 2 'pass'
+		if names.count() == 1 'inner'
+			let (p, n) = pair(names)
+			print("{i} {n} {read(p)}\n")
+		end 'inner'
+		names = made("four")
+	end 'pass'
+end 'changedAfterEachPass'
+
+function copiedOut()
+	var names = made("five")
+	let t = pair(names)
+	let text = read(t.0)
+	let own = t.0.toArray()
+	names = made("six")
+	print("{text}\n{read(whole(own))}\n{read(whole(names))}\n")
+end 'copiedOut'
+
+function otherArrayChanged()
+	let names = made("seven")
+	var others = made("eight")
+	let t = counted(names, others: others)
+	let p = t.0
+	others = made("nine")
+	print("{read(p)}\n{read(whole(others))}\n")
+end 'otherArrayChanged'
+
+function givenAgain()
+	let names = made("ten")
+	let t = pair(names)
+	var p = t.0
+	p = t.0
+	var h = Bare.make(whole(names))
+	let u = h.both()
+	let q = u.0
+	h.part = whole(names)
+	print("{read(p)}\n{read(q)}\n{read(h.part)}\n")
+end 'givenAgain'
+
+function returned()
+	let names = made("eleven")
+	print("{read(firstOf(names))}\n{read(lentFirstOf(names))}\n")
+	let t = pair(fixed)
+	let p = t.0
+	print("{read(p)}\n")
+end 'returned'
+
+function walkedOverATemporary()
+	for part in Walk.make(whole(made("twelve"))) 'each'
+		let p = part
+		print("{read(p)}\n")
+	end 'each'
+end 'walkedOverATemporary'
+
+function takenOutOfAParameter(mutates walk Walk)
+	let p = walk.current()
+	try walk.advance() otherwise panic("the first pass")
+	print("{walk.left} {read(p)}\n")
+end 'takenOutOfAParameter'
+
+function main() returns ExitCode
+	changedAfterAScope()
+	changedAfterEachPass()
+	copiedOut()
+	otherArrayChanged()
+	givenAgain()
+	returned()
+	walkedOverATemporary()
+	let names = made("thirteen")
+	var walk = Walk.make(whole(names))
+	takenOutOfAParameter(walk)
+	return 0
+end 'main'

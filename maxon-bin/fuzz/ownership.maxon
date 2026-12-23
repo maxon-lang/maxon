@@ -55,6 +55,7 @@ enum OwnershipDoor
 	holderInUnion
 	holderAsync
 	holderAwaited
+	takenOut
 	moveThenRead
 	exclusiveFields
 	exclusiveElements
@@ -149,6 +150,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		holderInUnion gives "a value that holds a borrow, given to a union case and matched with match consumes"
 		holderAsync gives "a borrow lent to an async call until its await"
 		holderAwaited gives "a value that holds a borrow, given by the await of an async call"
+		takenOut gives "a view taken out of a value that holds a borrow"
 		moveThenRead gives "a move, then a read"
 		exclusiveFields gives "two fields of one record passed to one call, one of them mutates"
 		exclusiveElements gives "two elements of one array passed to one call, one of them mutates"
@@ -232,6 +234,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		holderInUnion gives "What it may not do (E3927): ... be taken over by a closure or a behaviour, be put in an interface value, be bound by if try or match consumes; or stand for a type parameter"
 		holderAsync gives "The change is refused at once where the let is still held: ... lent to an async call's coroutine until its await"
 		holderAwaited gives "let got = await async part(tags), where function part(tags Tags) returns View gives a slice, means what let got = part(tags) means (maxon#900). An await of a result that holds a borrow ... borrows what the result of the call without async would, under the same rules (E3186 for a change of a lender while it is in scope, E3927 where it would outlive one). Before the await the coroutine's lends above hold the lenders. Such a promise is always tied ...: a place passed to a let parameter is lent to be read until the promise is awaited, so changing it is E3943, and returning the promise is E3212. With the await directly over its async, a temporary argument lasts to the end of the statement, as in the call without async; a promise bound over a temporary ... that the result may borrow is E3927"
+		takenOut gives "What is taken out of a value that holds a borrow, by its place in a tuple or a record, by a destructured name, out of a union's payload or by a loop, holds what the value holds: changing or moving a lender while it lives is E3186"
 		moveThenRead gives "Using it afterwards is E3102 ...: a use on another path, such as the way out of a loop that moved it in an earlier iteration, says nothing more; assigning the variable again gives it a value again"
 		exclusiveFields gives "two places overlap when one is a prefix of the other (a and a.f; a.f and a.g do not ...). An argument passed mutates, consumes or sets must not overlap any other argument of the call (E3186)"
 		exclusiveElements gives "two elements of a do, for every index"
@@ -243,7 +246,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		returnedBinding gives "A `let` or a `for` variable bound to a borrowed result is what lends it. A scalar is returned as its value, which lies in nothing, but by a method that lends it at its address in `self`"
 		returnedVar gives "A `var` is what it was bound to and every value stored in it. A var holds only what it was bound to lends from"
 		returnedView gives "A value that holds a borrow and owns nothing, as a cursor or a view, is what it borrows. However it is stored, the var holds only what its initializer borrows"
-		returnedCursor gives "A value that holds a borrow and owns nothing, as a cursor or a view, is what it borrows. A scalar lent to be changed by a record that owns nothing: its address lies in the record, so the record is not what it borrows"
+		returnedCursor gives "A value that holds a borrow and owns nothing, as a cursor or a view, is what it borrows. A scalar lent to be changed by a record that owns nothing: its address lies in the record, so the record is not what it borrows. A scalar given to be read is its value"
 		returnedTupleItem gives "A view is returned by its words, whatever made it or holds it, so what it borrows is what the caller must lend. Take a view that is returned as a `let`: one that the function takes `consumes` is refused where it is returned"
 		returnedWords gives "A value put in a box, to be the interface that is returned, is the place that the value is, and a scalar is its value. A view that the function takes `consumes` is refused where it is returned"
 		lentParameter gives "The place lies in the parameters, self among them, that some return of the callee may give a place of ..., so the result borrows those of the arguments given to its let and mutates parameters, the receiver among them, for as long as the caller uses it ...; of the default of an argument the call leaves out: What the default makes lives as long as an argument written there would ...: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement (bound, returned ...) only where a binding keeps it ..., and is E3927 or E3926 otherwise"
@@ -350,6 +353,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		holderIfTry or
 		holderInUnion or
 		holderAwaited or
+		takenOut or
 		exclusiveElements or
 		scalarBesideMutates or
 		heldTarget or
@@ -390,6 +394,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		viewNarrow or
 		lentTry or
 		holderBound or
+		takenOut or
 		moveThenRead or
 		lendHeld or
 		lendTried or
@@ -687,6 +692,12 @@ type CaseDraw
 	function straightRead() returns bool
 		return changes and readsAfter and condition == OwnershipCondition.straight
 	end 'straightRead'
+
+	// viewBroken is whether that read, made through a view or a cursor of an array, finds what it reads gone. It reads through
+	// the array's box, which a growth keeps, so only a conflict that replaces or ends the array breaks it.
+	function viewBroken(replaced bool) returns bool
+		return self.straightRead() and replaced
+	end 'viewBroken'
 end 'CaseDraw'
 
 typealias CaseDraws = Array with CaseDraw
@@ -1032,7 +1043,7 @@ function holderBoundCase(d CaseDraw, calm bool) returns CaseText
 	end 'held'
 	let changeText = "growth of what it borrows" if grows else "change of what it borrows"
 	var out = CaseText.make(body, facts: "{holderText(d.holder)}{writtenText(d.changes, what: changeText)}{writtenText(d.readsAfter, what: "read after it")}")
-	out.judged(d.changes, broken: d.straightRead() and not grows, code: diag.errExclusivity, shown: holderKinds())
+	out.judged(d.changes, broken: d.viewBroken(not grows), code: diag.errExclusivity, shown: holderKinds())
 	return out
 end 'holderBoundCase'
 
@@ -1155,6 +1166,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		holderInField or
 		holderAsync or
 		holderAwaited or
+		takenOut or
 		moveThenRead or
 		exclusiveFields or
 		exclusiveElements or
@@ -1506,6 +1518,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		holderInUnion or
 		holderAsync or
 		holderAwaited or
+		takenOut or
 		moveThenRead or
 		exclusiveFields or
 		exclusiveElements or
@@ -1805,6 +1818,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		holderInUnion gives heldOnwardCase(d.door, calm: calm)
 		holderAsync gives holderAsyncCase(d, calm: calm)
 		holderAwaited gives holderAwaitedCase(d, name: helper, calm: calm)
+		takenOut gives takenOutCase(d, helper: helper, number: number, calm: calm)
 		moveThenRead gives moveThenReadCase(d, calm: calm)
 		exclusiveFields gives exclusiveFieldsCase(d, calm: calm)
 		exclusiveElements gives exclusiveElementsCase(d, calm: calm)

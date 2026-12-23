@@ -228,7 +228,7 @@ function refuseTemporaryLender(mutates o Ownership, p ast.Project, mutates ms as
 	let lender = projectionName(o, p: p, ms: ms, call: call)
 	let copies = "copy what '{name}' is bound to with '.clone()'"
 	match found.unwrap() 'lender'
-		written(value) then failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from this value, {outlives}", e: e, t: t, ifCopyable: copies, fallback: "bind the value to a variable first")
+		written(value) then failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from this value, {outlives}", e: e, t: t, root: ast.noLocal, ifCopyable: copies, fallback: "bind the value to a variable first")
 		omitted(at, place) then refuseOmittedLender(o, p: p, ms: ms, name: name, e: e, call: call, at: at, place: place, t: t)
 	end 'lender'
 end 'refuseTemporaryLender'
@@ -241,7 +241,7 @@ function refuseOmittedLender(mutates o Ownership, p ast.Project, mutates ms ast.
 	let lender = projectionName(o, p: p, ms: ms, call: call)
 	var lead = "'{name}' is bound to what '{lender}' lends from the default of '{param}', which ends with the statement, so '{name}' would outlive it"
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: at)) then lead = "'{name}' is bound to what '{lender}' lends, and '{projectionName(o, p: p, ms: ms, call: at)}' may return a place in its parameter '{param}', which this call leaves out: its default ends with the statement, so '{name}' would outlive it"
-	failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: lead, e: e, t: t, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "pass '{param}' a variable that holds the value")
+	failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: lead, e: e, t: t, root: ast.noLocal, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "pass '{param}' a variable that holds the value")
 end 'refuseOmittedLender'
 
 // temporaryUnkept is temporaryIn of e for binding, which keeps what a binding may (keepValue).
@@ -1808,10 +1808,7 @@ function holdWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: source), code: diag.errBorrowEscapes, msg: "{holder} holds a borrow that the compiler cannot follow, so what it borrows cannot be held for the walk; bind it to a variable first, and walk that")
 		return
 	end 'untracked'
-	for i in 0 upto borrowed.roots.count() 'roots'
-		let root = o.c.typing.localAt(borrowed.roots.get(i) as Count).clone()
-		o.projections.push(OwnProjection.capture(AccessPath.at(borrowed.roots.get(i)), kind: OwnProjectionKind.projectBorrow, ty: root.ty, holder: holder.clone()))
-	end 'roots'
+	holdBorrowed(o, ms: ms, b: borrowed, holder: holder, bound: 0 as ast.NodeID)
 end 'holdWalked'
 
 // forSourceOwn evaluates the collection of the for st, once, before the first pass. Where the loop walks it through the

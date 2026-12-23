@@ -102,7 +102,7 @@ function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let holder = o.c.typing.localAt(l as Count).name.clone()
 	let line = "{lineOf(o, p: p, ms: ms, site: site)}"
 	var advice as String
-	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, advice: advice)
+	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, root: fact.changed, lasts: false, advice: advice)
 	let around = fact.aroundLoop and (site <= fact.site or inPassOf(o, p: p, ms: ms, source: fact.site))
 	let msg = diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder, line: line, advice: advice) if around else diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice)
 	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: msg.clone(), fix: fix)
@@ -120,23 +120,28 @@ function inPassOf(o Ownership, p ast.Project, ms ast.ModuleState, source diag.U3
 	return false
 end 'inPassOf'
 
-// failLentHeld refuses, at site, the change of place while the let holder, bound to the borrowed result bound, is held, as why
+// failLentHeld refuses, at site, the change of place, which lies in the local root, while the let holder, bound to the borrowed result bound, is held, as hold
 // says, with the fix that lentRepair gives.
-function failLentHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, place String, holder String, why String, bound ast.NodeID)
+function failLentHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, place String, holder String, hold LetHold, bound ast.NodeID, root ast.LocalID)
 	var advice as String
-	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: bound, advice: advice)
-	failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(place.clone(), holder: holder, why: why, advice: advice), fix: fix)
+	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: bound, root: root, lasts: hold.lasts, advice: advice)
+	failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(place.clone(), holder: holder, why: hold.why, advice: advice), fix: fix)
 end 'failLentHeld'
 
 // lentRepair is the fix of a change of what the let holder, bound to the borrowed result bound, holds: a copy of what it is
-// bound to, where it can be copied. It sets advice to how the change is made right: that copy, or the change made after the
-// let's last use; where the fix is a choice, the advice names both choices.
-function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, sets advice String) returns diag.Fix
-	let after = "change it after the last use of '{holder}'"
+// bound to, where a copy does not borrow root, which changes (copyBorrows). It sets advice to how the change is made right: that copy, or the change made after
+// the let's last use, or, where lasts, after the scope of what holds the let; where the fix is a choice, the advice names both
+// choices.
+function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, root ast.LocalID, lasts bool, sets advice String) returns diag.Fix
+	let after = "change it after that scope, or end the borrowing value in a block of its own" if lasts else "change it after the last use of '{holder}'"
 	if bound == 0 'unbound'
 		advice = after
 		return diag.Fix.none()
 	end 'unbound'
+	if copyBorrows(o, p: p, ms: ms, e: bound, root: root) 'borrows'
+		advice = "{after}, or copy out what is used later ('.toArray()' copies a view); a '.clone()' of '{holder}' still borrows"
+		return diag.Fix.none()
+	end 'borrows'
 	let fix = cloneFixIf(o, p: p, ms: ms, e: bound, t: ownType(o, node: bound))
 	let copy = "copy what '{holder}' is bound to with '.clone()'"
 	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) 'uncopyable'
@@ -1119,7 +1124,7 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let local = stale.get(next)
 		let held = heldWhy(o, p: p, ms: ms, local: local)
 		if held.isSome() 'held'
-			if not o.probing then failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: bound)
+			if not o.probing then failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), hold: held.unwrap(), bound: bound, root: path.root)
 			return true
 		end 'held'
 		if not o.probing 'queued'
@@ -1172,22 +1177,53 @@ function lendsOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	end 'each'
 end 'lendsOn'
 
+// LetHold is what holds a let bound to a borrowed result: why says so in a message, and lasts is whether it does until a scope
+// ends, whatever is used in it.
+type LetHold
+	var why as String
+	var lasts as bool
+
+	static function make(consumes why String, lasts bool) returns Self
+		return Self{why: why, lasts: lasts}
+	end 'make'
+
+	// of is a hold of kind, by holder where it names one, of the let name.
+	static function of(kind OwnProjectionKind, name String, holder String) returns Self
+		let lasts = match kind 'kind'
+			projectCapture or
+			projectMutableCapture or
+			projectBorrow gives true
+			projectMatch or
+			projectArgument or
+			projectTarget or
+			projectOperand or
+			projectPart or
+			projectLiteral or
+			projectLoop or
+			projectLent or
+			projectDrain or
+			projectMatchLend gives false
+		end 'kind'
+		return Self.make(heldText(kind, name: name, holder: holder), lasts: lasts)
+	end 'of'
+end 'LetHold'
+
 // heldWhy says what holds the let local, bound to a borrowed result, while code runs that would leave it stale, or is
 // none where nothing does: a hold of the code around it (an argument of an enclosing call, the subject of a match, the
 // collection of a loop, an operand, a part of a string, a capture, a value that holds a borrow), a closure passed to an
 // enclosing call that captured it, or a function value or a value holding a borrow bound to a local whose roots hold it.
-function heldWhy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns Option with String
+function heldWhy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns Option with LetHold
 	let name = o.c.typing.localAt(local as Count).name.clone()
 	let at = AccessPath.at(local)
 	for j in 0 upto o.projections.count() 'each'
 		if o.projectionAt(j).lender != ast.noLocal then continue 'each'
-		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then return Option.some(heldText(o.projectionAt(j).kind, name: name, holder: o.projectionAt(j).holder))
+		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then return Option.some(LetHold.of(o.projectionAt(j).kind, name: name, holder: o.projectionAt(j).holder))
 		let node = o.projectionAt(j).at
-		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return Option.some("'{name}' is captured by the closure passed to this call")
+		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return Option.some(LetHold.make("'{name}' is captured by the closure passed to this call", lasts: false))
 	end 'each'
 	for h in 0 upto o.holders.count() 'holders'
 		if o.holders.get(h).borrows.roots.contains(local) 'holder'
-			return Option.some("'{name}' is borrowed by '{o.c.typing.localAt(o.holders.get(h).local as Count).name}', which lives until its scope ends")
+			return Option.some(LetHold.make("'{name}' is borrowed by '{o.c.typing.localAt(o.holders.get(h).local as Count).name}', which lives until its scope ends", lasts: true))
 		end 'holder'
 	end 'holders'
 	return Option.none
@@ -1301,14 +1337,14 @@ end 'lentEnded'
 function refusedBeside(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale, args ast.NodeIDList, by OwnProjectionKind) returns bool
 	if not passesLent(o, p: p, ms: ms, args: args, local: change.local) then return false
 	let holder = o.c.typing.localAt(change.local as Count).name.clone()
-	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, why: heldText(by, name: holder, holder: ""), bound: change.bound)
+	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, hold: LetHold.of(by, name: holder, holder: ""), bound: change.bound, root: change.path.root)
 	return true
 end 'refusedBeside'
 
 // refuseReadByCoroutine refuses change, whose let a coroutine reads until its promise is awaited.
 function refuseReadByCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale)
 	let holder = o.c.typing.localAt(change.local as Count).name.clone()
-	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, why: "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited", bound: change.bound)
+	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, hold: LetHold.make("'{holder}' is lent to the coroutine of an `async` call until its promise is awaited", lasts: false), bound: change.bound, root: change.path.root)
 end 'refuseReadByCoroutine'
 
 // endedInFlight is the change queued since mark that took what one of locals lies in, in the state s, where that is a let or a
@@ -1362,6 +1398,7 @@ end 'madeStale'
 function lentChangedFact(change OwnStale) returns OwnFact
 	var fact = OwnFact.make(change.local, site: change.site, kind: OwnFactKind.factLentChanged, dest: OwnDest.make(OwnDestKind.destVariable, name: change.place.clone()))
 	fact.moved = change.bound
+	fact.changed = change.path.root
 	return fact
 end 'lentChangedFact'
 
@@ -1485,7 +1522,7 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 		return
 	end 'borrow'
 	if k == OwnProjectionKind.projectLent 'lent'
-		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here", e: pr.bound, t: pr.ty, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
+		failApartAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here", e: pr.bound, t: pr.ty, root: pr.subject.root, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
 		return
 	end 'lent'
 	if k == OwnProjectionKind.projectMutableCapture 'mutableCapture'

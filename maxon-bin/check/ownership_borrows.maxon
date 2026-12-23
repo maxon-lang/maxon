@@ -429,15 +429,47 @@ function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowEscapes, msg: "'{name}' holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and make the value from that variable", fix: fix)
 		return
 	end 'untracked'
-	for i in 0 upto b.roots.count() 'roots'
-		let root = o.c.typing.localAt(b.roots.get(i) as Count).clone()
-		var held = OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectBorrow, ty: root.ty, holder: "'{name}'")
-		// The value the local is bound to, which a fix copies where it is a view of an array.
-		held.bound = e
-		o.projections.push(held)
-	end 'roots'
+	// A fix copies the value the local is bound to, where it is a view of an array.
+	holdBorrowed(o, ms: ms, b: b, holder: "'{name}'", bound: e)
 	o.holders.push(OwnHolder.make(local, borrows: b))
 end 'bindBorrowSet'
+
+// holdBorrowed holds, for holder, bound to bound (0 where nothing binds it), each place that b borrows and each let bound to
+// a borrowed result whose value b carries: that let holds what it is lent from only while something uses or holds it. Any other
+// local whose value b carries is lent by the caller, or by a match or a for that holds what it lies in for longer than holder.
+function holdBorrowed(mutates o Ownership, ms ast.ModuleState, b OwnBorrows, holder String, bound ast.NodeID)
+	var locals = b.roots.clone()
+	for local in b.inherits 'inherits'
+		if isLentLet(ms.tree(), l: o.c.typing.localAt(local as Count)) then locals.push(local)
+	end 'inherits'
+	for local in locals 'locals'
+		var held = OwnProjection.capture(AccessPath.at(local), kind: OwnProjectionKind.projectBorrow, ty: o.c.typing.localAt(local as Count).ty, holder: holder.clone())
+		held.bound = bound
+		o.projections.push(held)
+	end 'locals'
+end 'holdBorrowed'
+
+// copyBorrows is whether a copy of the value of e, a borrowed result, may borrow the place of the local root, itself or through
+// a let that is lent it, or what the compiler cannot follow, as a value that the statement drops is.
+function copyBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, root ast.LocalID) returns bool
+	var b = OwnBorrows.new()
+	_ = addCarriedBorrows(o, p: p, ms: ms, e: e, fallback: false, out: b)
+	if b.untracked or b.roots.contains(root) then return true
+	var lets = b.roots.clone()
+	lets.append(b.inherits.clone())
+	var next = 0 as Count
+	while next < lets.count() 'lets'
+		let local = lets.get(next)
+		for i in 0 upto o.projections.count() 'lends'
+			if o.projectionAt(i).lender != local then continue 'lends'
+			let lent = o.projectionAt(i).subject.root
+			if lent == root then return true
+			if not lets.contains(lent) then lets.push(lent)
+		end 'lends'
+		next = next + 1
+	end 'lets'
+	return false
+end 'copyBorrows'
 
 // lentByCaller is whether a local outlives the call: a parameter, or 'self', that the caller lends rather than gives, whose
 // place a value may borrow, or, where only what it borrows is carried, any parameter.

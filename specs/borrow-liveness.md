@@ -7798,7 +7798,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/borrow-liveness/a-closure-of-a-var-given-a-kept-value-cannot-be-called-after-the-statement-ends-it.maxon:43:3: 'Holder.make("z{i}")' is lent to 'y', and 'y' is borrowed by 'peek', which lives until its scope ends, so 'Holder.make("z{i}")' cannot be changed or moved here; change it after the last use of 'y'
+error E3186: specs/borrow-liveness/a-closure-of-a-var-given-a-kept-value-cannot-be-called-after-the-statement-ends-it.maxon:43:3: 'Holder.make("z{i}")' is lent to 'y', and 'y' is borrowed by 'peek', which lives until its scope ends, so 'Holder.make("z{i}")' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
 ```
 
 <!-- test: a-promise-of-a-var-given-a-kept-value-is-awaited-before-the-statement-ends-it -->
