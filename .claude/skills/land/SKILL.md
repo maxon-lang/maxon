@@ -58,7 +58,7 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 ## The landing rounds
 
 ```
-.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]
+.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>] [--accept-rise=<reason>]
 ```
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). Git must be in the middle of
@@ -70,13 +70,16 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    passes on a working tree with no uncommitted change and no untracked file, and leaves it so (in `maxon-gate/` of the
    checkout's own git directory, never a tracked file), and a failing one takes it away. Without such a record the landing
    stops, naming the tree: run `check --focused` on this tip, or land without `--gated`. A commit, an amend or a rebase after
-   the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. Every push of any
+   the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. A record of a gate that
+   left `install-extension` to CI (below) stands only while the VS Code still cannot be had: the landing asks again, and refuses the
+   record, naming why, once it can. Every push of any
    round holds the tip to the same rule: gated by this landing, rebased over rows of the self compile times alone, or
    recorded. A branch cut before the last change to `tools/gate/` runs its own,
    older `tools/gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
    `--gated` after its own `check --focused`, and the rebased tip is gated by the new `tools/gate/`. The files that this gate
    writes again (a generator's `*_gen.*`, the rows its spec step records in `specs/passed.txt`) are amended into your commit and
-   printed, as after a rebase; any other tracked file it changes stops the landing;
+   printed, as after a rebase; any other tracked file it changes stops the landing. Then, once and before the first round, it compares
+   the self compile time (below);
 2. at most `--rounds` rounds (default 5). A round:
    1. fetches and rebases onto `origin/main`. A rebase that stops on no conflict (a file that another program holds) is put
       back and tried again, up to five times; an abort that fails is said as none, with what the checkout is left as. A conflict
@@ -126,7 +129,16 @@ session:
 Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>)
 ```
 
-(`tier <x>` is `none` or `rebased`, the highest of any round.) The `Landed:` line follows `Landing time:` at once: a landing times nothing.
+(`tier <x>` is `none` or `rebased`, the highest of any round.) The line ends `, left to CI: install-extension` when the last gate that
+ran `driver tasks`, of those the landing stands on (its own, a `--gated` record or a round's recheck), left that task out. The
+`Landed:` line follows `Landing time:` at once.
+
+**The self compile time is compared by the landing itself** (docs/COMPILER.md, "The self compile time"), once, after the branch's gate and
+before the first round, and only for a change whose focused gate runs `compiler reproduces itself`. It prints the figure of the base and
+of the tip, or that there is none to compare, and goes on. A rise over 20% is measured again on both sides, and one that holds stops the
+landing before the push, a `--dry-run` too: find the cause. Land with `--accept-rise=<reason>` only when the rise is what the change has
+to cost; the landing then adds `Self-compile-rise: <base ms> -> <tip ms> (+<percent>%): <reason>` to the tip's commit message, the tree
+and so its gate unchanged. Say the rise and the reason in the report. There is no command of its own to run.
 
 **One dedicated machine times main** (`gate selftime --follow`, docs/COMPILER.md "Tests"), the newest commit each time it is free, so
 a row stands for the commits skipped since the row before. It is the one writer of the rows of `docs/self-compile-times.md`. Workers do not run `selftime`, after a task or ever, and put no row in a commit of their own. A
@@ -145,7 +157,11 @@ One command, the same on every machine and from every script (`gate land`, a han
 
 (`.\tools\gate.ps1 check --focused` and `./tools/gate.sh check --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
 the paths that count are those changed since it plus the working tree.
-**A host that cannot run one step** (a cloud VM and `driver tasks`, which needs the VS Code download) runs
+**A host that cannot have the extension's VS Code** needs no flag. Before its first step, a focused gate (`check --focused` and
+`gate land`) whose plan has `driver tasks` asks `vscode-extension/scripts/vscode-reach.js`, and on `unreachable: <cause>` leaves the
+one task that needs it, `install-extension`, to CI: every other task and target of the step runs, the plan and the end say
+`left to CI: install-extension (<cause>)`, and the pass is recorded. A probe that fails fails the gate. The full gate never asks.
+**A host that cannot run one step** runs
 `check --focused --skip="<step>"`, the name as the plan prints it: that step alone is left out, every other still runs, and the plan and
 the end of the run say `skipped by --skip: <step>`. A name the plan does not have is refused, naming the steps it has, and a second
 `--skip=` is. Such a run is no pass: it records nothing and takes the tree's record away, so `gate land --gated` stops on it, and
@@ -229,7 +245,8 @@ a dependency). A driver file the repository ships (a `.maxproj` or `.maxtasks` f
 `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the repository's files of tasks
 (`maxon run build` among them, through the launcher and the chain) and builds every target of its project files, all in one copy
 of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain builds the compiler as the task
-`build` does. It needs `node` on `PATH` for the extension's tasks, and fails naming it on a host without.
+`build` does. It needs `node` on `PATH` for the extension's tasks, and fails naming it on a host without. Where the extension's VS Code
+cannot be had it leaves `install-extension` to CI (above).
 
 **On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.

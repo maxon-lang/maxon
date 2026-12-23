@@ -239,6 +239,18 @@ union Rule
 	none
 end 'Rule'
 
+// chainTrigger is what calls for the proof that the compiler reproduces itself. The chain builds the compiler with the pinned
+// seed, so its subject is what that build reads and the pin.
+function chainTrigger() returns Trigger
+	let input = Trigger.of("maxon-bin/, runtime/ or stdlib/ (build inputs only)", kind: Match.compilerInput)
+	return input.plus(Trigger.under("tools/scripts/seed-tag"))
+end 'chainTrigger'
+
+// callsForChain is whether the changed paths call for that proof, whose build of the compiler by C1 is the self compile time.
+export function callsForChain(root String, changed StringArray) returns bool
+	return chainTrigger().matching(root, changed: changed).count() > 0
+end 'callsForChain'
+
 // ruleOf is the rule of the step. What always runs is the compiler through C1, the layout and single-line ifs of the changed files,
 // and the change's own cases. By path run the proof that the compiler reproduces itself, the steps whose output the landing commits
 // and each step whose subject changed: a tree's lint, the compile of the library for every target, the tests of a changed module of
@@ -252,11 +264,7 @@ function ruleOf(c Candidate) returns Rule
 	for step in CaseStep.allCases 'cases'
 		if name == step.name() then return Rule.always
 	end 'cases'
-	// The chain builds the compiler with the pinned seed, so its subject is what that build reads and the pin.
-	if name == chainStep().name 'chain'
-		let input = Trigger.of("maxon-bin/, runtime/ or stdlib/ (build inputs only)", kind: Match.compilerInput)
-		return Rule.when(input.plus(Trigger.under("tools/scripts/seed-tag")))
-	end 'chain'
+	if name == chainStep().name then return Rule.when(chainTrigger())
 	if name == generatorsStep then return Rule.onGeneratorChange
 	// The landing, its git and its lock, run on repositories of their own, with what a rebase merges by tool (the rows of the tables),
 	// the regeneration after one (gate generate and the build of tools/gen/) and the record of the focused gates that --gated reads. A
@@ -356,6 +364,8 @@ export type Focused
 	// skip is the step that the command line leaves out of the run, which the run proves nothing of: a run that skips one is no pass
 	// that `gate land --gated` may stand on (failureRecorded).
 	export var skip as Option with String
+	// vsCode is where the run asks whether `driver tasks` can have the VS Code it needs.
+	export var vsCode as suites.VSCodeSource
 
 	// make is the run for the paths, changed since the revision, the cases they select, the generator change and the documentation
 	// of a rebase. The other targets'
@@ -379,7 +389,7 @@ export type Focused
 		suite.checkedFiles = suites.CheckedFiles.only(present)
 		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none}
+		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none, vsCode: suites.VSCodeSource.probe(root.clone())}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -440,6 +450,32 @@ export type Focused
 		end 'doing'
 	end 'alwaysWhy'
 
+	// askVSCode has the run leave to CI the tasks of `driver tasks` that need VS Code when it cannot be had. Only the focused
+	// gate asks, so CI's full gate leaves no task to anyone.
+	function askVSCode(mutates self) throws sys.Failure
+		let reach = try vsCode.reach()
+		suite.vsCodeUnavailable = reach.unavailability()
+	end 'askVSCode'
+
+	// leftToCI names the tasks that the run leaves to CI, none when it leaves out none.
+	export function leftToCI() returns Option with String
+		if suite.vsCodeUnavailable.isSome() then return Option.some(suites.vsCodeTasks())
+		return Option.none
+	end 'leftToCI'
+
+	// leftLine is the line of the plan, and of the report, that names them and why.
+	export function leftLine() returns Option with String
+		return match suite.vsCodeUnavailable 'why'
+			some(cause) gives Option.some("{leftToCIWords(suites.vsCodeTasks())} ({cause})")
+			none gives Option.none
+		end 'why'
+	end 'leftLine'
+
+	// leftStanding is what the tip that the steps ran on leaves to CI, where an earlier gate of the tip left out earlier.
+	export function leftStanding(steps Candidates, earlier Option with String) returns Option with String
+		return leftAfter(runsDriverTasks(steps), left: self.leftToCI(), earlier: earlier)
+	end 'leftStanding'
+
 	// failureOf does what the candidate does and gives its verdict.
 	function failureOf(mutates self, c Candidate) returns sys.StepVerdict
 		return match c.doing 'doing'
@@ -466,6 +502,25 @@ export type Focused
 		return times.ended(c.name, lane: c.name, phase: c.name, from: start, verdict: self.failureOf(c))
 	end 'ranOne'
 end 'Focused'
+
+function runsDriverTasks(steps Candidates) returns bool
+	for c in steps 'steps'
+		if c.name == suites.driverTasksStep then return true
+	end 'steps'
+	return false
+end 'runsDriverTasks'
+
+// leftAfter is what a tip leaves to CI after a focused gate on it: what that gate left out, or, where it ran no `driver tasks`,
+// what an earlier gate of the tip left out.
+export function leftAfter(ranDriverTasks bool, left Option with String, earlier Option with String) returns Option with String
+	if ranDriverTasks then return left.clone()
+	return earlier.clone()
+end 'leftAfter'
+
+// leftToCIWords say that a run or a landing leaves the tasks to CI.
+export function leftToCIWords(tasks String) returns String
+	return "left to CI: {tasks}"
+end 'leftToCIWords'
 
 // choose plans the step when the paths that call for it are some, and otherwise says what it would have needed.
 function choose(c Candidate, hit StringArray, needs String, mutates run Plan, mutates notNeeded StringArray)
@@ -586,9 +641,10 @@ function skippedLine(name String) returns String
 	return "skipped by {skipWord}: {name}"
 end 'skippedLine'
 
-// planned chooses the steps of the run, and says what it runs and why, what it skips, what it does not run and what it leaves out;
-// it fails when the step that run.skip names is not one that the run has.
-export function planned(run Focused, since String) returns Candidates throws sys.Failure
+// planned chooses the steps of the run, and says what it runs and why, what it skips, what it does not run and what it leaves out,
+// among that the task of `driver tasks` whose VS Code cannot be had; it fails when the step that run.skip names is not one that the
+// run has, or when the probe of VS Code fails.
+export function planned(mutates run Focused, since String) returns Candidates throws sys.Failure
 	var notNeeded = StringArray.create(0)
 	var leftOut = StringArray.create(0)
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
@@ -604,6 +660,13 @@ export function planned(run Focused, since String) returns Candidates throws sys
 		print("{runLine(p, width: width)}\n")
 		steps.push(p.candidate.clone())
 	end 'chosen'
+	if runsDriverTasks(steps) 'driverTasks'
+		try run.askVSCode()
+		match run.leftLine() 'left'
+			some(line) then print("  {line}\n")
+			none then break
+		end 'left'
+	end 'driverTasks'
 	for n in notNeeded 'skipped'
 		print("  skip {n}\n")
 	end 'skipped'
@@ -622,18 +685,23 @@ function focusedFailure(root String, args StringArray, table hosts.Targets) retu
 	let steps = try planned(run, since: since)
 	var times = suites.Times.create()
 	let ranVerdict = run.ran(steps, times: times)
-	let verdict = failureRecorded(root, before: before, since: since, skipped: run.skip, verdict: ranVerdict)
+	let verdict = failureRecorded(root, before: before, since: since, skipped: run.skip, leftToCI: run.leftToCI(), verdict: ranVerdict)
 	times.printSummary(sys.since(started))
-	if verdict.isPassed() then print(passedWords(run.skip))
+	if verdict.isPassed() then print(passedWords(run.skip, left: run.leftLine()))
 	return verdict
 end 'focusedFailure'
 
-// passedWords is the line of a focused gate that passed: one that skipped a step names it and says that it is no full pass.
-function passedWords(skipped Option with String) returns String
-	return match skipped 'skipped'
+// passedWords end a focused gate that passed: one that skipped a step names it and says that it is no full pass, and one that left
+// a task to CI names it and why.
+function passedWords(skipped Option with String, left Option with String) returns String
+	let passed = match skipped 'skipped'
 		none gives "focused gate passed\n"
 		some(name) gives "focused gate passed, but {skippedLine(name)}: no pass is recorded, and `gate land --gated` takes none\n"
 	end 'skipped'
+	return match left 'left'
+		some(line) gives "{passed}{line}\n"
+		none gives passed
+	end 'left'
 end 'passedWords'
 
 // mainVerdictsRead is how many of main's newest commits are looked through for a decided CI verdict, a call of GitHub's each: CI

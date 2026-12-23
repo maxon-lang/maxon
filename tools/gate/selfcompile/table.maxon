@@ -1,0 +1,122 @@
+// The table of the self compile times that this machine measured: one file in the git directory that every worktree of a checkout
+// shares, so that no clean of bin/ reaches it and no commit holds it. A row is "<tree> <seed> <target> <machine> <ms>", the
+// newest last.
+
+let tableFile = "self-compile.txt"
+
+// keptRows is how many rows the table keeps, the newest.
+let keptRows = 64
+
+let rowFields = 5
+
+// Setup is what two figures must share to be compared.
+export type Setup
+	export var seed as String
+	export var target as String
+	export var machine as String
+
+	export static function make(seed String, target String, machine String) returns Setup
+		return Setup{seed: seed.clone(), target: target.clone(), machine: machine.clone()}
+	end 'make'
+
+	// here is the setup of a build by this machine with the seed of the release.
+	export static function here(seed String) returns Setup throws sys.Failure
+		return Setup.make(seed, target: hosts.target(), machine: try hosts.machineName())
+	end 'here'
+
+	function same(other Setup) returns bool
+		return seed == other.seed and target == other.target and machine == other.machine
+	end 'same'
+end 'Setup'
+
+type Row
+	var tree as String
+	var setup as Setup
+	var millis as Millis
+
+	static function make(tree String, setup Setup, millis Millis) returns Row
+		return Row{tree: tree.clone(), setup: setup.clone(), millis: millis}
+	end 'make'
+
+	// parse is the row that line number of the table at path holds.
+	static function parse(line String, path String, number Count) returns Row throws sys.Failure
+		let fields = line.splitOn()
+		if fields.count() != rowFields then throw malformed(line, path: path, number: number)
+		let built = fields.get(0)
+		let seed = fields.get(1)
+		let target = fields.get(2)
+		let machine = fields.get(3)
+		let figure = fields.get(4)
+		let count = try Count.fromString(figure) otherwise throw malformed(line, path: path, number: number)
+		let millis = try count as Millis otherwise throw malformed(line, path: path, number: number)
+		return Row.make(built, setup: Setup.make(seed, target: target, machine: machine), millis: millis)
+	end 'parse'
+
+	function isOf(built String, under Setup) returns bool
+		return tree == built and setup.same(under)
+	end 'isOf'
+
+	function line() returns String
+		return "{tree} {setup.seed} {setup.target} {setup.machine} {millis}"
+	end 'line'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function malformed(line String, path String, number Count) returns sys.Failure
+	return sys.fail("self compile: {path}, line {number}, is \"{line}\" and no row \"<tree> <seed> <target> <machine> <ms>\": remove the line, or delete the file, which holds this machine's own timings alone and is written again by its next builds")
+end 'malformed'
+
+function tablePath(dir String) returns String throws sys.Failure
+	return try sys.sharedRecordPath(dir, file: tableFile)
+end 'tablePath'
+
+function rowsAt(path String) returns Rows throws sys.Failure
+	var rows = Rows.create(0)
+	if not File.exists(try sys.pathOf(path)) then return rows
+	for (i, line) in (try sys.readText(path)).lines().enumerated() 'lines'
+		let number = try i + 1 otherwise panic("self compile: a table of more lines than can be counted")
+		rows.push(try Row.parse(line, path: path, number: number))
+	end 'lines'
+	return rows
+end 'rowsAt'
+
+// record keeps the figure of the tree, in place of the one the setup had of it.
+export function record(dir String, tree String, setup Setup, millis Millis) throws sys.Failure
+	let path = try tablePath(dir)
+	var lines = StringArray.create(0)
+	for row in try rowsAt(path) 'rows'
+		if not row.isOf(tree, under: setup) then lines.push(row.line())
+	end 'rows'
+	lines.push(Row.make(tree, setup: setup, millis: millis).line())
+	try sys.writeNewestLines(path, lines: lines, kept: keptRows)
+end 'record'
+
+function figureIn(rows Rows, tree String, setup Setup) returns Option with Millis
+	for row in rows 'rows'
+		if row.isOf(tree, under: setup) then return Option.some(row.millis)
+	end 'rows'
+	return Option.none
+end 'figureIn'
+
+// figureOf is the figure that is recorded of the tree.
+export function figureOf(dir String, tree String, setup Setup) returns Option with Millis throws sys.Failure
+	return figureIn(try rowsAt(try tablePath(dir)), tree: tree, setup: setup)
+end 'figureOf'
+
+// baseOf is the figure of the newest ancestor of the merge base, the merge base itself among them, whose tree has one.
+export function baseOf(dir String, mergeBase String, setup Setup) returns Option with Base throws sys.Failure
+	let rows = try rowsAt(try tablePath(dir))
+	// In topological order no commit comes before one that descends from it.
+	let history = try sys.gitOutput(dir, args: ["log", "--topo-order", "--format=%H %T", mergeBase.clone()])
+	for line in history.lines() 'commits'
+		let fields = line.splitOn()
+		let commit = try fields.get(0) otherwise panic("self compile: git log gave no commit in \"{line}\"")
+		let tree = try fields.get(1) otherwise panic("self compile: git log gave no tree in \"{line}\"")
+		match figureIn(rows, tree: tree, setup: setup) 'figure'
+			some(millis) then return Option.some(Base.make(commit, millis: millis))
+			none then continue 'commits'
+		end 'figure'
+	end 'commits'
+	return Option.none
+end 'baseOf'

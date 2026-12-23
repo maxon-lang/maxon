@@ -1,0 +1,64 @@
+// Which builds a figure is recorded of. A figure is kept under a tree of HEAD, so the checkout must hold what that tree builds
+// from when the build begins and still when it ends.
+
+// Subject is what a checkout must hold for a figure of its build to be recorded as HEAD's.
+export union Subject
+	// headInputs is a working tree in which none of the inputs, the paths that a build reads, differs from HEAD's commit. What else
+	// differs, as the rows that a step of the gate records before the chain, changes no build.
+	headInputs(inputs StringArray)
+	// mainHead is headInputs with HEAD on origin/main.
+	mainHead(inputs StringArray)
+
+	// tree is HEAD's tree where the checkout whose root is dir holds what the subject says.
+	function tree(dir String) returns Option with String throws sys.Failure
+		if not isCheckoutRoot(dir) then return Option.none
+		let holds = match self 'subject'
+			headInputs(inputs) gives try sys.unchangedFromHead(dir, paths: inputs)
+			mainHead(inputs) gives try isMainAt(dir, inputs: inputs)
+		end 'subject'
+		if not holds then return Option.none
+		return Option.some(try sys.gitOutput(dir, args: ["rev-parse", "--verify", "HEAD^\{tree\}"]))
+	end 'tree'
+end 'Subject'
+
+// isCheckoutRoot is whether dir is the top of a git working tree that has a commit: a copy of the repository below one, which git
+// answers for with the outer checkout's HEAD, holds other files than it.
+function isCheckoutRoot(dir String) returns bool
+	// A host without git is outside every checkout.
+	let place = try sys.ran(dir, env: sys.noEnvironment(), name: "git", args: ["rev-parse", "--is-inside-work-tree", "--show-prefix"]) otherwise return false
+	if not place.succeeded or place.standardOutput.trim() != "true" then return false
+	let commit = try sys.ran(dir, env: sys.noEnvironment(), name: "git", args: ["rev-parse", "--verify", "--quiet", "HEAD"]) otherwise return false
+	return commit.succeeded
+end 'isCheckoutRoot'
+
+function isMainAt(dir String, inputs StringArray) returns bool throws sys.Failure
+	// Nothing is listed where HEAD is not in the history of origin/main, or there is no such ref.
+	if (try sys.gitOutput(dir, args: ["for-each-ref", "--contains", "HEAD", sys.mainTrackingRef])) == "" then return false
+	return try sys.unchangedFromHead(dir, paths: inputs)
+end 'isMainAt'
+
+// Recording is a build whose figure is to be recorded.
+export type Recording
+	var dir as String
+	var subject as Subject
+	var tree as String
+
+	// begin is asked before the build, and is none where its figure is not to be recorded.
+	export static function begin(dir String, consumes subject Subject) returns Option with Recording throws sys.Failure
+		match try subject.tree(dir) 'tree'
+			some(found) then return Option.some(Recording{dir: dir.clone(), subject: subject, tree: found.clone()})
+			none then return Option.none
+		end 'tree'
+	end 'begin'
+
+	// keep records the figure of the build, unless the checkout no longer holds what it held when the build began.
+	export function keep(setup Setup, millis Millis) throws sys.Failure
+		let now = try subject.tree(dir)
+		if not now.holds(tree) 'changed'
+			print("self compile: not recorded, as the checkout changed while the compiler was built\n")
+			return
+		end 'changed'
+		try record(dir, tree: tree, setup: setup, millis: millis)
+		print("self compile: {millis} ms recorded for tree {shortHash(tree)}\n")
+	end 'keep'
+end 'Recording'

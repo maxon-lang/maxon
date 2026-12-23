@@ -94,7 +94,7 @@ A change reaches `main` with `gate land`, run in the worktree of its branch with
 ./tools/gate.sh land         # .\tools\gate.ps1 land on Windows
 ```
 
-It runs the focused gate on the branch, rebases onto `origin/main`, and repeats as much of the gate as what `main` gained calls for.
+It runs the focused gate on the branch, compares the self compile time, rebases onto `origin/main`, and repeats as much of the gate as what `main` gained calls for.
 Then it pushes fast-forward only. Origin refuses the push when `main` moved, which is what makes agents on several machines land one at a time,
 and the next round rebases over the new `main` and repeats what that calls for, for at most `--rounds` rounds (default 5).
 Nothing pushes to `main` around it. There is no landing workflow and no bootstrap chain: a tree that the pinned seed cannot build waits for a
@@ -105,7 +105,15 @@ The focused gate is not a list of steps of its own: each step of the full gate h
 to `maxon-bin/backend/` adds the debug-info step and the benchmarks' compile for every target, a change to `stdlib/` adds the
 library's compile for each target, a change to `tools/gen/` or to a generator's input adds the generators, and a change to a driver file the
 repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the
-repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository. A landing times nothing: one machine set aside for it runs
+repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository (on a host that
+cannot have the extension's VS Code, the task `install-extension` is left to CI).
+
+The self compile time is the time the first compiler built from the seed takes to build the compiler, which the focused gate does when
+it proves that the compiler reproduces itself. For such a change, `gate land` compares that figure with the one recorded for the newest
+commit under the branch. A rise of more than 20% is measured again on both sides, and a rise that holds stops the landing before the
+push. Find the cause, or land with `--accept-rise=<reason>`, which adds both figures and the reason to the commit message.
+
+One machine set aside for it also runs
 `gate selftime --follow`, which times the newest commit on `main` each time it is free, adds a row to `docs/self-compile-times.md` and one to the same file's table of growth,
 and marks `WATCH` in the row when a figure rose past the noise of that machine's base, which moves only by an accepted rise or a control.
 

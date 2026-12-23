@@ -2,6 +2,7 @@
 // .bootstrap/ (tools/scripts/fetch-seed.sh), builds C1 of the tree against its release's library (compilers.seedFor), C1 builds C2
 // against the tree's and C2 builds C3, which must be C2's bytes. A new
 // seed is frozen and published by tools/seed.ps1 or tools/seed.sh (tools/scripts/freeze-seed.sh, tools/scripts/publish-seed.sh), never committed.
+// The time of C1's build of C2 is the self compile time of the tree it proves (tools/gate/selfcompile).
 
 let usage = "usage: gate chain"
 
@@ -25,8 +26,14 @@ export function provedHostSeed(root String, table hosts.Targets) throws sys.Fail
 	let c1 = compilers.named("c1")
 	let c2 = compilers.named("c2")
 	let c3 = compilers.named("c3")
-	try chain(root, builder: builder, seed: try compilers.seedFor(root, tree: compilers.repositoryTree, table: table), c1: c1, c2: c2, c3: c3)
+	// The chain's C2 build is the self compile time of HEAD's tree where what it reads is that commit's.
+	let recording = try selfcompile.Recording.begin(root, subject: selfcompile.Subject.headInputs(compilers.selfCompileInputs()))
+	let millis = try chain(root, builder: builder, seed: try compilers.seedFor(root, tree: compilers.repositoryTree, table: table), c1: c1, c2: c2, c3: c3)
 	removeOutputs(root, paths: [c1, c2, c3])
+	match consumes recording 'record'
+		some(proved) then try proved.keep(try compilers.selfCompileSetup(root), millis: millis)
+		none then break
+	end 'record'
 end 'provedHostSeed'
 
 // removeOutputs removes what the chain made in bin/, which nothing reads after it.
@@ -41,20 +48,21 @@ end 'removeOutputs'
 // compiler a module was compiled with, and C3 with its IR verified, and refuses unless C2 and C3 are the same bytes. C3 is built
 // in the directory c3 under C2's own file name, as an executable may hold its name: a Mach-O one is signed with it as its
 // identifier, so two compilers of the same bytes but for that name could not be told apart from two that differ.
-function chain(root String, builder compilers.Builder, seed String, c1 String, c2 String, c3 String) throws sys.Failure
+function chain(root String, builder compilers.Builder, seed String, c1 String, c2 String, c3 String) returns selfcompile.Millis throws sys.Failure
 	sys.removeTree(sys.inRoot(root, path: c3))
 	sys.remove(sys.inRoot(root, path: c3))
 	try sys.makeDirectories(sys.inRoot(root, path: c3))
 	let c3File = FilePath.joinedSpelling(c3, name: try sys.baseName(c2))
 	let uncached = compilers.cacheOffEnvironment()
-	try compilers.buildDiscarded(root, env: uncached, compiler: seed, args: try builder.seedBuildArgs(seed, path: c1), what: "chain: {try sys.baseName(c1)}")
+	_ = try compilers.succeededBuild(root, env: uncached, compiler: seed, args: try builder.seedBuildArgs(seed, path: c1), what: "chain: {try sys.baseName(c1)}")
 	let c1Path = try sys.absolute(root, path: c1)
-	try compilers.buildDiscarded(root, env: uncached, compiler: c1Path, args: try builder.selfBuildArgs(c1Path, path: c2, extra: StringArray.create(0)), what: "chain: {try sys.baseName(c2)}")
+	let timed = try builder.timedSelfBuild(c1Path, path: c2, what: "chain: {try sys.baseName(c2)}")
 	let c2Path = try sys.absolute(root, path: c2)
 	var verify = StringArray.create(0)
 	verify.push(compilers.verifyIrFlag)
-	try compilers.buildDiscarded(root, env: uncached, compiler: c2Path, args: try builder.selfBuildArgs(c2Path, path: c3File, extra: verify), what: "chain: {try sys.baseName(c3File)}")
+	_ = try compilers.succeededBuild(root, env: uncached, compiler: c2Path, args: try builder.selfBuildArgs(c2Path, path: c3File, extra: verify), what: "chain: {try sys.baseName(c3File)}")
 	let two = try sys.readBytes(sys.inRoot(root, path: c2))
 	let three = try sys.readBytes(sys.inRoot(root, path: c3File))
 	if not two.equals(three) then throw sys.fail("chain: {c2} and {c3File} differ, so the compiler does not reproduce itself")
+	return timed.millis
 end 'chain'

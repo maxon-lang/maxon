@@ -67,6 +67,14 @@ their descendants. The downloaded VS Code is one copy of each version for the us
 macOS, and `maxon/vscode-test` under `$XDG_CACHE_HOME` or `~/.cache` on Linux. `scripts/vscode-cli.js`, which the
 gate's step `driver tasks` runs, takes it from there too.
 
+Both run the newest stable VS Code that the manifest's `engines.vscode` takes, downloaded where the cache lacks it. Where that
+version cannot be had, because nothing answers or a proxy refuses the connection, or where the list of versions is answered with
+an error or with anything that is no list, they run the newest whole copy in the cache that `engines.vscode` takes, and with none
+they fail naming the cause; an error that the server answers to the download of the version itself fails them. The requests go
+as the download does, through npm's proxy settings (`npm_config_https_proxy`, `npm_config_proxy`) where those are set.
+`node scripts/vscode-reach.js` says which of these holds without downloading anything: it prints `cached`, `reachable` or
+`unreachable: <cause>`.
+
 ## Fixtures
 
 Each end-to-end case stages its own project under `<checkout>/temp/vscode-e2e/<case>/`, written to

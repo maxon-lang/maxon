@@ -43,6 +43,68 @@ let vscodeCliScript = "scripts/vscode-cli.js"
 // all, and the gate holds the machine's lock meanwhile.
 let vscodeDownloadDeadlineMs = 300000 as WaitDeadlineMs
 
+// vsCodeProbeScript prints one line that says whether that VS Code can be had: a word below, the last with its cause.
+let vsCodeProbeScript = "scripts/vscode-reach.js"
+
+let cachedWord = "cached"
+
+let reachableWord = "reachable"
+
+let unreachablePrefix = "unreachable: "
+
+// vsCodeProbeDeadlineMs ends a probe that hangs, far above what one connection to the download takes to succeed or fail.
+let vsCodeProbeDeadlineMs = 120000 as WaitDeadlineMs
+
+// VSCodeReach is whether a run can have the VS Code that the extension is installed with.
+export union VSCodeReach
+	cached
+	reachable
+	unreachable(cause String)
+
+	// unavailability is why it cannot be had, none when it can.
+	export function unavailability() returns Option with String
+		return match self 'reach'
+			cached or
+			reachable gives Option.none
+			unreachable(cause) gives Option.some(cause.clone())
+		end 'reach'
+	end 'unavailability'
+end 'VSCodeReach'
+
+// VSCodeSource is where a run asks that: the probe of the repository at root, or, for a test, the answer that it holds.
+export union VSCodeSource
+	probe(root String)
+	answered(reach VSCodeReach)
+
+	export function reach() returns VSCodeReach throws sys.Failure
+		return match self 'source'
+			probe(root) gives try probedReach(root)
+			answered(reach) gives reach.clone()
+		end 'source'
+	end 'reach'
+end 'VSCodeSource'
+
+// probedReach is what the probe of the repository at root answers. A probe that fails or prints anything but one of its answers
+// fails the run: it is never taken for a VS Code that cannot be had.
+function probedReach(root String) returns VSCodeReach throws sys.Failure
+	let line = (try nodeToolOutput(root, step: driverTasksStep, directory: extensionDirectory, node: nodeProgram, args: [vsCodeProbeScript], progress: Option.none, advice: "it asks whether the VS Code that `{extensionDirectory}`'s end-to-end suite runs can be had", deadline: vsCodeProbeDeadlineMs, overrun: "it was asking whether VS Code can be had: run `{nodeProgram} {vsCodeProbeScript}` in {extensionDirectory}/ and find what holds it")).trim().clone()
+	if line == cachedWord then return VSCodeReach.cached
+	if line == reachableWord then return VSCodeReach.reachable
+	let unread = "{driverTasksStep}: `{nodeProgram} {vsCodeProbeScript}` in {extensionDirectory}/ printed \"{line}\", which is not one line that reads `{cachedWord}`, `{reachableWord}` or `{unreachablePrefix}<cause>`"
+	let cause = try line.cutPrefix(unreachablePrefix) otherwise throw sys.fail(unread)
+	if cause == "" or cause.contains("\n") then throw sys.fail(unread)
+	return VSCodeReach.unreachable(cause.clone())
+end 'probedReach'
+
+// vsCodeTasks names the tasks of the repository that a run without the VS Code leaves to CI.
+export function vsCodeTasks() returns String
+	var names = StringArray.create(0)
+	for p in repositoryProofs() 'proofs'
+		if p.proof.needsVSCode() then names.push(p.task.clone())
+	end 'proofs'
+	return names.joined(separator: ", ")
+end 'vsCodeTasks'
+
 let pathVariable = "PATH"
 
 // preferOfflineVariable has npm take from its cache what the cache holds, so a machine whose own `npm ci` filled it needs no network.
@@ -60,6 +122,15 @@ union Proof
 	// extensionInstalled is the extension installed by VS Code's command line, into the copy's extensions directory, from the package
 	// that the task made.
 	extensionInstalled
+
+	// needsVSCode is whether the task runs with the VS Code of the extension's end-to-end suite, which not every host can download.
+	function needsVSCode() returns bool
+		return match self 'proof'
+			compilerThroughC1 or
+			extensionPackaged gives false
+			extensionInstalled gives true
+		end 'proof'
+	end 'needsVSCode'
 
 	// artifacts are the paths in the copy that the task makes and the proof reads.
 	function artifacts(copy String) returns StringArray throws sys.Failure
@@ -242,9 +313,11 @@ type DriverRuns
 	var compiler as String
 	var release as compilers.Release
 	var node as String
+	// withoutVSCode leaves out each task whose proof needs VS Code.
+	var withoutVSCode as bool
 
 	static function make(consumes tree DriverTree, compiler String, release compilers.Release, node String) returns DriverRuns
-		return DriverRuns{tree: tree, compiler: compiler.clone(), release: release.clone(), node: node.clone()}
+		return DriverRuns{tree: tree, compiler: compiler.clone(), release: release.clone(), node: node.clone(), withoutVSCode: false}
 	end 'make'
 
 	// compilerOf is the compiler that runs the driver file.
@@ -281,6 +354,7 @@ type DriverRuns
 			if file.endsWith(taskFileExtension) 'taskFile'
 				for task in try self.tasksOf(copy, file: file) 'tasks'
 					offered.push("{file} {task}")
+					if withoutVSCode and (try tree.proofOf(file, task: task)).needsVSCode() then continue 'tasks'
 					try self.runTask(copy, file: file, task: task)
 				end 'tasks'
 			end 'taskFile' else 'project'
@@ -430,6 +504,12 @@ function checkDriverTasks(suite Suite) throws sys.Failure
 		return
 	end 'crossBuilt'
 	let release = try compilers.installedRelease(suite.root)
-	var runs = DriverRuns.make(DriverTree.repository(suite.root, table: suite.host.table), compiler: suite.compiler, release: release, node: nodeProgram)
-	try runs.run()
+	try runDriverTasks(suite, tree: DriverTree.repository(suite.root, table: suite.host.table), release: release)
 end 'checkDriverTasks'
+
+// runDriverTasks runs the step on the tree as the suite has it, leaving out what the suite's run leaves to CI.
+function runDriverTasks(suite Suite, consumes tree DriverTree, release compilers.Release) throws sys.Failure
+	var runs = DriverRuns.make(tree, compiler: suite.compiler, release: release, node: nodeProgram)
+	runs.withoutVSCode = suite.vsCodeUnavailable.isSome()
+	try runs.run()
+end 'runDriverTasks'

@@ -1,5 +1,6 @@
 // `gate land` (docs/COMPILER.md "Tests", .claude/skills/land) is the landing of a branch on main for agents on several machines that push
-// there: the focused gate on the branch as it is, then rounds. A round rebases onto origin/main, runs the checks that what main gained
+// there: the focused gate on the branch as it is, one comparison of its self compile time with its base's (tools/gate/selfcompile),
+// then rounds. A round rebases onto origin/main, runs the checks that what main gained
 // calls for (tier.maxon) and pushes fast-forward. Origin refuses that push unless main is still the commit the round rebased onto, which
 // is what serialises landings that race: a push refused because main moved starts the next round, and any other refusal or a failing
 // step ends the command with it named, and nothing is pushed after it.
@@ -32,9 +33,11 @@ type Options
 	export var messageFile as String
 	// dryRun runs the first round up to the push, and stops there.
 	export var dryRun as bool
+	// acceptRise is the reason that lands a rise of the self compile time that held.
+	export var acceptRise as Option with String
 
 	export static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false}
+		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, acceptRise: Option.none}
 		for a in args 'args'
 			if a.startsWith(roundsFlag) 'rounds'
 				o.rounds = try Count.fromString(try a.cutPrefix(roundsFlag) otherwise panic("the argument starts with its flag")) otherwise 0
@@ -47,10 +50,12 @@ type Options
 				o.messageFile = try a.cutPrefix(messageFileFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'message' else if a == dryRunFlag 'dry'
 				o.dryRun = true
-			end 'dry' else if a.startsWith(check.skipFlag) 'skip'
+			end 'dry' else if a.startsWith(selfcompile.acceptRiseFlag) 'rise'
+				o.acceptRise = Option.some(try riseReason(a))
+			end 'rise' else if a.startsWith(check.skipFlag) 'skip'
 				throw sys.fail("land: {a}: a landing takes no {check.skipFlag}<step>: the step it left out would be proved nowhere before the push; run the focused gate whole on a host that runs every step and land from there")
 			end 'skip' else 'unknown'
-				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag}")
+				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {selfcompile.acceptRiseFlag}<reason>")
 			end 'unknown'
 		end 'args'
 		if o.squash != (o.messageFile != "") then throw sys.fail("land: {squashFlag} and {messageFileFlag} go together: the one commit that the branch is squashed to needs its message")
@@ -58,12 +63,39 @@ type Options
 	end 'parse'
 end 'Options'
 
+// riseReason is the reason that the argument gives an accepted rise of the self compile time, which ends a trailer of the commit
+// message.
+function riseReason(argument String) returns String throws sys.Failure
+	let reason = try argument.cutPrefix(selfcompile.acceptRiseFlag).clone() otherwise panic("the argument starts with its flag")
+	if reason.trim() == "" then throw sys.fail("land: {selfcompile.acceptRiseFlag}<reason> needs the reason, which goes into the commit message")
+	if reason.contains("\n") or reason.contains("\r") then throw sys.fail("land: {selfcompile.acceptRiseFlag}<reason> takes a reason of one line, as it goes into a trailer of the commit message")
+	return reason
+end 'riseReason'
+
+// Script is what the checks of a test of the landing's own logic do: they pass every one but the check that failing names (focused,
+// the round's tier text of a recheck, regenerate), answer reach to each question of VS Code, give figures for a second measurement,
+// and have the focused gate write the files of writes, as its steps write files of their own. The focused gate on a rebased tip
+// runs `driver tasks` where recheckRunsDriverTasks, and is answered recheckReach where there is one. Where records, a focused gate
+// that passes records its pass as `check --focused` does.
+type Script
+	export var failing as String
+	export var reach as suites.VSCodeReach
+	export var recheckReach as Option with suites.VSCodeReach
+	export var recheckRunsDriverTasks as bool
+	export var records as bool
+	export var figures as compilers.Remeasure
+	export var writes as StringArray
+
+	static function make(failing String, reach suites.VSCodeReach, figures compilers.Remeasure, writes StringArray) returns Script
+		return Script{failing: failing.clone(), reach: reach.clone(), recheckReach: Option.none, recheckRunsDriverTasks: true, records: false, figures: figures.clone(), writes: writes.clone()}
+	end 'make'
+end 'Script'
+
 // Checks are what the landing runs the steps of the gate with: the gate itself, with the table of targets it read at its start, or a
-// script for the tests of the landing's own logic, which passes every check but the one it names (focused, the round's tier text of
-// a recheck, regenerate) and runs no compiler.
+// script, which runs no compiler.
 union Checks
 	gate(table hosts.Targets)
-	scripted(failing String)
+	scripted(script Script)
 end 'Checks'
 
 // Round is what one round of the landing did, for the line that reports it.
@@ -105,11 +137,16 @@ type Landing
 	export var ran as StringArray
 	// landedText is the Landed line, once the landing pushed.
 	export var landedText as Option with String
+	// leftToCI names what the gates that the landing stands on leave to CI, as the last of them to run a step found it
+	// (check.leftAfter).
+	var leftToCI as Option with String
+	// selfCompileLines are the lines that the landing printed of the self compile time.
+	export var selfCompileLines as StringArray
 
 	static function make(repo Repo, opts Options, consumes checks Checks) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, leftToCI: Option.none, selfCompileLines: StringArray.create(0)}
 	end 'make'
 
 	// run lands the branch, and fails saying why it did not.
@@ -129,6 +166,8 @@ type Landing
 		let tipName = (try tip.get(0) otherwise panic("land: git log says no tip")).clone()
 		let subject = (try tip.get(1) otherwise panic("land: git log says no tip")).clone()
 		try self.requireAhead()
+		// Read before the gate, which may amend the tip with what it writes: the tree that the gate proves.
+		let proved = try repo.headTree()
 		if opts.gated 'gated'
 			try self.requireGated()
 		end 'gated' else 'gate'
@@ -141,9 +180,94 @@ type Landing
 			try self.commitRegenerated("the focused gate")
 			try self.markGated()
 		end 'gate'
+		try self.compareSelfCompile(proved)
 		let pushed = try self.inRounds(subject)
 		if pushed then self.finish(subject)
 	end 'run'
+
+	// compareSelfCompile is the landing's one comparison of the self compile time, made before the first round, so that what a round
+	// rebases over changes none of its figures.
+	function compareSelfCompile(mutates self, proved String) throws sys.Failure
+		let accepted = try self.acceptedRise(proved)
+		if not accepted and opts.acceptRise.isSome() then self.say("self compile: {selfcompile.acceptRiseFlag} is not used, as no rise held")
+	end 'compareSelfCompile'
+
+	// acceptedRise compares the figure of the proved tree with the one under the branch's merge base, for a change whose gate builds
+	// the compiler by itself, and gives whether a rise held that the command line's reason accepts. One that held with no reason
+	// fails.
+	function acceptedRise(mutates self, proved String) returns bool throws sys.Failure
+		let mergeBase = try repo.mergeBase()
+		if not check.callsForChain(repo.dir, changed: try repo.changedPaths(mergeBase, to: head)) then return false
+		let setup = try compilers.selfCompileSetup(repo.dir)
+		match try selfcompile.figureOf(repo.dir, tree: proved, setup: setup) 'figure'
+			some(millis) then return try self.judged(millis, base: try selfcompile.baseOf(repo.dir, mergeBase: mergeBase, setup: setup), mergeBase: mergeBase)
+			none then self.say("self compile: no figure is recorded of the tip's tree {check.shortRevision(proved)}, so nothing is compared")
+		end 'figure'
+		return false
+	end 'acceptedRise'
+
+	// judged compares the tip's figure with the base's, and has a rise of them measured again: the second pair alone decides.
+	function judged(mutates self, tip selfcompile.Millis, consumes base Option with selfcompile.Base, mergeBase String) returns bool throws sys.Failure
+		let first = selfcompile.compared(base, tip: tip)
+		self.say(first.text())
+		match first 'first'
+			risen then break
+			noBase or
+			within then return false
+			didNotHold or
+			held then panic("land: the recorded figures decide nothing of a second measurement")
+		end 'first'
+		let again = selfcompile.measuredAgain(try self.remeasured(mergeBase))
+		let said = again.text()
+		match consumes again 'again'
+			didNotHold(_) then self.say(said)
+			held(pair) then return try self.acceptRise(pair, said: said)
+			noBase or
+			within or
+			risen then panic("land: a second measurement holds a rise or does not")
+		end 'again'
+		return false
+	end 'judged'
+
+	// acceptRise amends the tip's commit message with the rise that held and its reason, over the same tree, so that the gate the
+	// tip passed stands. With no reason the landing stops.
+	function acceptRise(mutates self, rise selfcompile.Pair, said String) returns bool throws sys.Failure
+		var reason as String
+		match opts.acceptRise 'reason'
+			some(given) then reason = given.clone()
+			none then throw sys.fail("landing stopped: {said}")
+		end 'reason'
+		let value = rise.trailerValue(reason)
+		self.say(said)
+		self.say("self compile: the rise is accepted: the tip's commit message gets \"{selfcompile.riseTrailer}: {value}\"")
+		try repo.addTrailer(selfcompile.riseTrailer, value: value)
+		return true
+	end 'acceptRise'
+
+	// remeasured is the figures of the merge base and of the tip, built again.
+	function remeasured(mutates self, mergeBase String) returns selfcompile.Pair throws sys.Failure
+		let chosen = checks.clone()
+		return match chosen 'checks'
+			gate(table) gives try self.builtAgain(mergeBase, table: table)
+			scripted(script) gives try script.figures.pair(repo.dir, mergeBase: mergeBase)
+		end 'checks'
+	end 'remeasured'
+
+	function builtAgain(mutates self, mergeBase String, table hosts.Targets) returns selfcompile.Pair throws sys.Failure
+		let figures = compilers.Remeasure.builds(table.clone())
+		let held = try self.underMachine()
+		let pair = try figures.pair(repo.dir, mergeBase: mergeBase) otherwise (error) 'failed'
+			held.release()
+			throw sys.fail("landing stopped at measuring the self compile time again: {error.text()}")
+		end 'failed'
+		held.release()
+		return pair
+	end 'builtAgain'
+
+	function say(mutates self, line String)
+		print("{line}\n")
+		selfCompileLines.push(line.clone())
+	end 'say'
 
 	// requireGated is the one place that decides that the tip needs no focused gate, and fails naming the fix where it does: the tip is
 	// one this landing gated or took as gated, or a passing focused gate is recorded for its tree and its merge base with main
@@ -155,10 +279,39 @@ type Landing
 			none gives false
 		end 'gated'
 		if known then return
-		if not try check.passedRecorded(repo.dir, key: key) then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {mainName}: run `gate check --focused` on this tip, or land without {gatedFlag}")
-		print("The focused gate is not run again: a passing one is recorded for the tip's {key.text()}\n")
+		match try check.passedRecorded(repo.dir, key: key) 'record'
+			some(pass) then try self.takeRecord(pass, key: key)
+			none then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {mainName}: run `gate check --focused` on this tip, or land without {gatedFlag}")
+		end 'record'
 		gated = Option.some(key)
 	end 'requireGated'
+
+	function takeRecord(mutates self, pass check.PassRecord, key check.GateKey) throws sys.Failure
+		match pass.leftToCI 'left'
+			some(tasks) then try self.takeLeaving(tasks, key: key)
+			none then print("The focused gate is not run again: a passing one is recorded for the tip's {key.text()}\n")
+		end 'left'
+	end 'takeRecord'
+
+	// takeLeaving takes a recorded pass that left the tasks to CI, which stands only while VS Code still cannot be had: where it
+	// can, the tasks are this host's to run.
+	function takeLeaving(mutates self, tasks String, key check.GateKey) throws sys.Failure
+		let source = self.vsCodeSource()
+		match try source.reach() 'reach'
+			cached then throw nowHad(tasks, key: key, why: "it is in the user's cache")
+			reachable then throw nowHad(tasks, key: key, why: "its download can be reached")
+			unreachable(cause) then print("The focused gate is not run again: a passing one is recorded for the tip's {key.text()}, {check.leftToCIWords(tasks)} ({cause})\n")
+		end 'reach'
+		leftToCI = Option.some(tasks.clone())
+	end 'takeLeaving'
+
+	function vsCodeSource() returns suites.VSCodeSource
+		let chosen = checks.clone()
+		return match chosen 'checks'
+			gate(_) gives suites.VSCodeSource.probe(repo.dir.clone())
+			scripted(script) gives suites.VSCodeSource.answered(script.reach.clone())
+		end 'checks'
+	end 'vsCodeSource'
 
 	// markGated takes the tip as gated: one the landing's own focused gate passed on, with what that wrote again put in, or one rebased
 	// over what no check reads.
@@ -191,7 +344,7 @@ type Landing
 		let recorded = try check.passedRecorded(repo.dir, key: try self.headKey()) otherwise (error) 'unread'
 			return push.movedInEvery(opts.rounds, fix: ": land again; whether a passing focused gate is recorded for the tip is not read: {error.text()}")
 		end 'unread'
-		if recorded then return push.movedInEvery(opts.rounds, fix: ": land again with {gatedFlag}")
+		if recorded.isSome() then return push.movedInEvery(opts.rounds, fix: ": land again with {gatedFlag}")
 		return push.movedInEvery(opts.rounds, fix: ": land again")
 	end 'outOfRounds'
 
@@ -232,7 +385,7 @@ type Landing
 	function finish(mutates self, subject String)
 		let sha = self.pushedName()
 		print("{self.landingTime()}\n")
-		let line = landedLine(subject, tipName: sha, gate: times.landingText(), tier: tier)
+		let line = landedLine(subject, tipName: sha, gate: times.landingText(), tier: tier, leftToCI: leftToCI)
 		print("{line}\n")
 		landedText = Option.some(line)
 	end 'finish'
@@ -355,7 +508,7 @@ type Landing
 	function focused(mutates self, over GateOver) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'
-			scripted(failing) then try self.scripted(over.named(), failing: failing)
+			scripted(script) then try self.scriptedGate(over, script: script)
 			gate(table) then try self.focusedGate(over, table: table)
 		end 'checks'
 	end 'focused'
@@ -378,12 +531,18 @@ type Landing
 			throw error
 		end 'unplanned'
 		let ranVerdict = self.ranSteps(run, steps: steps)
-		let verdict = check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, verdict: ranVerdict)
+		let left = run.leftStanding(steps, earlier: leftToCI)
+		let verdict = check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, leftToCI: left, verdict: ranVerdict)
 		held.release()
 		match verdict 'verdict'
 			passed then break
 			failed(why) then throw sys.fail(why)
 		end 'verdict'
+		leftToCI = left.clone()
+		match run.leftLine() 'line'
+			some(line) then print("{line}\n")
+			none then break
+		end 'line'
 	end 'focusedGate'
 
 	// ranSteps runs the steps, each timed, and gives their verdict.
@@ -407,7 +566,7 @@ type Landing
 	function regenerate(mutates self) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'
-			scripted(failing) then try self.scripted("regenerate", failing: failing)
+			scripted(script) then try self.scripted("regenerate", failing: script.failing)
 			gate(table) then try self.regenerateGate(table)
 		end 'checks'
 	end 'regenerate'
@@ -420,6 +579,40 @@ type Landing
 		end 'failed'
 		held.release()
 	end 'regenerateGate'
+
+	// scriptedGate is a scripted focused gate, which leaves to CI what a gate would for that answer about VS Code.
+	function scriptedGate(mutates self, over GateOver, script Script) throws sys.Failure
+		let since = try repo.mergeBase()
+		let before = try check.cleanKey(repo.dir, since: since)
+		try self.scripted(over.named(), failing: script.failing)
+		for path in script.writes 'writes'
+			let at = sys.inRoot(repo.dir, path: path)
+			try sys.writeText(at, text: "{try sys.readText(at)}written by the gate\n")
+		end 'writes'
+		let rechecked = match over 'over'
+			branch gives false
+			rebase(_) gives true
+		end 'over'
+		var reach = script.reach.clone()
+		var ranDriverTasks = true
+		if rechecked 'rechecked'
+			ranDriverTasks = script.recheckRunsDriverTasks
+			match script.recheckReach 'answer'
+				some(other) then reach = other.clone()
+				none then break
+			end 'answer'
+		end 'rechecked'
+		var own = Option.none as Option with String
+		if reach.unavailability().isSome() then own = Option.some(suites.vsCodeTasks())
+		let left = check.leftAfter(ranDriverTasks, left: own, earlier: leftToCI)
+		if script.records 'recorded'
+			match check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, leftToCI: left, verdict: sys.StepVerdict.passed) 'verdict'
+				passed then break
+				failed(why) then throw sys.fail(why)
+			end 'verdict'
+		end 'recorded'
+		leftToCI = left.clone()
+	end 'scriptedGate'
 
 	function scripted(mutates self, what String, failing String) throws sys.Failure
 		ran.push(what.clone())
@@ -451,9 +644,18 @@ union GateOver
 end 'GateOver'
 
 // landedLine is the line that ends a landing that pushed.
-function landedLine(subject String, tipName String, gate String, tier Tier) returns String
-	return "Landed: {subject} at {tipName} (gate {gate}; tier {tier.name()})"
+function landedLine(subject String, tipName String, gate String, tier Tier, leftToCI Option with String) returns String
+	let line = "Landed: {subject} at {tipName} (gate {gate}; tier {tier.name()})"
+	return match leftToCI 'left'
+		some(tasks) gives "{line}, {check.leftToCIWords(tasks)}"
+		none gives line
+	end 'left'
 end 'landedLine'
+
+// nowHad refuses a recorded pass that left the tasks to CI once VS Code can be had.
+function nowHad(tasks String, key check.GateKey, why String) returns sys.Failure
+	return sys.fail("landing stopped: the passing focused gate recorded for {key.text()} left {tasks} to CI, and VS Code can be had now ({why}): run `gate check --focused` on this tip, or land without {gatedFlag}")
+end 'nowHad'
 
 // settled is `gate settled`: it fails where git is in the middle of something in the checkout at root, whose HEAD may then hold a
 // part of a branch.

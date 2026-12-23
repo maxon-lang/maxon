@@ -8,7 +8,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { test } = require('node:test');
-const { cacheDirectory, cached } = require('./vscodeCache');
+const { cacheDirectory, cached, downloadPlatform, httpGet, refusalOf, resolveVsCode } = require('./vscodeCache');
+const { reachLine } = require('./vscode-reach');
 
 const name = 'vscode-test-platform-1.0.0';
 const completeFile = 'is-complete';
@@ -34,6 +35,20 @@ test('the cache is a directory of the user, chosen for each system', () => {
 	assert.strictEqual(cacheDirectory('linux', {}, '/home/u'), '/home/u/.cache/maxon/vscode-test');
 	assert.strictEqual(cacheDirectory('linux', { XDG_CACHE_HOME: '/var/cache/u' }, '/home/u'), '/var/cache/u/maxon/vscode-test');
 	assert.strictEqual(cacheDirectory('linux', { XDG_CACHE_HOME: 'relative' }, '/home/u'), '/home/u/.cache/maxon/vscode-test');
+});
+
+test('each machine takes the VS Code that the library names for it', () => {
+	for (const [system, arch, name] of [
+		['win32', 'x64', 'win32-x64-archive'],
+		['win32', 'arm64', 'win32-arm64-archive'],
+		['darwin', 'x64', 'darwin'],
+		['darwin', 'arm64', 'darwin-arm64'],
+		['linux', 'x64', 'linux-x64'],
+		['linux', 'arm64', 'linux-arm64'],
+		['linux', 'arm', 'linux-armhf'],
+	]) {
+		assert.strictEqual(downloadPlatform(system, arch), name);
+	}
 });
 
 test('the suite and the launcher finder both take VS Code from the cache, and name no directory of their own', () => {
@@ -107,4 +122,291 @@ test('the directory of a download whose process has ended is removed by the next
 	await cached(cache, name, async into => writeCopy(into, 'first'));
 
 	assert.deepStrictEqual(fs.readdirSync(cache).sort(), [running, name]);
+});
+
+const platform = 'win32-x64-archive';
+const releasesUrl = 'https://update.code.visualstudio.com/api/releases/stable?released=true';
+const downloadUrl = version => `https://update.code.visualstudio.com/${version}/${platform}/stable?released=true`;
+const archiveUrl = 'https://vscode.download.prss.microsoft.com/archive.zip';
+const archiveHost = 'vscode.download.prss.microsoft.com';
+const releases = (...versions) => ({ statusCode: 200, headers: {}, body: JSON.stringify(versions) });
+const redirect = { statusCode: 302, headers: { location: archiveUrl } };
+const served = { statusCode: 200, headers: {} };
+const refused = { error: 'connect ECONNREFUSED' };
+
+// The answers of the three questions; `asked` collects the addresses.
+function answers({ api = releases('1.151.1', '1.150.0'), update = redirect, archive = served } = {}, asked = []) {
+	return async url => {
+		asked.push(url);
+		if (url === releasesUrl) return api;
+		return new URL(url).host === archiveHost ? archive : update;
+	};
+}
+
+function extensionTaking(t, range = '^1.107.0') {
+	const directory = emptyCache(t);
+	fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ engines: { vscode: range } }));
+	return directory;
+}
+
+function hold(cache, version, { complete = true, of = platform } = {}) {
+	const directory = path.join(cache, `vscode-${of}-${version}`);
+	fs.mkdirSync(directory, { recursive: true });
+	if (complete) fs.writeFileSync(path.join(directory, completeFile), '');
+}
+
+// A cache holding the versions, and what is resolved in it for an extension taking `range`.
+async function resolved(t, { cachedVersions = [], range, ...world } = {}, asked = []) {
+	const cache = emptyCache(t);
+	for (const version of cachedVersions) hold(cache, version);
+	return resolveVsCode(extensionTaking(t, range), { cache, platform, request: answers(world, asked) });
+}
+
+test('the wanted version that the cache holds whole is used, and no download is asked after', async t => {
+	const asked = [];
+
+	const found = await resolved(t, { cachedVersions: ['1.151.1'], update: refused, archive: refused }, asked);
+
+	assert.deepStrictEqual(found, { kind: 'cached', version: '1.151.1' });
+	assert.deepStrictEqual(asked, [releasesUrl]);
+});
+
+test('the wanted version is downloaded where the update host and the host it names answer', async t => {
+	const asked = [];
+
+	const found = await resolved(t, { cachedVersions: ['1.150.0'] }, asked);
+
+	assert.deepStrictEqual(found, { kind: 'download', version: '1.151.1' });
+	assert.deepStrictEqual(asked, [releasesUrl, downloadUrl('1.151.1'), archiveUrl]);
+});
+
+test('a download host that refuses leaves the newest whole cached copy', async t => {
+	for (const [world, host] of [[{ update: refused }, 'update.code.visualstudio.com'], [{ archive: refused }, archiveHost]]) {
+		const found = await resolved(t, { cachedVersions: ['1.149.0', '1.150.0'], ...world });
+
+		assert.deepStrictEqual(found, { kind: 'cached', version: '1.150.0', cause: `${host}: connect ECONNREFUSED` });
+	}
+});
+
+test('a download that cannot be had, with nothing cached, says why', async t => {
+	const found = await resolved(t, { archive: refused });
+
+	assert.deepStrictEqual(found, { kind: 'unavailable', cause: `${archiveHost}: connect ECONNREFUSED` });
+});
+
+test('a version API that cannot be reached leaves the cached copy, else says why', async t => {
+	const cause = 'update.code.visualstudio.com: connect ECONNREFUSED';
+
+	assert.deepStrictEqual(await resolved(t, { cachedVersions: ['1.150.0'], api: refused }), { kind: 'cached', version: '1.150.0', cause });
+	assert.deepStrictEqual(await resolved(t, { api: refused }), { kind: 'unavailable', cause });
+});
+
+test('an incomplete copy, one that engines.vscode refuses and another platform\'s are passed over', async t => {
+	const cache = emptyCache(t);
+	hold(cache, '1.150.0', { complete: false });
+	hold(cache, '1.100.0');
+	hold(cache, '2.0.0');
+	hold(cache, '1.149.0', { of: 'darwin' });
+	const extension = extensionTaking(t);
+	const options = { cache, platform, request: answers({ api: refused }) };
+
+	assert.strictEqual((await resolveVsCode(extension, options)).kind, 'unavailable');
+
+	hold(cache, '1.108.0');
+	assert.strictEqual((await resolveVsCode(extension, options)).version, '1.108.0');
+});
+
+test('the newest cached copy is chosen by number, and >= takes a later major', async t => {
+	assert.strictEqual((await resolved(t, { cachedVersions: ['1.99.0', '1.108.0'], range: '>=1.90.0', api: refused })).version, '1.108.0');
+	assert.strictEqual((await resolved(t, { cachedVersions: ['1.108.0', '2.0.0'], range: '>=1.90.0', api: refused })).version, '2.0.0');
+});
+
+test('a range of engines.vscode that cannot be judged is an error, and says which can', async t => {
+	await assert.rejects(resolved(t, { range: '~1.107.0' }), /engines\.vscode is "~1\.107\.0".*\^x\.y\.z and >=x\.y\.z/);
+});
+
+const blockPage = '<html>\n<body>Blocked by policy</body>\n</html>';
+// Answers of the version API that hold no list to take a version from, each with what the cause says of it.
+const badAnswers = [
+	...[403, 404, 500, 503].map(statusCode => [{ statusCode, headers: {}, body: '' }, `answered ${statusCode}`]),
+	[{ statusCode: 200, headers: {}, body: blockPage }, 'answered 200 with no list of versions: <html> <body>Blocked by policy</body> </html>'],
+	[{ statusCode: 200, headers: {}, body: '{"message":"blocked"}' }, 'answered 200 with no list of versions: {"message":"blocked"}'],
+	[{ statusCode: 200, headers: {}, body: '' }, 'answered 200 with no list of versions: an empty body'],
+];
+
+test('a version API that answers badly leaves the newest whole cached copy', async t => {
+	for (const [api, said] of badAnswers) {
+		const found = await resolved(t, { cachedVersions: ['1.149.0', '1.150.0'], api });
+
+		assert.deepStrictEqual(found, { kind: 'cached', version: '1.150.0', cause: `${releasesUrl} ${said}` });
+	}
+});
+
+test('a version API that answers badly, with nothing cached, is not "cannot be had", and says what came back', async t => {
+	for (const [api, said] of badAnswers) {
+		assert.deepStrictEqual(await resolved(t, { api }), { kind: 'failed', cause: `${releasesUrl} ${said}` });
+	}
+});
+
+test('of a long body that is no list, the cause holds the start', async t => {
+	const found = await resolved(t, { api: { statusCode: 200, headers: {}, body: 'x'.repeat(5000) } });
+
+	assert.match(found.cause, /: x+\.\.\.$/);
+	assert.ok(found.cause.length < 300, `${found.cause.length}`);
+});
+
+test('a list with no version that the extension takes is not "cannot be had"', async t => {
+	assert.strictEqual((await resolved(t, { api: releases('1.100.0') })).kind, 'failed');
+});
+
+test('a download host that answers with an error is left to the download, which fails on it', async t => {
+	for (const statusCode of [403, 404, 500]) {
+		for (const world of [{ update: { statusCode, headers: {} } }, { archive: { statusCode, headers: {} } }]) {
+			assert.deepStrictEqual(await resolved(t, { cachedVersions: ['1.150.0'], ...world }), { kind: 'download', version: '1.151.1' });
+		}
+	}
+});
+
+test('only no answer, and a proxy\'s refusal of CONNECT, are "cannot be had"', () => {
+	assert.strictEqual(refusalOf(archiveUrl, refused), `${archiveHost}: connect ECONNREFUSED`);
+	assert.strictEqual(refusalOf(archiveUrl, { statusCode: 403, toConnect: true }), `${archiveHost}: the proxy answered 403 to CONNECT`);
+	assert.strictEqual(refusalOf(archiveUrl, { statusCode: 502, toConnect: true }), `${archiveHost}: the proxy answered 502 to CONNECT`);
+	for (const statusCode of [200, 302, 403, 404, 407, 500]) {
+		assert.strictEqual(refusalOf(archiveUrl, { statusCode, headers: { via: 'proxy' } }), undefined, `${statusCode}`);
+	}
+});
+
+// Node's https.get as the library calls it, answering each address with what `world` says of it: an error, silence, or a status, which
+// is a proxy's answer to CONNECT where `toConnect`. Its source is also run in vscode-reach.js's own process, so it names nothing outside.
+function fakeGet(world) {
+	const { EventEmitter } = require('events');
+	return (url, onResponse) => {
+		const answer = world(url);
+		const request = new EventEmitter();
+		request.destroy = () => { request.destroyed = true; };
+		setImmediate(() => {
+			if (answer.silent) return;
+			if (answer.error) { request.emit('error', Object.assign(new Error(answer.error), { code: answer.code })); return; }
+			// The library's proxy agent reports the answer to CONNECT and then hands it on as the server's.
+			if (answer.toConnect) request.emit('proxyConnect', { statusCode: answer.status, headers: {} });
+			const response = new EventEmitter();
+			Object.assign(response, { statusCode: answer.status, headers: answer.headers || {}, setEncoding() {} });
+			onResponse(response);
+			if (request.destroyed) return;
+
+			if (answer.body) response.emit('data', answer.body);
+			response.emit('end');
+		});
+		return request;
+	};
+}
+
+const asks = (answer, options) => httpGet(releasesUrl, { get: fakeGet(() => answer), ...options });
+
+test('a host whose name is not found gives no answer, which is "cannot be had"', async () => {
+	const notFound = 'getaddrinfo ENOTFOUND update.code.visualstudio.com';
+
+	const answer = await asks({ error: notFound, code: 'ENOTFOUND' });
+
+	assert.deepStrictEqual(answer, { error: notFound });
+	assert.strictEqual(refusalOf(releasesUrl, answer), `update.code.visualstudio.com: ${notFound}`);
+});
+
+test('a proxy\'s 403 to CONNECT is told from the same status of the server', async () => {
+	const proxy = await asks({ status: 403, toConnect: true });
+	const server = await asks({ status: 403 });
+
+	assert.deepStrictEqual(proxy, { statusCode: 403, toConnect: true });
+	assert.deepStrictEqual(server, { statusCode: 403, headers: {} });
+});
+
+test('an answer\'s body is read where it is wanted, and else the request is ended at its headers', async () => {
+	const answer = { status: 200, body: '["1.151.1"]' };
+
+	assert.deepStrictEqual(await asks(answer, { wantsBody: true }), { statusCode: 200, headers: {}, body: answer.body });
+	assert.deepStrictEqual(await asks(answer), { statusCode: 200, headers: {} });
+});
+
+test('a server that says nothing gives no answer when the request\'s time is up', async () => {
+	assert.deepStrictEqual(await asks({ silent: true }, { timeoutMs: 50 }), { error: 'no answer within 0.05 s' });
+});
+
+test('a request that is given up aborts the signal that its proxy\'s socket takes', async () => {
+	const silent = fakeGet(() => ({ silent: true }));
+	let signal;
+	const get = (url, onResponse, givenUp) => {
+		signal = givenUp;
+		return silent(url, onResponse);
+	};
+
+	await httpGet(releasesUrl, { get, timeoutMs: 50 });
+
+	assert.strictEqual(signal.aborted, true);
+});
+
+test('vscode-reach.js says each outcome in one line', () => {
+	assert.strictEqual(reachLine({ kind: 'cached', version: '1.150.0', cause: 'host: refused' }), 'cached');
+	assert.strictEqual(reachLine({ kind: 'download', version: '1.151.1' }), 'reachable');
+	assert.strictEqual(reachLine({ kind: 'failed', cause: 'answered 500' }), 'reachable');
+	assert.strictEqual(reachLine({ kind: 'unavailable', cause: 'host: a certificate\n  is refused\n' }), 'unreachable: host: a certificate is refused');
+	assert.throws(() => reachLine({ kind: 'other' }), /other/);
+});
+
+// Runs vscode-reach.js with a cache of its own holding `cachedVersions`, the network answered by `world` (address part to answer, the first
+// that the address holds) and an agent in the library's options, so that a request by another route, or one its proxy's socket could
+// outlive, fails.
+function reach(t, { cachedVersions = [], world, libraryFault }) {
+	const home = emptyCache(t);
+	const env = { ...process.env, HOME: home, LOCALAPPDATA: home, XDG_CACHE_HOME: home };
+	for (const version of cachedVersions) hold(cacheDirectory(process.platform, env, home), version, { of: downloadPlatform() });
+	const preload = path.join(home, 'network.js');
+	fs.writeFileSync(preload, [
+		'const Module = require("module");',
+		'const load = Module._load;',
+		'class LibraryAgent { constructor(proxy, options) { Object.assign(this, { proxy, options }); } }',
+		'const urlToOptions = () => {',
+		`	const fault = ${JSON.stringify(libraryFault || '')};`,
+		'	if (fault) throw new Error(fault);',
+		'	return { agent: new LibraryAgent("of the library") };',
+		'};',
+		'Module._load = function (name, ...rest) { return name === "@vscode/test-electron/out/util" ? { urlToOptions } : load.call(this, name, ...rest); };',
+		`const world = ${JSON.stringify(world)};`,
+		`const get = (${fakeGet})(url => world[Object.keys(world).find(part => url.includes(part))]);`,
+		'require("https").get = (url, { agent }, onResponse) => {',
+		'	if (!(agent instanceof LibraryAgent) || agent.proxy !== "of the library") throw new Error("not by the route of the library");',
+		'	if (!(agent.options && agent.options.signal instanceof AbortSignal)) throw new Error("the socket of this agent takes no signal");',
+		'	return get(url, onResponse);',
+		'};',
+	].join('\n'));
+	return spawnSync(process.execPath, ['--require', preload, path.join(__dirname, 'vscode-reach.js')], { env, encoding: 'utf8', timeout: 30_000 });
+}
+
+// A version that the extension's own engines.vscode takes.
+const taken = require('../package.json').engines.vscode.replace(/^\D+/, '');
+const stable = { status: 200, body: JSON.stringify([taken]) };
+
+test('vscode-reach.js prints one line and exits 0', t => {
+	const unresolved = { error: 'getaddrinfo ENOTFOUND update.code.visualstudio.com', code: 'ENOTFOUND' };
+	for (const [run, line] of [
+		[{ cachedVersions: [taken], world: { '/api/': stable } }, 'cached'],
+		[{ world: { '/api/': stable, archive: { status: 200 }, update: { status: 302, headers: { location: archiveUrl } } } }, 'reachable'],
+		[{ world: { update: unresolved } }, `unreachable: update.code.visualstudio.com: ${unresolved.error}`],
+		[{ world: { update: { status: 403, toConnect: true } } }, 'unreachable: update.code.visualstudio.com: the proxy answered 403 to CONNECT'],
+		[{ cachedVersions: [taken], world: { '/api/': { status: 503 } } }, 'cached'],
+		[{ cachedVersions: [taken], world: { '/api/': { status: 200, body: blockPage } } }, 'cached'],
+		// With nothing cached the server has answered, so the step runs, and fails on that answer.
+		[{ world: { '/api/': { status: 503 } } }, 'reachable'],
+		[{ world: { '/api/': { status: 200, body: blockPage } } }, 'reachable'],
+	]) {
+		const out = reach(t, run);
+
+		assert.deepStrictEqual([out.status, out.stdout], [0, `${line}\n`], out.stderr);
+	}
+});
+
+test('vscode-reach.js exits 1 on anything unexpected, saying it on standard error alone', t => {
+	const out = reach(t, { world: { '/api/': stable }, libraryFault: 'the library is broken' });
+
+	assert.deepStrictEqual([out.status, out.stdout], [1, '']);
+	assert.match(out.stderr, /the library is broken/);
 });

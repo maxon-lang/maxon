@@ -36,6 +36,8 @@ type Repos
 		git(w, args: ["init", "--quiet", "-b", "main"])
 		configure(w)
 		git(w, args: ["remote", "add", "origin", origin.clone()])
+		// The pin of a seed, whose release a figure of the self compile time is recorded under, goes into the first commit.
+		writeFile(w, path: compilers.seedPinFile, text: "seed-of-a-test\n")
 		commitFile(w, path: ".gitignore", text: "/bin/\n", message: "the ignored")
 		commitFile(w, path: selftime.tablePath, text: tableWith("", growth: ""), message: "the table")
 		commitFile(w, path: "a.txt", text: "a\n", message: "a file")
@@ -174,10 +176,14 @@ function configure(repo Repo)
 	appendConfig(FilePath.joinedSpelling(repo.dir, name: ".git"), sections: checkoutConfig)
 end 'configure'
 
-function commitFile(repo Repo, path String, text String, message String)
+function writeFile(repo Repo, path String, text String)
 	let full = FilePath.joinedSpelling(repo.dir, name: path)
 	try sys.makeDirectories(try sys.directoryOf(full) otherwise panic("no directory")) otherwise panic("no directory")
 	try sys.writeText(full, text: text) otherwise panic("cannot write {full}")
+end 'writeFile'
+
+function commitFile(repo Repo, path String, text String, message String)
+	writeFile(repo, path: path, text: text)
 	git(repo, args: ["add", "-A"])
 	git(repo, args: ["commit", "--quiet", "-m", message.clone()])
 end 'commitFile'
@@ -188,16 +194,26 @@ function options(gated bool) returns Options
 	return o
 end 'options'
 
+// unmeasured are the figures of a second measurement in a test that asks for none.
+function unmeasured() returns compilers.Remeasure
+	return compilers.Remeasure.scripted(6000, tip: 6000)
+end 'unmeasured'
+
+// scriptedChecks are the checks of a test: they fail at failing ("" for none), and the probe of VS Code answers reach.
+function scriptedChecks(failing String, reach suites.VSCodeReach) returns Checks
+	return Checks.scripted(Script.make(failing, reach: reach, figures: unmeasured(), writes: StringArray.create(0)))
+end 'scriptedChecks'
+
 // landing is the landing of the work checkout with the checks scripted to fail at failing ("" for none).
 function landing(r Repos, gated bool, failing String) returns Landing
-	return Landing.make(r.work, opts: options(gated), checks: Checks.scripted(failing.clone()))
+	return Landing.make(r.work, opts: options(gated), checks: scriptedChecks(failing, reach: suites.VSCodeReach.reachable))
 end 'landing'
 
 // gatedLanding is a gated landing of the checkout in the rounds, with the checks scripted to fail at failing.
 function gatedLanding(repo Repo, rounds Count, failing String) returns Landing
 	var o = options(true)
 	o.rounds = rounds
-	return Landing.make(repo, opts: o, checks: Checks.scripted(failing.clone()))
+	return Landing.make(repo, opts: o, checks: scriptedChecks(failing, reach: suites.VSCodeReach.reachable))
 end 'gatedLanding'
 
 // branch is the repositories of a test with a commit on the work checkout's branch that main lacks.
@@ -213,7 +229,7 @@ function recordGate(r Repos, since String, passed bool)
 	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
-	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed) otherwise (error) 'unrecorded'
+	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed, leftToCI: Option.none) otherwise (error) 'unrecorded'
 		panic("the gate is not recorded: {error.text()}")
 	end 'unrecorded'
 end 'recordGate'
@@ -224,14 +240,79 @@ function recordSkipping(r Repos, since String)
 	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
-	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), verdict: sys.StepVerdict.passed)
+	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), leftToCI: Option.none, verdict: sys.StepVerdict.passed)
 	if not verdict.isPassed() then panic("the verdict of the skipping gate is not kept")
 end 'recordSkipping'
 
+// recordLeaving records a focused gate that passed on the tip of the work checkout with install-extension left to CI.
+function recordLeaving(r Repos)
+	let since = mergeBaseOf(r)
+	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
+		panic("no key of the tip: {error.text()}")
+	end 'unkeyed'
+	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.none, leftToCI: Option.some(leftTask), verdict: sys.StepVerdict.passed)
+	if not verdict.isPassed() then panic("the verdict of the gate is not kept")
+end 'recordLeaving'
+
+let leftTask = "install-extension"
+
+// recordedLeft is what the record of the tip of the work checkout, its paths changed since the revision, says was left to CI, or
+// "no record".
+function recordedLeft(r Repos, since String) returns String
+	let key = try check.GateKey.ofHead(r.work.dir, since: since) otherwise panic("no key of the tip")
+	let record = try check.passedRecorded(r.work.dir, key: key) otherwise panic("the record is not read")
+	match record 'record'
+		some(pass) then return leftText(pass.leftToCI)
+		none then return "no record"
+	end 'record'
+end 'recordedLeft'
+
+function leftText(left Option with String) returns String
+	return match left 'left'
+		some(task) gives task.clone()
+		none gives "nothing"
+	end 'left'
+end 'leftText'
+
+// expectRecorded fails unless the record of the tip says left was left to CI (recordedLeft).
+function expectRecorded(r Repos, since String, left String)
+	let said = recordedLeft(r, since: since)
+	if said != left then panic("the record says {said}, want {left}")
+end 'expectRecorded'
+
+// askedLanding is a landing of the work checkout whose checks are scripted, and whose probe of VS Code answers reach.
+function askedLanding(r Repos, gated bool, reach suites.VSCodeReach) returns Landing
+	return Landing.make(r.work, opts: options(gated), checks: scriptedChecks("", reach: reach))
+end 'askedLanding'
+
+function refusedReach() returns suites.VSCodeReach
+	return suites.VSCodeReach.unreachable("connect refused")
+end 'refusedReach'
+
+// expectLeftLine fails unless the landing's Landed line ends with the task that was left to CI.
+function expectLeftLine(l Landing)
+	let line = landedLineOf(l)
+	if not line.endsWith(", left to CI: {leftTask}") then panic("the Landed line is \"{line}\"")
+end 'expectLeftLine'
+
+function landedLineOf(l Landing) returns String
+	match l.landedText 'landed'
+		some(line) then return line.clone()
+		none then panic("the landing printed no Landed line")
+	end 'landed'
+end 'landedLineOf'
+
 // mergeBaseOf is the revision that `gate check --focused` takes the tip's changes since.
 function mergeBaseOf(r Repos) returns String
-	return try r.work.git("merge-base origin/main HEAD") otherwise panic("no merge base")
+	return says(r.work, command: "merge-base origin/main HEAD")
 end 'mergeBaseOf'
+
+// says is what git gives for the command in the checkout.
+function says(repo Repo, command String) returns String
+	return try repo.git(command) otherwise (error) 'failed'
+		panic("git {command}: {error.text()}")
+	end 'failed'
+end 'says'
 
 // recordPassed records a focused gate that passed on the tip of the work checkout, its paths changed since the merge base with main,
 // as a landing's caller runs it before `gate land --gated`.
@@ -240,7 +321,7 @@ function recordPassed(r Repos)
 end 'recordPassed'
 
 function tipOf(repo Repo) returns String
-	return try repo.git("rev-parse HEAD") otherwise panic("no HEAD")
+	return says(repo, command: "rev-parse HEAD")
 end 'tipOf'
 
 // expectLands runs the landing, and fails unless it pushed the tip and ran the checks named.
@@ -330,6 +411,85 @@ test 'a focused gate that skipped a step records no pass, and takes the pass of 
 	r.remove()
 end 'a focused gate that skipped a step records no pass, and takes the pass of its tree away'
 
+test 'a focused gate that left a task to CI records a pass that names it, which a whole pass replaces'
+	let r = branch()
+	let base = mergeBaseOf(r)
+	recordLeaving(r)
+	expectRecorded(r, since: base, left: leftTask)
+	recordPassed(r)
+	expectRecorded(r, since: base, left: "nothing")
+	recordLeaving(r)
+	expectRecorded(r, since: base, left: leftTask)
+	recordGate(r, since: base, passed: false)
+	expectRecorded(r, since: base, left: "no record")
+	r.remove()
+end 'a focused gate that left a task to CI records a pass that names it, which a whole pass replaces'
+
+test 'a gated landing takes a record that left a task to CI while VS Code cannot be had, and ends its line with it'
+	let r = branch()
+	recordLeaving(r)
+	var l = askedLanding(r, gated: true, reach: refusedReach())
+	expectLands(r, l: l, ran: "")
+	expectLeftLine(l)
+	r.remove()
+end 'a gated landing takes a record that left a task to CI while VS Code cannot be had, and ends its line with it'
+
+test 'a gated landing refuses a record that left a task to CI once VS Code can be had'
+	for (reach, why) in [(suites.VSCodeReach.cached, "it is in the user's cache"), (suites.VSCodeReach.reachable, "its download can be reached")] 'had'
+		let r = branch()
+		recordLeaving(r)
+		var l = askedLanding(r, gated: true, reach: reach.clone())
+		expectStops(r, l: l, saying: "left {leftTask} to CI, and VS Code can be had now ({why})")
+		if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
+		r.remove()
+	end 'had'
+end 'a gated landing refuses a record that left a task to CI once VS Code can be had'
+
+test 'a landing whose own gate or recheck leaves a task to CI ends its line with it'
+	let own = branch()
+	var gatedHere = askedLanding(own, gated: false, reach: refusedReach())
+	expectLands(own, l: gatedHere, ran: "focused")
+	expectLeftLine(gatedHere)
+	own.remove()
+	let rechecked = branch()
+	recordPassed(rechecked)
+	rechecked.pushOther("maxon-bin/y.maxon", text: "y\n")
+	var again = askedLanding(rechecked, gated: true, reach: refusedReach())
+	expectLands(rechecked, l: again, ran: "rebased (disjoint)")
+	expectLeftLine(again)
+	rechecked.remove()
+end 'a landing whose own gate or recheck leaves a task to CI ends its line with it'
+
+// reachedAtRecheck is a landing whose own focused gate cannot have VS Code, over a main that moved, and whose gate on the
+// rebased tip finds its download reachable, and runs `driver tasks` where said. Both gates record their passes.
+function reachedAtRecheck(r Repos, runsDriverTasks bool) returns Landing
+	var script = Script.make("", reach: refusedReach(), figures: unmeasured(), writes: StringArray.create(0))
+	script.recheckReach = Option.some(suites.VSCodeReach.reachable)
+	script.recheckRunsDriverTasks = runsDriverTasks
+	script.records = true
+	r.pushOther("maxon-bin/y.maxon", text: "y\n")
+	return Landing.make(r.work, opts: options(false), checks: Checks.scripted(script))
+end 'reachedAtRecheck'
+
+test 'a recheck that runs driver tasks replaces what an earlier gate left to CI, in the record and in the Landed line'
+	let r = branch()
+	var l = reachedAtRecheck(r, runsDriverTasks: true)
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	expectRecorded(r, since: "HEAD~1", left: "nothing")
+	let line = landedLineOf(l)
+	if line.contains("left to CI") then panic("the Landed line is \"{line}\"")
+	r.remove()
+end 'a recheck that runs driver tasks replaces what an earlier gate left to CI, in the record and in the Landed line'
+
+test 'a recheck with no driver tasks keeps what the first gate left to CI, in the record and in the Landed line'
+	let r = branch()
+	var l = reachedAtRecheck(r, runsDriverTasks: false)
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	expectRecorded(r, since: "HEAD~1", left: leftTask)
+	expectLeftLine(l)
+	r.remove()
+end 'a recheck with no driver tasks keeps what the first gate left to CI, in the record and in the Landed line'
+
 test 'a gated landing whose tip has a passing focused gate recorded is not gated again'
 	let r = branch()
 	recordPassed(r)
@@ -365,8 +525,7 @@ end 'a main that moved in an input of a generator writes the generated files aga
 
 test 'a conflict in a generated file is resolved by writing it again'
 	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
-	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	commitOnMain(r, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
 	try sys.writeText(FilePath.joinedSpelling(r.work.dir, name: "maxon-bin/ir/ops.tsv"), text: "an input\n") otherwise panic("cannot write the input")
 	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
 	recordPassed(r)
@@ -375,6 +534,12 @@ test 'a conflict in a generated file is resolved by writing it again'
 	expectLands(r, l: l, ran: "regenerate, rebased (overlap: maxon-bin/ir/ops_gen.maxon; a generator change: maxon-bin/ir/ops.tsv, maxon-bin/ir/ops_gen.maxon)")
 	r.remove()
 end 'a conflict in a generated file is resolved by writing it again'
+
+// commitOnMain commits the file on the work checkout and pushes it to main.
+function commitOnMain(r Repos, path String, text String, message String)
+	commitFile(r.work, path: path, text: text, message: message)
+	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+end 'commitOnMain'
 
 // releaseNotes are release notes whose section of breaking changes holds the bullets.
 function releaseNotes(bullets String) returns String
@@ -387,8 +552,7 @@ let oldBullet = "- An old change.\n  Fix: the old fix.\n"
 // landing's bullets.
 function notesInConflict(landingBullets String, mainBullets String) returns Repos
 	let r = Repos.make()
-	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes(oldBullet), message: "the notes")
-	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	commitOnMain(r, path: check.releaseNotesPath, text: releaseNotes(oldBullet), message: "the notes")
 	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes(landingBullets), message: "the landing")
 	recordPassed(r)
 	r.pushOther(check.releaseNotesPath, text: releaseNotes(mainBullets))
@@ -652,8 +816,7 @@ end 'a rebase that stops on no conflict is tried again after a pause'
 
 test 'a conflict in a generated file that main deleted is resolved by deleting it'
 	let r = Repos.make()
-	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
-	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	commitOnMain(r, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
 	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
 	git(r.other, args: ["pull", "--quiet", "origin", "main"])
 	git(r.other, args: ["rm", "--quiet", "maxon-bin/ir/ops_gen.maxon"])
@@ -752,7 +915,7 @@ function expectRefused(r Repos, repo Repo, state String)
 	for dry in [false, true] 'runs'
 		var o = options(false)
 		o.dryRun = dry
-		var l = Landing.make(repo, opts: o, checks: Checks.scripted(""))
+		var l = Landing.make(repo, opts: o, checks: scriptedChecks("", reach: suites.VSCodeReach.reachable))
 		var said = ""
 		try l.run() otherwise (error) 'stopped'
 			said = error.text().clone()
@@ -863,7 +1026,7 @@ end 'a landing in the middle of a rebase of a worktree is refused'
 test 'a worktree with nothing under way lands'
 	let r = branch()
 	let tree = worktreeOf(r)
-	var l = Landing.make(tree, opts: options(false), checks: Checks.scripted(""))
+	var l = Landing.make(tree, opts: options(false), checks: scriptedChecks("", reach: suites.VSCodeReach.reachable))
 	try l.run() otherwise (error) 'failed'
 		panic("the landing failed: {error.text()}")
 	end 'failed'
@@ -904,3 +1067,204 @@ test 'the fetch of a landing brings origin/main up with it'
 	if not r.mainOfOrigin().startsWith(tracked) then panic("origin/main is {tracked}, and main of origin is {r.mainOfOrigin()}")
 	r.remove()
 end 'the fetch of a landing brings origin/main up with it'
+
+// The comparison of the self compile time, on recorded figures. A commit's row is in the table of the work checkout.
+function recordFigure(r Repos, repo Repo, revision String, millis selfcompile.Millis)
+	let tree = says(repo, command: "rev-parse {revision}^\{tree\}")
+	let setup = try compilers.selfCompileSetup(r.work.dir) otherwise panic("no setup of this machine")
+	try selfcompile.record(r.work.dir, tree: tree, setup: setup, millis: millis) otherwise panic("the figure is not recorded")
+end 'recordFigure'
+
+// recordPair records the figures of the base and of the tip of the work checkout.
+function recordPair(r Repos, base selfcompile.Millis, tip selfcompile.Millis)
+	recordFigure(r, repo: r.work, revision: "origin/main", millis: base)
+	recordFigure(r, repo: r.work, revision: "HEAD", millis: tip)
+end 'recordPair'
+
+// timedBranch is a branch that changes the compiler, with those figures.
+function timedBranch(base selfcompile.Millis, tip selfcompile.Millis) returns Repos
+	let r = branch()
+	recordPair(r, base: base, tip: tip)
+	return r
+end 'timedBranch'
+
+// timedLanding is a landing of the work checkout whose second measurement, if one is made, gives the figures, and whose focused
+// gate writes the files of writes.
+function timedLanding(r Repos, o Options, figures compilers.Remeasure, writes StringArray) returns Landing
+	return Landing.make(r.work, opts: o, checks: Checks.scripted(Script.make("", reach: suites.VSCodeReach.reachable, figures: figures, writes: writes)))
+end 'timedLanding'
+
+function accepting(reason String) returns Options
+	var o = options(false)
+	o.acceptRise = Option.some(reason.clone())
+	return o
+end 'accepting'
+
+// shortOf is the commit or tree as the lines of the self compile time give it.
+function shortOf(r Repos, revision String) returns String
+	return says(r.work, command: "rev-parse --short=8 {revision}")
+end 'shortOf'
+
+function expectLines(l Landing, want StringArray)
+	let got = l.selfCompileLines.joined(separator: "\n")
+	if got != want.joined(separator: "\n") then panic("the lines of the self compile time are:\n{got}\nwant:\n{want.joined(separator: "\n")}")
+end 'expectLines'
+
+let tipMessage = "log -1 --format=%B"
+
+let tipTree = "rev-parse HEAD^\{tree\}"
+
+// expectCompared lands the work checkout, a second measurement giving the figures, and fails unless the landing ran the checks
+// named and said the lines of the self compile time, and pushed a tip of the message.
+function expectCompared(r Repos, o Options, figures compilers.Remeasure, ran String, lines StringArray, message String)
+	var l = timedLanding(r, o: o, figures: figures, writes: StringArray.create(0))
+	expectLands(r, l: l, ran: ran)
+	expectLines(l, want: lines)
+	let said = says(r.work, command: tipMessage)
+	if said != message then panic("the message is \"{said}\", want \"{message}\"")
+end 'expectCompared'
+
+function withinLine(mergeBase String) returns String
+	return "self compile: base 6000 ms ({mergeBase}), tip 7140 ms, +1140 ms (+19.0%)"
+end 'withinLine'
+
+function risenLine(mergeBase String) returns String
+	return "self compile: base 6000 ms ({mergeBase}), tip 7500 ms, +1500 ms (+25.0%): over the 20% line, so both are measured again"
+end 'risenLine'
+
+function heldLine(mergeBase String) returns String
+	return "self compile, measured again: base 6000 ms ({mergeBase}), tip 7500 ms, +1500 ms (+25.0%): the rise past 20% held. Find the cause, or land with --accept-rise=<reason>"
+end 'heldLine'
+
+function heldAgain() returns compilers.Remeasure
+	return compilers.Remeasure.scripted(6000, tip: 7500)
+end 'heldAgain'
+
+let unusedLine = "self compile: --accept-rise= is not used, as no rise held"
+
+function riseTrailer(reason String) returns String
+	return "Self-compile-rise: 6000 -> 7500 (+25.0%): {reason}"
+end 'riseTrailer'
+
+function acceptedLine(reason String) returns String
+	return "self compile: the rise is accepted: the tip's commit message gets \"{riseTrailer(reason)}\""
+end 'acceptedLine'
+
+test 'a tip within the line of its base lands saying both figures, after its own gate and from the table under --gated'
+	for gated in [false, true] 'gates'
+		let r = timedBranch(6000, tip: 7140)
+		if gated then recordPassed(r)
+		let ran = "" if gated else "focused"
+		expectCompared(r, o: options(gated), figures: heldAgain(), ran: ran, lines: [withinLine(shortOf(r, revision: "origin/main"))], message: "the landing")
+		r.remove()
+	end 'gates'
+end 'a tip within the line of its base lands saying both figures, after its own gate and from the table under --gated'
+
+test 'a landing with no figure of its base or of its tip says which and lands'
+	for recorded in ["HEAD", "origin/main"] 'rows'
+		let r = branch()
+		recordFigure(r, repo: r.work, revision: recorded, millis: 6000)
+		let line = "self compile: no base is recorded" if recorded == "HEAD" else "self compile: no figure is recorded of the tip's tree {shortOf(r, revision: "HEAD^\{tree\}")}, so nothing is compared"
+		expectCompared(r, o: options(false), figures: heldAgain(), ran: "focused", lines: [line], message: "the landing")
+		r.remove()
+	end 'rows'
+end 'a landing with no figure of its base or of its tip says which and lands'
+
+test 'a rise that a second measurement of both sides does not hold lands'
+	let r = timedBranch(6000, tip: 7500)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	let again = "self compile, measured again: base 6100 ms ({mergeBase}), tip 7000 ms, +900 ms (+14.8%): the rise did not hold"
+	expectCompared(r, o: options(false), figures: compilers.Remeasure.scripted(6100, tip: 7000), ran: "focused", lines: [risenLine(mergeBase), again], message: "the landing")
+	r.remove()
+end 'a rise that a second measurement of both sides does not hold lands'
+
+test 'a rise that held stops the landing before the push, naming both figures and both ways on, a dry run too'
+	for dry in [false, true] 'runs'
+		let r = timedBranch(6000, tip: 7500)
+		let mergeBase = shortOf(r, revision: "origin/main")
+		var o = options(false)
+		o.dryRun = dry
+		var l = timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
+		expectStops(r, l: l, saying: "landing stopped: {heldLine(mergeBase)}")
+		expectLines(l, want: [risenLine(mergeBase)])
+		r.remove()
+	end 'runs'
+end 'a rise that held stops the landing before the push, naming both figures and both ways on, a dry run too'
+
+test 'a rise that held lands with a reason, which is a trailer of the pushed commit over the same tree'
+	let r = timedBranch(6000, tip: 7500)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	let tree = says(r.work, command: tipTree)
+	let reason = "the new pass: it costs this"
+	expectCompared(r, o: accepting(reason), figures: heldAgain(), ran: "focused", lines: [risenLine(mergeBase), heldLine(mergeBase), acceptedLine(reason)], message: "the landing\n\n{riseTrailer(reason)}")
+	if says(r.work, command: tipTree) != tree then panic("the tree of the pushed commit is another")
+	r.remove()
+end 'a rise that held lands with a reason, which is a trailer of the pushed commit over the same tree'
+
+test 'a squashed landing has the trailer among its message\'s own, and a second landing replaces it'
+	let r = timedBranch(6000, tip: 7500)
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x again\n", message: "the landing again")
+	recordFigure(r, repo: r.work, revision: "HEAD", millis: 7500)
+	let messageFile = FilePath.joinedSpelling(r.dir, name: "message.txt")
+	let message = "the one commit\n\nwhy it is made\n\nCo-Authored-By: a test <land@test.invalid>"
+	try sys.writeText(messageFile, text: "{message}\n") otherwise panic("cannot write the message")
+	var first = accepting("first")
+	first.squash = true
+	first.messageFile = messageFile.clone()
+	first.dryRun = true
+	var dry = timedLanding(r, o: first, figures: heldAgain(), writes: StringArray.create(0))
+	try dry.run() otherwise (error) 'failed'
+		panic("the dry run failed: {error.text()}")
+	end 'failed'
+	var l = timedLanding(r, o: accepting("second"), figures: heldAgain(), writes: StringArray.create(0))
+	expectLands(r, l: l, ran: "focused")
+	let said = says(r.work, command: tipMessage)
+	if said != "{message}\n{riseTrailer("second")}" then panic("the message is \"{said}\"")
+	r.remove()
+end 'a squashed landing has the trailer among its message\'s own, and a second landing replaces it'
+
+test 'a reason that no held rise uses adds nothing, and the landing says so'
+	let r = timedBranch(6000, tip: 7140)
+	expectCompared(r, o: accepting("not needed"), figures: heldAgain(), ran: "focused", lines: [withinLine(shortOf(r, revision: "origin/main")), unusedLine], message: "the landing")
+	r.remove()
+end 'a reason that no held rise uses adds nothing, and the landing says so'
+
+// A change of a document alone calls for no proof that the compiler reproduces itself.
+test 'a change that calls for no build of the compiler by itself is not compared, and only a reason is spoken of'
+	for flagged in [false, true] 'flags'
+		let r = Repos.make()
+		commitFile(r.work, path: "docs/x.md", text: "x\n", message: "the landing")
+		let o = accepting("not needed") if flagged else options(false)
+		let lines = [unusedLine.clone()] if flagged else StringArray.create(0)
+		recordPair(r, base: 6000, tip: 7500)
+		expectCompared(r, o: o, figures: heldAgain(), ran: "focused", lines: lines, message: "the landing")
+		r.remove()
+	end 'flags'
+end 'a change that calls for no build of the compiler by itself is not compared, and only a reason is spoken of'
+
+// The round rebases onto a main whose tree has a figure of its own, which the comparison, made before it, never reads.
+test 'the comparison is made once, with the merge base the branch had, though a round rebases'
+	let r = timedBranch(6000, tip: 7140)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	recordPassed(r)
+	r.pushOther("maxon-bin/y.maxon", text: "y\n")
+	recordFigure(r, repo: r.other, revision: "HEAD", millis: 1000)
+	expectCompared(r, o: options(true), figures: heldAgain(), ran: "rebased (disjoint)", lines: [withinLine(mergeBase)], message: "the landing")
+	r.remove()
+end 'the comparison is made once, with the merge base the branch had, though a round rebases'
+
+// The gate's spec step writes rows into the list of passes, which the landing amends into the tip: the figure is of the tree
+// that the gate began on.
+test 'the tip\'s figure is that of the tree the gate proved, not of the one it amended'
+	let r = Repos.make()
+	commitOnMain(r, path: "specs/passed.txt", text: "a\n", message: "the list")
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	recordPair(r, base: 6000, tip: 7140)
+	let mergeBase = shortOf(r, revision: "origin/main")
+	let tree = says(r.work, command: tipTree)
+	var l = timedLanding(r, o: options(false), figures: heldAgain(), writes: ["specs/passed.txt"])
+	expectLands(r, l: l, ran: "focused")
+	if says(r.work, command: tipTree) == tree then panic("the gate's rows were not amended into the tip")
+	expectLines(l, want: [withinLine(mergeBase)])
+	r.remove()
+end 'the tip\'s figure is that of the tree the gate proved, not of the one it amended'

@@ -1,0 +1,359 @@
+// The figures are recorded ones and the repositories are real, of each test's own in a temporary directory: no compiler is built.
+
+let baseCommit = "1234567890abcdef1234567890abcdef12345678"
+
+function comparedWith(baseMillis Millis, tip Millis) returns Comparison
+	return compared(Option.some(Base.make(baseCommit, millis: baseMillis)), tip: tip)
+end 'comparedWith'
+
+function verdictName(c Comparison) returns String
+	return match c 'comparison'
+		noBase gives "noBase"
+		within gives "within"
+		risen gives "risen"
+		didNotHold gives "didNotHold"
+		held gives "held"
+	end 'comparison'
+end 'verdictName'
+
+function expectComparison(got Comparison, verdict String, text String)
+	if verdictName(got) != verdict then panic("the comparison is {verdictName(got)}, want {verdict}")
+	if got.text() != text then panic("the line is \"{got.text()}\", want \"{text}\"")
+end 'expectComparison'
+
+test 'a tip 19% over its base is within the line, and so is one exactly 20% over it'
+	expectComparison(comparedWith(6000, tip: 7140), verdict: "within", text: "self compile: base 6000 ms (12345678), tip 7140 ms, +1140 ms (+19.0%)")
+	expectComparison(comparedWith(6000, tip: 7200), verdict: "within", text: "self compile: base 6000 ms (12345678), tip 7200 ms, +1200 ms (+20.0%)")
+	expectComparison(comparedWith(6000, tip: 5700), verdict: "within", text: "self compile: base 6000 ms (12345678), tip 5700 ms, -300 ms (-5.0%)")
+end 'a tip 19% over its base is within the line, and so is one exactly 20% over it'
+
+test 'a tip 21% over its base has risen, and is measured again'
+	expectComparison(comparedWith(6000, tip: 7260), verdict: "risen", text: "self compile: base 6000 ms (12345678), tip 7260 ms, +1260 ms (+21.0%): over the 20% line, so both are measured again")
+end 'a tip 21% over its base has risen, and is measured again'
+
+test 'a second pair within the line did not hold'
+	let again = measuredAgain(Pair.make(Base.make(baseCommit, millis: 6100), tip: 7000))
+	expectComparison(again, verdict: "didNotHold", text: "self compile, measured again: base 6100 ms (12345678), tip 7000 ms, +900 ms (+14.8%): the rise did not hold")
+end 'a second pair within the line did not hold'
+
+test 'a second pair over the line held, and names both figures and both ways on'
+	let again = measuredAgain(Pair.make(Base.make(baseCommit, millis: 6000), tip: 7500))
+	expectComparison(again, verdict: "held", text: "self compile, measured again: base 6000 ms (12345678), tip 7500 ms, +1500 ms (+25.0%): the rise past 20% held. Find the cause, or land with --accept-rise=<reason>")
+end 'a second pair over the line held, and names both figures and both ways on'
+
+test 'where no base is recorded the line says so'
+	expectComparison(compared(Option.none, tip: 7000), verdict: "noBase", text: "self compile: no base is recorded")
+end 'where no base is recorded the line says so'
+
+// Checkout is a repository of a test's own, with the files a build of the compiler reads and one it does not.
+type Checkout
+	var parent as String
+	var dir as String
+
+	static function make() returns Checkout
+		let parent = try sys.temporaryDirectory("minimaxon-selfcompile-") otherwise panic("no temporary directory")
+		let dir = FilePath.joinedSpelling(parent, name: "work")
+		try sys.makeDirectories(dir) otherwise panic("no checkout")
+		var c = Checkout{parent: parent, dir: dir}
+		git(c.dir, command: "init --quiet -b main")
+		c.configure()
+		c.write(".gitignore", text: "/bin/\n")
+		for path in compilerInputs() 'inputs'
+			c.write(fileOf(path), text: "a\n")
+		end 'inputs'
+		_ = c.commit("docs/d.md", text: "d\n")
+		return c
+	end 'make'
+
+	// configure writes the repository's committer and line endings, without a run of git for each.
+	function configure()
+		let path = FilePath.joinedSpelling(dir, name: ".git/config")
+		let kept = try sys.readText(path) otherwise panic("no config")
+		try sys.writeText(path, text: "{kept}[user]\n\temail = gate@test.invalid\n\tname = gate\n[core]\n\tautocrlf = false\n") otherwise panic("no config")
+	end 'configure'
+
+	function write(path String, text String)
+		let at = FilePath.joinedSpelling(dir, name: path)
+		try sys.makeDirectories(try sys.directoryOf(at)) otherwise panic("no directory for {path}")
+		try sys.writeText(at, text: text) otherwise panic("{path} is not written")
+	end 'write'
+
+	// commit writes the file, commits everything and gives the commit.
+	function commit(path String, text String) returns String
+		self.write(path, text: text)
+		git(dir, command: "add --all")
+		git(dir, command: "commit --quiet -m change")
+		return gitSays(dir, command: "rev-parse HEAD")
+	end 'commit'
+
+	function treeOf(revision String) returns String
+		return gitSays(dir, command: "rev-parse {revision}^\{tree\}")
+	end 'treeOf'
+
+	function onMain()
+		git(dir, command: "update-ref refs/remotes/origin/main HEAD")
+	end 'onMain'
+
+	function remove()
+		sys.removeTree(parent)
+	end 'remove'
+end 'Checkout'
+
+function gitSays(dir String, command String) returns String
+	return try sys.gitOutput(dir, args: command.splitOn()) otherwise (error) 'failed'
+		panic("{error.text()}")
+	end 'failed'
+end 'gitSays'
+
+function git(dir String, command String)
+	_ = gitSays(dir, command: command)
+end 'git'
+
+function compilerInputs() returns StringArray
+	return ["maxon-bin", "runtime", "stdlib", "tools/scripts/seed-tag"]
+end 'compilerInputs'
+
+// fileOf is a file that the input names: itself for the seed's pin, and one of the directory's for a tree.
+function fileOf(input String) returns String
+	if input.endsWith("seed-tag") then return input.clone()
+	return "{input}/a.maxon"
+end 'fileOf'
+
+function here() returns Setup
+	return Setup.make("seed-a", target: "x64-windows", machine: "eric-pc")
+end 'here'
+
+function recordRow(dir String, tree String, setup Setup, millis Millis)
+	try record(dir, tree: tree, setup: setup, millis: millis) otherwise (error) 'refused'
+		panic("not recorded: {error.text()}")
+	end 'refused'
+end 'recordRow'
+
+// baseText is the base as "<commit> <ms>", or "none".
+function baseText(dir String, mergeBase String, setup Setup) returns String
+	let base = try baseOf(dir, mergeBase: mergeBase, setup: setup) otherwise (error) 'refused'
+		panic("no base is read: {error.text()}")
+	end 'refused'
+	return match base 'base'
+		some(b) gives "{b.commit} {b.millis}"
+		none gives "none"
+	end 'base'
+end 'baseText'
+
+function figureText(dir String, tree String) returns String
+	let figure = try figureOf(dir, tree: tree, setup: here()) otherwise (error) 'refused'
+		panic("no figure is read: {error.text()}")
+	end 'refused'
+	return match figure 'figure'
+		some(ms) gives "{ms}"
+		none gives "none"
+	end 'figure'
+end 'figureText'
+
+function expectText(got String, want String, what String)
+	if got != want then panic("{what}: {got}, want {want}")
+end 'expectText'
+
+test 'a checkout with no row has no base'
+	let c = Checkout.make()
+	expectText(baseText(c.dir, mergeBase: "HEAD", setup: here()), want: "none", what: "the base of an empty table")
+	c.remove()
+end 'a checkout with no row has no base'
+
+test 'a row of another seed, another machine or another target never matches'
+	let c = Checkout.make()
+	let tree = c.treeOf("HEAD")
+	recordRow(c.dir, tree: tree, setup: Setup.make("seed-b", target: "x64-windows", machine: "eric-pc"), millis: 5000)
+	recordRow(c.dir, tree: tree, setup: Setup.make("seed-a", target: "x64-windows", machine: "desky"), millis: 5001)
+	recordRow(c.dir, tree: tree, setup: Setup.make("seed-a", target: "x64-linux", machine: "eric-pc"), millis: 5002)
+	expectText(baseText(c.dir, mergeBase: "HEAD", setup: here()), want: "none", what: "the base among other setups' rows")
+	recordRow(c.dir, tree: tree, setup: here(), millis: 6000)
+	expectText(baseText(c.dir, mergeBase: "HEAD", setup: here()), want: "{gitSays(c.dir, command: "rev-parse HEAD")} 6000", what: "the base with a row of this setup")
+	c.remove()
+end 'a row of another seed, another machine or another target never matches'
+
+// expectBaseOnce records a row of the commit's tree and expects the commit to be the base of the merge base then.
+function expectBaseOnce(c Checkout, recorded String, millis Millis, mergeBase String, what String)
+	recordRow(c.dir, tree: c.treeOf(recorded), setup: here(), millis: millis)
+	expectText(baseText(c.dir, mergeBase: mergeBase, setup: here()), want: "{recorded} {millis}", what: what)
+end 'expectBaseOnce'
+
+test 'the base is the nearest ancestor of the merge base with a row, the merge base itself among them'
+	let c = Checkout.make()
+	let first = c.commit("maxon-bin/a.maxon", text: "1\n")
+	let second = c.commit("maxon-bin/a.maxon", text: "2\n")
+	let third = c.commit("maxon-bin/a.maxon", text: "3\n")
+	let after = c.commit("maxon-bin/a.maxon", text: "4\n")
+	recordRow(c.dir, tree: c.treeOf(after), setup: here(), millis: 4000)
+	expectBaseOnce(c, recorded: first, millis: 1000, mergeBase: third, what: "the base with a row of an old ancestor")
+	expectBaseOnce(c, recorded: second, millis: 2000, mergeBase: third, what: "the base with a row of a nearer ancestor")
+	expectBaseOnce(c, recorded: third, millis: 3000, mergeBase: third, what: "the base with a row of the merge base")
+	c.remove()
+end 'the base is the nearest ancestor of the merge base with a row, the merge base itself among them'
+
+// That no clean of bin/ reaches the table is held in bindir's tests.
+test 'a row written in one worktree is found from another'
+	let c = Checkout.make()
+	let other = FilePath.joinedSpelling(c.parent, name: "other")
+	git(c.dir, command: "worktree add --quiet --detach {other}")
+	let tree = c.treeOf("HEAD")
+	recordRow(other, tree: tree, setup: here(), millis: 6100)
+	expectText(figureText(c.dir, tree: tree), want: "6100", what: "the figure from the other worktree")
+	c.remove()
+end 'a row written in one worktree is found from another'
+
+// treeNumbered is a tree hash of a test's own, which no commit needs to hold.
+function treeNumbered(n Count) returns String
+	return "{n:040}"
+end 'treeNumbered'
+
+// tableOf is the table of the checkout in dir, where its worktrees share it.
+function tableOf(dir String) returns String
+	return FilePath.joinedSpelling(dir, name: ".git/maxon-gate/self-compile.txt")
+end 'tableOf'
+
+// rowNumbered is the line of the table for the tree of a test's own, of this setup.
+function rowNumbered(n Count) returns String
+	return "{treeNumbered(n)} seed-a x64-windows eric-pc 1000\n"
+end 'rowNumbered'
+
+test 'the table keeps the newest 64 rows, one for each tree of a setup'
+	let c = Checkout.make()
+	recordRow(c.dir, tree: treeNumbered(1), setup: here(), millis: 1000)
+	var full = ""
+	for n in 1 to 64 'rows'
+		full = "{full}{rowNumbered(n)}"
+	end 'rows'
+	try sys.writeText(tableOf(c.dir), text: full) otherwise panic("the table is not written")
+	recordRow(c.dir, tree: treeNumbered(1), setup: here(), millis: 1100)
+	expectText(figureText(c.dir, tree: treeNumbered(1)), want: "1100", what: "a tree measured again")
+	expectText(figureText(c.dir, tree: treeNumbered(2)), want: "1000", what: "the oldest of 64 rows")
+	recordRow(c.dir, tree: treeNumbered(65), setup: here(), millis: 1000)
+	expectText(figureText(c.dir, tree: treeNumbered(2)), want: "none", what: "the oldest of 65 rows")
+	expectText(figureText(c.dir, tree: treeNumbered(3)), want: "1000", what: "the next of them")
+	expectText(figureText(c.dir, tree: treeNumbered(65)), want: "1000", what: "the newest of them")
+	c.remove()
+end 'the table keeps the newest 64 rows, one for each tree of a setup'
+
+test 'a malformed table is refused with what to do, by a reader and by a writer'
+	let c = Checkout.make()
+	recordRow(c.dir, tree: treeNumbered(1), setup: here(), millis: 1000)
+	let path = tableOf(c.dir)
+	for bad in ["{treeNumbered(2)} seed-a x64-windows eric-pc", "{treeNumbered(2)} seed-a x64-windows eric-pc soon", "{treeNumbered(2)} seed-a x64-windows eric-pc 0", ""] 'bad'
+		try sys.writeText(path, text: "{rowNumbered(1)}{bad}\n") otherwise panic("the table is not written")
+		_ = try figureOf(c.dir, tree: treeNumbered(1), setup: here()) otherwise (error) 'refused'
+			let said = error.text()
+			if not said.contains("self-compile.txt, line 2") or not said.contains("remove the line, or delete the file") then panic("the refusal of \"{bad}\" does not say what to do: {said}")
+			try record(c.dir, tree: treeNumbered(3), setup: here(), millis: 1000) otherwise continue 'bad'
+			panic("a row is written over a malformed table")
+		end 'refused'
+		panic("the malformed line \"{bad}\" is read")
+	end 'bad'
+	c.remove()
+end 'a malformed table is refused with what to do, by a reader and by a writer'
+
+// recordingOf is the recording that a build of the checkout in dir would have.
+function recordingOf(dir String, consumes subject Subject) returns Option with Recording
+	return try Recording.begin(dir, subject: subject) otherwise (error) 'refused'
+		panic("the checkout is not read: {error.text()}")
+	end 'refused'
+end 'recordingOf'
+
+function mainHead() returns Subject
+	return Subject.mainHead(compilerInputs())
+end 'mainHead'
+
+function expectRecording(dir String, consumes subject Subject, want bool, what String)
+	if recordingOf(dir, subject: subject).isSome() != want then panic("{what}: recording it is not {want}")
+end 'expectRecording'
+
+function keep(recording Option with Recording, millis Millis)
+	match recording 'recording'
+		some(r) then try r.keep(here(), millis: millis) otherwise panic("the figure was not kept")
+		none then panic("there is no recording to keep")
+	end 'recording'
+end 'keep'
+
+function chainHead() returns Subject
+	return Subject.headInputs(compilerInputs())
+end 'chainHead'
+
+// expectInputsHeld fails unless a build of the checkout is not recorded as the subject's while a compiler input or the seed's pin
+// differs from HEAD: an edited file, a new one in a new directory, and the pin.
+function expectInputsHeld(c Checkout, subject Subject)
+	for path in ["maxon-bin/a.maxon", "runtime/new/b.maxon", "tools/scripts/seed-tag"] 'inputs'
+		c.write(path, text: "other\n")
+		expectRecording(c.dir, subject: subject.clone(), want: false, what: "with {path} edited or untracked")
+		git(c.dir, command: "checkout --quiet -- .")
+		git(c.dir, command: "clean --quiet --force -d")
+	end 'inputs'
+end 'expectInputsHeld'
+
+test 'the chain records HEAD\'s tree unless a compiler input or the seed pin differs from it'
+	let c = Checkout.make()
+	expectRecording(c.dir, subject: chainHead(), want: true, what: "a clean checkout")
+	c.write("untracked.txt", text: "x\n")
+	c.write("docs/d.md", text: "edited\n")
+	expectRecording(c.dir, subject: chainHead(), want: true, what: "with an untracked file and an edited document")
+	git(c.dir, command: "checkout --quiet -- .")
+	git(c.dir, command: "clean --quiet --force")
+	expectInputsHeld(c, subject: chainHead())
+	c.remove()
+end 'the chain records HEAD\'s tree unless a compiler input or the seed pin differs from it'
+
+test 'the chain records a checkout whose list of passes the step before it wrote'
+	let c = Checkout.make()
+	_ = c.commit("specs/passed.txt", text: "a\n")
+	c.write("specs/passed.txt", text: "a\nb\n")
+	expectRecording(c.dir, subject: chainHead(), want: true, what: "with rows that the spec step recorded")
+	c.remove()
+end 'the chain records a checkout whose list of passes the step before it wrote'
+
+test 'a build records HEAD on origin/main alone, with no compiler input or seed pin that differs from it'
+	let c = Checkout.make()
+	expectRecording(c.dir, subject: mainHead(), want: false, what: "with no origin/main")
+	c.onMain()
+	expectRecording(c.dir, subject: mainHead(), want: true, what: "on main")
+	c.write("docs/d.md", text: "edited\n")
+	expectRecording(c.dir, subject: mainHead(), want: true, what: "with an edited document")
+	expectInputsHeld(c, subject: mainHead())
+	_ = c.commit("docs/d.md", text: "ahead\n")
+	expectRecording(c.dir, subject: mainHead(), want: false, what: "with HEAD ahead of origin/main")
+	git(c.dir, command: "checkout --quiet --detach HEAD~1")
+	expectRecording(c.dir, subject: mainHead(), want: true, what: "with HEAD behind origin/main's tip")
+	c.remove()
+end 'a build records HEAD on origin/main alone, with no compiler input or seed pin that differs from it'
+
+test 'nothing is recorded outside a checkout, and nothing fails'
+	let parent = try sys.temporaryDirectory("minimaxon-selfcompile-none-") otherwise panic("no temporary directory")
+	expectRecording(parent, subject: chainHead(), want: false, what: "a directory that no git holds")
+	expectRecording(parent, subject: mainHead(), want: false, what: "a directory that no git holds")
+	sys.removeTree(parent)
+	let c = Checkout.make()
+	c.onMain()
+	// A copy of the repository below an ignored directory is no checkout of its own, and HEAD's tree is not what it holds.
+	c.write("bin/copy/maxon-bin/a.maxon", text: "another\n")
+	let copy = FilePath.joinedSpelling(c.dir, name: "bin/copy")
+	expectRecording(copy, subject: mainHead(), want: false, what: "a copy below a checkout")
+	expectRecording(copy, subject: chainHead(), want: false, what: "a copy below a checkout")
+	c.remove()
+end 'nothing is recorded outside a checkout, and nothing fails'
+
+test 'a build records its figure, but none whose sources changed meanwhile'
+	let c = Checkout.make()
+	c.onMain()
+	let tree = c.treeOf("HEAD")
+	let changed = recordingOf(c.dir, subject: mainHead())
+	c.write("runtime/a.maxon", text: "edited while the compiler was built\n")
+	keep(changed, millis: 7000)
+	expectText(figureText(c.dir, tree: tree), want: "none", what: "the figure of sources that changed")
+	git(c.dir, command: "checkout --quiet -- .")
+	let moved = recordingOf(c.dir, subject: chainHead())
+	_ = c.commit("maxon-bin/a.maxon", text: "committed while the compiler was built\n")
+	keep(moved, millis: 7000)
+	expectText(figureText(c.dir, tree: tree), want: "none", what: "the figure of a HEAD that moved")
+	expectText(figureText(c.dir, tree: c.treeOf("HEAD")), want: "none", what: "the figure of the new HEAD")
+	keep(recordingOf(c.dir, subject: chainHead()), millis: 7100)
+	expectText(figureText(c.dir, tree: c.treeOf("HEAD")), want: "7100", what: "the figure of an unchanged build")
+	c.remove()
+end 'a build records its figure, but none whose sources changed meanwhile'

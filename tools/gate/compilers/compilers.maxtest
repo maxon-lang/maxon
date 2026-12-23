@@ -399,3 +399,84 @@ test 'a seed whose release staged no library is refused, naming the renewal'
 	staged.remove()
 	panic("a seed whose release staged no library was given")
 end 'a seed whose release staged no library is refused, naming the renewal'
+
+test 'a self compile time is of the trees the compiler is built from and of the seed that the pin names'
+	let inputs = selfCompileInputs().joined(separator: " ")
+	if inputs != "maxon-bin runtime stdlib {seedPinFile}" then panic("the inputs are {inputs}")
+end 'a self compile time is of the trees the compiler is built from and of the seed that the pin names'
+
+test 'a scripted second measurement gives the figures of the merge base and the tip, and builds nothing'
+	let remeasure = Remeasure.scripted(6000, tip: 7500)
+	let pair = try remeasure.pair("no-such-checkout", mergeBase: "1234567890") otherwise panic("a script failed")
+	if pair.base.commit != "1234567890" or pair.base.millis != 6000 or pair.tip != 7500 then panic("the pair is {pair.base.commit} {pair.base.millis} {pair.tip}")
+end 'a scripted second measurement gives the figures of the merge base and the tip, and builds nothing'
+
+function gitSays(dir String, command String) returns String
+	return try sys.gitOutput(dir, args: command.splitOn()) otherwise (error) 'failed'
+		panic("{error.text()}")
+	end 'failed'
+end 'gitSays'
+
+// A checkout that pins no seed: the base's side of a measurement fails in the worktree that was made for it.
+test 'the worktree of a second measurement goes when a side of it cannot be built'
+	let parent = try sys.temporaryDirectory("minimaxon-remeasure-") otherwise panic("no temporary directory")
+	_ = gitSays(parent, command: "init --quiet -b main")
+	_ = gitSays(parent, command: "-c user.email=gate@test.invalid -c user.name=gate commit --quiet --allow-empty -m first")
+	let remeasure = Remeasure.builds(hosts.fixtureTargets())
+	_ = try remeasure.pair(parent, mergeBase: "HEAD") otherwise (error) 'refused'
+		let listed = gitSays(parent, command: "worktree list --porcelain")
+		sys.removeTree(parent)
+		if listed.contains("minimaxon-selfcompile-") then panic("the worktree is left:\n{listed}")
+		if not error.text().contains(seedPinFile) then panic("the measurement failed for another reason: {error.text()}")
+		return
+	end 'refused'
+	sys.removeTree(parent)
+	panic("a checkout with no seed was measured")
+end 'the worktree of a second measurement goes when a side of it cannot be built'
+
+// committedCheckout is a repository of the test's own with one commit, which holds the seed's pin, and the compiler's directory.
+function committedCheckout() returns String
+	let dir = try sys.temporaryDirectory("minimaxon-stamp-") otherwise panic("no temporary directory")
+	for made in [compilerDirectory.clone(), "tools/scripts"] 'made'
+		try sys.makeDirectories(FilePath.joinedSpelling(dir, name: made)) otherwise panic("no {made}")
+	end 'made'
+	try sys.writeText(FilePath.joinedSpelling(dir, name: seedPinFile), text: "{pinnedRelease}\n") otherwise panic("the pin was not written")
+	for command in ["init --quiet", "add --all", "-c user.name=gate -c user.email=gate@test.invalid commit --quiet -m pin"] 'command'
+		_ = try sys.gitOutput(dir, args: command.splitOn()) otherwise (error) 'failed'
+			panic("{error.text()}")
+		end 'failed'
+	end 'command'
+	return dir
+end 'committedCheckout'
+
+// figureOfHead is the figure of a build of the checkout at dir, to be recorded of its HEAD.
+function figureOfHead(dir String) returns Option with Figure
+	let subject = selfcompile.Subject.headInputs([seedPinFile.clone()])
+	let recording = try selfcompile.Recording.begin(dir, subject: subject) otherwise panic("the recording does not begin")
+	match consumes recording 'recording'
+		some(taking) then return Option.some(Figure.make(taking, millis: 6000))
+		none then panic("the checkout holds its HEAD and nothing is to be recorded")
+	end 'recording'
+end 'figureOfHead'
+
+test 'a figure that cannot be written fails the build and leaves the compiler with no stamp'
+	let dir = committedCheckout()
+	let table = try sys.sharedRecordPath(dir, file: "self-compile.txt") otherwise panic("no path of the table")
+	try sys.makeDirectories(try sys.directoryOf(table) otherwise panic("no directory")) otherwise panic("no directory")
+	try sys.writeText(table, text: "no row\n") otherwise panic("the table was not written")
+	let stampPath = try sys.pathOf(FilePath.joinedSpelling(dir, name: compilerStampPath())) otherwise panic("no path of the stamp")
+	var refusal = ""
+	try stampBuilt(dir, stamp: "a stamp", figure: figureOfHead(dir)) otherwise (error) 'refused'
+		refusal = error.text()
+	end 'refused'
+	let stamped = File.exists(stampPath)
+	sys.remove(table)
+	try stampBuilt(dir, stamp: "a stamp", figure: figureOfHead(dir)) otherwise (error) 'failed'
+		panic("the build that can record its figure failed: {error.text()}")
+	end 'failed'
+	let stampedAfter = File.exists(stampPath)
+	sys.removeTree(dir)
+	if not refusal.contains("no row") then panic("the build does not say what is wrong: \"{refusal}\"")
+	if stamped then panic("a stamp is left beside a figure that was not written, so no later command builds and records again")
+	if not stampedAfter then panic("a build that recorded its figure left no stamp")
+end 'a figure that cannot be written fails the build and leaves the compiler with no stamp'

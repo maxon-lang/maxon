@@ -1,13 +1,10 @@
 // The git that a landing uses: every command runs git in the checkout, with a credential prompt turned off, since no
 // agent has a terminal for one.
 
-// remote is the repository that a landing rebases onto and pushes to. mainName names its main in the lines of a landing, and
-// trackingRef is git's ref of it, which every worktree of a clone shares.
+// remote is the repository that a landing rebases onto and pushes to. mainName names its main in the lines of a landing.
 let remote = "origin"
 
 let mainName = "origin/main"
-
-let trackingRef = "refs/remotes/origin/main"
 
 // fetchedMain is the checkout's own ref of main of origin, which is all that a landing and the follow read as main. Git keeps
 // refs/worktree/ apart for each worktree, so no other worktree's fetch moves it under them or refuses theirs.
@@ -490,6 +487,18 @@ type Repo
 		_ = try self.git("commit --quiet --all --amend --no-edit")
 	end 'commitRegenerated'
 
+	// headTree is the tree of the tip.
+	export function headTree() returns String throws sys.Failure
+		return try self.git("rev-parse {head}^\{tree\}")
+	end 'headTree'
+
+	// addTrailer gives the tip's commit message the trailer, in place of one of its key, over the same tree.
+	export function addTrailer(key String, value String) throws sys.Failure
+		var args = StringArray.create(0)
+		args.append(["-c", "trailer.{key}.ifexists=replace", "commit", "--quiet", "--amend", "--no-edit", "--allow-empty", "--trailer={key}: {value}"])
+		_ = try self.out(args)
+	end 'addTrailer'
+
 	// gateSource names what the gate is built from at the revision: the trees of tools/gate/ and of the seed's pin, which names its
 	// library.
 	export function gateSource(revision String) returns String throws sys.Failure
@@ -507,17 +516,18 @@ type Repo
 	end 'commitSelfTimes'
 
 	// fetchMain brings fetchedMain to main of origin. The fetch writes no ref that worktrees share (--refmap= keeps it off
-	// trackingRef, --no-tags off the tags): git fails a fetch whose shared ref another moves while it runs.
+	// their ref of main, --no-tags off the tags): git fails a fetch whose shared ref another moves while it runs.
 	export function fetchMain() throws sys.Failure
 		_ = try self.git("fetch --quiet --no-tags --refmap= {remote} +refs/heads/main:{fetchedMain}")
 		try self.updateTracking()
 	end 'fetchMain'
 
-	// updateTracking moves trackingRef forward to fetchedMain, for what reads it (`check --focused`, a rebase by hand). A landing
-	// and the follow do not, so a refusal, as when another worktree moves it at this moment, is said and stops nothing.
+	// updateTracking moves the shared ref of main forward to fetchedMain, for what reads it (`check --focused`, a rebase by
+	// hand). A landing and the follow do not, so a refusal, as when another worktree moves it at this moment, is said and stops
+	// nothing.
 	// It is a fetch from the checkout itself, which git refuses where it is no fast-forward.
 	function updateTracking() throws sys.Failure
-		let out = try self.ran("fetch --quiet --no-tags . {fetchedMain}:{trackingRef}".splitOn(), env: sys.noEnvironment())
+		let out = try self.ran("fetch --quiet --no-tags . {fetchedMain}:{sys.mainTrackingRef}".splitOn(), env: sys.noEnvironment())
 		if not out.succeeded then print("NOTE: {mainName} is left as it is: {out.ending}: {out.output.trim()}\n")
 	end 'updateTracking'
 

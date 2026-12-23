@@ -55,7 +55,8 @@ root `AGENTS.md` says otherwise, this file wins for them.
   the runs of those rows and the measurement's own three: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),
   the peak of C2's memory, or the wall time of C2's lint of `maxon-bin/` (one run: only the base rows' spread of runs counts). The base
   moves only by `gate selftime accept` or `gate selftime --control` (docs/COMPILER.md, "Tests"), so a rise stays `STANDING` until then. A landing
-  times nothing, and a worker does not run `.\tools\gate.ps1 selftime`; run it by hand only when asked.
+  compares the self compile time of a change of the compiler with its base's by itself (docs/COMPILER.md, "The self compile time"), with no command
+  run by a worker. A worker does not run `.\tools\gate.ps1 selftime`; run it by hand only when asked.
 - **The design is CPU-cache optimized.** A worker keeps a module on its core from one stage to the next while its data
   is hot, rather than sweeping every module through one phase. Data is flat and indexed by handles: small fixed-size
   records in slices (the 8-byte token is the model), frequently used fields apart from rarely used ones, and no
@@ -82,7 +83,8 @@ builds `maxon-bin/` against the tree's, so it carries today's code generator and
 not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) starts the same launcher, so a fresh clone
 builds with only a release installed: `maxon.maxtasks` is compiled by the installed release the pin `tools/scripts/release-tag` names, never by the tree's
 compiler (the gate's steps `driver files` and `driver tasks` fetch that release once into `.bootstrap/release/`, and CI's job `fresh-clone` installs it), so it
-keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`.
+keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`
+(a focused gate on a host that cannot have the extension's VS Code leaves `install-extension` to CI).
 
 ```powershell
 .\tools\gate.ps1 check
@@ -121,7 +123,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   the layout and single-line ifs of the changed files, the change's own cases (the tests and spec files it adds or changes, and the files
   of tests of each changed source's own directory) and the steps whose subject changed, the chain among them for a change of the compiler,
   its runtime, its library or the seed pin; the full gate
-  (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
+  (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing by hand.
 - **A new seed is published only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API or a
   macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) with the first use of the feature. Where the seed's library and the tree's differ in

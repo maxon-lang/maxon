@@ -1,0 +1,62 @@
+// A rise of the self compile time is measured again on both sides, back to back: the tip in its checkout, and the merge base
+// itself, rather than the older commit whose figure the table may hold, in a worktree of its own.
+
+let worktreePrefix = "minimaxon-selfcompile-"
+
+// Remeasure is how both sides are measured: by builds, or scripted for a test of what stands on the figures.
+export union Remeasure
+	builds(table hosts.Targets)
+	scripted(base selfcompile.Millis, tip selfcompile.Millis)
+
+	// pair is the figures of the merge base and of the tip of the checkout at root.
+	export function pair(root String, mergeBase String) returns selfcompile.Pair throws sys.Failure
+		return match self 'remeasure'
+			builds(table) gives try builtPair(root, mergeBase: mergeBase, table: table)
+			scripted(base, tip) gives selfcompile.Pair.make(selfcompile.Base.make(mergeBase, millis: base), tip: tip)
+		end 'remeasure'
+	end 'pair'
+end 'Remeasure'
+
+// Side is one tree of a measurement with its C1 built: what is left is the build that is timed.
+type Side
+	var builder as Builder
+	var c1 as String
+
+	// built has the seed build the C1 of the tree, a path from the repository's root or an absolute one.
+	static function built(tree String, seed String) returns Side throws sys.Failure
+		let builder = Builder.make(tree)
+		try sys.makeDirectories(sys.inRoot(tree, path: binDirectory))
+		let c1 = named("c1")
+		try builder.buildBySeed(seed, path: c1)
+		return Side{builder: builder, c1: try sys.absolute(tree, path: c1)}
+	end 'built'
+
+	// timed is the self compile time of the tree, after which its compilers go.
+	function timed() returns selfcompile.Millis throws sys.Failure
+		let c2 = named("c2")
+		let build = try builder.timedSelfBuild(c1, path: c2, what: "self compile: the build of {builder.root}")
+		sys.remove(c1)
+		sys.remove(sys.inRoot(builder.root, path: c2))
+		return build.millis
+	end 'timed'
+end 'Side'
+
+function builtPair(root String, mergeBase String, table hosts.Targets) returns selfcompile.Pair throws sys.Failure
+	let commit = try sys.gitOutput(root, args: ["rev-parse", "--verify", "{mergeBase}^\{commit\}"])
+	var worktree = try sys.Worktree.add(root, revision: commit, prefix: worktreePrefix)
+	let pair = try pairOf(root, commit: commit, baseTree: worktree.tree, table: table) otherwise (error) 'failed'
+		worktree.remove()
+		throw error
+	end 'failed'
+	worktree.remove()
+	return pair
+end 'builtPair'
+
+// pairOf has both C1s built before either timed build, so that those two run back to back.
+function pairOf(root String, commit String, baseTree String, table hosts.Targets) returns selfcompile.Pair throws sys.Failure
+	let base = try Side.built(baseTree, seed: try seedFor(root, tree: baseTree, table: table))
+	let tip = try Side.built(root, seed: try seedFor(root, tree: repositoryTree, table: table))
+	let baseMillis = try base.timed()
+	let tipMillis = try tip.timed()
+	return selfcompile.Pair.make(selfcompile.Base.make(commit, millis: baseMillis), tip: tipMillis)
+end 'pairOf'

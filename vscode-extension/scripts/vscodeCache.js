@@ -4,9 +4,13 @@
 // @vscode/test-electron empties a version's directory and unzips into it where it is, so two downloads into one cache would break
 // each other's copy. Each download is therefore made in a directory of its own and renamed into the cache when it is whole.
 //
+// resolveVsCode alone decides which version that is and whether it can be had, so that what vscode-reach.js tells the gate beforehand
+// is what the step then does.
+//
 // The package is required only where it is used, so that the tests of the cache run with none installed.
 
 const fs = require('fs');
+const https = require('https');
 const os = require('os');
 const path = require('path');
 
@@ -22,6 +26,11 @@ const heldRenameBoundMs = 60_000;
 const heldRenamePollMs = 500;
 const progressStepPercent = 5;
 const bytesPerMegabyte = 1024 * 1024;
+const releasesUrl = 'https://update.code.visualstudio.com/api/releases/stable?released=true';
+// How long one request waits for its whole answer.
+const requestBoundMs = 9_000;
+// How much of a body that holds no list of versions the cause shows.
+const shownBodyLength = 100;
 
 function cacheDirectory(platform = process.platform, env = process.env, home = os.homedir()) {
 	const paths = platform === 'win32' ? path.win32 : path.posix;
@@ -124,24 +133,200 @@ function progressReporter() {
 	};
 }
 
-// The executable of the newest VS Code that the extension at extensionDevelopmentPath takes, downloaded first where the cache holds
-// none of that version.
+// The name the library gives this machine's VS Code, in its downloads and their directories.
+function downloadPlatform(system = process.platform, arch = process.arch) {
+	if (system === 'win32') return arch === 'arm64' ? 'win32-arm64-archive' : 'win32-x64-archive';
+	if (system === 'darwin') return arch === 'arm64' ? 'darwin-arm64' : 'darwin';
+	if (arch === 'arm64') return 'linux-arm64';
+
+	return arch === 'arm' ? 'linux-armhf' : 'linux-x64';
+}
+
+// The name of a version's directory in the cache.
+function copyName(platform, version) {
+	return `vscode-${platform}-${version}`;
+}
+
+// The three numbers of a released version, or undefined for any other text.
+function versionNumbers(version) {
+	const found = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+	return found ? found.slice(1).map(Number) : undefined;
+}
+
+function compareVersions(a, b) {
+	const [first, second] = [versionNumbers(a), versionNumbers(b)];
+	const differs = first.findIndex((number, at) => number !== second[at]);
+	return differs < 0 ? 0 : first[differs] - second[differs];
+}
+
+// Whether a version satisfies the engines.vscode of the extension at extensionDevelopmentPath.
+function enginesTest(extensionDevelopmentPath) {
+	const manifest = path.join(extensionDevelopmentPath, 'package.json');
+	const range = JSON.parse(fs.readFileSync(manifest, 'utf8')).engines.vscode;
+	const form = /^(\^|>=)([1-9]\d*\.\d+\.\d+)$/.exec(range);
+	if (!form) throw new Error(`${manifest}: engines.vscode is ${JSON.stringify(range)}, and vscodeCache.js judges ^x.y.z and >=x.y.z alone, x above 0`);
+
+	const [, operator, least] = form;
+	const sameMajor = version => versionNumbers(version)[0] === versionNumbers(least)[0];
+	return version => versionNumbers(version) !== undefined && compareVersions(version, least) >= 0 && (operator === '>=' || sameMajor(version));
+}
+
+// The versions that the cache holds whole for the platform, the newest last.
+function cachedVersions(cache, platform) {
+	const prefix = copyName(platform, '');
+	const entries = fs.existsSync(cache) ? fs.readdirSync(cache) : [];
+	return entries
+		.filter(entry => entry.startsWith(prefix))
+		.map(entry => entry.slice(prefix.length))
+		.filter(version => versionNumbers(version) !== undefined && isComplete(path.join(cache, copyName(platform, version))))
+		.sort(compareVersions);
+}
+
+// Node's https.get with the library's own options, so that a question goes by the route of the library's download: through its proxy
+// agent where npm's proxy settings are there, else as Node goes by default.
+//
+// A request destroyed before its proxy answers the CONNECT leaves the agent's socket open, which keeps this process running. Only the
+// agent can give that socket a signal, so each request has an agent of its own, made as the library makes it.
+function libraryGet(url, onResponse, givenUp) {
+	const options = require('@vscode/test-electron/out/util').urlToOptions(url);
+	if (options.agent) options.agent = new options.agent.constructor(options.agent.proxy, { signal: givenUp });
+
+	return https.get(url, options, onResponse);
+}
+
+// What came of one GET: the server's { statusCode, headers, body } (the body only where it is wanted), a proxy's
+// { statusCode, toConnect: true } where it refused the CONNECT, or { error } where nothing answered.
+function httpGet(url, { get = libraryGet, timeoutMs = requestBoundMs, wantsBody = false } = {}) {
+	return new Promise(resolve => {
+		// The library's proxy agent hands a refusal of the CONNECT on as if the server had answered: only its event tells them apart.
+		let proxyStatus;
+		let timer;
+		let request;
+		const givenUp = new AbortController();
+		const settle = answer => {
+			clearTimeout(timer);
+			resolve(proxyStatus === undefined ? answer : { statusCode: proxyStatus, toConnect: true });
+			request.destroy();
+			givenUp.abort();
+		};
+		const failed = err => settle({ error: err.message || err.code });
+
+		request = get(url, response => {
+			const { statusCode, headers } = response;
+			if (!wantsBody) {
+				settle({ statusCode, headers });
+				return;
+			}
+
+			let body = '';
+			response.setEncoding('utf8');
+			response.on('data', chunk => { body += chunk; });
+			response.on('end', () => settle({ statusCode, headers, body }));
+			response.on('error', failed);
+		}, givenUp.signal);
+		request.on('proxyConnect', connect => {
+			if (connect.statusCode !== 200) proxyStatus = connect.statusCode;
+		});
+		request.on('error', failed);
+		timer = setTimeout(() => failed(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+	});
+}
+
+// Why `url` cannot be had, or undefined where its server answered, with whatever status: only no answer at all, and a proxy's refusal
+// of the CONNECT, mean that. A status that comes as an ordinary response is the server's, a 403 too.
+function refusalOf(url, answer) {
+	const { host } = new URL(url);
+	if (answer.error !== undefined) return `${host}: ${answer.error}`;
+	if (answer.toConnect) return `${host}: the proxy answered ${answer.statusCode} to CONNECT`;
+
+	return undefined;
+}
+
+// Why the archive of a version cannot be had, or undefined: the update host is asked, then the host its redirect names.
+async function downloadRefusal(version, platform, request) {
+	const url = `https://update.code.visualstudio.com/${version}/${platform}/stable?released=true`;
+	const answer = await request(url);
+	const refused = refusalOf(url, answer);
+	if (refused !== undefined || answer.statusCode !== 302 || !answer.headers.location) return refused;
+
+	const archive = new URL(answer.headers.location, url).href;
+	return refusalOf(archive, await request(archive));
+}
+
+// The list that the body holds, or undefined for any other body, as a block page is.
+function listIn(body) {
+	try {
+		const parsed = JSON.parse(body);
+		return Array.isArray(parsed) ? parsed : undefined;
+	} catch (err) {
+		if (err instanceof SyntaxError) return undefined;
+		throw err;
+	}
+}
+
+// The start of a body, on one line.
+function shownBody(body) {
+	const line = body.replace(/\s+/g, ' ').trim();
+	if (line === '') return 'an empty body';
+
+	return line.length > shownBodyLength ? `${line.slice(0, shownBodyLength)}...` : line;
+}
+
+// The VS Code for the extension at extensionDevelopmentPath, downloading nothing:
+//   { kind: 'cached', version, cause }  a whole copy of the cache; `cause` is there where it stands in for one that is not to be had
+//   { kind: 'download', version }       the newest that the extension takes, which the cache lacks
+//   { kind: 'unavailable', cause }      none can be had
+//   { kind: 'failed', cause }           the server answered, and named no version to take
+async function resolveVsCode(extensionDevelopmentPath, { cache = cacheDirectory(), platform = downloadPlatform(), request = httpGet } = {}) {
+	const fits = enginesTest(extensionDevelopmentPath);
+	const insteadOfWanted = (cause, without) => {
+		const version = cachedVersions(cache, platform).filter(fits).pop();
+		return version === undefined ? { kind: without, cause } : { kind: 'cached', version, cause };
+	};
+
+	const releases = await request(releasesUrl, { wantsBody: true });
+	const unreached = refusalOf(releasesUrl, releases);
+	if (unreached !== undefined) return insteadOfWanted(unreached, 'unavailable');
+	if (releases.statusCode !== 200) return insteadOfWanted(`${releasesUrl} answered ${releases.statusCode}`, 'failed');
+
+	// The list is of the stable versions, the newest first.
+	const list = listIn(releases.body);
+	if (list === undefined) return insteadOfWanted(`${releasesUrl} answered 200 with no list of versions: ${shownBody(releases.body)}`, 'failed');
+
+	const wanted = list.find(fits);
+	if (wanted === undefined) return { kind: 'failed', cause: `no stable VS Code satisfies the engines.vscode of ${extensionDevelopmentPath}` };
+	if (isComplete(path.join(cache, copyName(platform, wanted)))) return { kind: 'cached', version: wanted };
+
+	const refused = await downloadRefusal(wanted, platform, request);
+	return refused === undefined ? { kind: 'download', version: wanted } : insteadOfWanted(refused, 'unavailable');
+}
+
+// The executable of the VS Code that resolveVsCode names for the extension at extensionDevelopmentPath, downloaded first where that
+// calls for it.
 async function vsCodeExecutable(extensionDevelopmentPath) {
-	const { downloadAndUnzipVSCode } = require('@vscode/test-electron');
-	const { fetchTargetInferredVersion } = require('@vscode/test-electron/out/download');
-	const { systemDefaultPlatform: platform } = require('@vscode/test-electron/out/util');
-
 	const cachePath = cacheDirectory();
-	const reporter = progressReporter();
-	const version = await fetchTargetInferredVersion({ cachePath, platform, extensionsDevelopmentPath: extensionDevelopmentPath, timeout: idleTimeoutMs });
-	// The library replaces an Insiders copy where it is, which no other user of the cache survives.
-	if (version.isInsiders) throw new Error(`no stable VS Code satisfies the engines.vscode of ${extensionDevelopmentPath}`);
+	const platform = downloadPlatform();
+	const found = await resolveVsCode(extensionDevelopmentPath, { cache: cachePath, platform });
+	switch (found.kind) {
+		case 'cached':
+			if (found.cause !== undefined) console.error(`VS Code: taking the cached ${found.version}, since ${found.cause}`);
+			break;
+		case 'download':
+			break;
+		case 'unavailable':
+		case 'failed':
+			throw new Error(`no VS Code to run: ${found.cause}`);
+		default:
+			throw new Error(`no way to take a VS Code that is ${found.kind}`);
+	}
 
-	const download = into => downloadAndUnzipVSCode({ cachePath: into, version: version.id, platform, reporter, timeout: idleTimeoutMs });
-	await cached(cachePath, `vscode-${platform}-${version.id}`, download);
+	const { downloadAndUnzipVSCode } = require('@vscode/test-electron');
+	const reporter = progressReporter();
+	const download = into => downloadAndUnzipVSCode({ cachePath: into, version: found.version, platform, reporter, timeout: idleTimeoutMs });
+	await cached(cachePath, copyName(platform, found.version), download);
 
 	// The copy is there, so this only says where in it the executable is.
 	return download(cachePath);
 }
 
-module.exports = { cacheDirectory, cached, vsCodeExecutable };
+module.exports = { cacheDirectory, cached, downloadPlatform, httpGet, refusalOf, resolveVsCode, vsCodeExecutable };

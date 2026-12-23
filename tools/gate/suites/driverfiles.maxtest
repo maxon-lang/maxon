@@ -227,3 +227,101 @@ test 'the installed release checks the repository file of tasks and refuses a fi
 	sys.removeTree(root)
 	if not failure.contains("E3004") or not failure.contains("is compiled by the installed release {release.tag}") then panic("the refusal read \"{failure}\"")
 end 'the installed release checks the repository file of tasks and refuses a file it cannot compile'
+
+let installTask = "a-install"
+
+let otherTask = "z-package"
+
+let installTaskText = "export function a_install() returns ExitCode\n\treturn 1\nend 'a_install'\n"
+
+let otherTaskText = "\nexport function z_package() returns ExitCode\n\treturn 0\nend 'z_package'\n"
+
+let emptyLock = "\{\"packages\": \{\}\}"
+
+// extensionTree is taskTree of a file of tasks and an extension, installed as its lock file locks, whose probe is the script and
+// whose finder of VS Code's command line names a launcher beside itself.
+function extensionTree(tasks String, probe String) returns String
+	let files = [failingTasks, "{extensionDirectory}/{extensionManifest}", "{extensionDirectory}/{lockFile}", "{extensionDirectory}/{nodeModulesDirectory}/{installedLockFile}", "{extensionDirectory}/{vsCodeProbeScript}", "{extensionDirectory}/{vscodeCliScript}"]
+	return taskTree(files, texts: [tasks.clone(), "\{\"publisher\": \"p\", \"name\": \"n\", \"version\": \"1.0.0\"\}", emptyLock, emptyLock, probe.clone(), "process.stdout.write(__filename);\n"])
+end 'extensionTree'
+
+// installProofs holds the task that needs VS Code to its proof, and the other task too where the tasks have it.
+function installProofs(other bool) returns TaskProofs
+	var proofs = TaskProofs.create(0)
+	proofs.push(TaskProof.make(failingTasks, task: installTask, proof: Proof.extensionInstalled))
+	if other then proofs.push(TaskProof.make(failingTasks, task: otherTask, proof: Proof.extensionPackaged))
+	return proofs
+end 'installProofs'
+
+// extensionFailure runs the step on an extensionTree with or without VS Code, and gives what it failed with, or "" when it passed.
+function extensionFailure(other bool, withoutVSCode bool) returns String
+	var tasks = installTaskText.clone()
+	if other then tasks = "{tasks}{otherTaskText}"
+	let root = extensionTree(tasks, probe: "")
+	var runs = testRuns(root, directories: [extensionDirectory], proofs: installProofs(other))
+	runs.withoutVSCode = withoutVSCode
+	var failure = ""
+	try runs.run() otherwise (error) 'failed'
+		failure = error.text()
+	end 'failed'
+	sys.removeTree(root)
+	return failure
+end 'extensionFailure'
+
+test 'without VS Code the driver tasks step leaves out the task that needs it, and runs every other'
+	let alone = extensionFailure(false, withoutVSCode: true)
+	if alone != "" then panic("the step ran the task that needs VS Code: {alone}")
+	let beside = extensionFailure(true, withoutVSCode: true)
+	if not beside.contains("the task `{otherTask}` exited with 0 and") or beside.contains(installTask) then panic("the step failed with \"{beside}\"")
+end 'without VS Code the driver tasks step leaves out the task that needs it, and runs every other'
+
+test 'a task that needs VS Code and fails once started fails the step'
+	let failure = extensionFailure(true, withoutVSCode: false)
+	if not failure.contains("{failingTasks}: the task `{installTask}`: ") or not failure.contains("exit status 1") then panic("the step failed with \"{failure}\"")
+end 'a task that needs VS Code and fails once started fails the step'
+
+// The full gate is what CI runs: a probe there could leave a task to nobody.
+test 'the full gate runs every task and asks nothing of VS Code'
+	let root = extensionTree(installTaskText, probe: "require('fs').writeFileSync(require('path').join(__dirname, 'asked'), '');\nconsole.log('unreachable: refused');\n")
+	let tree = DriverTree.make(root, directories: [extensionDirectory], seed: Option.none, proofs: installProofs(false))
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	var failure = ""
+	try runDriverTasks(suiteAt(root, hostOnly: false), tree: tree, release: compilers.Release.make("none", compiler: compiler.path)) otherwise (error) 'failed'
+		failure = error.text()
+	end 'failed'
+	let asked = holds(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: extensionDirectory), name: "scripts/asked"))
+	sys.removeTree(root)
+	if asked then panic("the full gate probed for VS Code")
+	if not failure.contains("the task `{installTask}`: ") then panic("the task that needs VS Code did not run: \"{failure}\"")
+end 'the full gate runs every task and asks nothing of VS Code'
+
+// probed is what a run makes of the probe's script: the answer it read, or the failure.
+function probed(script String) returns String
+	let root = extensionTree("", probe: script)
+	let reach = try VSCodeSource.probe(root.clone()).reach() otherwise (error) 'failed'
+		sys.removeTree(root)
+		return "failed: {error.text()}"
+	end 'failed'
+	sys.removeTree(root)
+	let blocked = reach.unavailability()
+	return match reach 'reach'
+		cached gives "cached" if not blocked.isSome() else "cached, unavailable"
+		reachable gives "reachable" if not blocked.isSome() else "reachable, unavailable"
+		unreachable(cause) gives "unreachable: {cause}" if blocked.holds(cause) else "unreachable without its cause"
+	end 'reach'
+end 'probed'
+
+test 'the probe of VS Code says in one line whether it can be had'
+	for (line, want) in [("cached", "cached"), ("reachable", "reachable"), ("unreachable: connect ECONNREFUSED 127.0.0.1:443", "unreachable: connect ECONNREFUSED 127.0.0.1:443")] 'answers'
+		let got = probed("console.log('{line}');\n")
+		if got != want then panic("the line \"{line}\" was read as \"{got}\"")
+	end 'answers'
+end 'the probe of VS Code says in one line whether it can be had'
+
+// An answer that is none of the three is a probe that broke, never a VS Code that cannot be had.
+test 'a probe that fails or says anything else fails the run'
+	for script in ["process.exit(1);\n", "console.log('perhaps');\n", "console.log('cached');\nconsole.log('reachable');\n", "console.log('unreachable: ');\n", ""] 'scripts'
+		let got = probed(script)
+		if not got.startsWith("failed: ") or not got.contains(vsCodeProbeScript) then panic("the probe {script} was read as \"{got}\"")
+	end 'scripts'
+end 'a probe that fails or says anything else fails the run'

@@ -329,6 +329,52 @@ export function sourcesDigest(root String, table hosts.Targets) returns String t
 	return try stamp.pathsDigest(root, paths: try compilerSources(root, table: table), omit: stamp.Omitted.none())
 end 'sourcesDigest'
 
+// selfCompileInputs are the paths that a figure of the self compile time is of: what the compiler is built from, as a commit holds it.
+export function selfCompileInputs() returns StringArray
+	var inputs = compilerTrees()
+	inputs.push(seedPinFile.clone())
+	return inputs
+end 'selfCompileInputs'
+
+// selfCompileSetup is what a figure measured here of the checkout at root may be compared under.
+export function selfCompileSetup(root String) returns selfcompile.Setup throws sys.Failure
+	return try selfcompile.Setup.here(try pinnedSeedRelease(root))
+end 'selfCompileSetup'
+
+// TimedBuild is what a timed build of maxon-bin/ took and wrote.
+export type TimedBuild
+	export var millis as selfcompile.Millis
+	export var output as String
+
+	static function make(millis selfcompile.Millis, consumes output String) returns TimedBuild
+		return TimedBuild{millis: millis, output: output}
+	end 'make'
+end 'TimedBuild'
+
+// Figure is the self compile time that a build took, with the recording that keeps it.
+type Figure
+	var recording as selfcompile.Recording
+	var millis as selfcompile.Millis
+
+	static function make(consumes recording selfcompile.Recording, millis selfcompile.Millis) returns Figure
+		return Figure{recording: recording, millis: millis}
+	end 'make'
+
+	function keep(root String) throws sys.Failure
+		try recording.keep(try selfCompileSetup(root), millis: millis)
+	end 'keep'
+end 'Figure'
+
+// stampBuilt ends a build that made the compiler of the repository at root. The figure of a build that took one is recorded before
+// the stamp is written: one that cannot be written then leaves no stamp, so the next command builds again and fails again.
+function stampBuilt(root String, stamp String, consumes figure Option with Figure) throws sys.Failure
+	match consumes figure 'figure'
+		some(taken) then try taken.keep(root)
+		none then break
+	end 'figure'
+	try sys.writeText(sys.inRoot(root, path: compilerStampPath()), text: stamp)
+end 'stampBuilt'
+
 // Builder builds the compilers of the repository at root: the flags of HEAD's version that every build of the compiler takes, asked
 // of git once.
 export type Builder
@@ -353,22 +399,46 @@ export type Builder
 	// buildCompiler has the seed build C1 against its release's library and C1 build the compiler against the tree's, and stamps
 	// it. It is the one producer of maxon-bin/.maxon/maxon: a compiler the seed alone built would carry the release's runtime while
 	// every program it builds links the tree's, and the two disagree wherever the runtime changed since the release.
+	//
+	// Where HEAD is a commit of main and the compiler's inputs are its own, C1's build is the self compile time of HEAD's tree:
+	// it then has the cache off and is recorded. Every other build takes the cache.
 	export function buildCompiler(table hosts.Targets) throws sys.Failure
 		try sys.makeDirectories(sys.inRoot(root, path: binDirectory))
 		try sys.makeDirectories(sys.inRoot(root, path: compilerDirectory))
 		let before = try self.compilerStamp(table)
+		let recording = try selfcompile.Recording.begin(root, subject: selfcompile.Subject.mainHead(selfCompileInputs()))
 		sys.remove(sys.inRoot(root, path: compilerStampPath()))
 		let compiler = compilerPath()
 		let c1 = named("c1")
 		let c1Program = try sys.absolute(root, path: c1)
 		try self.buildBySeed(try seedFor(root, tree: repositoryTree, table: table), path: c1)
-		try sys.execute(root, env: sys.noEnvironment(), name: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)))
+		var figure = Option.none as Option with Figure
+		match consumes recording 'recording'
+			some(taking) then figure = Option.some(try self.timedForRecord(c1Program, path: compiler, recording: taking))
+			none then try sys.execute(root, env: sys.noEnvironment(), name: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)))
+		end 'recording'
 		sys.remove(c1Program)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
 		let after = try self.compilerStamp(table)
 		if after != before then return
-		try sys.writeText(sys.inRoot(root, path: compilerStampPath()), text: after)
+		try stampBuilt(root, stamp: after, figure: figure)
 	end 'buildCompiler'
+
+	// timedForRecord is the timed build of the compiler by c1 whose figure the recording keeps.
+	function timedForRecord(c1 String, path String, consumes recording selfcompile.Recording) returns Figure throws sys.Failure
+		let build = try self.timedSelfBuild(c1, path: path, what: "gate: C1's build of {path}")
+		printError(build.output)
+		return Figure.make(recording, millis: build.millis)
+	end 'timedForRecord'
+
+	// timedSelfBuild has c1, the C1 of these sources, build maxon-bin/ to path with the cache off: the one build whose wall time
+	// is a self compile time, so that every such figure is of the same work. what names it in a failure.
+	export function timedSelfBuild(c1 String, path String, what String) returns TimedBuild throws sys.Failure
+		let args = try self.selfBuildArgs(c1, path: path, extra: StringArray.create(0))
+		let start = sys.now()
+		let output = try succeededBuild(root, env: cacheOffEnvironment(), compiler: c1, args: args, what: what)
+		return TimedBuild.make(selfcompile.millisOf(sys.since(start)), output: output)
+	end 'timedSelfBuild'
 
 	// build makes the day-to-day compiler, unless it is already built from the sources as they are.
 	export function build(table hosts.Targets) throws sys.Failure
@@ -411,16 +481,17 @@ export type Builder
 	// so its cache keys can miss a change that a later compiler's cover, and a shared cache could restore a state that does not
 	// belong to the compile. A compiler built from the tree takes the cache.
 	function buildBySeed(seed String, path String) throws sys.Failure
-		try buildDiscarded(root, env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
+		_ = try succeededBuild(root, env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
 	end 'buildBySeed'
 end 'Builder'
 
-// buildDiscarded runs a build, in dir with the gate's environment updated by env, of an output that its step removes before the
-// command ends, and shows what the build wrote only when it fails: its `Compiled -> <path>` would name a file that is gone.
-export function buildDiscarded(dir String, env EnvMap, compiler String, args StringArray, what String) throws sys.Failure
+// succeededBuild runs a build in dir with the gate's environment updated by env, and gives what it wrote, which a failure says. A
+// caller whose step removes the output drops it: its `Compiled -> <path>` would name a file that is gone.
+export function succeededBuild(dir String, env EnvMap, compiler String, args StringArray, what String) returns String throws sys.Failure
 	let out = try sys.ran(dir, env: env, name: compiler, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}\n{what} failed: {sys.commandText(compiler, args: args)}: {out.ending}")
-end 'buildDiscarded'
+	return out.output.clone()
+end 'succeededBuild'
 
 // hashEnvFlag is given to every build of the compiler itself, the owner's ruling that the compiler is built with the flag, so
 // that it honours MAXON_HASH_SEED and MAXON_HASH_TIER wherever it hashes through the runtime, as the programs the runners build

@@ -1,6 +1,7 @@
 // The record of the focused gates that passed, which is all that lets `gate land --gated` leave out the focused gate on its
 // branch (tools/gate/land): a landing takes no caller's word that one passed, only a record for its tip's exact tree and the
-// revision the gate's paths were changed since. It is the checkout's own, in its git directory, where nothing is tracked.
+// revision the gate's paths were changed since. The record of a gate that left a task to CI names it. It is the checkout's own, in
+// its git directory, where nothing is tracked.
 
 let recordFile = "focused-passed.txt"
 
@@ -32,6 +33,21 @@ export type GateKey
 	function line() returns String
 		return "{tree} {since}"
 	end 'line'
+
+	// recordLine is the line of the record file for a pass of the key that left the tasks to CI, or none.
+	function recordLine(leftToCI Option with String) returns String
+		return match leftToCI 'left'
+			some(tasks) gives "{self.line()} {tasks}"
+			none gives self.line()
+		end 'left'
+	end 'recordLine'
+
+	// recordIn is the pass that the line of the record file records of the key, none for a line of another key.
+	function recordIn(text String) returns Option with PassRecord
+		if text == self.line() then return Option.some(PassRecord.make(Option.none))
+		let tasks = try text.cutPrefix("{self.line()} ").clone() otherwise return Option.none
+		return Option.some(PassRecord.make(Option.some(tasks)))
+	end 'recordIn'
 end 'GateKey'
 
 function recordedLines(path String) returns StringArray throws sys.Failure
@@ -39,37 +55,50 @@ function recordedLines(path String) returns StringArray throws sys.Failure
 	return (try sys.readText(path)).lines()
 end 'recordedLines'
 
-// passedRecorded is whether a focused gate that passed is recorded for the key in the checkout in dir.
-export function passedRecorded(dir String, key GateKey) returns bool throws sys.Failure
-	return (try recordedLines(try sys.gateRecordPath(dir, file: recordFile))).contains(key.line())
+// PassRecord is a recorded pass: what that gate left to CI, none for a whole one.
+export type PassRecord
+	export var leftToCI as Option with String
+
+	static function make(leftToCI Option with String) returns PassRecord
+		return PassRecord{leftToCI: leftToCI.clone()}
+	end 'make'
+end 'PassRecord'
+
+// passedRecorded is the record of a focused gate that passed for the key in the checkout in dir, none when there is none.
+export function passedRecorded(dir String, key GateKey) returns Option with PassRecord throws sys.Failure
+	for line in try recordedLines(try sys.gateRecordPath(dir, file: recordFile)) 'lines'
+		let record = key.recordIn(line)
+		if record.isSome() then return record
+	end 'lines'
+	return Option.none
 end 'passedRecorded'
 
 // cleanKey is the key of HEAD when the working tree holds HEAD's tree and nothing else, and none when it differs: a gate of
 // uncommitted changes, or of files that git does not track, checked no commit's tree.
 export function cleanKey(dir String, since String) returns Option with GateKey throws sys.Failure
-	if (try sys.gitOutput(dir, args: ["status", "--porcelain"])) != "" then return Option.none
+	if not try sys.unchangedFromHead(dir, paths: StringArray.create(0)) then return Option.none
 	return Option.some(try GateKey.ofHead(dir, since: since))
 end 'cleanKey'
 
 // recordVerdict records how a focused gate ended that began on the clean key before, its paths changed since the revision. The last
 // gate of a key is the one that counts: a pass is recorded when the gate left the working tree as it found it, and any other ending
 // takes the key's record away.
-export function recordVerdict(dir String, before Option with GateKey, since String, passed bool) throws sys.Failure
+export function recordVerdict(dir String, before Option with GateKey, since String, passed bool, leftToCI Option with String) throws sys.Failure
 	match before 'before'
 		none then print("No passing focused gate is recorded: the working tree differed from HEAD's commit when the gate began\n")
-		some(key) then try recordKeyVerdict(dir, key: key, since: since, passed: passed)
+		some(key) then try recordKeyVerdict(dir, key: key, since: since, passed: passed, leftToCI: leftToCI)
 	end 'before'
 end 'recordVerdict'
 
 // failureRecorded records how a focused gate ended, as recordVerdict does, and gives its verdict, with a failure to
 // record it added: a record that cannot be written or taken away fails the gate, since a landing would read it. A run that skipped a
 // step (Focused.skip) proved the tree short of it, so it ends as a failed one does, taking the record of its key away.
-export function failureRecorded(dir String, before Option with GateKey, since String, skipped Option with String, consumes verdict sys.StepVerdict) returns sys.StepVerdict
+export function failureRecorded(dir String, before Option with GateKey, since String, skipped Option with String, leftToCI Option with String, consumes verdict sys.StepVerdict) returns sys.StepVerdict
 	let proved = verdict.isPassed() and not skipped.isSome()
 	if verdict.isPassed() and skipped.isSome() 'skipping'
 		print("No passing focused gate is recorded: the run skipped a step, so no landing may stand on it: run the focused gate whole on a host that runs every step\n")
 	end 'skipping'
-	try recordVerdict(dir, before: before, since: since, passed: proved) otherwise (error) 'unrecorded'
+	try recordVerdict(dir, before: before, since: since, passed: proved, leftToCI: leftToCI) otherwise (error) 'unrecorded'
 		return match verdict 'verdict'
 			passed gives sys.StepVerdict.failed("the focused gate passed, and its record is not written: {error.text()}")
 			failed(why) gives sys.StepVerdict.failed("{why}\nand the record of the gate is not taken away: {error.text()}")
@@ -78,11 +107,11 @@ export function failureRecorded(dir String, before Option with GateKey, since St
 	return verdict
 end 'failureRecorded'
 
-function recordKeyVerdict(dir String, key GateKey, since String, passed bool) throws sys.Failure
+function recordKeyVerdict(dir String, key GateKey, since String, passed bool, leftToCI Option with String) throws sys.Failure
 	let path = try sys.gateRecordPath(dir, file: recordFile)
 	var kept = StringArray.create(0)
 	for line in try recordedLines(path) 'lines'
-		if line != key.line() then kept.push(line.clone())
+		if not key.recordIn(line).isSome() then kept.push(line.clone())
 	end 'lines'
 	if passed 'passed'
 		let after = try cleanKey(dir, since: since)
@@ -91,17 +120,15 @@ function recordKeyVerdict(dir String, key GateKey, since String, passed bool) th
 			none gives false
 		end 'after'
 		if unchanged 'recorded'
-			kept.push(key.line())
-			print("A passing focused gate is recorded for {key.text()}, which `gate land --gated` takes\n")
+			kept.push(key.recordLine(leftToCI))
+			let taken = match leftToCI 'left'
+				some(tasks) gives ", {leftToCIWords(tasks)}, which `gate land --gated` takes while VS Code cannot be had"
+				none gives ", which `gate land --gated` takes"
+			end 'left'
+			print("A passing focused gate is recorded for {key.text()}{taken}\n")
 		end 'recorded' else 'changed'
 			print("No passing focused gate is recorded: the gate left the working tree differing from the commit it began on: commit what it wrote and run it again, or land without --gated\n")
 		end 'changed'
 	end 'passed'
-	let dropped = try kept.count() - keptRecords otherwise 0
-	var text = ""
-	for (i, line) in kept.enumerated() 'newest'
-		if i >= dropped then text = "{text}{line}\n"
-	end 'newest'
-	try sys.makeDirectories(try sys.directoryOf(path))
-	try sys.writeText(path, text: text)
+	try sys.writeNewestLines(path, lines: kept, kept: keptRecords)
 end 'recordKeyVerdict'

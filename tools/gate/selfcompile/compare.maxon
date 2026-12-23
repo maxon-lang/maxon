@@ -1,0 +1,116 @@
+// The self compile time is the wall time of C1 building maxon-bin/ with the build cache off. The comparison of a tip's with its
+// base's is a function of the figures alone, so that what is decided of them is decided without a build.
+
+// Millis is the wall time of a build, in milliseconds.
+export typealias Millis = int(1 to i64.max)
+
+// millisOf is the figure of a build that took the span.
+export function millisOf(span sys.Nanos) returns Millis
+	return try (sys.roundedTo(span, unit: sys.millisecond) / sys.millisecond) as Millis otherwise panic("self compile: a build of under half a millisecond")
+end 'millisOf'
+
+// riseLimitPercent is the most a tip may be over its base: a rise of exactly this much is within it.
+let riseLimitPercent = 20.0
+
+// acceptRiseFlag is the flag, followed by the reason, that lands a rise that held.
+export let acceptRiseFlag = "--accept-rise="
+
+// riseTrailer is the key of the trailer by which a commit message carries an accepted rise.
+export let riseTrailer = "Self-compile-rise"
+
+// shortHashBytes is how many digits of a commit or a tree a line gives.
+let shortHashBytes = 8
+
+function shortHash(hash String) returns String
+	if hash.byteLength() <= shortHashBytes then return hash.clone()
+	return hash.sliceBytes(0, endPos: shortHashBytes).clone()
+end 'shortHash'
+
+// Base is the figure that a tip is compared with, and the commit it was measured of.
+export type Base
+	export var commit as String
+	export var millis as Millis
+
+	export static function make(commit String, millis Millis) returns Base
+		return Base{commit: commit.clone(), millis: millis}
+	end 'make'
+end 'Base'
+
+// Pair is a base's figure and the tip's.
+export type Pair
+	export var base as Base
+	export var tip as Millis
+
+	export static function make(consumes base Base, tip Millis) returns Pair
+		return Pair{base: base, tip: tip}
+	end 'make'
+
+	function percent() returns FullRangeFloat
+		return sys.percentOver(tip as FullRangeFloat, base: base.millis as FullRangeFloat)
+	end 'percent'
+
+	function rose() returns bool
+		return self.percent() > riseLimitPercent
+	end 'rose'
+
+	function change() returns String
+		let percent = self.percent()
+		return "{plusSign(percent)}{percent:.1}%"
+	end 'change'
+
+	function words() returns String
+		let difference = (tip as FullRangeFloat) - (base.millis as FullRangeFloat)
+		return "base {base.millis} ms ({shortHash(base.commit)}), tip {tip} ms, {plusSign(difference)}{difference:.0} ms ({self.change()})"
+	end 'words'
+
+	// trailerValue is what the trailer of an accepted rise says: both figures, the rise and the reason it is accepted for.
+	export function trailerValue(reason String) returns String
+		return "{base.millis} -> {tip} ({self.change()}): {reason}"
+	end 'trailerValue'
+end 'Pair'
+
+// plusSign is what a figure's text does not say of itself.
+function plusSign(figure FullRangeFloat) returns String
+	if figure < 0.0 then return ""
+	return "+"
+end 'plusSign'
+
+// Comparison is what two figures come to. A rise of the recorded figures is no verdict: both sides are built again, and that second
+// pair alone decides, as held or not.
+export union Comparison
+	noBase
+	within(pair Pair)
+	risen(pair Pair)
+	didNotHold(pair Pair)
+	held(pair Pair)
+
+	// text is the one line that says it.
+	export function text() returns String
+		return match self 'comparison'
+			noBase gives "self compile: no base is recorded"
+			within(pair) gives "self compile: {pair.words()}"
+			risen(pair) gives "self compile: {pair.words()}: over the {riseLimitPercent:.0}% line, so both are measured again"
+			didNotHold(pair) gives "self compile, measured again: {pair.words()}: the rise did not hold"
+			held(pair) gives "self compile, measured again: {pair.words()}: the rise past {riseLimitPercent:.0}% held. Find the cause, or land with {acceptRiseFlag}<reason>"
+		end 'comparison'
+	end 'text'
+end 'Comparison'
+
+// compared is what the recorded figures come to: the tip's against its base's, where a base is recorded.
+export function compared(consumes base Option with Base, tip Millis) returns Comparison
+	match consumes base 'base'
+		some(found) then return judged(Pair.make(found, tip: tip))
+		none then return Comparison.noBase
+	end 'base'
+end 'compared'
+
+function judged(consumes pair Pair) returns Comparison
+	if pair.rose() then return Comparison.risen(pair)
+	return Comparison.within(pair)
+end 'judged'
+
+// measuredAgain is what the figures of both sides, built back to back, come to.
+export function measuredAgain(consumes pair Pair) returns Comparison
+	if pair.rose() then return Comparison.held(pair)
+	return Comparison.didNotHold(pair)
+end 'measuredAgain'

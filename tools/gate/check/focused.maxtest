@@ -685,7 +685,8 @@ test 'a skipped step is left out and named, and every other step is run'
 	let changed = "tools/gate/check/check.maxon"
 	let all = plannedNames(focusedOn(changed))
 	if not all.contains(suites.driverTasksStep) then panic("{changed} calls for no {suites.driverTasksStep}")
-	let steps = try planned(skipping(changed, step: suites.driverTasksStep), since: "HEAD") otherwise (error) 'refused'
+	var skipped = skipping(changed, step: suites.driverTasksStep)
+	let steps = try planned(skipped, since: "HEAD") otherwise (error) 'refused'
 		panic("the step is refused: {error.text()}")
 	end 'refused'
 	var left = StringArray.create(0)
@@ -711,7 +712,8 @@ end 'a skipped step that the selection has not is refused, naming the steps it h
 
 // refusalOfSkipping is the words with which the focused gate over the paths refuses to skip the step.
 function refusalOfSkipping(changed String, step String) returns String
-	_ = try planned(skipping(changed, step: step), since: "HEAD") otherwise (error) 'refused'
+	var run = skipping(changed, step: step)
+	_ = try planned(run, since: "HEAD") otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	panic("\"{step}\" is skipped")
@@ -757,3 +759,86 @@ test 'the corpus cases are built with debug info where their IR is verified'
 	end 'runs'
 	if flags.count() != 2 then panic("the corpus cases are run {flags.count()} times")
 end 'the corpus cases are built with debug info where their IR is verified'
+
+// driverTasksChange is a change that calls for `driver tasks`, and noDriverTasksChange one that does not.
+let driverTasksChange = "tools/gate/check/check.maxon"
+
+let noDriverTasksChange = "README.md"
+
+let noSuchRoot = "no-such-directory"
+
+// Asked is a focused gate that has planned, with what it planned.
+type Asked
+	var run as Focused
+	var steps as Candidates
+
+	static function make(consumes run Focused, consumes steps Candidates) returns Asked
+		return Asked{run: run, steps: steps}
+	end 'make'
+end 'Asked'
+
+// asking plans the focused gate over the change, which asks the source whether VS Code can be had.
+function asking(changed String, source suites.VSCodeSource) returns Asked
+	var run = focusedOn(changed)
+	run.vsCode = source.clone()
+	let steps = try planned(run, since: "HEAD") otherwise (error) 'failed'
+		panic("{changed}: {error.text()}")
+	end 'failed'
+	return Asked.make(run, steps: steps)
+end 'asking'
+
+function refusedSource() returns suites.VSCodeSource
+	return suites.VSCodeSource.answered(suites.VSCodeReach.unreachable("connect refused"))
+end 'refusedSource'
+
+test 'a focused gate that cannot have VS Code leaves install-extension to CI, and says so with the cause'
+	let asked = asking(driverTasksChange, source: refusedSource())
+	let line = "left to CI: install-extension (connect refused)"
+	if not asked.run.leftToCI().holds("install-extension") then panic("the run does not leave install-extension to CI")
+	if not asked.run.leftLine().holds(line) then panic("the run has no line \"{line}\"")
+	if not asked.run.suite.vsCodeUnavailable.holds("connect refused") then panic("the step is not told that VS Code cannot be had")
+	if not plannedNames(asked.run).contains(suites.driverTasksStep) then panic("{suites.driverTasksStep} is left out whole")
+	let words = passedWords(Option.none, left: asked.run.leftLine())
+	if words != "focused gate passed\n{line}\n" then panic("the end says \"{words}\"")
+end 'a focused gate that cannot have VS Code leaves install-extension to CI, and says so with the cause'
+
+test 'a focused gate that can have VS Code leaves nothing to CI'
+	for reach in [suites.VSCodeReach.cached, suites.VSCodeReach.reachable] 'had'
+		let asked = asking(driverTasksChange, source: suites.VSCodeSource.answered(reach.clone()))
+		if asked.run.leftToCI().isSome() or asked.run.leftLine().isSome() or asked.run.suite.vsCodeUnavailable.isSome() then panic("a task is left to CI")
+		let words = passedWords(Option.none, left: asked.run.leftLine())
+		if words != "focused gate passed\n" then panic("the end says \"{words}\"")
+	end 'had'
+end 'a focused gate that can have VS Code leaves nothing to CI'
+
+// A probe of no repository fails, so a plan that goes through asked nothing.
+test 'a focused gate without driver tasks asks nothing of VS Code'
+	_ = asking(noDriverTasksChange, source: suites.VSCodeSource.probe(noSuchRoot))
+	var skipped = skipping(driverTasksChange, step: suites.driverTasksStep)
+	skipped.vsCode = suites.VSCodeSource.probe(noSuchRoot)
+	_ = try planned(skipped, since: "HEAD") otherwise (error) 'asked'
+		panic("a run that skips {suites.driverTasksStep} asked: {error.text()}")
+	end 'asked'
+end 'a focused gate without driver tasks asks nothing of VS Code'
+
+test 'a probe that fails fails the focused gate before it runs a step'
+	var run = focusedOn(driverTasksChange)
+	run.vsCode = suites.VSCodeSource.probe(noSuchRoot)
+	_ = try planned(run, since: "HEAD") otherwise (error) 'failed'
+		if not error.text().startsWith("{suites.driverTasksStep}: ") then panic("the gate failed with \"{error.text()}\"")
+		return
+	end 'failed'
+	panic("the plan went through a probe that failed")
+end 'a probe that fails fails the focused gate before it runs a step'
+
+// The record of a rebased tip keeps what an earlier gate left out when the recheck proves nothing of it.
+test 'a recheck without driver tasks keeps what an earlier gate left to CI'
+	let earlier = Option.some("install-extension")
+	let without = asking(noDriverTasksChange, source: suites.VSCodeSource.probe(noSuchRoot))
+	if not without.run.leftStanding(without.steps, earlier: earlier).holds("install-extension") then panic("the earlier gate's left task is dropped")
+	if without.run.leftStanding(without.steps, earlier: Option.none).isSome() then panic("a task is left to CI that no gate left")
+	let had = asking(driverTasksChange, source: suites.VSCodeSource.answered(suites.VSCodeReach.cached))
+	if had.run.leftStanding(had.steps, earlier: earlier).isSome() then panic("a task that the recheck ran is still left to CI")
+	let refused = asking(driverTasksChange, source: refusedSource())
+	if not refused.run.leftStanding(refused.steps, earlier: Option.none).holds("install-extension") then panic("the recheck's own left task is dropped")
+end 'a recheck without driver tasks keeps what an earlier gate left to CI'

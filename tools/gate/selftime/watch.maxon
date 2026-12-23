@@ -36,8 +36,6 @@ let watchMinRows = 3
 // linesPerThousand is what the lines compiled are divided by for a figure per thousand lines.
 let linesPerThousand = 1000.0
 
-let percent = 100.0
-
 // lineSlack keeps a rise that equals its line within it, where the two, computed apart, differ in their last bits.
 let lineSlack = 0.000000001
 
@@ -160,11 +158,6 @@ function figureNames() returns String
 	return names.joined(separator: ", ")
 end 'figureNames'
 
-// percentOver is by how many percent the value is over the base.
-function percentOver(value FullRangeFloat, base FullRangeFloat) returns FullRangeFloat
-	return (value / base - 1.0) * percent
-end 'percentOver'
-
 function perThousandLines(value FullRangeFloat, lines Count) returns FullRangeFloat
 	return value / ((lines as FullRangeFloat) / linesPerThousand)
 end 'perThousandLines'
@@ -178,7 +171,7 @@ function spreadPercent(values sys.Figures) returns FullRangeFloat
 		if value > most then most = value
 	end 'values'
 	if most == least then return 0.0
-	return (most - least) / sys.median(values) * percent
+	return (most - least) / sys.median(values) * sys.percent
 end 'spreadPercent'
 
 function larger(a FullRangeFloat, b FullRangeFloat) returns FullRangeFloat
@@ -354,14 +347,14 @@ type Base
 		var judged = Judgement.unjudged(commit, perKiloline: sample.perKiloline, start: start)
 		if start.origin == Origin.first and window.count() < watchMinRows then return judged
 		judged.level = sys.median(window)
-		judged.rise = percentOver(sample.perKiloline, base: judged.level)
+		judged.rise = sys.percentOver(sample.perKiloline, base: judged.level)
 		judged.rows = window.count()
 		judged.rowsLine = self.rowsLine()
 		judged.runsLine = self.runsLine(sample.runs)
 		judged.outcome = outcomeOf(judged.rise, line: judged.line())
 		if judged.outcome != Outcome.rose or not standing.isSome() then return judged
 		let rise = standing.clone().unwrap()
-		if outcomeOf(percentOver(sample.perKiloline, base: rise.level), line: judged.line()) == Outcome.rose 'step'
+		if outcomeOf(sys.percentOver(sample.perKiloline, base: rise.level), line: judged.line()) == Outcome.rose 'step'
 			judged.over = Option.some(rise.since.clone())
 		end 'step' else 'same'
 			judged.since = Option.some(rise.since.clone())
@@ -412,7 +405,7 @@ type Base
 	// settle ends the standing rise where a row within the base's line has also come down past the line from the rise's level.
 	function settle(mutates self, sample Sample, line FullRangeFloat)
 		if not standing.isSome() then return
-		if outcomeOf(percentOver(sample.perKiloline, base: standing.clone().unwrap().level), line: line) == Outcome.fell then standing = Option.none
+		if outcomeOf(sys.percentOver(sample.perKiloline, base: standing.clone().unwrap().level), line: line) == Outcome.fell then standing = Option.none
 	end 'settle'
 
 	// takeControl judges a control's figure against that of the row of its commit, and begins the base at the control where they
@@ -427,7 +420,7 @@ type Base
 
 	function weigh(mutates self, again Sample, original Sample, control Row) returns ControlJudgement
 		let line = larger(self.rowsLine(), b: self.runsLine(larger(original.runs, b: again.runs)))
-		let change = percentOver(again.perKiloline, base: original.perKiloline)
+		let change = sys.percentOver(again.perKiloline, base: original.perKiloline)
 		let outcome = outcomeOf(change, line: line)
 		if outcome != Outcome.within then self.restart(again, at: Start.make(control.commit, origin: Origin.control, after: control.after))
 		return ControlJudgement.make(control, outcome: outcome, change: change, line: line)
