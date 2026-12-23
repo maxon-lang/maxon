@@ -8,8 +8,9 @@ let unreached = 0 as Count
 
 // ComponentWalk is Tarjan's walk of a graph. reached is the place of each node in the order that the walk came to it, from 1,
 // lowest the first place that the node leads back to, taken how many of its edges are followed, and open the nodes that are of
-// no component yet. path is the way from the root to where the walk is: a list, so that a long chain takes no stack.
-type ComponentWalk
+// no component yet. path is the way from the root to where the walk is: a list, so that a long chain takes no stack. A walk
+// takes a node's edges as it follows them, so it serves a graph that is found as it is walked (grow).
+export type ComponentWalk
 	var reached as Places
 	var lowest as Places
 	var taken as Places
@@ -18,11 +19,32 @@ type ComponentWalk
 	var path as Places
 	var last as Count
 
-	static function make(count Count) returns Self
+	export static function make(count Count) returns Self
 		return Self{reached: zeroed(count), lowest: zeroed(count), taken: zeroed(count), isOpen: ByteArray.create(count), open: Places.create(0), path: Places.create(0), last: unreached}
 	end 'make'
 
-	function enter(mutates self, node Count)
+	// grow adds one node to the graph, numbered past the others, which the walk has not come to.
+	export function grow(mutates self)
+		reached.push(unreached)
+		lowest.push(unreached)
+		taken.push(0)
+		isOpen.push(0)
+	end 'grow'
+
+	export function hasReached(node Count) returns bool
+		return itemAt(reached, at: node) != unreached
+	end 'hasReached'
+
+	// isWalking is whether a node is on the path, which at then gives the last of.
+	export function isWalking() returns bool
+		return path.count() > 0
+	end 'isWalking'
+
+	export function at() returns Count
+		return itemAt(path, at: predecessor(path.count()))
+	end 'at'
+
+	export function enter(mutates self, node Count)
 		last = successor(last)
 		setItemAt(reached, at: node, value: last)
 		setItemAt(lowest, at: node, value: last)
@@ -36,7 +58,7 @@ type ComponentWalk
 	end 'leadsBackTo'
 
 	// follow follows the next edge of node, of those in targets, and is false where none is left.
-	function follow(mutates self, node Count, targets Places) returns bool
+	export function follow(mutates self, node Count, targets Places) returns bool
 		let next = itemAt(taken, at: node)
 		if next >= targets.count() then return false
 		setItemAt(taken, at: node, value: successor(next))
@@ -50,11 +72,23 @@ type ComponentWalk
 	end 'follow'
 
 	// leave takes node, whose edges are followed, off the path, and is whether it and the nodes open after it are a component.
-	function leave(mutates self, node Count) returns bool
+	export function leave(mutates self, node Count) returns bool
 		_ = try path.pop() otherwise panic("table: the walk left a node it had not entered")
 		if path.count() > 0 then leadsBackTo(path.get(path.count() - 1), place: itemAt(lowest, at: node))
 		return itemAt(lowest, at: node) == itemAt(reached, at: node)
 	end 'leave'
+
+	// close takes the component that node, which leave said closes one, is the first of off the open nodes, into members.
+	export function close(mutates self, node Count, mutates members Places)
+		members.clear()
+		var closed = false
+		while not closed 'members'
+			let member = try open.pop() otherwise panic("table: a component without the node it is closed at")
+			setItemAt(isOpen, at: member, value: 0)
+			members.push(member)
+			closed = member == node
+		end 'members'
+	end 'close'
 end 'ComponentWalk'
 
 function zeroed(count Count) returns Places
@@ -68,18 +102,16 @@ export function componentsOf(edges NodeEdges) returns Places
 	var walk = ComponentWalk.make(edges.count())
 	var component = zeroed(edges.count())
 	var components = 0 as Count
+	var members = Places.create(0)
 	for root in 0 upto edges.count() 'roots'
 		if itemAt(walk.reached, at: root) != unreached then continue 'roots'
 		walk.enter(root)
-		while walk.path.count() > 0 'walk'
-			let node = walk.path.get(walk.path.count() - 1)
+		while walk.isWalking() 'walk'
+			let node = walk.at()
 			if walk.follow(node, targets: itemAt(edges, at: node)) or not walk.leave(node) then continue 'walk'
-			var closed = false
-			while not closed 'members'
-				let member = try walk.open.pop() otherwise panic("table: a component without the node it is closed at")
-				setItemAt(walk.isOpen, at: member, value: 0)
+			walk.close(node, members: members)
+			for member in members 'members'
 				setItemAt(component, at: member, value: components)
-				closed = member == node
 			end 'members'
 			components = successor(components)
 		end 'walk'

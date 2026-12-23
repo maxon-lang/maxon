@@ -2348,3 +2348,205 @@ test 'the test of a source form refuses only the loop whose own code the optimiz
 		expectCount(label, what: "refusals for the other class", got: judged(other, rule: HotLoops.test(floats.clone())).refusals.count(), want: 0)
 	end 'shapes'
 end 'the test of a source form refuses only the loop whose own code the optimized function was over in'
+
+// RoundShape is a counted loop that updates each of accs accumulators by a value t it carries, more of them than x64 has
+// registers, so that some are parameters in memory: where calls is set, t is what a call in the loop gives, made before the
+// updates where callsFirst is set and after them where not. readsFirst adds every accumulator up before the call, whose
+// argument that sum is.
+type RoundShape
+	var accs as Count
+	var calls as bool
+	var callsFirst as bool
+	var readsFirst as bool
+
+	static function make(accs Count, calls bool, callsFirst bool) returns RoundShape
+		return RoundShape{accs: accs, calls: calls, callsFirst: callsFirst, readsFirst: false}
+	end 'make'
+end 'RoundShape'
+
+// roundAccs is how many accumulators the loops of the back edge's tests carry.
+let roundAccs = 18
+
+// manyRoundAccs is how many accumulators the near linear test starts from.
+let manyRoundAccs = 200
+
+function mirRoundLoop(symbol String, shape RoundShape) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
+	var args = mirArgs2(mirConst(fn, value: 0), b: mirValue(fn, n: 1))
+	for j in 0 upto shape.accs 'start'
+		args.push(mirValue(fn, n: accStart(j)))
+	end 'start'
+	let head = CountedEntry.enter(fn, target: header, args: args)
+	let i = head.counter
+	let carry = table.itemAt(head.accs, at: 0)
+	let accs = mirListFrom(MRegList.create(0), rest: head.accs, start: 1)
+	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: body)
+	var seed = i
+	if shape.readsFirst then seed = mirSum(fn, first: carry, values: accs)
+	var added = carry
+	if shape.calls and shape.callsFirst then added = mirCallDouble(fn, value: seed)
+	var next = MRegList from [mirAddImm(fn, left: i, imm: 1)]
+	var sums = MRegList.create(0)
+	for acc in accs 'update'
+		sums.push(mirAdd(fn, left: acc, right: added))
+	end 'update'
+	var carried = added
+	if shape.calls and not shape.callsFirst then carried = mirCallDouble(fn, value: seed)
+	if not shape.calls then carried = mirAdd(fn, left: seed, right: seed)
+	next.push(carried)
+	mirJump(fn, target: header, args: mirListFrom(next, rest: sums, start: 0))
+	_ = fn.startBlock()
+	let total = mirSum(fn, first: carry, values: accs)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirRoundLoop'
+
+// roundExpected is what mirRoundLoop returns, worked out directly.
+function roundExpected(shape RoundShape) returns ExitCode
+	var a = accStarts(shape.accs)
+	var carry = 1 as FullRangeInt
+	for i in 0 upto spillIterations 'iterations'
+		var seed = i as FullRangeInt
+		if shape.readsFirst then seed = sumFrom(carry, a: a)
+		var doubled = wrapAdd(seed, b: seed)
+		var added = carry
+		if shape.calls and shape.callsFirst then added = doubled
+		for j in 0 upto a.count() 'update'
+			a.set(j, value: wrapAdd(a.get(j), b: added))
+		end 'update'
+		if shape.calls and shape.callsFirst 'called'
+			carry = added
+		end 'called' else 'after'
+			carry = doubled
+		end 'after'
+	end 'iterations'
+	return exitOf(sumFrom(carry, a: a))
+end 'roundExpected'
+
+// runRoundLoop spills a shape's loop, which fits, and runs it.
+function runRoundLoop(mutates p ast.Project, label String, shape RoundShape)
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirRoundLoop(ast.funcLinkName(p, fid: entry), shape: shape)
+	_ = spillOf(label, fn: fn)
+	runSpilledMir(p, fns: [fn, mirDouble()], entry: entry, name: "maxon_spill_{label}.exe", expectedCode: roundExpected(shape))
+end 'runRoundLoop'
+
+test 'values written after the call of their loop go round its back edge in memory'
+	var p = x64Project()
+	runRoundLoop(p, label: "writtenafter", shape: RoundShape.make(roundAccs, calls: true, callsFirst: true))
+end 'values written after the call of their loop go round its back edge in memory'
+
+test 'values read before the call of their loop go round its back edge in memory'
+	var p = x64Project()
+	runRoundLoop(p, label: "readbefore", shape: RoundShape.make(roundAccs, calls: true, callsFirst: false))
+end 'values read before the call of their loop go round its back edge in memory'
+
+test 'a loop with no call and no inner loop keeps its parameters in registers round the back edge'
+	var fn = mirRoundLoop("refused", shape: RoundShape.make(roundAccs, calls: false, callsFirst: false))
+	let refusal = onlyRefusal("nocall", fn: fn, rule: HotLoops.refuse)
+	expectCount("nocall", what: "values to remove", got: refusal.over, want: 8)
+end 'a loop with no call and no inner loop keeps its parameters in registers round the back edge'
+
+test 'a value read before the call of its loop and written after it stays in a register'
+	var shape = RoundShape.make(roundAccs, calls: true, callsFirst: true)
+	shape.readsFirst = true
+	var fn = mirRoundLoop("refused", shape: shape)
+	let refusal = onlyRefusal("readfirst", fn: fn, rule: HotLoops.refuse)
+	expectCount("readfirst", what: "values to remove", got: refusal.over, want: 7)
+end 'a value read before the call of its loop and written after it stays in a register'
+
+// roundWork spills a shape's loop and gives what it cost.
+function roundWork(shape RoundShape) returns SpillResult
+	var fn = mirRoundLoop("round", shape: shape)
+	var s = Spiller.new(ast.Target.windowsX64())
+	return spillFunction(fn, s: s, rule: HotLoops.refuse)
+end 'roundWork'
+
+test 'the walks of the values that go round a loop in memory stay near linear'
+	var shapes = RoundShape.make(manyRoundAccs, calls: true, callsFirst: true)
+	for side in 0 upto 3 'sides'
+		shapes.accs = manyRoundAccs
+		shapes.callsFirst = side != 1
+		shapes.readsFirst = side == 2
+		let small = roundWork(shapes)
+		shapes.accs = manyRoundAccs * 2
+		let large = roundWork(shapes)
+		let refusals = 1 as Count if shapes.readsFirst else 0 as Count
+		expectCount("round", what: "refusals", got: large.refusals.count(), want: refusals)
+		expectNearLinear("the walks round the back edge of side {side}", small: small.roundSteps, large: large.roundSteps)
+	end 'sides'
+end 'the walks of the values that go round a loop in memory stay near linear'
+
+// mirPassedPieces is a loop of two blocks, each over its pool by the values it sums, whose header's q only the jump between
+// them reads, giving it to the second one's p, and whose next q is the header's r, reloaded after the call at the end.
+function mirPassedPieces(symbol String) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let second = 3 as MBlockID
+	let exit = 4 as MBlockID
+	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
+	let zero = mirConst(fn, value: 0)
+	let one = mirValue(fn, n: 1)
+	let two = mirValue(fn, n: 2)
+	let head = CountedEntry.enter(fn, target: header, args: mirArgs3(zero, b: one, c: two))
+	let i = head.counter
+	let q = table.itemAt(head.accs, at: 0)
+	let r = table.itemAt(head.accs, at: 1)
+	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: 2 as MBlockID)
+	let above = mirAddImm(fn, left: i, imm: 1)
+	var first = mirStairs(fn, first: above, count: x64Pool)
+	let lowest = try first.pop() otherwise panic("a sum starts from a value")
+	let sum = mirSum(fn, first: lowest, values: first)
+	let p = table.itemAt(mirEnter(fn, target: second, args: MRegList from [q]), at: 0)
+	let past = mirAddImm(fn, left: sum, imm: 1)
+	let others = mirStairs(fn, first: past, count: x64Pool)
+	let total = mirSum(fn, first: p, values: others)
+	let doubled = mirCallDouble(fn, value: total)
+	let step = mirAddImm(fn, left: i, imm: 1)
+	var back = mirArgs2(step, b: r)
+	let tripled = mirAdd(fn, left: total, right: doubled)
+	back.push(tripled)
+	mirJump(fn, target: header, args: back)
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: r)
+	fn.endBlock()
+	return fn
+end 'mirPassedPieces'
+
+function passedPiecesExpected() returns ExitCode
+	var q = 1 as FullRangeInt
+	var r = 2 as FullRangeInt
+	for i in 0 upto spillIterations 'iterations'
+		let sum = stairsSum((i + 1) as FullRangeInt)
+		let total = wrapAdd(q, b: stairsSum(wrapAdd(sum, b: 1)))
+		q = r
+		r = wrapAdd(total, b: wrapAdd(total, b: total))
+	end 'iterations'
+	return exitOf(r)
+end 'passedPiecesExpected'
+
+// stairsSum is the sum of the x64Pool values that mirStairs makes from first.
+function stairsSum(first FullRangeInt) returns FullRangeInt
+	var step = first
+	var sum = first
+	for k in 1 upto x64Pool 'steps'
+		step = wrapAdd(step, b: k as FullRangeInt)
+		sum = wrapAdd(sum, b: step)
+	end 'steps'
+	return sum
+end 'stairsSum'
+
+test 'a walk answers no for a piece that a split of its round made'
+	// The sweep takes q out of its register in the first block, which renames the argument of the jump after it to a reload
+	// that the round makes, and then asks of p, the parameter that jump gives it to, in the second.
+	var p = x64Project()
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirPassedPieces(ast.funcLinkName(p, fid: entry))
+	_ = spillUnder("pieces", fn: fn, convs: Conventions.keeping(ast.Target.windowsX64(), calleeSaved: 0), rule: HotLoops.spill)
+	runSpilledMir(p, fns: [fn, mirDouble()], entry: entry, name: "maxon_spill_pieces.exe", expectedCode: passedPiecesExpected())
+end 'a walk answers no for a piece that a split of its round made'

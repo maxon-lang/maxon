@@ -1,0 +1,462 @@
+// What Relief.round takes. At a point of a hot block still over its pool, once the inner loops and the calls have taken
+// what they put in memory (loopTier, Relief.calls), a value leaves its register where the program goes round the loop's
+// back edge with it in memory anyway:
+//
+// 1. on its way to memory (storedFirst): on every hot path that stays in the innermost loop around the point, the value, or
+//    the parameter an edge gives it to, is stored before anything reads it, and some path does store it. A path on which it
+//    dies unstored says no;
+// 2. just out of memory (loadedLast): a parameter nothing has read up to the point, for which every hot edge of the loop
+//    passes a reload that nothing else reads.
+//
+// The store that paramsToMemory puts on an edge for a parameter in memory is the compiler's choice, no call's and no inner
+// loop's: it counts only where a call that clobbers the class lies between it and the next reload of its slot that is read.
+// A reload of such a slot counts only where every store of the loop into the slot is of a reload that nothing else reads.
+//
+// Every answer is of the function as the round's liveness holds it, so a walk answers no where it meets what a split of
+// the round has made, renamed or deleted: a later round asks again. What is found of a node is kept for the round, what
+// was found before a split among it, and a node is expanded once, so the walks of a round are linear in the pairs of a
+// value and a block that they pass.
+
+// pathBad is a node from which a path reads the value, or loses it, before what the walk looks for; pathFound one from
+// which some path meets it: a store, a reload or a call.
+let pathBad = 1 as Count
+
+let pathFound = 2 as Count
+
+// PathKind is what a node of the walks asks, of its index, block and loop.
+enum PathKind
+	// from: whether the value index, held in a register where block starts, is stored before it is read.
+	from
+	// past: as from, past the instruction whose position stands for the block, where the value is in a register at it.
+	past
+	// loaded: whether the parameter index comes out of memory on every hot edge of loop.
+	loaded
+	// slotFrom: whether a call comes before a read reload of the slot of index (slotKey), from the start of block.
+	slotFrom
+	// stored: as slotFrom, from the store at the instruction index, into the slot of a parameter in memory. A node that
+	// reaches one asks that it be found and not bad.
+	stored
+	// slotLoaded: whether every hot store of loop into the slot index is of a reload that nothing else reads.
+	slotLoaded
+end 'PathKind'
+
+typealias PathKinds = Array with PathKind
+
+// RoundWalks is the graph of what the walks of one round have asked, answered by the components of the graph, and what they
+// read of the function once a round.
+type RoundWalks
+	var ids as table.IntMap with Count
+	var kinds as PathKinds
+	var indexes as project.CountList
+	var blocks as project.CountList
+	var loops as project.CountList
+	// What is found of each node, the union of all it reaches once its component is closed; the nodes it leads to, once it is
+	// expanded, which gathers them in found; and the walk that finds the components, with the nodes of the one it closes.
+	var flags as project.CountList
+	var edges as table.NodeEdges
+	var expanded as BoolList
+	var found as project.CountList
+	var walk as table.ComponentWalk
+	var members as project.CountList
+	// The stores and the read reloads of each slot, each in the order of the instructions, and each parameter's place in its
+	// block's parameters, noDistance where a register is no parameter.
+	var spills as table.Csr
+	var reads as table.Csr
+	var placeOf as project.CountList
+	// takes is the values, by register, that a walk could accept at some point: the others are never gathered.
+	var takes as BoolList
+	// How many places a node's block and loop have: instructions and loops of the function, one past each.
+	var blockSpan as Count
+	var loopSpan as Count
+
+	static function new() returns RoundWalks
+		return RoundWalks{ids: table.IntMap.new(), kinds: PathKinds.create(0), indexes: project.CountList.create(0), blocks: project.CountList.create(0), loops: project.CountList.create(0), flags: project.CountList.create(0), edges: table.NodeEdges.create(0), expanded: BoolList.create(0), found: project.CountList.create(0), walk: table.ComponentWalk.make(0), members: project.CountList.create(0), spills: table.Csr.new(), reads: table.Csr.new(), placeOf: project.CountList.create(0), takes: BoolList.create(0), blockSpan: 1, loopSpan: 1}
+	end 'new'
+
+	function clear(mutates self)
+		ids = table.IntMap.new()
+		kinds.clear()
+		indexes.clear()
+		blocks.clear()
+		loops.clear()
+		flags.clear()
+		edges.clear()
+		expanded.clear()
+		found.clear()
+		walk = table.ComponentWalk.make(0)
+	end 'clear'
+
+	// follow adds to what the node being expanded leads to the node that asks kind of index at block in loop.
+	function follow(mutates self, kind PathKind, index Count, block Count, loop Count)
+		let n = self.node(kind, index: index, block: block, loop: loop)
+		found.push(n)
+	end 'follow'
+
+	// node is the node that asks kind of index at block in loop, made at its first asking.
+	function node(mutates self, kind PathKind, index Count, block Count, loop Count) returns Count
+		let kindCount = addCounts(PathKind.slotLoaded.ordinal, b: 1)
+		let place = try ((index * blockSpan + block) * loopSpan + loop) * kindCount otherwise panic("backend: a path node past a word")
+		let key = addCounts(place, b: kind.ordinal)
+		var at as Count
+		if ids.find(key, slot: at) then return ids.valueAt(at)
+		let n = kinds.count()
+		ids.insert(key, value: n)
+		kinds.push(kind)
+		indexes.push(index)
+		blocks.push(block)
+		loops.push(loop)
+		flags.push(0)
+		edges.push(table.Places.create(0))
+		expanded.push(false)
+		walk.grow()
+		return n
+	end 'node'
+
+	// close closes the component that node is the first of: each of its nodes is found what they and all they lead to say.
+	function close(mutates self, node Count)
+		walk.close(node, members: members)
+		var says = 0 as Count
+		for m in members 'own'
+			says = says or table.itemAt(flags, at: m)
+			for c in table.itemAt(edges, at: m) 'edges'
+				says = says or self.given(c)
+			end 'edges'
+		end 'own'
+		for m in members 'settled'
+			table.setItemAt(flags, at: m, value: says)
+		end 'settled'
+	end 'close'
+
+	// given is what node c says to a node that leads to it.
+	function given(c Count) returns Count
+		let says = table.itemAt(flags, at: c)
+		if table.itemAt(kinds, at: c) != PathKind.stored then return says
+		if says == pathFound then return 0
+		return pathBad
+	end 'given'
+end 'RoundWalks'
+
+// findRound finds what the walks of a round read, and takes: the values that a path gives to a store that could count, and
+// those that a parameter or a reload could give back from memory.
+function findRound(fn MirFunction, mutates s Spiller)
+	s.walks.clear()
+	s.walks.blockSpan = addCounts(fn.instrs.count(), b: fn.blocks.count())
+	s.walks.loopSpan = table.successor(s.graph.loops.loopCount())
+	let values = s.lv.vregCount()
+	table.resetCounts(s.walks.placeOf, n: values)
+	for v in 0 upto values 'none'
+		table.setItemAt(s.walks.placeOf, at: v, value: noDistance)
+	end 'none'
+	for b in 0 upto fn.blocks.count() 'blocks'
+		for p in 0 upto fn.blockAt(b).paramCount 'params'
+			table.setItemAt(s.walks.placeOf, at: vregIndex(fn.paramOf(fn.blockAt(b), i: p)), value: p)
+		end 'params'
+	end 'blocks'
+	indexSlots(fn, s: s)
+	s.walks.takes = BoolList.create(values, zeroed: true)
+	takeStored(fn, s: s)
+	takeLoaded(fn, s: s)
+end 'findRound'
+
+// indexSlots lists each slot's stores and the reloads of it that something reads.
+function indexSlots(fn MirFunction, mutates s Spiller)
+	var spillSlots = project.CountList.create(0)
+	var spillAt = project.CountList.create(0)
+	var readSlots = project.CountList.create(0)
+	var readAt = project.CountList.create(0)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.instrAt(k).kind == MKind.spill 'spill'
+			spillSlots.push(spillSlotOf(fn.instrAt(k)) as Count)
+			spillAt.push(k)
+		end 'spill' else if fn.instrAt(k).kind == MKind.reload 'reload'
+			let r = fn.instrAt(k).a
+			if not s.isMade(r) and s.lv.usesOf.rowLength(vregIndex(r)) == 0 then continue 'instrs'
+			readSlots.push(spillSlotOf(fn.instrAt(k)) as Count)
+			readAt.push(k)
+		end 'reload'
+	end 'instrs'
+	s.walks.spills.build(spillSlots, targets: spillAt, nodes: s.slots)
+	s.walks.reads.build(readSlots, targets: readAt, nodes: s.slots)
+end 'indexSlots'
+
+// takeStored marks the values with a use that stores them into their own slot, or into a parameter's where no path reads
+// the slot first within the innermost loop of the store, and every argument of an edge that gives one to a parameter.
+function takeStored(fn MirFunction, mutates s Spiller)
+	var found = project.CountList.create(0)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.instrAt(k).kind != MKind.spill then continue 'instrs'
+		let a = fn.instrAt(k).a
+		if s.isMade(a) or table.itemAt(s.walks.takes, at: vregIndex(a)) then continue 'instrs'
+		let l = s.graph.loops.loopOfAt(s.graph.blockAtAt(k))
+		if l == ir.noLoop then continue 'instrs'
+		if not s.storesOwn(fn, k: k, r: a) 'edge'
+			let n = s.walks.node(PathKind.stored, index: k, block: 0, loop: countOfIndex(l))
+			if (settle(fn, s: s, root: n) and pathBad) != 0 then continue 'instrs'
+		end 'edge'
+		table.setItemAt(s.walks.takes, at: vregIndex(a), value: true)
+		found.push(vregIndex(a))
+	end 'instrs'
+	var at = 0 as Count
+	while at < found.count() 'walk'
+		let p = table.itemAt(found, at: at)
+		at = table.successor(at)
+		let place = table.itemAt(s.walks.placeOf, at: p)
+		if place == noDistance then continue 'walk'
+		let y = countOfIndex(s.lv.defBlockAt(p))
+		for q in s.graph.graph.pred.rowStart(y) upto s.graph.graph.pred.rowEnd(y) 'preds'
+			let last = table.predecessor(fn.blockAt(s.graph.graph.pred.entryAt(q)).endAt)
+			if not isEdgeJump(fn.instrAt(last)) then continue 'preds'
+			let a = fn.argOf(fn.edgeAt(refIndex(fn.instrAt(last))).clone(), i: place)
+			if not isVirtual(a) or s.isMade(a) or table.itemAt(s.walks.takes, at: vregIndex(a)) then continue 'preds'
+			table.setItemAt(s.walks.takes, at: vregIndex(a), value: true)
+			found.push(vregIndex(a))
+		end 'preds'
+	end 'walk'
+end 'takeStored'
+
+// takeLoaded marks the parameters that an edge gives a reload read by nothing else, or such a parameter, and the reloads
+// of a slot that some store puts a reload into.
+function takeLoaded(fn MirFunction, mutates s Spiller)
+	var storesReload = BoolList.create(s.slots, zeroed: true)
+	for k in 0 upto fn.instrs.count() 'stores'
+		if fn.instrAt(k).kind != MKind.spill then continue 'stores'
+		let a = fn.instrAt(k).a
+		if s.isMade(a) or not isReloaded(fn, s: s, r: a) then continue 'stores'
+		table.setItemAt(storesReload, at: spillSlotOf(fn.instrAt(k)) as Count, value: true)
+	end 'stores'
+	var given = project.CountList.create(0)
+	for k in 0 upto fn.instrs.count() 'reloads'
+		if fn.instrAt(k).kind != MKind.reload then continue 'reloads'
+		let r = fn.instrAt(k).a
+		if s.isMade(r) or s.lv.usesOf.rowLength(vregIndex(r)) == 0 then continue 'reloads'
+		if table.itemAt(storesReload, at: spillSlotOf(fn.instrAt(k)) as Count) then table.setItemAt(s.walks.takes, at: vregIndex(r), value: true)
+		given.push(vregIndex(r))
+	end 'reloads'
+	var seen = BoolList.create(s.lv.vregCount(), zeroed: true)
+	var at = 0 as Count
+	while at < given.count() 'walk'
+		let a = table.itemAt(given, at: at)
+		at = table.successor(at)
+		if s.lv.usesOf.rowLength(a) != 1 then continue 'walk'
+		let u = s.entryAt(s.lv.usesOf.rowStart(a))
+		let slot = s.lv.recordSlotAt(s.lv.usesOf.entryAt(s.lv.usesOf.rowStart(a)))
+		if slot < firstListUse or not isEdgeJump(fn.instrAt(u)) then continue 'walk'
+		let edge = fn.edgeAt(refIndex(fn.instrAt(u))).clone()
+		let p = vregIndex(fn.paramOf(fn.blockAt(edge.target as Count), i: slot - firstListUse))
+		if table.itemAt(seen, at: p) then continue 'walk'
+		table.setItemAt(seen, at: p, value: true)
+		table.setItemAt(s.walks.takes, at: p, value: true)
+		given.push(p)
+	end 'walk'
+end 'takeLoaded'
+
+function isReloaded(fn MirFunction, s Spiller, r MReg) returns bool
+	let d = s.lv.defAtAt(vregIndex(r))
+	return d != noDef and fn.instrAt(countOfIndex(d)).kind == MKind.reload
+end 'isReloaded'
+
+// goesRound is whether r, in a register at the instruction at k of block b, may leave it for Relief.round.
+function goesRound(fn MirFunction, mutates s Spiller, r MReg, b Count, k Count) returns bool
+	s.result.roundSteps = table.successor(s.result.roundSteps)
+	let l = s.graph.loops.loopOfAt(b)
+	if l == ir.noLoop or s.isMade(r) then return false
+	let loop = countOfIndex(l)
+	return storedFirst(fn, s: s, r: r, k: k, loop: loop) or loadedLast(fn, s: s, r: r, k: k, loop: loop)
+end 'goesRound'
+
+// storedFirst is whether every hot path past the instruction at k of block b that stays in loop stores r, or the parameter
+// an edge gives it to, before anything reads it, and some path stores it.
+function storedFirst(fn MirFunction, mutates s Spiller, r MReg, k Count, loop Count) returns bool
+	let n = s.walks.node(PathKind.past, index: vregIndex(r), block: k, loop: loop)
+	return settle(fn, s: s, root: n) == pathFound
+end 'storedFirst'
+
+// successorsOf pushes on the walks' successors the nodes that follow r past the end of block x, along the hot edges that
+// stay in loop, and is false where a path loses it unstored or, stored in x, reads it from its register.
+function successorsOf(fn MirFunction, mutates s Spiller, r MReg, x Count, loop Count, stored bool) returns bool
+	let v = vregIndex(r)
+	let last = table.predecessor(fn.blockAt(x).endAt)
+	let jumps = isEdgeJump(fn.instrAt(last))
+	for q in s.graph.graph.succ.rowStart(x) upto s.graph.graph.succ.rowEnd(x) 'succs'
+		let y = s.graph.graph.succ.entryAt(q)
+		if s.graph.coldAt(y) or not s.graph.loops.holds(loop, node: y) then continue 'succs'
+		var goes = false
+		if s.lv.enters(y, v: v) 'through'
+			if stored then return false
+			goes = true
+			s.walks.follow(PathKind.from, index: v, block: y, loop: loop)
+		end 'through'
+		if jumps 'edge'
+			var e = s.firstEntryFrom(v, at: last)
+			while e < s.lv.usesOf.rowEnd(v) and s.entryAt(e) == last 'args'
+				s.result.roundSteps = table.successor(s.result.roundSteps)
+				let slot = s.lv.recordSlotAt(s.lv.usesOf.entryAt(e))
+				e = table.successor(e)
+				// An argument that a split of the round renamed is a piece's, whose way on is not known yet.
+				if useOperand(fn, k: last, slot: slot) != r then return false
+				let p = fn.paramOf(fn.blockAt(y), i: try slot - firstListUse otherwise panic("backend: a jump that reads a register operand"))
+				if s.lv.usesOf.rowLength(vregIndex(p)) == 0 then continue 'args'
+				goes = true
+				s.walks.follow(PathKind.from, index: vregIndex(p), block: y, loop: loop)
+			end 'args'
+		end 'edge'
+		if not goes and not stored then return false
+	end 'succs'
+	return true
+end 'successorsOf'
+
+// slotKey names a slot with the class of the register its stores write it from.
+function slotKey(fn MirFunction, u Count) returns Count
+	let c = classIndex(fn.classAt(vregIndex(fn.instrAt(u).a)))
+	return addCounts(pointSlots(spillSlotOf(fn.instrAt(u)) as Count), b: c)
+end 'slotKey'
+
+// slotAhead reads block x from the instruction from on for the slot and class of key: found where a call that clobbers the
+// class comes first, bad where a reload that something reads does, and else what the hot successors in loop say, pushed on
+// the walks' successors.
+function slotAhead(fn MirFunction, mutates s Spiller, key Count, x Count, from Count, loop Count) returns Count
+	s.result.roundSteps = table.successor(s.result.roundSteps)
+	let slot = key / classCount
+	let endAt = fn.blockAt(x).endAt
+	var call = noDistance as Count
+	if from < endAt then call = s.callFromAt(addCounts(pointSlots(from), b: key mod classCount))
+	let at = s.walks.reads.firstAtLeast(slot, value: from)
+	var read = noDistance as Count
+	if at < s.walks.reads.rowEnd(slot) then read = s.walks.reads.entryAt(at)
+	if read < endAt and read < call then return pathBad
+	if call < endAt then return pathFound
+	for q in s.graph.graph.succ.rowStart(x) upto s.graph.graph.succ.rowEnd(x) 'succs'
+		let y = s.graph.graph.succ.entryAt(q)
+		if s.graph.coldAt(y) or not s.graph.loops.holds(loop, node: y) then continue 'succs'
+		s.walks.follow(PathKind.slotFrom, index: key, block: y, loop: loop)
+	end 'succs'
+	return 0
+end 'slotAhead'
+
+// loadedLast is whether r, a parameter unread up to the instruction at k, came out of memory on every hot edge of loop that
+// gives it a value: each argument is a reload that nothing else reads, or such a parameter; or, where r is the reload that a
+// parameter in memory is, every hot store of the loop into its slot is of such a reload.
+function loadedLast(fn MirFunction, mutates s Spiller, r MReg, k Count, loop Count) returns bool
+	let v = vregIndex(r)
+	for e in s.lv.usesOf.rowStart(v) upto s.lv.usesOf.rowEnd(v) 'uses'
+		let u = s.entryAt(e)
+		if u > k then break 'uses'
+		s.result.roundSteps = table.successor(s.result.roundSteps)
+		if not s.graph.coldAt(s.graph.blockAtAt(u)) and fn.instrAt(u).kind != MKind.spill then return false
+	end 'uses'
+	var kind = PathKind.loaded
+	var index = v
+	if isReloaded(fn, s: s, r: r) 'slot'
+		kind = PathKind.slotLoaded
+		index = spillSlotOf(fn.instrAt(countOfIndex(s.lv.defAtAt(v)))) as Count
+	end 'slot'
+	let n = s.walks.node(kind, index: index, block: 0, loop: loop)
+	return settle(fn, s: s, root: n) == pathFound
+end 'loadedLast'
+
+// expand reads what node n asks of its own, gives it, and pushes the nodes it follows on the walks' successors.
+function expand(fn MirFunction, mutates s Spiller, n Count) returns Count
+	s.result.roundSteps = table.successor(s.result.roundSteps)
+	let index = table.itemAt(s.walks.indexes, at: n)
+	let block = table.itemAt(s.walks.blocks, at: n)
+	let loop = table.itemAt(s.walks.loops, at: n)
+	return match table.itemAt(s.walks.kinds, at: n) 'kind'
+		from gives expandFrom(fn, s: s, r: vregAt(index), x: block, from: fn.blockAt(block).first, loop: loop)
+		past gives expandFrom(fn, s: s, r: vregAt(index), x: s.graph.blockAtAt(block), from: table.successor(block), loop: loop)
+		loaded gives expandLoaded(fn, s: s, v: index, loop: loop)
+		slotFrom gives slotAhead(fn, s: s, key: index, x: block, from: fn.blockAt(block).first, loop: loop)
+		stored gives slotAhead(fn, s: s, key: slotKey(fn, u: index), x: s.graph.blockAtAt(index), from: table.successor(index), loop: loop)
+		slotLoaded gives expandSlotLoaded(fn, s: s, slot: index, loop: loop)
+	end 'kind'
+end 'expand'
+
+// expandFrom follows r, held in a register, from the instruction from of block x: bad where one reads it before it is
+// stored, found where one stores it, and on to what follows the block. A use that stores it in a parameter's slot asks of
+// the slot through a node of its own, one of the successors, since settle walks one graph and does not call itself.
+function expandFrom(fn MirFunction, mutates s Spiller, r MReg, x Count, from Count, loop Count) returns Count
+	let v = vregIndex(r)
+	let endAt = fn.blockAt(x).endAt
+	var found = 0 as Count
+	var e = s.firstEntryFrom(v, at: from)
+	while e < s.lv.usesOf.rowEnd(v) and s.entryAt(e) < endAt 'uses'
+		s.result.roundSteps = table.successor(s.result.roundSteps)
+		let u = s.entryAt(e)
+		if s.deletedAt(u) or useOperand(fn, k: u, slot: s.lv.recordSlotAt(s.lv.usesOf.entryAt(e))) != r then return pathBad
+		if fn.instrAt(u).kind == MKind.spill 'store'
+			if not s.storesOwn(fn, k: u, r: r) then s.walks.follow(PathKind.stored, index: u, block: 0, loop: loop)
+			found = pathFound
+		end 'store' else if not isUnconditionalJump(fn.instrAt(u)) 'read'
+			return pathBad
+		end 'read'
+		e = table.successor(e)
+	end 'uses'
+	if not successorsOf(fn, s: s, r: r, x: x, loop: loop, stored: found != 0) then return pathBad
+	return found
+end 'expandFrom'
+
+// expandLoaded follows the parameter v back over the hot edges of loop.
+function expandLoaded(fn MirFunction, mutates s Spiller, v Count, loop Count) returns Count
+	let place = table.itemAt(s.walks.placeOf, at: v)
+	let y = countOfIndex(s.lv.defBlockAt(v))
+	if place == noDistance or s.lv.defAtAt(v) != noDef or not s.graph.loops.holds(loop, node: y) then return pathBad
+	var found = 0 as Count
+	for q in s.graph.graph.pred.rowStart(y) upto s.graph.graph.pred.rowEnd(y) 'preds'
+		s.result.roundSteps = table.successor(s.result.roundSteps)
+		let x = s.graph.graph.pred.entryAt(q)
+		if not s.graph.graph.reachedAt(x) or s.graph.coldAt(x) or not s.graph.loops.holds(loop, node: x) then continue 'preds'
+		let last = table.predecessor(fn.blockAt(x).endAt)
+		if not isEdgeJump(fn.instrAt(last)) then return pathBad
+		let a = fn.argOf(fn.edgeAt(refIndex(fn.instrAt(last))).clone(), i: place)
+		let said = fromMemory(fn, s: s, a: a)
+		if said == pathBad then return pathBad
+		if said == 0 'param'
+			s.walks.follow(PathKind.loaded, index: vregIndex(a), block: 0, loop: loop)
+			continue 'preds'
+		end 'param'
+		found = pathFound
+	end 'preds'
+	return found
+end 'expandLoaded'
+
+// fromMemory is what an edge or a store that takes a says of it: found for a reload that nothing else reads, 0 for a
+// parameter that nothing else reads, whose own edges say, and bad for anything else, a piece of the round among them.
+function fromMemory(fn MirFunction, s Spiller, a MReg) returns Count
+	if s.isMade(a) or s.lv.usesOf.rowLength(vregIndex(a)) != 1 then return pathBad
+	if s.lv.defAtAt(vregIndex(a)) == noDef then return 0
+	if isReloaded(fn, s: s, r: a) then return pathFound
+	return pathBad
+end 'fromMemory'
+
+function expandSlotLoaded(fn MirFunction, mutates s Spiller, slot Count, loop Count) returns Count
+	var found = 0 as Count
+	for e in s.walks.spills.rowStart(slot) upto s.walks.spills.rowEnd(slot) 'stores'
+		s.result.roundSteps = table.successor(s.result.roundSteps)
+		let k = s.walks.spills.entryAt(e)
+		let b = s.graph.blockAtAt(k)
+		if not s.graph.graph.reachedAt(b) or s.graph.coldAt(b) or not s.graph.loops.holds(loop, node: b) then continue 'stores'
+		if s.deletedAt(k) or fromMemory(fn, s: s, a: fn.instrAt(k).a) != pathFound then return pathBad
+		found = pathFound
+	end 'stores'
+	return found
+end 'expandSlotLoaded'
+
+// settle is what node root and all it reaches give. The graph has cycles, where a loop passes a value on unchanged, and the
+// nodes of one component give the same, each settled once all that it leads to are.
+function settle(fn MirFunction, mutates s Spiller, root Count) returns Count
+	if s.walks.walk.hasReached(root) then return table.itemAt(s.walks.flags, at: root)
+	if not s.callsFound then s.findCalls(fn)
+	s.walks.walk.enter(root)
+	while s.walks.walk.isWalking() 'walk'
+		let n = s.walks.walk.at()
+		if not table.itemAt(s.walks.expanded, at: n) 'expand'
+			table.setItemAt(s.walks.expanded, at: n, value: true)
+			s.walks.found.clear()
+			let own = expand(fn, s: s, n: n)
+			table.setItemAt(s.walks.flags, at: n, value: own)
+			table.setItemAt(s.walks.edges, at: n, value: s.walks.found.clone())
+		end 'expand'
+		if s.walks.walk.follow(n, targets: table.itemAt(s.walks.edges, at: n)) or not s.walks.walk.leave(n) then continue 'walk'
+		s.walks.close(n)
+	end 'walk'
+	return table.itemAt(s.walks.flags, at: root)
+end 'settle'

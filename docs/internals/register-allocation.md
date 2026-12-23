@@ -24,7 +24,7 @@ For each function, `selectFunction` (`maxon-bin/backend/isel.maxon`) runs:
    - **Spilling (`spillFunction`, `maxon-bin/backend/spill.maxon`):** `prepareBlocks` (RPO, splits critical
      edges and multi-successor edges with arguments, inserts loop preheaders, computes loop depths and cold
      blocks in `liveness.maxon`) -> `paramsToMemory` -> `loopTier` -> `sweepRounds` (`constants`, `calls`,
-     `lengthened` when `fn.lengthened` is non-empty, and `stacked`) -> `E5001` hot-loop check (`refuseHotLoops`,
+     `lengthened` when `fn.lengthened` is non-empty, `stacked` and `round`) -> `E5001` hot-loop check (`refuseHotLoops`,
      when `rule != HotLoops.spill`) -> `sweepRounds(all)` (when unrefused and `rule` asks for more than the
      verdict, which `HotLoops.test` and `HotLoops.trace` do not) -> sets `fn.spillSlots`.
    - **Pressure verification (`--verify-ir`):** `verifyPressureUnder` (`maxon-bin/backend/pressure.maxon`).
@@ -88,14 +88,18 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   definition. The arguments that go in registers do count. So on x64 a loop that carries ten floats across a call with seven or more float
   arguments is refused, one xmm register over whatever the number of arguments: the call keeps ten registers,
   six arguments go in the other six, and the value that the next is pushed from needs one more.
+  Nor is a value that goes round a hot loop in memory anyway: `Relief.round` splits, at a point still over its pool, a
+  value that every hot path stores before reading it, or a parameter still unread that every hot edge of the loop
+  reloads for it (`maxon-bin/backend/backedge.maxon`). A call or an inner loop has it in memory; only the back edge would hold it in
+  a register.
 
 ## Liveness, spilling and rematerialization
 
 `Liveness` (`maxon-bin/backend/liveness.maxon`) walks backward from uses to definitions with no fixpoint
 (`compute`) and updates incrementally across spill rounds (`recompute` over `moved` + `touched`).
 
-`spillFunction` (`maxon-bin/backend/spill.maxon`) runs up to seven ordered stages (`loopTier`, `Relief.constants`,
-`Relief.calls`, `Relief.lengthened` when `fn.lengthened` is non-empty, `Relief.stacked`, `refuseHotLoops` when
+`spillFunction` (`maxon-bin/backend/spill.maxon`) runs up to eight ordered stages (`loopTier`, `Relief.constants`,
+`Relief.calls`, `Relief.lengthened` when `fn.lengthened` is non-empty, `Relief.stacked`, `Relief.round`, `refuseHotLoops` when
 `rule != HotLoops.spill`, and `Relief.all` when unrefused and the verdict alone is not asked) with dirty-block
 skipping and a safety cap `roundLimit(fn) = fn.blocks.count() + 64`. Victims are ranked by tier
 (`tierConstant`, `tierStored`, `tierPlain`, `tierHotInLoop`), breaking ties by farthest next use.
