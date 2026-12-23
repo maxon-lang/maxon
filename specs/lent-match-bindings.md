@@ -190,9 +190,9 @@ end 'main'
 error E3926: specs/lent-match-bindings/error.the-subject-is-a-lent-try-with-a-fallback-made-here.maxon:11:24: 'w' is part of the subject of its 'match': 'wordsOf' returns a borrowed place, and what its 'try' falls back to is a value made here, which nothing owns once it returns; leave on a failure, as 'otherwise panic(..)' does, or fall back to a parameter, or a field or an element of one, or declare 'returns T' to give a value
 ```
 
-<!-- test: error.a-binding-returned-as-an-interface-value -->
-### A binding returned as an interface value
-The interface value is a box made at the return, which nothing owns.
+<!-- test: error.a-binding-of-a-local-returned-as-an-interface-value -->
+### A binding of a local returned as an interface value
+The interface value is a box made at the return, which names what the binding does, in the local.
 
 ```maxon
 interface Speaks
@@ -216,7 +216,8 @@ union Pet
 	nothing
 end 'Pet'
 
-function petOf(pet Pet) returns borrowed Speaks
+function petOf() returns borrowed Speaks
+	let pet = Pet.some(Dog.make())
 	match pet 'held'
 		some(d) then return d
 		nothing then panic("nothing")
@@ -224,13 +225,12 @@ function petOf(pet Pet) returns borrowed Speaks
 end 'petOf'
 
 function main() returns ExitCode
-	let pet = Pet.some(Dog.make())
-	print("{petOf(pet).speak()}\n")
+	print("{petOf().speak()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-binding-returned-as-an-interface-value.maxon:25:23: 'petOf' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-binding-of-a-local-returned-as-an-interface-value.maxon:26:23: 'd' is part of the subject of its 'match': 'pet' lies in the local 'pet', which ends when 'petOf' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-cursor-made-from-a-binding -->

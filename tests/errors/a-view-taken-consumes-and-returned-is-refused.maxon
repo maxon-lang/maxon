@@ -1,0 +1,166 @@
+// A view that a function takes 'consumes' is refused where the function returns it, naming the parameter to take as a let: alone,
+// as an item of a tuple, as 'self', through a let, on from another call, from a function that throws, and in a method that meets
+// an interface's. The callers pass a view made for the call and a local that is moved in, and change the array after that.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+interface Passes
+	function pass(consumes p Part) returns borrowed Part
+end 'Passes'
+
+type Passer implements Passes
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pass(consumes p Part) returns borrowed Part
+		return p
+	end 'pass'
+end 'Passer'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function sliced(a Names) returns Part
+	return try a.slice(0, endIndex: 1) otherwise panic("range")
+end 'sliced'
+
+function labelled(consumes p Part, s String) returns borrowed (String, Part)
+	return (s, p)
+end 'labelled'
+
+function given(consumes p Part) returns borrowed Part
+	return p
+end 'given'
+
+function checked(consumes p Part) returns borrowed Part throws Bad
+	if p.count() == 0 then throw Bad.bad
+	return p
+end 'checked'
+
+function same(p Part) returns borrowed Part
+	return p
+end 'same'
+
+function bound(consumes p Part) returns borrowed Part
+	let v = p
+	return v
+end 'bound'
+
+function onward(consumes p Part) returns borrowed Part
+	return same(p)
+end 'onward'
+
+function onwardInATuple(consumes p Part) returns borrowed (Part, Part)
+	return (same(p), p)
+end 'onwardInATuple'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function item() returns String
+	var names = other()
+	let (s, v) = labelled(sliced(names), s: "x")
+	names = other()
+	return "{s} {read(v)}"
+end 'item'
+
+function alone() returns String
+	var names = other()
+	let v = given(sliced(names))
+	names.push("more")
+	return read(v)
+end 'alone'
+
+function moved() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = given(p)
+	let before = read(v)
+	names = other()
+	return "{before} {read(v)}"
+end 'moved'
+
+function movedInATuple() returns String
+	var names = other()
+	let p = sliced(names)
+	let t = labelled(p, s: "x")
+	let before = read(t.1)
+	names = other()
+	return "{before} {read(t.1)}"
+end 'movedInATuple'
+
+function ofAMethod(h Passes) returns String
+	var names = other()
+	let p = sliced(names)
+	let v = h.pass(p)
+	names = other()
+	return read(v)
+end 'ofAMethod'
+
+function ofAReceiver() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = p.taken()
+	names = other()
+	return read(v)
+end 'ofAReceiver'
+
+function tried() returns String
+	var names = other()
+	let v = try checked(sliced(names)) otherwise panic("bad")
+	names = other()
+	return read(v)
+end 'tried'
+
+function change(mutates names Names, p Part) returns String
+	names = other()
+	return read(p)
+end 'change'
+
+function beside() returns String
+	var names = other()
+	return change(names, p: given(sliced(names)))
+end 'beside'
+
+function ofALocal() returns borrowed Part
+	let names = other()
+	let p = sliced(names)
+	return given(p)
+end 'ofALocal'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3926 at 22:10 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3926 at 32:10 containing 'self' lies in 'self', which 'taken' takes 'consumes self'
+// expect-error: E3927 at 41:13 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3926 at 45:9 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3926 at 50:9 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3926 at 59:9 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3926 at 63:9 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3927 at 67:10 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3186 at 88:2 containing 'names' is borrowed by 'v'
+// expect-error: E3186 at 97:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 106:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 114:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 122:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 129:2 containing 'names' is borrowed by 'v'

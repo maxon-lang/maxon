@@ -1,7 +1,8 @@
 // The cases of the ownership generator (ownership.maxon) whose function returns a borrowed place: what a match binds or a
-// place inside it, a conditional or a match, a let, a for or a var variable, a view, what a cursor gives, and an item of a
-// tuple. A case lends what outlasts its function or what does not. The caller writes over the stack and the freed heap between
-// the lend and its use, so that a borrow of what is gone reads other bytes.
+// place inside it, a conditional or a match, a let, a for or a var variable, a view, what a cursor gives, an item of a tuple,
+// and what leaves by its words: a view or a box made in the function, a scalar, and a view that the function takes. A case
+// lends what outlasts its function or what does not. The caller writes over the stack and the freed heap between the lend and
+// its use, so that a borrow of what is gone reads other bytes.
 
 // PayloadForm is how the union whose payload is returned is held.
 enum PayloadForm
@@ -167,11 +168,9 @@ function payloadSpots(form PayloadForm, changed bool) returns PayloadSpots
 	return spots
 end 'payloadSpots'
 
-// payloadSubjects is where the union of a case may lie. A method that lends to be changed lends what lies in self alone, and a
-// scalar read out of what does not outlast the function is a copy, which breaks nothing.
-function payloadSubjects(spot PayloadSpot, changed bool) returns PayloadSubjects
+// payloadSubjects is where the union of a case may lie. A method that lends to be changed lends what lies in self alone.
+function payloadSubjects(changed bool) returns PayloadSubjects
 	if changed then return [PayloadSubject.field, PayloadSubject.selfUnion, PayloadSubject.local]
-	if spot.scalar() then return [PayloadSubject.field, PayloadSubject.letParameter, PayloadSubject.mutatesParameter, PayloadSubject.selfUnion]
 	return PayloadSubject.allCases
 end 'payloadSubjects'
 
@@ -206,7 +205,7 @@ type PayloadCase
 		// A union held as its String has nothing to lend to be changed but the String.
 		if form == PayloadForm.stringed then changed = false
 		let spot = chosen(rng, from: payloadSpots(form, changed: changed))
-		let subject = chosen(rng, from: payloadSubjects(spot, changed: changed))
+		let subject = chosen(rng, from: payloadSubjects(changed))
 		return PayloadCase{form: form, spot: spot, subject: subject, changed: changed, calm: calm, subjectType: "Own{number}Held", holder: "Own{number}Holder", lender: caseHelper(number)}
 	end 'draw'
 
@@ -390,9 +389,10 @@ type PayloadCase
 end 'PayloadCase'
 
 // payloadReturnedCase returns what a match binds, or a place inside it, as borrowed: E3926 where the union ends with the
-// function, or where the payload itself is lent to be changed and the union has no place of it. The caller reads what it was
-// lent after the stack and the freed heap are written over, and writes through a lend to be changed. A scalar is a copy,
-// which the caller may read after the union it came from is emptied. Calmed, the function returns a copy.
+// function, unless a scalar is read out of it, which leaves as its value, or where the payload itself is lent to be changed
+// and the union has no place of it. The caller reads what it was lent after the stack and the freed heap are written over, and
+// writes through a lend to be changed. A scalar may be read after the union it came from is emptied. Calmed, the function
+// returns a copy.
 function payloadReturnedCase(d CaseDraw, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
 	let c = PayloadCase.draw(rng, number: number, calm: calm)
@@ -426,7 +426,8 @@ function payloadReturnedCase(d CaseDraw, number Count, calm bool) returns CaseTe
 	let after = ", the union emptied after the read" if emptied else ""
 	var out = CaseText.make(body, facts: "{c.form.rawValue} {c.subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use}{after}")
 	out.helpers = c.declarations()
-	let ruled = outlived(c.subject) or c.itselfLost()
+	// Lent to be changed, a scalar is the address of its place, which ends with the union.
+	let ruled = (outlived(c.subject) and (c.changed or not spot.scalar())) or c.itselfLost()
 	// A tagged word's payload lent to be changed is an address that the callee never takes.
 	let shown = movedKinds() if c.itselfLost() and c.form == PayloadForm.tagged else staleKinds()
 	out.judged(ruled, broken: ruled, code: diag.errBorrowedReturn, shown: shown)
@@ -504,6 +505,23 @@ enum ReturnedSource
 	temporary = "a temporary"
 end 'ReturnedSource'
 
+// acceptsReturn is the verdict of a return, as borrowed, of a value whose words borrow from source, or nothing where the value
+// is a scalar: accepted where the caller lent all that they borrow. Every case that draws a source asks it here.
+function acceptsReturn(source ReturnedSource, scalar bool) returns bool
+	return scalar or source == ReturnedSource.parameter
+end 'acceptsReturn'
+
+// lentCalmed is lentThenChanged, whose calmed form changes nothing and keeps the truth of d.
+function lentCalmed(d CaseDraw, variables LentVariables, lend ReturnedLend, at Count, facts String, calm bool) returns CaseText
+	var out = lentThenChanged(d, variables: variables, lend: lend, at: at, facts: facts)
+	if not calm then return out
+	var quiet = d.clone()
+	quiet.changes = false
+	let unchanged = lentThenChanged(quiet, variables: variables, lend: lend, at: at, facts: facts)
+	out.body = unchanged.body.clone()
+	return out
+end 'lentCalmed'
+
 // reachSource adds what reaching a source takes, the local or the function that makes the temporary, each giving value, and
 // is how a case's function reaches it: its parameter named given, the local, or the temporary, which the calmed case binds.
 function reachSource(source ReturnedSource, value String, valueType String, given String, helper String, calm bool, mutates helpers Blocks, mutates body StringList) returns String
@@ -556,6 +574,13 @@ function refusedReturn(variables LentVariables, lend ReturnedLend, facts String,
 	out.judged(true, broken: broken, code: code, shown: shown)
 	return out
 end 'refusedReturn'
+
+// acceptedUnchanged is a case whose return the rule accepts and whose caller passes it nothing to change: it runs clean.
+function acceptedUnchanged(lend ReturnedLend, facts String) returns CaseText
+	var out = CaseText.make(lentBody(LentVariables.create(0), lend: lend, changed: StringList.create(0)), facts: facts.clone())
+	out.judged(false, broken: false, code: diag.errBorrowedReturn, shown: freedKinds())
+	return out
+end 'acceptedUnchanged'
 
 // edged is the lines with before ahead of the first and after behind the last.
 function edged(lines StringList, before String, after String) returns StringList
@@ -731,15 +756,15 @@ enum BoundElement
 end 'BoundElement'
 
 // returnedBindingCase returns a let or a for variable: E3926 or E3927 where what it is bound to ends with the function or with
-// the statement, and E3926 where the local holds a copy. A caller that changes what lends it is E3186. Calmed, the function
-// returns a copy, or the place itself where the local holds a copy.
+// the statement, unless it is a scalar, which leaves as its value. A caller that changes what lends it is E3186, which no
+// scalar is. Calmed, a refused function returns a copy, and the caller of an accepted one changes nothing.
 function returnedBindingCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
 	let shape = chosen(rng, from: BoundShape.allCases)
 	let source = chosen(rng, from: ReturnedSource.allCases)
-	var element = BoundElement.text
-	// A local or a temporary is refused whatever it holds, so only a parameter's elements are drawn of every type.
-	if source == ReturnedSource.parameter then element = chosen(rng, from: BoundElement.allCases)
+	// An interface value of a local or a temporary is refused, and has no copy for the calmed case to return.
+	let elements = BoundElement.allCases if source == ReturnedSource.parameter else [BoundElement.text, BoundElement.scalar]
+	let element = chosen(rng, from: elements)
 	let plain = "Own{number}Plain"
 	let pair = "Own{number}Pair"
 	let all = "Own{number}All"
@@ -764,7 +789,7 @@ function returnedBindingCase(d CaseDraw, helper String, number Count, calm bool)
 	end 'element'
 	let read = match element 'element'
 		text gives readText("r")
-		scalar gives printed("r")
+		scalar gives "mustBeWorth(r, n: pick)"
 		shown gives printed("r.shown()")
 		tupled gives printed("digestText(r.0) + r.1.shown()")
 	end 'element'
@@ -779,40 +804,45 @@ function returnedBindingCase(d CaseDraw, helper String, number Count, calm bool)
 	if nested then helpers.push(["{kwTypealias} {rows} = Array {kwWith} {arrayType}"])
 	let container = rows.clone() if nested else arrayType.clone()
 	let value = "[{array}] {kwAs} {rows}" if nested else array.clone()
-	let isCopy = element != BoundElement.text
+	let scalar = element == BoundElement.scalar
+	let accepted = acceptsReturn(source, scalar: scalar)
 	var body = StringList.create(0)
 	let walked = reachSource(source, value: value, valueType: container, given: "all", helper: helper, calm: calm, helpers: helpers, body: body)
 	let got = tried("{walked}.get(0)", fallback: panicking("empty"))
 	if shape == BoundShape.letCall then helpers.push(firstOf(helper, arrayType: arrayType, elementType: elementType))
-	let relent = calm and isCopy
-	let returning = "{kwReturn} {copiedIf("x", calm: calm and not isCopy)}"
+	let copied = calm and not accepted
+	let returning = "{kwReturn} {copiedIf("x", calm: copied)}"
 	match shape 'shape'
-		letElement then body.append(["{kwReturn} {got}"] if relent else ["{kwLet} x = {got}", returning.clone()])
-		letCall then body.append(["{kwReturn} {helper}First({walked})"] if relent else ["{kwLet} x = {helper}First({walked})", returning.clone()])
-		forElement then body.append(["{kwReturn} {got}"] if relent else joined(labelled("{kwFor} x {kwIn} {walked}", label: "each", body: [returning.clone()]), after: [panicking("empty")]))
-		forNested then body.append(["{kwReturn} {tried("({got}).get(0)", fallback: panicking("empty"))}"] if relent else joined(labelled("{kwFor} row {kwIn} {walked}", label: "rows", body: labelled("{kwFor} x {kwIn} row", label: "each", body: [returning.clone()])), after: [panicking("empty")]))
+		letElement then body.append(["{kwLet} x = {got}", returning.clone()])
+		letCall then body.append(["{kwLet} x = {helper}First({walked})", returning.clone()])
+		forElement then body.append(joined(labelled("{kwFor} x {kwIn} {walked}", label: "each", body: [returning.clone()]), after: [panicking("empty")]))
+		forNested then body.append(joined(labelled("{kwFor} row {kwIn} {walked}", label: "rows", body: labelled("{kwFor} x {kwIn} row", label: "each", body: [returning.clone()])), after: [panicking("empty")]))
 	end 'shape'
 	let parameters = "all {container}" if source == ReturnedSource.parameter else "pick Tag"
-	helpers.push(returningFunction(helper, parameters: parameters, gives: returnOf(elementType, byValue: calm and not isCopy), body: body))
+	helpers.push(returningFunction(helper, parameters: parameters, gives: returnOf(elementType, byValue: copied), body: body))
 	let facts = "{shape.rawValue} of {element.rawValue} from {source.rawValue}"
 	var variables = LentVariables.create(0)
 	if source == ReturnedSource.parameter 'lent'
 		let replaced = nested or element == BoundElement.shown or element == BoundElement.tupled or d.replaces
-		let change = "a = {value}" if replaced else "a.push({"7" if element == BoundElement.scalar else quoted("more")})"
+		let change = "a = {value}" if replaced else "a.push({"7" if scalar else quoted("more")})"
 		variables.push(LentVariable.make("a", value: value.clone(), change: change))
 	end 'lent'
-	let lend = sourcedLend(source, helper: helper, arguments: "a", read: read)
+	var lend = sourcedLend(source, helper: helper, arguments: "a", read: read)
+	// A scalar borrows nothing, so no change of what it was read from reaches it.
+	if scalar 'copied'
+		lend.held.clear()
+		lend.taken.clear()
+	end 'copied'
 	var out = CaseText.make(StringList.create(0), facts: "")
-	if source != ReturnedSource.parameter 'dies'
+	if not accepted 'refused'
 		// A let bound to what a temporary lends is refused at its binding.
 		let atBinding = source == ReturnedSource.temporary and (shape == BoundShape.letElement or shape == BoundShape.letCall)
 		out = refusedReturn(variables, lend: lend, facts: facts, broken: true, code: diag.errBorrowEscapes if atBinding else diag.errBorrowedReturn, shown: freedKinds())
-	end 'dies' else if isCopy 'copy'
-		// No run shows the copy: the lender's place is what the frame's copy holds.
-		out = refusedReturn(variables, lend: lend, facts: facts, broken: false, code: diag.errBorrowedReturn, shown: freedKinds())
-	end 'copy' else 'sound'
-		out = lentThenChanged(d, variables: variables, lend: lend, at: 0, facts: facts)
-	end 'sound'
+	end 'refused' else if source == ReturnedSource.parameter 'lent'
+		out = lentCalmed(d, variables: variables, lend: lend, at: 0, facts: facts, calm: calm)
+	end 'lent' else 'own'
+		out = acceptedUnchanged(lend, facts: facts)
+	end 'own'
 	out.helpers = helpers
 	return out
 end 'returnedBindingCase'
@@ -963,7 +993,7 @@ function returnedViewCase(d CaseDraw, helper String, number Count, calm bool) re
 	let variables = bothTexts(d.replaces) if source == ReturnedSource.parameter else LentVariables.create(0)
 	let lend = sourcedLend(source, helper: helper, arguments: "a, b: b, pick: pick", read: readText("r"))
 	var out = CaseText.make(StringList.create(0), facts: "")
-	if source != ReturnedSource.parameter 'dies'
+	if not acceptsReturn(source, scalar: false) 'dies'
 		let code = diag.errBorrowedReturn if source == ReturnedSource.local else diag.errBorrowEscapes
 		out = refusedReturn(variables, lend: lend, facts: facts, broken: true, code: code, shown: freedKinds())
 	end 'dies' else if stored 'refused'
@@ -1054,7 +1084,7 @@ function cursorElementCase(d CaseDraw, mutates rng Rand, shape CursorShape, sour
 	if source == ReturnedSource.parameter then variables.push(textsLent("a", replaced: d.replaces))
 	let lend = sourcedLend(source, helper: helper, arguments: "a", read: readText("r"))
 	var out = CaseText.make(StringList.create(0), facts: "")
-	if source == ReturnedSource.parameter 'sound'
+	if acceptsReturn(source, scalar: false) 'sound'
 		out = lentThenChanged(d, variables: variables, lend: lend, at: 0, facts: facts)
 	end 'sound' else 'dies'
 		// A chain over a temporary is a value made in the return, and a local over one is refused at its binding.
@@ -1321,16 +1351,9 @@ function heldParameterCase(d CaseDraw, mutates rng Rand, words HeldWords, facts 
 	// What is assigned to the holder reads the same array, so only a change of the array shows.
 	let lend = ReturnedLend.make("{helper}(s)", read: readText(words.seen(words.itemIn("r"))), held: ["a", "s"], taken: ["a"])
 	let at = rng.pick(2)
-	var out = lentThenChanged(d, variables: variables, lend: lend, at: at, facts: facts)
+	var out = lentCalmed(d, variables: variables, lend: lend, at: at, facts: facts, calm: calm)
 	// The holder holds what it borrows until its scope ends, so a change of the array is refused, read after or not.
 	if at == 0 then out.judged(d.changes, broken: out.breaks, code: diag.errExclusivity, shown: staleKinds())
-	// Calmed, the caller changes nothing, and the case keeps its truth.
-	if calm 'calm'
-		var quiet = d.clone()
-		quiet.changes = false
-		let unchanged = lentThenChanged(quiet, variables: variables, lend: lend, at: at, facts: facts)
-		out.body = unchanged.body.clone()
-	end 'calm'
 	out.helpers = helpers
 	return out
 end 'heldParameterCase'
@@ -1416,20 +1439,14 @@ enum ItemShape
 	heldArrayView = "an array that a tuple holds lent as a view"
 end 'ItemShape'
 
-// frameCopyReturned is the verdict of a return, as borrowed, of words that the returning function's frame holds for a view:
-// a tuple's copy of one, or the view made of an array. Whether that return is refused is decided here alone.
-function frameCopyReturned(variables LentVariables, lend ReturnedLend, facts String) returns CaseText
-	return refusedReturn(variables, lend: lend, facts: facts, broken: true, code: diag.errBorrowedReturn, shown: freedKinds())
-end 'frameCopyReturned'
-
 // returnedTupleItemCase returns an item of a lent tuple, or an array lent as a view. A String item lies where the tuple's
-// lender lends it, so E3926 or E3927 where that ends with the function or the statement, and E3186 where the caller changes
-// an array the tuple lies in. A view item and the view of an array are words in the function's frame (frameCopyReturned),
-// and returned as a value are accepted. Calmed, the function returns a copy.
+// lender lends it, and a view item and the view of an array leave by their words, so either is E3926 or E3927 where what it
+// borrows ends with the function or the statement, and E3186 where the caller changes an array it borrows from. Calmed, the
+// function returns a copy.
 function returnedTupleItemCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
 	var shape = chosen(rng, from: ItemShape.allCases)
-	// The words that the frame holds for a view are drawn the most: one check alone refuses the return of each of these.
+	// A view, which leaves by its words and not from where the tuple holds it, is drawn the most.
 	if rng.chance(halfTheTime) then shape = chosen(rng, from: [ItemShape.view, ItemShape.nestedView, ItemShape.arrayView, ItemShape.heldArrayView])
 	let source = chosen(rng, from: ReturnedSource.allCases)
 	let index = rng.pick(2)
@@ -1442,7 +1459,7 @@ function returnedTupleItemCase(d CaseDraw, helper String, number Count, calm boo
 		nestedView or
 		wholeView or
 		arrayView or
-		heldArrayView gives viewItemCase(d, shape: shape, index: index, through: through, asValue: asValue, helper: helper, number: number, calm: calm)
+		heldArrayView gives viewItemCase(d, shape: shape, source: source, index: index, through: through, asValue: asValue, helper: helper, number: number, calm: calm)
 	end 'shape'
 end 'returnedTupleItemCase'
 
@@ -1475,7 +1492,7 @@ function stringItemCase(d CaseDraw, mutates rng Rand, nested bool, source Return
 	let taken = ["a"] if index == 0 else ["b"]
 	let lend = ReturnedLend.make(call, read: readText("r"), held: held, taken: taken)
 	var out = CaseText.make(StringList.create(0), facts: "")
-	if source == ReturnedSource.parameter 'sound'
+	if acceptsReturn(source, scalar: false) 'sound'
 		out = lentThenChanged(d, variables: variables, lend: lend, at: rng.pick(2), facts: facts)
 	end 'sound' else 'dies'
 		// A let of a tuple that a temporary lends is refused at its binding.
@@ -1487,26 +1504,30 @@ function stringItemCase(d CaseDraw, mutates rng Rand, nested bool, source Return
 	return out
 end 'stringItemCase'
 
-function viewItemCase(d CaseDraw, shape ItemShape, index Count, through bool, asValue bool, helper String, number Count, calm bool) returns CaseText
+function viewItemCase(d CaseDraw, shape ItemShape, source ReturnedSource, index Count, through bool, asValue bool, helper String, number Count, calm bool) returns CaseText
 	let part = "Own{number}Part"
 	let array = shape == ItemShape.arrayView or shape == ItemShape.heldArrayView
 	let nested = shape == ItemShape.nestedView
+	let accepted = acceptsReturn(source, scalar: false)
+	// A view of the function's own is returned by value nowhere: holderReturned judges that.
+	let byValue = asValue and accepted
 	var helpers = [["{kwTypealias} {part} = ArrayView {kwWith} String"]]
 	var body = StringList.create(0)
+	let walked = reachSource(source, value: "textsOf(pick)", valueType: "Texts", given: "a", helper: helper, calm: calm, helpers: helpers, body: body)
 	var item = ""
 	if array 'array'
 		helpers.push(block("{kwFunction} {helper}Same(p {part}) {kwReturns} {kwBorrowed} {part}", label: "{helper}Same", body: ["{kwReturn} p"]))
-		var lent = "a"
+		var lent = walked.clone()
 		if shape == ItemShape.heldArrayView 'held'
 			helpers.push(block("{kwFunction} {helper}Listed(a Texts) {kwReturns} {kwBorrowed} (Texts, Tag)", label: "{helper}Listed", body: ["{kwReturn} (a, 1)"]))
-			lent = "{helper}Listed(a).0"
+			lent = "{helper}Listed({walked}).0"
 		end 'held'
 		// Bound to a let first, its return would be refused as that of a local, whatever the view is of.
 		item = "{helper}Same({lent})"
 	end 'array' else 'tuple'
 		helpers.push(block("{kwFunction} {helper}Two(p {part}) {kwReturns} {kwBorrowed} ({part}, {part})", label: "{helper}Two", body: ["{kwReturn} (p, p)"]))
 		if nested then helpers.push(block("{kwFunction} {helper}Nested(p {part}) {kwReturns} {kwBorrowed} (({part}, {part}), Tag)", label: "{helper}Nested", body: ["{kwReturn} ({helper}Two(p), 1)"]))
-		let given = "a" if shape == ItemShape.wholeView else slice("a", count: 2)
+		let given = walked.clone() if shape == ItemShape.wholeView else slice(walked, count: 2)
 		var tuple = "{helper}Two({given})"
 		if nested then tuple = "{helper}Nested({given})"
 		if through 'bound'
@@ -1515,25 +1536,333 @@ function viewItemCase(d CaseDraw, shape ItemShape, index Count, through bool, as
 		end 'bound'
 		item = "{tuple}.0.{index}" if nested else "{tuple}.{index}"
 	end 'tuple'
-	// The view returned as a value holds its borrow until its scope ends, so the calmed case returns a String of its own.
-	let copied = calm and asValue
-	body.push("{kwReturn} {copiedIf(tried("{item}.get(0)", fallback: panicking("empty")), calm: true) if copied else item}")
-	var returned = "{kwBorrowed} {part}"
-	if calm or asValue then returned = part.clone()
-	if copied then returned = "String"
-	helpers.push(block("{kwFunction} {helper}(a Texts) {kwReturns} {returned}", label: helper, body: body))
+	// The view holds its borrow until its scope ends, so the calmed case returns a String of its own.
+	body.push("{kwReturn} {copiedIf(tried("{item}.get(0)", fallback: panicking("empty")), calm: true) if calm else item}")
+	var returned = part.clone() if byValue else "{kwBorrowed} {part}"
+	if calm then returned = "String"
+	let parameters = "a Texts" if source == ReturnedSource.parameter else "pick Tag"
+	helpers.push(returningFunction(helper, parameters: parameters, gives: returned, body: body))
 	let which = "the result" if array else "item {index}"
-	let facts = "{which} of {shape.rawValue}{" through a let" if through and not array else ""}, returned {"as a value" if asValue else "as borrowed"}"
-	let variables = [textsLent("a", replaced: d.replaces)]
-	let element = "r" if copied else tried("r.get(0)", fallback: panicking("empty"))
-	let lend = ReturnedLend.make("{helper}(a)", read: readText(element), held: ["a"], taken: ["a"])
+	let facts = "{which} of {shape.rawValue}{" through a let" if through and not array else ""}, returned {"as a value" if byValue else "as borrowed"}, of {source.rawValue}"
+	var variables = LentVariables.create(0)
+	if source == ReturnedSource.parameter then variables.push(textsLent("a", replaced: d.replaces))
+	let element = "r" if calm else tried("r.get(0)", fallback: panicking("empty"))
+	let lend = sourcedLend(source, helper: helper, arguments: "a", read: readText(element))
 	var out = CaseText.make(StringList.create(0), facts: "")
-	if asValue 'value'
+	if accepted 'sound'
 		out = lentThenChanged(d, variables: variables, lend: lend, at: 0, facts: facts)
 		out.judged(d.changes, broken: out.breaks, code: diag.errExclusivity, shown: staleKinds())
-	end 'value' else 'borrowed'
-		out = frameCopyReturned(variables, lend: lend, facts: facts)
-	end 'borrowed'
+	end 'sound' else 'dies'
+		// A let of a tuple that a temporary lends is refused at its binding.
+		let atBinding = source == ReturnedSource.temporary and through and not array
+		out = refusedReturn(variables, lend: lend, facts: facts, broken: true, code: diag.errBorrowEscapes if atBinding else diag.errBorrowedReturn, shown: freedKinds())
+	end 'dies'
 	out.helpers = helpers
 	return out
 end 'viewItemCase'
+
+// WordsShape is what the function of a case of returnedWords returns: what leaves by its words, or a view that it takes.
+enum WordsShape
+	madeView = "a view made here"
+	boxedRecord = "a record put in a box"
+	boxedText = "a String put in a box"
+	boxedScalar = "a scalar put in a box"
+	madeScalar = "a scalar made here"
+	takenView = "a view that the function takes"
+	forwardedView = "a view forwarded through a generic interface extension"
+end 'WordsShape'
+
+// WordsSpelling is how that function writes its return.
+enum WordsSpelling
+	direct = "returned as it is made"
+	passed = "passed on by a call"
+	held = "returned through a let"
+	paired = "as an item of a tuple"
+end 'WordsSpelling'
+
+// TakenBy is how a case gives a function the view that it takes consumes.
+enum TakenBy
+	temporary = "a view made for the call"
+	moved = "a local view moved in"
+	onward = "by a function that takes it on"
+end 'TakenBy'
+
+// WordsCase is what was drawn for a case of returnedWords, and the names it declares. taking is whether the generic method
+// that a view is forwarded through takes self consumes.
+type WordsCase
+	var shape as WordsShape
+	var spelling as WordsSpelling
+	var source as ReturnedSource
+	var taken as TakenBy
+	var record as PayloadType
+	var byCall as bool
+	var straight as bool
+	var taking as bool
+	var helper as String
+	var part as String
+
+	static function draw(mutates rng Rand, helper String, number Count) returns WordsCase
+		let drawn = chosen(rng, from: WordsShape.allCases)
+		// A view that the function takes is drawn the most: it has the most ways to be given and returned.
+		let shape = WordsShape.takenView if rng.chance(quarterTheTime) else drawn
+		var spelling = chosen(rng, from: WordsSpelling.allCases)
+		var source = chosen(rng, from: ReturnedSource.allCases)
+		let taken = chosen(rng, from: TakenBy.allCases)
+		let record = chosen(rng, from: [PayloadType.stock, PayloadType.line])
+		let byCall = rng.chance(halfTheTime)
+		var straight = rng.chance(halfTheTime)
+		let taking = rng.chance(halfTheTime)
+		if shape == WordsShape.takenView 'taken'
+			// A view taken is returned alone or in a tuple, and only a function that takes it on can have made it of its own.
+			if spelling != WordsSpelling.paired then spelling = WordsSpelling.direct
+			if taken != TakenBy.onward then source = ReturnedSource.parameter
+			// What is wrong with it shows in a caller that changes the array while it holds the result.
+			straight = false
+		end 'taken'
+		return WordsCase{shape: shape, spelling: spelling, source: source, taken: taken, record: record, byCall: byCall, straight: straight, taking: taking, helper: helper.clone(), part: "Own{number}Part"}
+	end 'draw'
+
+	function scalar() returns bool
+		return match shape 'shape'
+			boxedScalar or
+			madeScalar gives true
+			madeView or
+			boxedRecord or
+			boxedText or
+			takenView or
+			forwardedView gives false
+		end 'shape'
+	end 'scalar'
+
+	function viewed() returns bool
+		return shape == WordsShape.madeView or shape == WordsShape.takenView or shape == WordsShape.forwardedView
+	end 'viewed'
+
+	// taken is whether a body on the way returns, as borrowed, what it takes consumes, which is refused whatever its caller does.
+	function returnsWhatItTakes() returns bool
+		return shape == WordsShape.takenView or (shape == WordsShape.forwardedView and taking)
+	end 'returnsWhatItTakes'
+
+	// returned is the type of one value that the function returns.
+	function returned() returns String
+		return match shape 'shape'
+			madeView or
+			takenView or
+			forwardedView gives part.clone()
+			boxedRecord gives "Worth"
+			boxedText or
+			boxedScalar gives "Stringable"
+			madeScalar gives "Tag"
+		end 'shape'
+	end 'returned'
+
+	function result() returns String
+		if spelling != WordsSpelling.paired then return self.returned()
+		if shape == WordsShape.takenView then return "({part}, Tag)"
+		return "({self.returned()}, {self.returned()})"
+	end 'result'
+
+	// sourceType is the type of what the returned words are made of, sourceValue a value of it, and variable its name where
+	// it is a parameter.
+	function sourceType() returns String
+		return match shape 'shape'
+			madeView or
+			takenView or
+			forwardedView gives "Texts"
+			boxedRecord gives record.rawValue.clone()
+			boxedText gives "String"
+			boxedScalar gives "Tag"
+			madeScalar gives "Tags"
+		end 'shape'
+	end 'sourceType'
+
+	function sourceValue() returns String
+		return match shape 'shape'
+			madeView or
+			takenView or
+			forwardedView gives "textsOf(pick)"
+			boxedRecord gives payloadValue(record, what: "boxed", from: "pick")
+			boxedText gives made("boxed")
+			boxedScalar gives "pick"
+			madeScalar gives "tagsOf(pick)"
+		end 'shape'
+	end 'sourceValue'
+
+	function variable() returns String
+		return match shape 'shape'
+			madeView or
+			takenView or
+			forwardedView or
+			madeScalar gives "a"
+			boxedRecord gives "d"
+			boxedText gives "s"
+			boxedScalar gives "n"
+		end 'shape'
+	end 'variable'
+
+	// lent is the variable of the caller that the function is given, and its change.
+	function lent(replaces bool) returns LentVariable
+		let name = self.variable()
+		let change = match shape 'shape'
+			madeView or
+			takenView or
+			forwardedView gives textsLent(name, replaced: replaces).change.clone()
+			boxedRecord gives "{name} = {payloadValue(record, what: "boxed", from: "pick / 2")}"
+			boxedText gives "{name} = {made("changed")}"
+			boxedScalar gives "{name} = pick / 2"
+			madeScalar gives "{name} = tagsOf(pick)" if replaces else "{name}.push(7)"
+		end 'shape'
+		return LentVariable.make(name, value: self.sourceValue(), change: change)
+	end 'lent'
+
+	// wordsOf is what the function makes of from, what it reached: a view of it, itself to be boxed, or a scalar of it.
+	function wordsOf(from String) returns String
+		return match shape 'shape'
+			madeView or
+			takenView gives self.headText(from)
+			forwardedView gives "({self.headText(from)}).{helper}Again(\"x\")"
+			boxedRecord or
+			boxedText or
+			boxedScalar gives from.clone()
+			madeScalar gives tried("{from}.get(1)", fallback: panicking("empty"))
+		end 'shape'
+	end 'wordsOf'
+
+	function headText(from String) returns String
+		return "{helper}Head({from})" if byCall else slice(from, count: 1)
+	end 'headText'
+
+	// expected is the statement by which the read checks v, a value returned of what was made of n.
+	function expected() returns String
+		return match shape 'shape'
+			madeView or
+			takenView or
+			forwardedView gives "mustRead({tried("v.get(0)", fallback: panicking("empty"))}, want: {made("first word", from: "n")})"
+			boxedRecord gives "mustBeWorth(v.worth(), n: n)"
+			boxedText gives "mustRead(v.toString(), want: {made("boxed", from: "n")})"
+			boxedScalar gives "mustRead(v.toString(), want: {quoted(braced("n"))})"
+			madeScalar gives "mustBeWorth(v, n: n / 2)"
+		end 'shape'
+	end 'expected'
+
+	// declarations are what the case declares: the function that returns what written gives, where the case has one, the ones
+	// it calls, and the one that writes over the frame and then reads what it is passed.
+	function declarations(written ReturnedSource, calm bool) returns Blocks
+		var helpers = Blocks.create(0)
+		let value = self.returned()
+		if self.viewed() 'view'
+			helpers.push(["{kwTypealias} {part} = ArrayView {kwWith} String"])
+			if byCall then helpers.push(block("{kwFunction} {helper}Head(x Texts) {kwReturns} {part}", label: "{helper}Head", body: ["{kwReturn} {slice("x", count: 1)}"]))
+		end 'view'
+		let consuming = "" if calm else "{kwConsumes} "
+		if shape == WordsShape.forwardedView 'forwarded'
+			let face = "{helper}Taken"
+			// A method that does not take its receiver writes none.
+			let takes = taking and not calm
+			let receiver = "{kwConsumes} {kwSelf}" if takes else ""
+			let others = "{kwConsumes} {kwSelf}, label String" if takes else "label String"
+			let give = "{kwFunction} {helper}Give({receiver}) {kwReturns} {kwBorrowed} Self"
+			let again = block("{kwFunction} {helper}Again({others}) {kwReturns} {kwBorrowed} Self", label: "{helper}Again", body: ["if label == \"none\" then panic(\"none\")", "{kwReturn} {kwSelf}.{helper}Give()"])
+			helpers.push(block("{kwInterface} {face}", label: face, body: [give.clone()]))
+			helpers.push(block("{kwExtension} {face}", label: face, body: again))
+			helpers.push(block("{kwExtension} ArrayView {kwImplements} {face}", label: "ArrayView", body: block(give, label: "{helper}Give", body: ["{kwReturn} {kwSelf}"])))
+		end 'forwarded'
+		helpers.push(block("{kwFunction} {helper}Read(v {value}, n Tag)", label: "{helper}Read", body: ["overwrite()", self.expected()]))
+		if shape == WordsShape.takenView 'take'
+			let back = "(p, 1)" if spelling == WordsSpelling.paired else "p"
+			helpers.push(block("{kwFunction} {helper}Take({consuming}p {part}) {kwReturns} {kwBorrowed} {self.result()}", label: "{helper}Take", body: ["{kwReturn} {back}"]))
+			if taken != TakenBy.onward then return helpers
+		end 'take' else if spelling != WordsSpelling.direct 'same'
+			helpers.push(block("{kwFunction} {helper}Same(x {value}) {kwReturns} {kwBorrowed} {value}", label: "{helper}Same", body: ["{kwReturn} x"]))
+		end 'same'
+		var body = StringList.create(0)
+		let reached = reachSource(written, value: self.sourceValue(), valueType: self.sourceType(), given: self.variable(), helper: helper, calm: false, helpers: helpers, body: body)
+		let words = self.wordsOf(reached)
+		if shape == WordsShape.takenView 'onward'
+			body.push("{kwReturn} {helper}Take({words})")
+		end 'onward' else 'returning'
+			match spelling 'spelling'
+				direct then body.push("{kwReturn} {words}")
+				passed then body.push("{kwReturn} {helper}Same({words})")
+				held then body.append(["{kwLet} x = {helper}Same({words})", "{kwReturn} x"])
+				paired then body.push("{kwReturn} ({helper}Same({words}), {helper}Same({words}))")
+			end 'spelling'
+		end 'returning'
+		let parameters = "{self.variable()} {self.sourceType()}" if written == ReturnedSource.parameter else "pick Tag"
+		helpers.push(returningFunction(helper, parameters: parameters, gives: "{kwBorrowed} {self.result()}", body: body))
+		return helpers
+	end 'declarations'
+
+	// call is the caller's call, which gives the function what written says.
+	function call(written ReturnedSource) returns String
+		let given = self.variable() if written == ReturnedSource.parameter else "pick"
+		if shape != WordsShape.takenView then return "{helper}({given})"
+		return match taken 'taken'
+			temporary gives "{helper}Take({self.wordsOf(given)})"
+			moved gives "{helper}Take(w)"
+			onward gives "{helper}({given})"
+		end 'taken'
+	end 'call'
+
+	// holdsToScopeEnd is whether the caller holds what it borrows to the end of its scope, a view or a local view moved in,
+	// rather than while the result is used.
+	function holdsToScopeEnd() returns bool
+		if shape == WordsShape.takenView and taken == TakenBy.moved then return true
+		return self.viewed() and spelling != WordsSpelling.paired
+	end 'holdsToScopeEnd'
+end 'WordsCase'
+
+// returnedWordsCase returns a view or a box that the function makes, a scalar, a view that it takes, or one that a generic
+// method gives back: E3926 or E3927 where what the words borrow ends with the function or the statement, or where a body on
+// the way returns what it takes, and E3186 where the caller changes what they borrow. The
+// result is bound and read after the stack and the freed heap are written over, or passed straight into the call that writes
+// over them and reads it. Calmed, the function is given what it borrows, takes nothing consumes, and the caller changes
+// nothing.
+function returnedWordsCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let c = WordsCase.draw(rng, helper: helper, number: number)
+	let accepted = acceptsReturn(c.source, scalar: c.scalar()) and not c.returnsWhatItTakes()
+	let written = ReturnedSource.parameter if calm else c.source
+	// A scalar taken from the function's own leaves it no variable to change. A caller that holds a view anyway would draw a
+	// second refusal of a change, beside that of the body that returns what it takes, so it changes nothing there.
+	let heldAnyway = c.returnsWhatItTakes() and c.holdsToScopeEnd()
+	let changes = c.source == ReturnedSource.parameter and d.changes and not c.straight and not heldAnyway
+	let variable = c.lent(d.replaces)
+	var body = StringList.create(0)
+	if written == ReturnedSource.parameter then body.push("{introducer(changes and not calm)} {variable.name} = {variable.value}")
+	if c.shape == WordsShape.takenView and c.taken == TakenBy.moved then body.push("{kwLet} w = {c.wordsOf(c.variable())}")
+	let item = ".0" if c.spelling == WordsSpelling.paired else ""
+	if c.straight 'straight'
+		body.push("{helper}Read({c.call(written)}{item}, n: pick)")
+	end 'straight' else 'bound'
+		let read = "{helper}Read(r{item}, n: pick)"
+		body.append(["{kwLet} r = {c.call(written)}", "overwrite()", read.clone()])
+		body.append(arranged(d, conflict: onlyIf(changes and not calm, line: variable.change), read: [read.clone()]))
+	end 'bound'
+	let detail = match c.shape 'shape'
+		takenView gives ", given {c.taken.rawValue}"
+		boxedRecord gives ", {c.record.rawValue}"
+		forwardedView gives ", self consumed" if c.taking else ", self not consumed"
+		madeView or
+		boxedText or
+		boxedScalar or
+		madeScalar gives ""
+	end 'shape'
+	let after = ", passed straight into a call" if c.straight else "{writtenText(d.changes, what: "change of it")}{writtenText(d.readsAfter, what: "read after it")}"
+	var out = CaseText.make(body, facts: "{c.shape.rawValue} {c.spelling.rawValue}, of {c.source.rawValue}{detail}{after}")
+	out.helpers = c.declarations(written, calm: calm)
+	// A scalar borrows nothing, so no change of what it was made of reaches it.
+	let reaches = changes and not c.scalar()
+	if not accepted 'refused'
+		// A view that is an item of a returned tuple leaves as a value that holds a borrow does, and is refused as one, as is
+		// what a let binds of a temporary. A method that takes self consumes and returns it is refused in itself alone.
+		let bound = c.source == ReturnedSource.temporary and c.spelling == WordsSpelling.held
+		let paired = c.viewed() and c.spelling == WordsSpelling.paired
+		let escapes = (bound or paired) and not (c.shape == WordsShape.forwardedView and c.taking)
+		let dangles = c.source != ReturnedSource.parameter or (reaches and d.straightRead())
+		out.judged(true, broken: dangles, code: diag.errBorrowEscapes if escapes else diag.errBorrowedReturn, shown: staleKinds())
+		return out
+	end 'refused'
+	out.judged(reaches and (c.holdsToScopeEnd() or d.readsAfter), broken: reaches and d.straightRead(), code: diag.errExclusivity, shown: staleKinds())
+	return out
+end 'returnedWordsCase'

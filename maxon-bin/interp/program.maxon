@@ -9,13 +9,13 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 	if declared.isSome() 'declared'
 		let decl = declared.clone().unwrap()
 		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).isClosure 'closure'
-			accesses = ir.closureAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+			accesses = ir.closureAccesses(ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
 		end 'closure' else 'function'
-			accesses = ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl)
+			accesses = ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl)
 		end 'function'
 	end 'declared'
 	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), regs: f.regs.count(), frameBoxes: f.frameBoxes, accesses: accesses)
-	try prog.fnPlacesResult.set(fi, value: f.takesArea and not f.lendsResult) otherwise panic("Program.fnPlacesResult: an index past the end")
+	try prog.fnPlacesResult.set(fi, value: f.takesArea) otherwise panic("Program.fnPlacesResult: an index past the end")
 	if declared.isSome() then addDeclared(prog, p: p, f: f, fi: fi, decl: declared.unwrap())
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
 	try prog.fnEndsState.set(fi, value: f.endsState) otherwise panic("Program.fnEndsState: an index past the end")
@@ -35,6 +35,8 @@ end 'addFunction'
 function addDeclared(mutates prog Program, p ast.Project, f ir.IrFunction, fi Count, decl ast.FuncID)
 	let funcs = ast.FuncSlot.none()
 	let entry = ast.funcEntry(funcs, funcReads: p.funcs, f: decl)
+	// A lent result's area is the caller's frame area, which the function owns no box of.
+	if entry.result == ast.ResultConv.resultBorrowed then try prog.fnPlacesResult.set(fi, value: false) otherwise panic("Program.fnPlacesResult: an index past the end")
 	try prog.fnTakesClosure.set(fi, value: entry.isClosure) otherwise panic("Program.fnTakesClosure: an index past the end")
 	try prog.fnHasReceiver.set(fi, value: entry.hasReceiver) otherwise panic("Program.fnHasReceiver: an index past the end")
 	let byAddress = ir.takesSelfByAddressOf(ast.TypeSlot.none(), reads: p.types, ft: funcs, funcReads: p.funcs, f: decl)

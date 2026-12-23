@@ -1,0 +1,50 @@
+// What an await gives of a view that the function was given borrows what the view does: the caller's array is not changed while
+// the result lives, whether a local holds the view or it was made for the call, and the result is not returned past the array.
+// unsupported-targets: wasm32-wasi
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+function sliced(a Names) returns Part
+	return try a.slice(0, endIndex: 1) otherwise panic("range")
+end 'sliced'
+
+function given(p Part) returns borrowed Part
+	return p
+end 'given'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function awaited() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = await async given(p)
+	names = other()
+	return read(v)
+end 'awaited'
+
+function awaitedOfACall() returns String
+	var names = other()
+	let v = await async given(sliced(names))
+	names = other()
+	return read(v)
+end 'awaitedOfACall'
+
+function awaitedPastTheArray() returns borrowed Part
+	let names = other()
+	return await async given(sliced(names))
+end 'awaitedPastTheArray'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 28:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 35:2 containing 'names' is borrowed by 'v'
+// expect-error: E3926 at 41:9 containing this value borrows 'names'

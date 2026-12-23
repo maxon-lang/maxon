@@ -430,25 +430,25 @@ end 'notesNew'
 // standingOf is what the local stands for, for what asked asks of it. The law of a place returned and the summary of what a
 // result lies in follow a local through this alone, so that neither accepts what the other leaves out. A let or a var is
 // followed to every value it is given, wherever that stands, since a walk knows no path. Its place is that of what it is
-// bound to only where it holds the lender's word as it is: a copy lies in the frame (ast.lentCopied). A place to be changed
-// is needed at its address, which of these a binding written 'mutates' alone keeps. A parameter, a capture and an element
-// that a tuple is taken apart into stand for themselves.
+// bound to where it borrows that (projected): a return copies out what words of it lie in the frame, an interface value's box
+// or a tuple's, and they name the lender's. A place to be changed is needed at its address, which of these a binding written
+// 'mutates' alone keeps. A parameter and a capture stand for themselves.
 function standingOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, asked Asked) returns Standing
 	let root = o.c.typing.localAt(local as Count).clone()
 	let subject = boundSubject(o.c.typing, root: root)
 	if subject != 0 then return Standing.payload(subject)
 	let at = root.definedAt
 	if root.isParam or at == 0 or asked == Asked.placeToChange then return Standing.itself
-	if asked == Asked.place and (not root.projected or ast.lentCopied(ms.types, reads: p.types, t: root.ty)) then return Standing.itself
+	if asked == Asked.place and not root.projected then return Standing.itself
 	if isLoopElement(o, ms: ms, local: local) 'loop'
 		let kept = asked == Asked.place and ast.lendsElementWritably(ms.tree(), st: at)
 		if kept or not liesInWalked(o, p: p, ms: ms, st: at) then return Standing.itself
 		return Standing.element(ast.forStmtFrom(ms.tree(), id: at))
 	end 'loop'
-	if not isLetOfProgram(o, ms: ms, local: local) then return Standing.itself
+	if ms.tree().kindOf(at) != ast.NodeKind.letStmt then return Standing.itself
 	let init = ast.letStmtInit(ms.tree(), id: at)
-	// A let of a constant laid out in the data is lent by no call.
-	if asked == Asked.place and projectionOf(o, ms: ms, e: init) == 0 then return Standing.itself
+	// A let of a constant laid out in the data is lent by no call, and an element of a tuple by whatever lends the tuple.
+	if asked == Asked.place and projectionOf(o, ms: ms, e: init) == 0 and not o.c.elementLocals.has(local as Count) then return Standing.itself
 	var values = ast.NodeIDList.create(0)
 	if init != 0 then values.push(init)
 	values.append(o.c.varStores.of(local))
@@ -520,88 +520,6 @@ function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	let lending = lenderType(o, lender: lender)
 	return borrowsOnly(o, p: p, ms: ms, t: lending) and not ast.placeLiesWithin(ms.types, reads: p.types, t: lending, place: result)
 end 'standsForBorrows'
-
-// copiedHere is the part of e, a place, that is a copy which a tuple in this function's frame holds (ast.copiedInTuple), and
-// 0 where e is no such place: returned, it would be an address in the frame. Any other item of such a tuple is the lender's.
-function copiedHere(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
-	let n = placeThrough(o, ms: ms, e: e)
-	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
-		for tried in triedValues(o, p: p, ms: ms, e: n) 'tried'
-			let copy = copiedHere(o, p: p, ms: ms, e: tried)
-			if copy != 0 then return copy
-		end 'tried'
-		return 0 as ast.NodeID
-	end 'lentTry'
-	let t = ownType(o, node: n)
-	if not isTupleItem(o, p: p, ms: ms, e: n) or not ast.copiedInTuple(ms.types, reads: p.types, t: t) or not holdsBorrowOf(o, p: p, ms: ms, t: t) then return 0 as ast.NodeID
-	return n if liesInFrameTuple(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n)) else 0 as ast.NodeID
-end 'copiedHere'
-
-// isTupleItem is whether e selects an element of a tuple.
-function isTupleItem(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr or ownMember(o, node: e).kind != ast.MemberKind.memberField then return false
-	return ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: ast.memberExprObj(ms.tree(), id: e)))
-end 'isTupleItem'
-
-// liesInFrameTuple is whether the words of e, a tuple, lie in this function's frame: a call lends a tuple in an area that its
-// caller has for it, where a let of the call finds it, and a tuple holds the words of a tuple among its elements.
-function liesInFrameTuple(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	let n = placeThrough(o, ms: ms, e: e)
-	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
-		for tried in triedValues(o, p: p, ms: ms, e: n) 'tried'
-			if liesInFrameTuple(o, p: p, ms: ms, e: tried) then return true
-		end 'tried'
-		return false
-	end 'lentTry'
-	if isTupleItem(o, p: p, ms: ms, e: n) then return liesInFrameTuple(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-	if ms.tree().kindOf(n) != ast.NodeKind.nameExpr then return ast.lendingCall(ms.tree(), typing: o.c.typing, e: n) != 0
-	let path = pathOf(o, p: p, ms: ms, e: n)
-	if not path.isPlace() or path.steps.count() > 0 or not isLetOfProgram(o, ms: ms, local: path.root) then return false
-	let init = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(path.root as Count).definedAt)
-	return init != 0 and liesInFrameTuple(o, p: p, ms: ms, e: init)
-end 'liesInFrameTuple'
-
-// lentFromCopy is whether the call of info may lend its result, of the type result, from words that this function's frame
-// holds for the argument e: the view that the call makes of a whole array (ast.lendsAsView), or a tuple that holds a copy of
-// such a place (ast.holdsCopyOf).
-function lentFromCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, result ast.TypeID, e ast.NodeID) returns bool
-	let t = ownType(o, node: e)
-	for i in 0 upto info.ordered.count() 'args'
-		let want = info.paramSpecAt(i).ty
-		if info.ordered.get(i) == e and ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: t, want: want) then return ast.placeLiesWithin(ms.types, reads: p.types, t: want, place: result)
-	end 'args'
-	return ast.isTupleType(ms.types, reads: p.types, t: t) and ast.holdsCopyOf(ms.types, reads: p.types, t: t, place: result) and holdsBorrowOf(o, p: p, ms: ms, t: result) and liesInFrameTuple(o, p: p, ms: ms, e: e)
-end 'lentFromCopy'
-
-// liesInCopy is whether the place e, or one it is lent from, lies in a copy that this function's frame holds (copiedHere,
-// lentFromCopy), so that a return of e where it stands is refused for it.
-function liesInCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	if copiedHere(o, p: p, ms: ms, e: e) != 0 then return true
-	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
-		let copied = match base 'base'
-			lent(_, call, _) gives isLentFromCopy(o, p: p, ms: ms, call: call)
-			own(_, _) gives false
-			held(_, _) gives false
-		end 'base'
-		if copied then return true
-	end 'bases'
-	return false
-end 'liesInCopy'
-
-// isLentFromCopy is liesInCopy of what the call lends.
-function isLentFromCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
-	let result = ownType(o, node: call)
-	let info = ownCall(o, node: call).clone()
-	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
-		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
-		let copied = match lender 'lender'
-			written(value) gives lentFromCopy(o, p: p, ms: ms, info: info, result: result, e: value) or (not view and liesInCopy(o, p: p, ms: ms, e: value))
-			omitted(_, _) gives false
-		end 'lender'
-		if copied then return true
-	end 'lenders'
-	return false
-end 'isLentFromCopy'
 
 // borrowsOnly is whether a value of type t holds a borrow and owns nothing that a borrow of it could point into.
 function borrowsOnly(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool

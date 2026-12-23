@@ -4,12 +4,13 @@
 function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, consumes name String)
 	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result
 	let given = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy, params: bindParams, args: bindArgs)
-	let paramCount = paramWords(ms.types, reads: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
+	let paramCount = paramWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
 	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
 	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given)
+	l.lentWords = lentWords(ms.types, reads: p.types, result: result, t: given)
 	l.b.keepsSpans = p.keepsSpans
 	l.b.start(fn, name: name, paramCount: paramCount)
-	l.b.f.takesArea = l.lentElements > 0 or l.resultWords > 0
+	l.b.f.takesArea = ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
 	l.b.f.lendsResult = result == ast.ResultConv.resultBorrowed and (l.lentElements > 0 or not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn))
 	l.fn = fn
 	l.origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
@@ -151,11 +152,18 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			try filled.set(slotIndexOf(loc), value: true) otherwise panic("filled: index out of range")
 			try l.b.f.slots.set(slotOf(l, e: loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
-			// tuple or interface value, whose words are no lender's (keepLent). A variable lent a place to change holds what lies
-			// there, which a write through it must reach.
+			// tuple, view or interface value, whose words may lie in an area that a call site writes again: it keeps a copy
+			// (keepLent, storeLocal). A variable lent a place to change holds what lies there, which a write through it must reach.
 			if loc.projected 'borrows'
 				let t = applyType(l, p: p, ms: ms, t: loc.ty)
-				if not bindsToChange(l, p: p, loc: loc) then placeLent(l, slot: slotOf(l, e: loc), content: lentContent(p, ms: ms, t: t))
+				if not bindsToChange(l, p: p, loc: loc) 'kept'
+					let slot = slotOf(l, e: loc)
+					if ast.givenByWords(ms.types, reads: p.types, t: t) 'view'
+						placeLocal(l, slot: slot, words: viewWords)
+					end 'view' else 'lent'
+						placeLent(l, slot: slot, content: lentContent(p, ms: ms, t: t))
+					end 'lent'
+				end 'kept'
 			end 'borrows' else 'owns'
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
 					heldAddress(words) then placeLocal(l, slot: slotOf(l, e: loc), words: words)
@@ -833,11 +841,20 @@ function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 			let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 			let want = applyType(l, p: p, ms: ms, t: declared)
 			v = contentsLent(l, p: p, ms: ms, e: value, v: v, have: have, want: want)
+			if l.lentWords > 0 then v = lentToArea(l, p: p, ms: ms, v: v, t: want)
 		end 'lent'
 	end 'some'
 	leaveReturn(l, p: p, ms: ms, value: Option.some(v), storeSlot: true)
 	l.cur = l.b.newBlock()
 end 'returnValue'
+
+// lentToArea copies the words of the lent view or interface value v, of the type t, to the area that the caller passed, and
+// gives the area: whatever v lies in, the caller reads the value there until its call site runs again.
+function lentToArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
+	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kindOfType(p, ms: ms, t: t))
+	copyWords(l, dst: area, src: v, words: l.lentWords)
+	return area
+end 'lentToArea'
 
 // returnPlaced returns value, what the return s gives, from a function whose result is held in place (resultWords): its
 // words go to the area the caller passed, every caller passing one, and the function returns the area. A literal of the
@@ -856,10 +873,10 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'returnPlaced'
 
 // lentTuple writes the tuple that a function lends into the frame area its caller passed, laid out as the tuple's box with
-// a borrow of each element (a view's own words, which borrow what the view does, and a tuple's in its inner area), and gives the area: the elements of a
-// tuple written in the return, or those of the tuple box it lends a place of. Every element is read before any is
-// stored, since a store ends every read the optimizer could otherwise share between them (motion.maxon), and no element
-// reads the area.
+// a borrow of each element (a view's own words, which borrow what the view does, a tuple's in its inner area, and an interface
+// value's in its inner box), and gives the area: the elements of a tuple written in the return, or those of the tuple box it
+// lends a place of. Every element is read before any is stored, since a store ends every read the optimizer could otherwise
+// share between them (motion.maxon), and no element reads the area.
 function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns Reg
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	let tuple = applyType(l, p: p, ms: ms, t: declared)
@@ -886,6 +903,11 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 			fillTuple(l, dst: inner, src: v, shape: tupleShape(p, ms: ms, t: element))
 			continue 'stores'
 		end 'tuple'
+		if ast.isInterfaceValue(ms.types, reads: p.types, t: element) 'interface'
+			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element)
+			copyWords(l, dst: inner, src: v, words: ifaceBoxWords)
+			continue 'stores'
+		end 'interface'
 		placeField(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element, v: v, borrow: owning(regKind(l, v: v)))
 	end 'stores'
 	return area
@@ -1524,7 +1546,7 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
 		if text != noReg then rest.push(text)
-		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: given)
+		pushWitnessArea(l, p: p, ms: ms, args: rest, result: info.result, t: given)
 		let owns = requirementOwnership(l, info: info)
 		let call = l.b.callWitness(result, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
@@ -1628,7 +1650,7 @@ function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	var wide = table.WideArgs.none
 	if not funcSignature(p, ms: ms, fid: fid, wide: wide).passesWordsOnly() then return ast.noFunc
-	if resultAreas(ms.types, reads: p.types, b: p.builtins, result: entry.result, t: entry.retTy) > 0 then return ast.noFunc
+	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then return ast.noFunc
 	return fid
 end 'ownEntryFunction'
 

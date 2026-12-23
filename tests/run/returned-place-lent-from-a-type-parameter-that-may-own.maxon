@@ -1,0 +1,80 @@
+// Pins that generic code over a type that may hold a borrow reads what a value of it lends out of its own storage while the value
+// lives, and returns it from a value it was given: at an instance that borrows an array and owns a String beside it.
+// with: overwrites
+//> zero in text of its own that is long enough to lie on the heap one in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero
+//> given in text of its own that is long enough to lie on the heap given in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+interface Walks
+	function current() returns borrowed String
+	function mark() returns borrowed String
+end 'Walks'
+
+// Owner borrows an array and owns a String beside that, which mark lends.
+type Owner implements Walks
+	export var part as Part
+	export var name as String
+
+	static function make(part Part, name String) returns Self
+		return Self{part: part, name: long(name)}
+	end 'make'
+
+	function current() returns borrowed String
+		return try part.get(0) otherwise panic("range")
+	end 'current'
+
+	function mark() returns borrowed String
+		return name
+	end 'mark'
+end 'Owner'
+
+interface Gives uses W where W implements Walks and Droppable
+	function walk(name String) returns W
+end 'Gives'
+
+extension Gives
+	function markOf(w W) returns borrowed String
+		return w.mark()
+	end 'markOf'
+
+	function marks() returns String
+		let first = self.walk("zero")
+		let second = self.walk("one")
+		let a = first.mark()
+		let b = second.mark()
+		let c = self.markOf(first)
+		_ = overwrite()
+		return "{a} {b} {c} {first.current()}"
+	end 'marks'
+end 'Gives'
+
+type Source implements Gives with Owner
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function walk(name String) returns Owner
+		return Owner.make(part, name: name)
+	end 'walk'
+end 'Source'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(s String) returns String
+	_ = overwrite()
+	return s.clone()
+end 'read'
+
+function main() returns ExitCode
+	let names = ["zero"] as Names
+	let source = Source.make(whole(names))
+	print("{source.marks()}\n")
+	let owner = Owner.make(whole(names), name: "given")
+	print("{read(source.markOf(owner))} {read(owner.mark())}\n")
+	return 0
+end 'main'

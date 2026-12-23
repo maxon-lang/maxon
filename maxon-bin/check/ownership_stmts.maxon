@@ -1113,7 +1113,7 @@ function triedReturnOwn(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
 end 'triedReturnOwn'
 
-// lentValueOwn checks the return at of the value e, which must lie in what the caller lent (requireLentByParameters).
+// lentValueOwn checks the return at of the value e, which must lie in what the caller lent (followPlace).
 function lentValueOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ReturnAt, e ast.NodeID, consumes s OwnState)
 	if refusesBranchesUnderTry(o, p: p, ms: ms, e: e) then return
 	let flight = o.inFlight.count()
@@ -1128,8 +1128,8 @@ function lentValueOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	// Before the walk: a payload no place holds is not lent by writing 'mutates', which the walk would advise.
 	if o.errs.count() == mark then requireReturnedInPlace(o, p: p, ms: ms, e: e)
 	if o.errs.count() == mark 'judge'
-		let walk = returnWalk(o, p: p, ms: ms, value: e)
-		requireAddressLent(o, p: p, ms: ms, e: e, walk: walk)
+		var walk = ReturnedWalk.make(returnWalk(o, p: p, ms: ms, value: e), judges: true)
+		followPlace(o, p: p, ms: ms, e: e, walk: walk)
 	end 'judge'
 	if o.errs.count() == mark then requireLentAsDeclared(o, p: p, ms: ms, e: e, held: ownType(o, node: e if at.rebrand == 0 else at.rebrand))
 	leaveByReturn(o, p: p, ms: ms, st: at.st, flight: flight, s: out)
@@ -1156,7 +1156,7 @@ function refusesBranchesUnderTry(mutates o Ownership, p ast.Project, mutates ms 
 				return true
 			end 'toChange'
 			let name = "conditional" if kind == ast.NodeKind.condExpr else "'match'"
-			refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' returns a borrowed place, and this {name} is in a 'try' that gives a value on a failure, so its branches are not each returned by themselves; write the {name} outside the 'try', and give each branch that can fail a 'try' of its own, or declare 'returns T' to give a value")
+			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' returns a borrowed place, and this {name} is in a 'try' that gives a value on a failure, so its branches are not each returned by themselves; write the {name} outside the 'try', and give each branch that can fail a 'try' of its own, or declare 'returns T' to give a value")
 			return true
 		end 'branches'
 		if refusesBranchesUnderTry(o, p: p, ms: ms, e: value) then return true
@@ -1218,34 +1218,62 @@ type LentVia
 	end 'make'
 end 'LentVia'
 
-// LentWalk is a walk of the return laws over one returned value: the function, whether it lends to be changed, the value, and
-// the local the walk went through, past which every refusal is reported where the returned expression names that local.
+// LentWalk is where a walk of the return laws over one returned value is: the function, whether it lends to be changed, the
+// value, and the local the walk went through, past which every refusal is reported where the returned expression names that
+// local. borrowedAt is the site of a value whose borrows the walk follows, where it reports every other refusal of them. code
+// is the refusals' own.
 type LentWalk
 	export let fnName as String
 	export let changing as bool
 	export let value as ast.NodeID
-	export let via as Option with LentVia
+	export var via as Option with LentVia
+	export var borrowedAt as Option with diag.U32
+	export var code as String
 
-	static function make(fnName String, changing bool, value ast.NodeID, consumes via Option with LentVia) returns Self
-		return Self{fnName: fnName.clone(), changing: changing, value: value, via: via}
+	static function make(fnName String, changing bool, value ast.NodeID) returns Self
+		return Self{fnName: fnName.clone(), changing: changing, value: value, via: Option.none, borrowedAt: Option.none, code: diag.errBorrowedReturn.clone()}
 	end 'make'
 
 	// through is the walk that goes on past the local name, which the returned expression names at site, by link. The first
 	// local it goes through is the one that expression names.
 	function through(name String, site diag.U32, marked bool, link LentLink) returns Self
-		let next = match self.via 'named'
-			some(met) gives LentVia.make(met.name, site: met.site, marked: met.marked or marked, first: met.first, last: link)
-			none gives LentVia.make(name, site: site, marked: marked, first: link, last: link)
+		var next = self.clone()
+		next.via = match self.via 'named'
+			some(met) gives Option.some(LentVia.make(met.name, site: met.site, marked: met.marked or marked, first: met.first, last: link))
+			none gives Option.some(LentVia.make(name, site: at(site), marked: marked, first: link, last: link))
 		end 'named'
-		return Self.make(fnName, changing: changing, value: value, via: Option.some(next))
+		return next
 	end 'through'
+
+	// borrowing is the walk of what a value at site borrows, which one within another is a part of.
+	function borrowing(site diag.U32) returns Self
+		var next = self.clone()
+		if not borrowedAt.isSome() then next.borrowedAt = Option.some(site)
+		return next
+	end 'borrowing'
+
+	// ofWords is the walk of an item of a returned tuple that is its value, which leaves the function as a value that holds a
+	// borrow does, and is refused as one.
+	function ofWords() returns Self
+		var next = self.clone()
+		next.code = diag.errBorrowEscapes.clone()
+		return next
+	end 'ofWords'
 
 	function at(site diag.U32) returns diag.U32
 		return match self.via 'via'
 			some(binding) gives binding.site
-			none gives site
+			none gives standsAt(site)
 		end 'via'
 	end 'at'
+
+	// standsAt is where the value stands whose borrows the walk follows, or else site.
+	function standsAt(site diag.U32) returns diag.U32
+		return match borrowedAt 'borrowed'
+			some(stands) gives stands
+			none gives site
+		end 'borrowed'
+	end 'standsAt'
 
 	// placeToReturn is what a refusal tells its author to return in place of what the function makes: a method that lends to
 	// be changed lends from 'self' alone.
@@ -1268,11 +1296,10 @@ type LentWalk
 	end 'said'
 end 'LentWalk'
 
-// returnWalk starts the walk of the return laws over value, which has followed no local yet.
-function returnWalk(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns LentWalk
-	o.followed = Followed.new()
+// returnWalk starts the walk of the return laws over value.
+function returnWalk(o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns LentWalk
 	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
-	return LentWalk.make(fnName, changing: lendsToBeChanged(o, p: p, ms: ms), value: value, via: Option.none)
+	return LentWalk.make(fnName, changing: lendsToBeChanged(o, p: p, ms: ms), value: value)
 end 'returnWalk'
 
 // refuseReturn is a refusal of the walk, of what lies at site.
@@ -1311,13 +1338,12 @@ function refuseUnlentRoot(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		some(place) gives place
 		none gives instead.clone()
 	end 'held'
-	refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "{lies}; {advice}, or declare 'returns T' to give a value")
+	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "{lies}; {advice}, or declare 'returns T' to give a value")
 end 'refuseUnlentRoot'
 
 // adviceInPlaceOf is what to write in place of the local root, which e, a part of what the walk returns, names, where root holds a
-// place in the frame, as a copy (ast.lentCopied) or in a slot that a change through a lend would write (standingOf): the
-// call that lends it, or the element of the array that its loop walks. It is none for any other local, and where the call
-// would be refused in its place (liesInCopy).
+// place in a slot that a change through a lend would write (standingOf): the call that lends it, or the element of the array
+// that its loop walks. It is none for any other local.
 function adviceInPlaceOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk, root ast.LocalEntry, local ast.LocalID) returns Option with String
 	if isLoopElement(o, ms: ms, local: local) 'loop'
 		let walked = ast.contentType(ms.types, reads: p.types, t: ownType(o, node: ast.forStmtFrom(ms.tree(), id: root.definedAt)))
@@ -1328,7 +1354,7 @@ function adviceInPlaceOf(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	end 'loop'
 	if not isLetOfProgram(o, ms: ms, local: local) then return Option.none
 	let init = ast.letStmtInit(ms.tree(), id: root.definedAt)
-	if projectionOf(o, ms: ms, e: init) == 0 or liesInCopy(o, p: p, ms: ms, e: init) then return Option.none
+	if projectionOf(o, ms: ms, e: init) == 0 then return Option.none
 	let matched = match walk.via 'via'
 		some(met) gives met.last == LentLink.matched
 		none gives false
@@ -1363,7 +1389,7 @@ function refusedLentPlace(mutates o Ownership, p ast.Project, ms ast.ModuleState
 	let unmarked = " and drop 'mutates'" if lendsThroughMarker(o, p: p, ms: ms, walk: walk, path: path, lender: lender) else ""
 	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) 'frozen'
 		let advice = ", or take 'self' as a let{unmarked} to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: lender) else ""
-		refuseReturn(o, p: p, walk: walk, site: frozenSite, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it{advice}")
+		refuseReturn(o, p: p, walk: walk, site: frozenSite, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it{advice}")
 		return true
 	end 'frozen'
 	let letAt = firstLetField(p, ms: ms, steps: path.steps)
@@ -1371,7 +1397,7 @@ function refusedLentPlace(mutates o Ownership, p ast.Project, ms ast.ModuleState
 	let step = try path.steps.get(letAt.unwrap()) otherwise panic("firstLetField: an index past the end of its steps")
 	let field = fieldName(p, ms: ms, step: step)
 	let advice = ", or lend it from a method with a 'let' receiver{unmarked}, which lends it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: lender) else ""
-	refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' lends a place to be changed, and '{text}' lies in the let field '{field}', which nothing may change; declare it with 'var'{advice}", fix: letFieldFix(p, ms: ms, owner: step.owner, field: field))
+	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{text}' lies in the let field '{field}', which nothing may change; declare it with 'var'{advice}", fix: letFieldFix(p, ms: ms, owner: step.owner, field: field))
 	return true
 end 'refusedLentPlace'
 
@@ -1391,7 +1417,7 @@ end 'letSelfCompiles'
 // requireReturnedInPlace refuses the return, to be changed, of what is returned itself, e, where no place holds it: 'self'
 // that is not held in place, its value the address of the caller's words, or a payload that a match binds. A place that a
 // call lends from 'self' is the called method's to judge, at its own return, and lowering asks the same of each instance of
-// a generic type. A value put in a box and a try with a fallback are the walk's to refuse (requireLentByParameters).
+// a generic type. A value put in a box and a try with a fallback are the walk's to refuse (refusesForm).
 function requireReturnedInPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
 	if not lendsToBeChanged(o, p: p, ms: ms) or ast.boxedTo(o.c.typing, node: e) != ast.noType or readsLentTry(o, ms: ms, e: e) then return
 	for base in placeBases(o, p: p, ms: ms, e: e, byAddress: true) 'bases'
@@ -1438,7 +1464,7 @@ end 'liesInFrozen'
 // failLentReadOnly refuses the place that call lends, which fnName returns to be changed, where the call lends it only to be
 // read. Where the receiver it lends from by address is part of a frozen value or lies in a let field, that is the reason,
 // through every call that lends the receiver in turn; otherwise the call is.
-function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32, walk LentWalk)
+function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
 	let info = ownCall(o, node: call).clone()
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	if receiver != 0 and lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) and not readsLentTry(o, ms: ms, e: receiver) 'receiver'
@@ -1446,7 +1472,7 @@ function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		let path = lendingPath(o, p: p, ms: ms, e: receiver)
 		if lender != 0 or path.isPlace() 'place'
 			let text = exprText(ms.tree(), e: receiver) if lender != 0 else pathText(o, p: p, ms: ms, path: path)
-			if refusedLentPlace(o, p: p, ms: ms, e: receiver, path: path, text: text, lender: lender, site: site, frozenSite: offsetOfOwn(o, p: p, ms: ms, node: receiver), walk: walk) then return
+			if refusedLentPlace(o, p: p, ms: ms, e: receiver, path: path, text: text, lender: lender, site: site, frozenSite: offsetOfOwn(o, p: p, ms: ms, node: receiver), walk: walk.law) then return
 		end 'place'
 		if lender != 0 'lent'
 			failLentReadOnly(o, p: p, ms: ms, call: lender, site: site, walk: walk)
@@ -1457,49 +1483,29 @@ function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			if boundSubject(o.c.typing, root: root) != 0 'bound'
 				if o.refusedLends.has(path.root as Count) then return
 				if not ast.isMutatesBinding(ms.tree(), v: root) 'plain'
-					requireSubjectLent(o, p: p, ms: ms, path: path, site: site, walk: walk)
+					followSubject(o, p: p, ms: ms, path: path, asked: Asked.placeToChange, site: site, walk: walk)
 					return
 				end 'plain'
 			end 'bound'
 		end 'named'
 	end 'receiver'
 	let inner = projectionName(o, p: p, ms: ms, call: call)
-	refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
+	refuseReturn(o, p: p, walk: walk.law, site: site, code: walk.law.code, msg: "'{walk.law.fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
 end 'failLentReadOnly'
-
-// requireSubjectLent is requirePlaceLent of a place in what a match binds, the local at the root of path: the place lies
-// in the match's subject. One that is lent to be changed takes 'mutates' too, which is asked for only where the subject may
-// be lent, so that writing it is what is left to do.
-function requireSubjectLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, walk LentWalk)
-	let root = o.c.typing.localAt(path.root as Count).clone()
-	let marked = ast.isMutatesBinding(ms.tree(), v: root)
-	let refusals = o.walkRefusals
-	let past = walkPast(o, ms: ms, walk: walk, local: path.root, site: walk.at(site), link: LentLink.matched)
-	requireLentByParameters(o, p: p, ms: ms, e: boundSubject(o.c.typing, root: root), walk: past)
-	if walk.changing and not marked and o.walkRefusals == refusals then failPlainBinding(o, p: p, ms: ms, path: path, site: site, walk: walk)
-end 'requireSubjectLent'
 
 // failPlainBinding refuses the lend, to be changed, of what lies in the binding at the root of path, written without
 // 'mutates': it holds a copy of the payload's word, so what it is lent from has no address.
 function failPlainBinding(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, walk LentWalk)
 	let name = o.c.typing.localAt(path.root as Count).name.clone()
 	let fix = matchMutatesFix(o, p: p, ms: ms, path: path, change: ChangeKind.inPlace, site: walk.at(site))
-	refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' lends a place to be changed, and '{name}' is bound without 'mutates', which only reads the payload; write 'mutates {name}' in the pattern to lend what lies in it", fix: fix)
+	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{name}' is bound without 'mutates', which only reads the payload; write 'mutates {name}' in the pattern to lend what lies in it", fix: fix)
 end 'failPlainBinding'
 
-// lentAsPlace is whether an element of a tuple that a function returning a borrowed place returns is lent as a place, a
-// managed one or one put in a box, rather than given as the value it is.
-function lentAsPlace(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	return ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: e)) or ast.boxedTo(o.c.typing, node: e) != ast.noType
-end 'lentAsPlace'
-
 // lentTupleOwn checks the tuple that a function returning a borrowed place returns, which is lent element by element: each
-// element that is managed is a place under the law of requireLentByParameters, which it lends, and a scalar is its value,
-// as a borrow of one is; a view is its value too, and what it borrows leaves with it, as a returned value's does. The tuple
-// holds those borrows and no value of its own (docs/SUBSET.md, "Tuples").
+// element is under the law of an item (followItem). The tuple holds the borrows of its elements and no value of its own
+// (docs/SUBSET.md, "Tuples").
 function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	let lit = try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the tuple at node {e} was not typed")
-	let elements = lit.ordered.clone()
+	let elements = partsOf(o, literal: e)
 	var out = s
 	let held = o.projections.count()
 	for i in 0 upto elements.count() 'each'
@@ -1509,157 +1515,43 @@ function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		let next = i + 1
 		if next < elements.count() then holdPart(o, p: p, ms: ms, part: elements.get(i))
 		if not judged then continue 'each'
-		if lentAsPlace(o, p: p, ms: ms, e: elements.get(i)) 'place'
-			let walk = returnWalk(o, p: p, ms: ms, value: elements.get(i))
-			requireLentByParameters(o, p: p, ms: ms, e: elements.get(i), walk: walk)
-		end 'place' else if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: elements.get(i))) 'borrows'
-			requireReturnable(o, p: p, ms: ms, e: elements.get(i), site: offsetOfOwn(o, p: p, ms: ms, node: elements.get(i)), s: out)
-		end 'borrows'
+		var walk = ReturnedWalk.make(returnWalk(o, p: p, ms: ms, value: elements.get(i)), judges: true)
+		followItem(o, p: p, ms: ms, e: elements.get(i), walk: walk)
 	end 'each'
 	release(o, mark: held)
 	return out
 end 'lentTupleOwn'
 
-// requireLentByParameters is the law of a function that returns a borrowed place: the place lies in what the caller lent
-// it, a let or a mutates parameter or a self that is not consumed, so it outlives the call. Through a call of another
-// such function it lies in whatever that call may lend it from, and through a local that stands for something else, in that
-// (standingOf). A managed place cannot lie in a scalar, so a scalar argument of such a call lends nothing to a managed
-// result.
-function requireLentByParameters(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk)
+// refusesForm refuses e, a place returned to be changed, where the form it is written in gives no place that a change could
+// reach, and says whether it did: a value put in a box, and a try that gives a value on a failure.
+function refusesForm(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk) returns bool
 	if ast.boxedTo(o.c.typing, node: e) != ast.noType 'boxed'
-		refuseReturn(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowedReturn, msg: "'{walk.fnName}' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value")
-		return
+		refuseReturn(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: walk.code, msg: "'{walk.fnName}' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value")
+		return true
 	end 'boxed'
-	if walk.changing and readsLentTry(o, ms: ms, e: e) 'fallback'
-		failTryLentToRead(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e))
-		return
-	end 'fallback'
-	// The place on a success and the fallback on a failure of a lent try are each the place returned.
-	for base in placeBases(o, p: p, ms: ms, e: e, byAddress: walk.changing) 'bases'
-		match base 'base'
-			lent(value, call, _) then requireLenderLent(o, p: p, ms: ms, e: value, call: call, walk: walk)
-			own(value, fallback) then requireValueLent(o, p: p, ms: ms, e: value, walk: walk, fallback: fallback)
-			held(value, _) then failMadeValue(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: value), fallback: true)
-		end 'base'
-	end 'bases'
-end 'requireLentByParameters'
+	if not readsLentTry(o, ms: ms, e: e) then return false
+	failTryLentToRead(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e))
+	return true
+end 'refusesForm'
+
+// refusesLendToChange refuses e, which is, or is a part of, the place that call lends, where it may not be lent to be changed, and
+// says whether it did.
+function refusesLendToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, site diag.U32, mutates walk ReturnedWalk) returns bool
+	if refusedLentPlace(o, p: p, ms: ms, e: e, path: lentTail(o, p: p, ms: ms, e: e), text: exprText(ms.tree(), e: e), lender: call, site: site, frozenSite: site, walk: walk.law) then return true
+	if lendsWritably(o, p: p, ms: ms, call: call) then return false
+	failLentReadOnly(o, p: p, ms: ms, call: call, site: site, walk: walk)
+	return true
+end 'refusesLendToChange'
 
 // failTryLentToRead refuses the return, to be changed, of what a try that gives a value on a failure lends.
 function failTryLentToRead(mutates o Ownership, p ast.Project, walk LentWalk, site diag.U32)
-	refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value")
+	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value")
 end 'failTryLentToRead'
-
-// requireAddressLent is requireLentByParameters for e where its address is what is returned or lent on, which must be none of a
-// copy in the frame (copiedHere). An element of a tuple that is returned is not such a place: a copy leaves with the tuple.
-function requireAddressLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk)
-	let copy = 0 as ast.NodeID if walk.changing else copiedHere(o, p: p, ms: ms, e: e)
-	if copy != 0 'copied'
-		failMadeHere(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: copy), what: "'{exprText(ms.tree(), e: copy)}', a copy that its tuple holds,", advice: walk.placeToReturn())
-		return
-	end 'copied'
-	requireLentByParameters(o, p: p, ms: ms, e: e, walk: walk)
-end 'requireAddressLent'
-
-// requireLenderLent is requireLentByParameters for e, which is, or is a part of, the place call lends: it lies in whatever
-// the call may lend it from.
-function requireLenderLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, walk LentWalk)
-	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
-	if walk.changing 'toChange'
-		if refusedLentPlace(o, p: p, ms: ms, e: e, path: lentTail(o, p: p, ms: ms, e: e), text: exprText(ms.tree(), e: e), lender: call, site: site, frozenSite: site, walk: walk) then return
-		if not lendsWritably(o, p: p, ms: ms, call: call) 'readOnly'
-			failLentReadOnly(o, p: p, ms: ms, call: call, site: site, walk: walk)
-			return
-		end 'readOnly'
-	end 'toChange'
-	let result = ownType(o, node: call)
-	let info = ownCall(o, node: call).clone()
-	for lender in lenders(o, p: p, ms: ms, call: call) 'each'
-		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
-		match lender 'lender'
-			written(value) then requireWrittenLent(o, p: p, ms: ms, call: call, e: value, view: view, site: site, walk: walk)
-			omitted(at, place) then requireDefaultLasts(o, p: p, ms: ms, site: at, place: place, view: view, walk: walk)
-		end 'lender'
-	end 'each'
-end 'requireLenderLent'
-
-// requireWrittenLent is requireLenderLent of the argument e that the call writes: what it lends lies in no copy that the call is
-// passed (lentFromCopy).
-function requireWrittenLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, view bool, site diag.U32, walk LentWalk)
-	let info = ownCall(o, node: call).clone()
-	if not walk.changing and lentFromCopy(o, p: p, ms: ms, info: info, result: ownType(o, node: call), e: e) 'copied'
-		let made = "copy in" if ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: e)) else "view of"
-		failMadeHere(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), what: "the {made} '{exprText(ms.tree(), e: e)}' that '{projectionName(o, p: p, ms: ms, call: call)}' is lent", advice: walk.placeToReturn())
-		return
-	end 'copied'
-	requireArgumentLent(o, p: p, ms: ms, e: e, view: view, site: site, walk: walk)
-end 'requireWrittenLent'
-
-// requireArgumentLent is requireLenderLent of the argument e, which view says stands for what it borrows.
-function requireArgumentLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, site diag.U32, walk LentWalk)
-	if view 'view'
-		requireBorrowsLent(o, p: p, ms: ms, e: e, site: site, walk: walk)
-	end 'view' else 'place'
-		requireAddressLent(o, p: p, ms: ms, e: e, walk: walk)
-	end 'place'
-end 'requireArgumentLent'
-
-// requireValueLent is requireLentByParameters for e, which no call lends: a place the caller lent, or a String literal, which is
-// lent only to be read. fallback says whether e is what a lent try falls back to.
-function requireValueLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk, fallback bool)
-	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
-	let path = pathOf(o, p: p, ms: ms, e: e)
-	if not path.isPlace() 'fresh'
-		if not isStaticString(ms, e: e) 'made'
-			failMadeValue(o, p: p, walk: walk, site: site, fallback: fallback)
-		end 'made' else if walk.changing 'readOnly'
-			refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' lends a place to be changed, and a String literal is only read; return a place in 'self', or declare 'returns T' to give a value")
-		end 'readOnly'
-		return
-	end 'fresh'
-	requirePlaceLent(o, p: p, ms: ms, e: e, path: path, site: site, walk: walk)
-end 'requireValueLent'
 
 // failMadeHere refuses the return of a place in what, a value that the function makes.
 function failMadeHere(mutates o Ownership, p ast.Project, walk LentWalk, site diag.U32, what String, advice String)
-	refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{walk.fnName}' returns a borrowed place, and {what} is a value made here, which nothing owns once it returns; {advice}, or declare 'returns T' to give a value")
+	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' returns a borrowed place, and {what} is a value made here, which nothing owns once it returns; {advice}, or declare 'returns T' to give a value")
 end 'failMadeHere'
-
-// failMadeValue is failMadeHere of the value that the walk has come to: the one returned, or past a local, what the local
-// stands for or what the try of that falls back to.
-function failMadeValue(mutates o Ownership, p ast.Project, walk LentWalk, site diag.U32, fallback bool)
-	if walk.via.isSome() and fallback 'fallsBack'
-		failMadeHere(o, p: p, walk: walk, site: site, what: "what its 'try' falls back to", advice: "leave on a failure, as 'otherwise panic(..)' does, or fall back to a parameter, or a field or an element of one")
-		return
-	end 'fallsBack'
-	let what = match walk.via 'via'
-		some(met) gives met.first.value()
-		none gives "this"
-	end 'via'
-	failMadeHere(o, p: p, walk: walk, site: site, what: what, advice: walk.placeToReturn())
-end 'failMadeValue'
-
-// requireBorrowsLent is requireLentByParameters for e, a value that a place returned is lent from, or is, which stands for
-// what it borrows (standsForBorrows, standingOf): each place it borrows is under the law of a place returned. What it
-// carries of a binding's borrows is what the binding's subject carries, not the subject's own place.
-function requireBorrowsLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, walk LentWalk)
-	let borrowed = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
-	if borrowed.untracked 'untracked'
-		failMadeValue(o, p: p, walk: walk, site: site, fallback: false)
-		return
-	end 'untracked'
-	for root in borrowed.roots 'roots'
-		requirePlaceLent(o, p: p, ms: ms, e: e, path: AccessPath.at(root), site: site, walk: walk)
-	end 'roots'
-	let asked = Asked.placeToChange if walk.changing else Asked.borrows
-	for local in borrowed.inherits 'inherits'
-		match standingOf(o, p: p, ms: ms, local: local, asked: asked) 'stands'
-			itself then requirePlaceLent(o, p: p, ms: ms, e: e, path: AccessPath.at(local), site: site, walk: walk)
-			payload(subject) then requireBorrowsLent(o, p: p, ms: ms, e: subject, site: site, walk: walkPast(o, ms: ms, walk: walk, local: local, site: site, link: LentLink.matched))
-			element(source) then requireElementLent(o, p: p, ms: ms, local: local, source: source, asked: asked, site: site, walk: walk)
-			given(values) then requireGivenLent(o, p: p, ms: ms, local: local, values: values, asked: asked, site: site, walk: walk)
-		end 'stands'
-	end 'inherits'
-end 'requireBorrowsLent'
 
 // walkPast is the walk that goes on past the local, which it met at site, by link.
 function walkPast(o Ownership, ms ast.ModuleState, walk LentWalk, local ast.LocalID, site diag.U32, link LentLink) returns LentWalk
@@ -1667,76 +1559,33 @@ function walkPast(o Ownership, ms ast.ModuleState, walk LentWalk, local ast.Loca
 	return walk.through(entry.name, site: site, marked: ast.isMutatesBinding(ms.tree(), v: entry), link: link)
 end 'walkPast'
 
-// requireGivenLent is the law of a local that stands for each of values, for what asked asks of it.
-function requireGivenLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, values ast.NodeIDList, asked Asked, site diag.U32, walk LentWalk)
-	if not o.followed.first(local, asked: asked) then return
-	let past = walkPast(o, ms: ms, walk: walk, local: local, site: site, link: LentLink.given)
-	for value in values 'values'
-		requireArgumentLent(o, p: p, ms: ms, e: value, view: asked == Asked.borrows, site: site, walk: past)
-	end 'values'
-end 'requireGivenLent'
-
-// requireElementLent is the law of a local that is an element of source, which its for walks, for its place and for what it
-// borrows alike: the element lies in what source borrows, and, where source owns storage (ownsLendableOf), in source.
-function requireElementLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, source ast.NodeID, asked Asked, site diag.U32, walk LentWalk)
-	if not o.followed.first(local, asked: asked) then return
-	let past = walkPast(o, ms: ms, walk: walk, local: local, site: site, link: LentLink.walked)
-	let t = ownType(o, node: source)
-	if holdsBorrowOf(o, p: p, ms: ms, t: t) 'borrows'
-		requireBorrowsLent(o, p: p, ms: ms, e: source, site: site, walk: past)
-		if not ownsLendableOf(o, p: p, ms: ms, t: t) then return
-	end 'borrows'
-	requireLentByParameters(o, p: p, ms: ms, e: source, walk: past)
-end 'requireElementLent'
-
-// requirePlaceLent is the law of a place returned for path, the place e names or one it is lent from.
-function requirePlaceLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, site diag.U32, walk LentWalk)
+// requireRootLent is the law of a place returned, or of what a value returned borrows, in the local at the root of path, which
+// stands for itself: a parameter lent for the call holds it past the return, and nothing else does.
+function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, site diag.U32, walk LentWalk)
 	let root = o.c.typing.localAt(path.root as Count).clone()
-	let text = pathText(o, p: p, ms: ms, path: path)
+	// A value borrows the local, whichever part of it a call on the way was given.
+	let text = root.name.clone() if walk.borrowedAt.isSome() else pathText(o, p: p, ms: ms, path: path)
 	if root.isLazy 'lazy'
 		// What a read of a lazy parameter gives lives only until the statement that reads it ends, inside the copy of the body.
 		refuseReturn(o, p: p, walk: walk, site: site, code: diag.errNotExpanded, msg: "'{text}' lies in the lazy parameter '{root.name}', whose value lives only until the statement that reads it ends, so '{walk.fnName}' cannot lend it; take the parameter without 'lazy', or declare 'returns T' to give a value")
 		return
 	end 'lazy'
-	let asked = Asked.placeToChange if walk.changing else Asked.place
-	match standingOf(o, p: p, ms: ms, local: path.root, asked: asked) 'stands'
-		itself then requireRootLent(o, p: p, ms: ms, e: e, path: path, text: text, site: site, walk: walk)
-		payload(_) then requireBindingLent(o, p: p, ms: ms, e: e, path: path, text: text, site: site, walk: walk)
-		element(source) then requireElementLent(o, p: p, ms: ms, local: path.root, source: source, asked: asked, site: site, walk: walk)
-		given(values) then requireGivenLent(o, p: p, ms: ms, local: path.root, values: values, asked: asked, site: site, walk: walk)
-	end 'stands'
-end 'requirePlaceLent'
-
-// requireBindingLent is requirePlaceLent of a place, written text, in what a match binds.
-function requireBindingLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, text String, site diag.U32, walk LentWalk)
-	if walk.changing 'throughBinding'
-		// A binding whose subject was refused where its arm began is lent nothing.
-		if o.refusedLends.has(path.root as Count) then return
-		if refusedLentPlace(o, p: p, ms: ms, e: e, path: path, text: text, lender: 0 as ast.NodeID, site: site, frozenSite: site, walk: walk) then return
-	end 'throughBinding'
-	requireSubjectLent(o, p: p, ms: ms, path: path, site: site, walk: walk)
-end 'requireBindingLent'
-
-// requireRootLent is requirePlaceLent of a place, written text, in a local that stands for itself: a parameter lent for the
-// call holds it past the return, and nothing else does.
-function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, text String, site diag.U32, walk LentWalk)
-	let root = o.c.typing.localAt(path.root as Count).clone()
 	if walk.changing 'toChange'
 		requireLentToChange(o, p: p, ms: ms, e: e, site: site, walk: walk, text: text, root: root, path: path)
 		return
 	end 'toChange'
-	if root.isSelf 'self'
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv
+	if root.isSelf or root.isParam 'passed'
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv if root.isSelf else root.conv
 		if not lends(conv) 'owned'
-			refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in 'self', which '{walk.fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self', or declare 'returns T' to give a value")
+			let bySelf = "'{text}' lies in 'self', which '{walk.fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self'"
+			let byParam = "'{text}' lies in '{root.name}', a '{conv.keyword()}' parameter, which '{walk.fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter"
+			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "{bySelf if root.isSelf else byParam}, or declare 'returns T' to give a value")
 			return
 		end 'owned'
-	end 'self' else if root.isParam 'param'
-		if not lends(root.conv) 'owned'
-			refuseReturn(o, p: p, walk: walk, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in '{root.name}', a '{root.conv.keyword()}' parameter, which '{walk.fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter, or declare 'returns T' to give a value")
-			return
-		end 'owned'
-	end 'param' else 'local'
+	end 'passed' else if walk.borrowedAt.isSome() and ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: walk.value)) 'borrowed'
+		refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: borrowsLocal(root.name, left: "returned"))
+		return
+	end 'borrowed' else 'local'
 		let lies = "'{text}' lies in the local '{root.name}', which ends when '{walk.fnName}' returns"
 		refuseUnlentRoot(o, p: p, ms: ms, e: e, walk: walk, site: site, root: root, path: path, lies: lies, instead: "return a place in a let or a 'mutates' parameter or in 'self'")
 		return

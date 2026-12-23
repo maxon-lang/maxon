@@ -1,0 +1,88 @@
+// A view that a function takes 'consumes' is refused where the function returns it, also where the function awaits the call that
+// returns it, and where its caller awaits it, or awaits a function that has it of generic code.
+// unsupported-targets: wasm32-wasi
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+function sliced(a Names) returns Part
+	return try a.slice(0, endIndex: 1) otherwise panic("range")
+end 'sliced'
+
+function given(consumes p Part) returns borrowed Part
+	return p
+end 'given'
+
+function same(p Part) returns borrowed Part
+	return p
+end 'same'
+
+function onwardOfAnAwait(consumes p Part) returns borrowed Part
+	return await async same(p)
+end 'onwardOfAnAwait'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function awaited() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = await async given(p)
+	names = other()
+	return read(v)
+end 'awaited'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension Taken
+	function again(consumes self) returns borrowed Self
+		return self.taken()
+	end 'again'
+
+	function againInATuple(consumes self) returns borrowed (Self, bool)
+		return (self.taken(), true)
+	end 'againInATuple'
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function on(consumes p Part) returns borrowed Part
+	return p.again()
+end 'on'
+
+function onInATuple(consumes p Part) returns borrowed (Part, bool)
+	return p.againInATuple()
+end 'onInATuple'
+
+function escape() returns borrowed Part
+	let own = other()
+	return await async on(sliced(own))
+end 'escape'
+
+function changedAfterTheAwait() returns String
+	var names = other()
+	let p = async onInATuple(sliced(names))
+	let t = await p
+	names = other()
+	return read(t.0)
+end 'changedAfterTheAwait'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3926 at 13:9 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3926 at 21:9 containing 'p' lies in 'p', a 'consumes' parameter
+// expect-error: E3186 at 36:2 containing 'names' is borrowed by 'p'
+// expect-error: E3926 at 56:10 containing 'self' lies in 'self', which 'taken' takes 'consumes self'

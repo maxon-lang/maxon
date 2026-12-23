@@ -1,0 +1,58 @@
+// Pins that a view, a boxed scalar and a tuple of both, which functions and methods of another module lend on, are read after
+// the frames that made their boxes are written over.
+//> a in text of its own that is long enough to lie on the heap b in text of its own that is long enough to lie on the heap int 6 a in text of its own that is long enough to lie on the heap b in text of its own that is long enough to lie on the heap int 5 int 8
+//> a in text of its own that is long enough to lie on the heap b in text of its own that is long enough to lie on the heap int 3 a in text of its own that is long enough to lie on the heap b in text of its own that is long enough to lie on the heap int 4
+
+typealias Names = Array with String
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Depth = int(0 to 100000)
+
+// overwrite writes over the stack that the calls before it used.
+function overwrite(n Depth, seed Word) returns Word
+	var a = seed xor 0x1111111111111111
+	var b = seed xor 0x2222222222222222
+	var c = seed xor 0x3333333333333333
+	var d = seed xor 0x4444444444444444
+	var under = seed
+	if n > 0 then under = overwrite(n - 1, seed: seed xor (n as Word))
+	a = a xor under
+	b = b xor a
+	c = c xor b
+	d = d xor c
+	return (a xor b) mod 1000003 + (c xor d) mod 1000033
+end 'overwrite'
+
+function long(name String) returns String
+	return "{name} in text of its own that is long enough to lie on the heap"
+end 'long'
+
+function whole(names Names) returns lend.Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v lend.Part) returns String
+	_ = overwrite(300, seed: 99)
+	return "{try v.get(0) otherwise panic("range")} {try v.get(1) otherwise panic("range")}"
+end 'read'
+
+function say(v lend.Shown) returns String
+	_ = overwrite(300, seed: 99)
+	return v.shown()
+end 'say'
+
+function on(p lend.Part, n Word) returns borrowed lend.Mixed
+	let t = lend.mixed(p, s: lend.itself(n))
+	return lend.mixed(lend.given(t.0), s: t.1)
+end 'on'
+
+function main() returns ExitCode
+	let names = [long("a"), long("b")] as Names
+	let h = lend.Holder.make(whole(names))
+	print("{read(on(whole(names), n: 6).0)} {say(on(whole(names), n: 6).1)} {read(h.view())} {say(h.boxed())} {say(lend.itself(8))}\n")
+	let t = on(whole(names), n: 3)
+	let u = on(t.0, n: 4)
+	print("{read(t.0)} {say(t.1)} {read(u.0)} {say(u.1)}\n")
+	return 0
+end 'main'

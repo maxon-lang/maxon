@@ -1,0 +1,202 @@
+// Pins that one requirement is met by a method that lends the address of an interface value and by one that makes the box at the
+// return, whose callers read either alike: through an interface value, a bound, an extension of the interface, a branch on
+// either, and with both in one tuple; and that a method that lends the address does so where another method calls it.
+// with: overwrites
+//> tag ad in text of its own that is long enough to lie on the heap tag ad in text of its own that is long enough to lie on the heap int 1+tag ad in text of its own that is long enough to lie on the heap tag ad in text of its own that is long enough to lie on the heap+tag ad in text of its own that is long enough to lie on the heap
+//> int 5 int 5 spot 5 5+int 5 int 5+int 5
+//> int 6 int 6 int 1+int 6 int 6+int 6
+//> int 1+tag solo in text of its own that is long enough to lie on the heap spot 9 9+int 9 tag solo in text of its own that is long enough to lie on the heap int 9 int 1+tag solo in text of its own that is long enough to lie on the heap spot 9 9+int 9
+//> tag addr in text of its own that is long enough to lie on the heap tag pa in text of its own that is long enough to lie on the heap tag addr in text of its own that is long enough to lie on the heap tag addr in text of its own that is long enough to lie on the heap int 4 tag addr in text of its own that is long enough to lie on the heap+int 4 tag addr in text of its own that is long enough to lie on the heap tag addr in text of its own that is long enough to lie on the heap
+//> spot 5 6 spot 5 6 spot 5 6
+//> int 4
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(text String) returns Self
+		return Self{text: long(text)}
+	end 'make'
+
+	function shown() returns String
+		return "tag {text}"
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Word
+	export var y as Word
+
+	static function make(x Word, y Word) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "spot {x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension int implements Shown
+	function shown() returns String
+		return "int {self}"
+	end 'shown'
+end 'int'
+
+extension String implements Shown
+	function shown() returns String
+		return "string {self}"
+	end 'shown'
+end 'String'
+
+typealias Pair = (Shown, Shown)
+
+function itself(v Shown) returns borrowed Shown
+	return v
+end 'itself'
+
+function two(a Shown, b Shown) returns borrowed Pair
+	return (a, b)
+end 'two'
+
+function say(v Shown) returns String
+	_ = overwrite()
+	return v.shown()
+end 'say'
+
+function sayPair(p Pair) returns String
+	_ = overwrite()
+	return "{p.0.shown()}+{p.1.shown()}"
+end 'sayPair'
+
+interface Lender
+	function lend() returns borrowed Shown
+	function duo() returns borrowed Pair
+end 'Lender'
+
+type ByAddress implements Lender
+	export var it as Shown
+
+	static function make(consumes it Shown) returns Self
+		return Self{it: it}
+	end 'make'
+
+	function lend() returns borrowed Shown
+		return it
+	end 'lend'
+
+	function duo() returns borrowed Pair
+		return (it, 1)
+	end 'duo'
+end 'ByAddress'
+
+type ByWords implements Lender
+	export var n as Word
+	export var s as Spot
+
+	static function make(n Word) returns Self
+		return Self{n: n, s: Spot.make(n, y: n)}
+	end 'make'
+
+	function lend() returns borrowed Shown
+		return s if n > 100 else n
+	end 'lend'
+
+	function duo() returns borrowed Pair
+		return (n, s)
+	end 'duo'
+end 'ByWords'
+
+typealias Lenders = Array with Lender
+
+extension Lender
+	function again() returns borrowed Shown
+		return self.lend()
+	end 'again'
+
+	function crossed() returns borrowed Pair
+		return (self.duo().1, self.lend())
+	end 'crossed'
+end 'Lender'
+
+function gen(v T) uses T returns borrowed Pair where T implements Lender
+	let a = v.lend()
+	let b = v.duo()
+	return (b.1, a)
+end 'gen'
+
+function through(v Lender) returns borrowed Shown
+	return v.lend()
+end 'through'
+
+type Holder
+	export var item as Shown
+	export var pair as Pair
+	export var n as Word
+
+	static function make() returns Self
+		return Self{item: Tag.make("addr"), pair: (1, Tag.make("pa")), n: 4}
+	end 'make'
+
+	function get() returns borrowed Shown
+		return item
+	end 'get'
+
+	function place(mutates self) returns borrowed Shown
+		return item
+	end 'place'
+
+	function inPair() returns borrowed Shown
+		return pair.1
+	end 'inPair'
+
+	function viaGet() returns borrowed Shown
+		return self.get()
+	end 'viaGet'
+
+	function maybe(b bool) returns borrowed Shown
+		if b then return self.get()
+		return n
+	end 'maybe'
+
+	function wrapped() returns borrowed Pair
+		return (self.get(), self.maybe(false))
+	end 'wrapped'
+end 'Holder'
+
+function throughLets(a Holder, b bool) returns borrowed Shown
+	let v = a.viaGet()
+	let w = a.maybe(b)
+	if b then return itself(w)
+	return v
+end 'throughLets'
+
+function everyLender()
+	let all = [ByAddress.make(Tag.make("ad")), ByWords.make(5), ByAddress.make(6)] as Lenders
+	for i in 0 upto 3 'laps'
+		let l = try all.get(i as ElementIndex) otherwise panic("range")
+		let x = through(l)
+		print("{say(x)} {say(l.again())} {sayPair(l.crossed())} {sayPair(two(through(l), b: l.duo().0))}\n")
+	end 'laps'
+	let a = ByAddress.make(Tag.make("solo"))
+	let w = ByWords.make(9)
+	print("{sayPair(gen(a))} {sayPair(gen(w))} {say(a.again())} {say(w.again())} {sayPair(a.crossed())} {sayPair(w.crossed())}\n")
+end 'everyLender'
+
+function everyMethod()
+	var a = Holder.make()
+	print("{say(a.get())} {say(a.inPair())} {say(a.viaGet())} {say(a.maybe(true))} {say(a.maybe(false))} {sayPair(a.wrapped())} {say(throughLets(a, b: true))} {say(throughLets(a, b: false))}\n")
+	a.item = Spot.make(5, y: 6)
+	print("{say(a.get())} {say(a.place())} {say(a.viaGet())}\n")
+	var kept = a.get()
+	kept = a.maybe(false)
+	print("{say(kept)}\n")
+end 'everyMethod'
+
+function main() returns ExitCode
+	everyLender()
+	everyMethod()
+	return 0
+end 'main'

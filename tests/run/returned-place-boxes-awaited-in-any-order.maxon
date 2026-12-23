@@ -1,0 +1,115 @@
+// Pins that a lent tuple of interface values, one of them a box of a scalar, is read after its await from the area of its own
+// call: promises alive at once and awaited in another order than they started, in each lap of a loop, one kept past the
+// loop, and a function that returns what an await of an await gives.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+//> tag 0 in text of its own that is long enough to lie on the heap+int 1 tag 0 in text of its own that is long enough to lie on the heap+int 2
+//> tag 0 in text of its own that is long enough to lie on the heap+int 9 int 4+tag 0 in text of its own that is long enough to lie on the heap int 0
+//> int 7+int 9 int 4+int 7 int 1
+//> spot 1 2+int 9 int 4+spot 1 2 int 2
+//> tag 0 in text of its own that is long enough to lie on the heap+int 4
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(text String) returns Self
+		return Self{text: long(text)}
+	end 'make'
+
+	function shown() returns String
+		return "tag {text}"
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Word
+	export var y as Word
+
+	static function make(x Word, y Word) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "spot {x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension int implements Shown
+	function shown() returns String
+		return "int {self}"
+	end 'shown'
+end 'int'
+
+extension String implements Shown
+	function shown() returns String
+		return "string {self}"
+	end 'shown'
+end 'String'
+
+typealias Shows = Array with Shown
+
+typealias Pair = (Shown, Shown)
+
+function itself(v Shown) returns borrowed Shown
+	return v
+end 'itself'
+
+function at(all Shows, i ElementIndex) returns borrowed Shown
+	return try all.get(i) otherwise panic("range")
+end 'at'
+
+function say(v Shown) returns String
+	_ = overwrite()
+	return v.shown()
+end 'say'
+
+function sayPair(p Pair) returns String
+	_ = overwrite()
+	return "{p.0.shown()}+{p.1.shown()}"
+end 'sayPair'
+
+function slow(a Shown, b Shown) returns borrowed Pair
+	_ = overwrite()
+	return (b, a)
+end 'slow'
+
+function run(all Shows, n Word) returns borrowed Pair
+	let p = async slow(at(all, i: 0), b: n)
+	_ = overwrite()
+	let r = await p
+	let q = async slow(r.0, b: r.1)
+	return await q
+end 'run'
+
+function returned()
+	let all = [Tag.make("0"), 7, Spot.make(1, y: 2)] as Shows
+	let a = run(all, n: 1)
+	let b = run(all, n: 2)
+	print("{sayPair(a)} {sayPair(b)}\n")
+end 'returned'
+
+function inALoop()
+	let all = [Tag.make("0"), 7, Spot.make(1, y: 2)] as Shows
+	var k = slow(at(all, i: 0), b: at(all, i: 0))
+	for i in 0 upto 3 'laps'
+		let p = async slow(at(all, i: i), b: 4)
+		let q = async slow(9, b: at(all, i: i))
+		let r = async itself(i as Word)
+		_ = overwrite()
+		let x = await q
+		let y = await p
+		if i == 0 then k = slow(y.0, b: y.1)
+		print("{sayPair(x)} {sayPair(y)} {say(await r)}\n")
+	end 'laps'
+	print("{sayPair(k)}\n")
+end 'inALoop'
+
+function main() returns ExitCode
+	returned()
+	inALoop()
+	return 0
+end 'main'

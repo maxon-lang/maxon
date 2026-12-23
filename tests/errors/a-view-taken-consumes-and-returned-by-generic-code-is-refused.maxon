@@ -1,0 +1,176 @@
+// A view that a method takes 'consumes' and returns is refused in the method also where only generic code calls it: a method of an
+// extension of an interface, over an associated type and over Self, which returns the result alone or in a tuple. The callers
+// change or end the array before they read the result, or an element of it.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Turns = int(0 to 100)
+
+interface Counts
+	function counts() returns Turns
+end 'Counts'
+
+extension ArrayView implements Counts
+	function counts() returns Turns
+		return 1
+	end 'counts'
+end 'ArrayView'
+
+interface Passes uses T where T implements Counts
+	function give() returns T
+	function pass(consumes v T) returns borrowed T
+end 'Passes'
+
+extension Passes
+	function onward(consumes v T) returns borrowed T
+		return self.pass(v)
+	end 'onward'
+
+	function paired(consumes v T) returns borrowed (T, Turns)
+		return (self.pass(v), 1)
+	end 'paired'
+
+	function onwardNamed(consumes v T, label String) returns borrowed T
+		if label == "none" then panic("none")
+		return self.pass(v)
+	end 'onwardNamed'
+
+	function pairedNamed(consumes v T, label String) returns borrowed (T, Turns)
+		if label == "none" then panic("none")
+		return (self.pass(v), 1)
+	end 'pairedNamed'
+end 'Passes'
+
+type Passer implements Passes with Part
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function give() returns Part
+		return part
+	end 'give'
+
+	function pass(consumes v Part) returns borrowed Part
+		return v
+	end 'pass'
+end 'Passer'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension Taken
+	function again(consumes self) returns borrowed Self
+		return self.taken()
+	end 'again'
+
+	function againNamed(consumes self, label String) returns borrowed Self
+		if label == "none" then panic("none")
+		return self.taken()
+	end 'againNamed'
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	return "{try v.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function changed(passer Passer)
+	var names = other()
+	let q = passer.onward(whole(names))
+	let r = passer.onwardNamed(whole(names), label: "x")
+	names = other()
+	print("{read(q)} {read(r)}\n")
+end 'changed'
+
+function changedByATuple(passer Passer)
+	var names = other()
+	let q = passer.paired(whole(names))
+	let r = passer.pairedNamed(whole(names), label: "x")
+	names = other()
+	print("{read(q.0)} {read(r.0)}\n")
+end 'changedByATuple'
+
+function changedByAnElement(passer Passer)
+	var names = other()
+	let s = try passer.onward(whole(names)).get(0) otherwise panic("range")
+	let t = try passer.onwardNamed(whole(names), label: "x").get(0) otherwise panic("range")
+	names = other()
+	print("{s} {t}\n")
+end 'changedByAnElement'
+
+function changedBySelf()
+	var names = other()
+	let q = whole(names).again()
+	let r = whole(names).againNamed("x")
+	names = other()
+	print("{read(q)} {read(r)}\n")
+end 'changedBySelf'
+
+function onOfALet(p Part, label String) returns borrowed (Part, Turns)
+	return (p.againNamed(label), 1)
+end 'onOfALet'
+
+function changedPastALet()
+	var names = other()
+	let t = onOfALet(whole(names), label: "x")
+	names = other()
+	print("{read(t.0)}\n")
+end 'changedPastALet'
+
+function ofATemporary(passer Passer)
+	let q = passer.onward(whole(other()))
+	let r = passer.onwardNamed(whole(other()), label: "x")
+	print("{read(q)} {read(r)}\n")
+end 'ofATemporary'
+
+function escape(passer Passer, named bool) returns borrowed Part
+	let own = other()
+	if named then return passer.onwardNamed(whole(own), label: "x")
+	return passer.onward(whole(own))
+end 'escape'
+
+function escapeOfATuple(passer Passer, named bool) returns borrowed Part
+	let own = other()
+	if named then return passer.pairedNamed(whole(own), label: "x").0
+	return passer.paired(whole(own)).0
+end 'escapeOfATuple'
+
+function escapeOfSelf(named bool) returns borrowed Part
+	let own = other()
+	if named then return whole(own).againNamed("x")
+	return whole(own).again()
+end 'escapeOfSelf'
+
+function escapeOfAnElement(named bool) returns borrowed String
+	let own = other()
+	if named then return try whole(own).againNamed("x").get(0) otherwise panic("range")
+	return try whole(own).again().get(0) otherwise panic("range")
+end 'escapeOfAnElement'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3926 at 57:10 containing 'v' lies in 'v', a 'consumes' parameter
+// expect-error: E3926 at 78:10 containing 'self' lies in 'self', which 'taken' takes 'consumes self'
+// expect-error: E3186 at 98:2 containing 'names' is borrowed by 'q'
+// expect-error: E3186 at 114:2 containing 'names' is lent to 's'
+// expect-error: E3186 at 122:2 containing 'names' is borrowed by 'q'
+// expect-error: E3927 at 138:17 containing 'q' holds a borrow of a value that ends with this statement

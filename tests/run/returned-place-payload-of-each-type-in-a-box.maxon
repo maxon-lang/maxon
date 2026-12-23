@@ -1,0 +1,127 @@
+// Pins that a function returns the payload of a match as an interface value, for a payload of each kind: a record held in place
+// and one that owns heap, a String, an integer, an interface value, an item of a tuple, an element of an array and a ranged
+// integer; alone, in a tuple, and as the value of a match.
+// with: overwrites
+//> spot 1 2 tag t in text of its own that is long enough to lie on the heap string x in text of its own that is long enough to lie on the heap int 5 spot 3 4 string q in text of its own that is long enough to lie on the heap string 1 in text of its own that is long enough to lie on the heap int 6
+//> spot 1 2+spot 1 2 string q in text of its own that is long enough to lie on the heap+spot 5 6 string z in text of its own that is long enough to lie on the heap+string z in text of its own that is long enough to lie on the heap int 9+int 9
+//> spot 1 2 spot 5 6 int 4 int 4
+
+typealias Turns = int(0 to 1000000)
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(text String) returns Self
+		return Self{text: long(text)}
+	end 'make'
+
+	function shown() returns String
+		return "tag {text}"
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Word
+	export var y as Word
+
+	static function make(x Word, y Word) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "spot {x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension int implements Shown
+	function shown() returns String
+		return "int {self}"
+	end 'shown'
+end 'int'
+
+extension String implements Shown
+	function shown() returns String
+		return "string {self}"
+	end 'shown'
+end 'String'
+
+typealias Pair = (Shown, Shown)
+
+function itself(v Shown) returns borrowed Shown
+	return v
+end 'itself'
+
+function two(a Shown, b Shown) returns borrowed Pair
+	return (a, b)
+end 'two'
+
+function say(v Shown) returns String
+	_ = overwrite()
+	return v.shown()
+end 'say'
+
+function sayPair(p Pair) returns String
+	_ = overwrite()
+	return "{p.0.shown()}+{p.1.shown()}"
+end 'sayPair'
+
+union Pet
+	spot(s Spot)
+	tag(t Tag)
+	text(x String)
+	num(n Word)
+	shown(v Shown)
+	two(p Pair)
+	names(n Names)
+	small(b Turns)
+end 'Pet'
+
+function show(pet Pet) returns borrowed Shown
+	match pet 'p'
+		spot(s) then return s
+		tag(t) then return t
+		text(x) then return x
+		num(n) then return n
+		shown(v) then return v
+		two(p) then return p.1
+		names(n) then return try n.get(1) otherwise panic("range")
+		small(b) then return b
+	end 'p'
+end 'show'
+
+function chain(pet Pet) returns borrowed Pair
+	match pet 'p'
+		spot(s) then return two(itself(s), b: s)
+		tag(t) then return two(itself(t), b: 3)
+		text(x) then return (x, x)
+		num(n) then return (n, n)
+		shown(v) then return (v, v)
+		two(p) then return two(p.1, b: p.0)
+		names(n) then return (try n.get(1) otherwise panic("range"), 1)
+		small(b) then return (b, 1)
+	end 'p'
+end 'chain'
+
+function byMatch(pet Pet) returns borrowed Shown
+	return match pet 'p'
+		spot(s) gives s
+		tag(t) gives t
+		text(x) gives x
+		num(n) gives itself(n)
+		shown(v) gives v
+		two(p) gives p.0
+		names(n) gives try n.get(0) otherwise panic("range")
+		small(n) gives n
+	end 'p'
+end 'byMatch'
+
+function main() returns ExitCode
+	print("{say(show(Pet.spot(Spot.make(1, y: 2))))} {say(show(Pet.tag(Tag.make("t"))))} {say(show(Pet.text(long("x"))))} {say(show(Pet.num(5)))} {say(show(Pet.shown(Spot.make(3, y: 4))))} {say(show(Pet.two((1, long("q")))))} {say(show(Pet.names([long("0"), long("1")])))} {say(show(Pet.small(6)))}\n")
+	print("{sayPair(chain(Pet.spot(Spot.make(1, y: 2))))} {sayPair(chain(Pet.two((Spot.make(5, y: 6), long("q")))))} {sayPair(chain(Pet.text(long("z"))))} {sayPair(chain(Pet.num(9)))}\n")
+	print("{say(byMatch(Pet.spot(Spot.make(1, y: 2))))} {say(byMatch(Pet.two((Spot.make(5, y: 6), long("q")))))} {say(byMatch(Pet.num(4)))} {say(byMatch(Pet.small(4)))}\n")
+	return 0
+end 'main'

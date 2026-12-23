@@ -1285,9 +1285,10 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		for i in 1 upto args.count() 'rest'
 			rest.push(args.get(i))
 		end 'rest'
-		let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result
+		let lends = conv == ast.ResultConv.resultBorrowed
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
-		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: result)
+		pushWitnessArea(l, p: p, ms: ms, args: rest, result: conv, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
 		let owns = requirementOwnership(l, info: c.info)
 		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
@@ -1298,14 +1299,11 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'emitCallOf'
 
 // pushWitnessArea gives the arguments args of a call through a table the frame area that its result, of the type t that is
-// an instance's, goes to: that of a tuple it lends, whose elements the method that meets the requirement writes there at the
-// instance the call sees, or that of a result held in place that it does not lend.
-function pushWitnessArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, mutates args RegList, lends bool, t ast.TypeID)
-	if not lends 'owned'
-		pushResultArea(l, p: p, ms: ms, args: args, t: t)
-	end 'owned' else if ast.isTupleType(ms.types, reads: p.types, t: t) 'lentTuple'
-		args.push(lentTupleArea(l, shape: tupleShape(p, ms: ms, t: t), kind: kindOfType(p, ms: ms, t: t)))
-	end 'lentTuple'
+// an instance's and given by the convention result, goes to, which the method that meets the requirement takes at the
+// instance the call sees.
+function pushWitnessArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID)
+	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: t) then return
+	args.push(callArea(l, p: p, ms: ms, result: result, t: t, kind: kindOfType(p, ms: ms, t: t)))
 end 'pushWitnessArea'
 
 // argumentFloats is which of the arguments of a call through a table, the value the table holds being the first, pass a float,

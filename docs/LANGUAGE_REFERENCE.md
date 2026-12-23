@@ -7386,19 +7386,35 @@ literal is made.
 
 `returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
-depth, or the result of another such call. A value made in the function or a `consumes` parameter is **E3926**, and so
-is a local but where it stands for a place the caller lent (below). A method with a read-only
-receiver lends a place the caller may change only if the caller may change the receiver and no `return` of the method
-reaches its place through a `let` field; a `mutates self` method lends a place to be changed. A string literal, a cast
-and a `try` that gives a value on a failure give what is only read, so a `mutates self` method returns none of them
-(**E3926**).
+depth, or the result of another such call. A place in a value that the function owns, one made in it or a `consumes`
+parameter, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent (below).
+A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may change only
+if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
+`mutates self` method lends a place to be changed. A string literal, a cast and a `try` that gives a value on a failure
+give what is only read, so a `mutates self` method returns none of them (**E3926**).
+
+Where the function lends no place to be changed, it may also return two kinds of value that lie in no place the caller
+lent:
+
+- an `ArrayView` that borrows only what the caller lent: a view that the function makes of a parameter, and one that a
+  local holds. The caller holds what the view borrows while it uses the result. A view that borrows through a `consumes`
+  parameter, the view itself or one that a `consumes` record or tuple holds, is refused (**E3926**, and **E3927** as an
+  item of a returned tuple): take the parameter by `let`;
+- a scalar (a number, a `bool` or an enum case), which borrows nothing, so it may be made in the function or held in any
+  local, and is given as its value.
+
+A method whose every `return` names a place in `self` lends that place itself, a view or a scalar among them.
+
+A value that such a function returns as an interface is put in a box, which leaves with the result, and is judged as the
+value put in it: a scalar may always be, and any other where a `return` of it would be accepted.
 
 A conditional or a `match` that a `return` gives is a `return` of each of its branches, nested ones too, and each
 branch is held to these rules by itself: it is converted to the result type by itself, so the branches need no common
-type, a value made in it is **E3926** there, and a branch that panics or throws gives nothing. Anywhere else, such as a
-`let`'s initializer or an argument, a conditional or a `match` moves the value of the branch it takes. A `try` that
-gives a value on a failure makes a conditional or a `match` inside it one value, which is **E3926**: write the
-conditional or the `match` outside the `try`, and give each branch that can fail a `try` of its own.
+type, what a `return` would refuse is refused at that branch, and a branch that panics or throws gives nothing.
+Anywhere else, such as a `let`'s initializer or an argument, a conditional or a `match` moves the value of the branch it
+takes. A `try` that gives a value on a failure makes a conditional or a `match` inside it one value, which is
+**E3926**: write the conditional or the `match` outside the `try`, and give each branch that can fail a `try` of its
+own.
 
 ```maxon
 typealias Names = Array with String
@@ -7417,6 +7433,8 @@ end 'main'
 A local stands for a place the caller lent, and is returned where that place could be:
 
 - a `let` bound to a borrowed result, for what lends it;
+- a name that a `let` destructuring declares, for its item of what is taken apart, and a name that a `var` one
+  declares for an item that is a view;
 - the variable of a `for`, for an element of what the loop walks, where the element lies there;
 - a `var` bound to a borrowed result, for its initializer and every value stored in it.
 
@@ -7441,22 +7459,18 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Returning any other local is **E3926**, whose message says what to write. A local that holds a copy of what was lent is
-the function's own, whatever it is bound to: an interface value, an `ArrayView`, a scalar, a value of a type parameter's
-type, or a tuple that holds an interface value, a view or a value of a type parameter's type. So is the variable of a
-`for mutates`, and so is every local in a method that lends a place to be changed: return the call itself, or the element
-where it lies, by its index.
+Any other local is the function's own, and returning a place in it is **E3926**, whose message says what to write. So
+is one in the variable of a `for mutates`, and one in any local of a method that lends a place to be changed, where a
+copy would lose the change: return the call itself, or the element where it lies, by its index.
 
-A tuple that a call lends holds each item as its lender does, so a function returns such a tuple, or an item of it
-(`return pair(b).0`). A view in it is the exception: the tuple holds a copy of the view's words, which ends with the
-function that called, so returning it is **E3926** (`return two(v).0`), also after it has been passed to a call that
-lends it back, and so is an item of a type parameter's type, which may be a view. So is the view that a call makes of a
-whole array it is passed, and lends back. Return the view from where it lies, or declare `returns T`, which gives a
-view of its own.
+A function returns a tuple that a call lends, or an item of it (`return pair(b).0`), a view or an interface value among
+them, where what it borrows was lent by the caller. Each item of a tuple written in a `return` is held to these rules. A
+view among them that borrows from a local that owns what it holds, from a `consumes` parameter or from a value made
+here is **E3927**, and one that borrows from a `lazy` parameter is **E3986**.
 
 A binding of a `match` that does not consume its subject owns nothing, it stands for a part of the subject. So it, a
 field of it or an element of it is returned where a place of the subject could be, however deep the matches nest. A
-binding of `match consumes` is the arm's own, and returning it as borrowed is **E3926**. A `mutates self` method lends
+binding of `match consumes` is the arm's own, and returning a place in it as borrowed is **E3926**. A `mutates self` method lends
 through a binding only where the binding is written `mutates`, and lends what lies behind the payload, a field or an
 element of it; the payload itself only where its type names no type parameter and is
 [held in place](#values-and-records) (**E3926**).

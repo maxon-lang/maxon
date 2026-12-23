@@ -61,17 +61,19 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		end 'view'
 	end 'views'
 	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
-	let words = resultWords(ms.types, reads: p.types, b: p.builtins, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result, t: given)
-	if ast.lentTupleElements(ms.types, reads: p.types, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result, t: given) > 0 'lentTuple'
-		// The promise of a lent tuple is tied, so the frame that holds the area outlives the coroutine, and it is awaited or cancelled
-		// before this site starts another; a local that is bound to what the await gives copies it (keepLent). The coroutine
-		// takes the address, which nobody owns.
-		args.push(lentTupleArea(l, shape: tupleShape(p, ms: ms, t: given), kind: IrKind.kindScalar))
-	end 'lentTuple' else if words > 0 'inPlace'
-		// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
-		// frees it where the function throws or never starts (backend.emitAsyncThunk).
-		args.push(unfilledBox(l, words: words, ty: given))
-	end 'inPlace'
+	let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result
+	if ast.takesResultArea(ms.types, reads: p.types, result: conv, t: given) 'area'
+		if conv == ast.ResultConv.resultBorrowed 'lent'
+			// The promise of a lent result is tied, so the frame that holds the area outlives the coroutine, and it is awaited or
+			// cancelled before this site starts another; a local that is bound to what the await gives copies it. The coroutine
+			// takes the address, which nobody owns.
+			args.push(callArea(l, p: p, ms: ms, result: conv, t: given, kind: IrKind.kindScalar))
+		end 'lent' else 'inPlace'
+			// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
+			// frees it where the function throws or never starts (backend.emitAsyncThunk).
+			args.push(unfilledBox(l, words: resultWords(ms.types, reads: p.types, b: p.builtins, result: conv, t: given), ty: given))
+		end 'inPlace'
+	end 'area'
 	// The arguments its coroutine owns, by their place among the call's, after the leading ones.
 	var owns = table.noArgs
 	let declared = c.info.paramSpecs.count()

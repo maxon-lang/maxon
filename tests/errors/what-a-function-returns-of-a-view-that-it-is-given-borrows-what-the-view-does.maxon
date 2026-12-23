@@ -1,0 +1,135 @@
+// What a function returns of a view that it is given borrows what the view does: the caller's array is not changed while the
+// result lives, nor passed to be changed beside it, and the result is not returned past the array. The view is returned
+// alone and as an item of a tuple, made for the call and held by a local, and through a method of an interface, a receiver
+// and a try too.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+interface Passes
+	function pass(p Part) returns borrowed Part
+end 'Passes'
+
+interface Taken
+	function taken() returns borrowed Self
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken() returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function sliced(a Names) returns Part
+	return try a.slice(0, endIndex: 1) otherwise panic("range")
+end 'sliced'
+
+function labelled(p Part, s String) returns borrowed (String, Part)
+	return (s, p)
+end 'labelled'
+
+function given(p Part) returns borrowed Part
+	return p
+end 'given'
+
+function checked(p Part) returns borrowed Part throws Bad
+	if p.count() == 0 then throw Bad.bad
+	return p
+end 'checked'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function item() returns String
+	var names = other()
+	let (s, v) = labelled(sliced(names), s: "x")
+	names = other()
+	return "{s} {read(v)}"
+end 'item'
+
+function alone() returns String
+	var names = other()
+	let v = given(sliced(names))
+	names.push("more")
+	return read(v)
+end 'alone'
+
+function moved() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = given(p)
+	let before = read(v)
+	names = other()
+	return "{before} {read(v)}"
+end 'moved'
+
+function movedInATuple() returns String
+	var names = other()
+	let p = sliced(names)
+	let t = labelled(p, s: "x")
+	let before = read(t.1)
+	names = other()
+	return "{before} {read(t.1)}"
+end 'movedInATuple'
+
+function ofAMethod(h Passes) returns String
+	var names = other()
+	let p = sliced(names)
+	let v = h.pass(p)
+	names = other()
+	return read(v)
+end 'ofAMethod'
+
+function ofAReceiver() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = p.taken()
+	names = other()
+	return read(v)
+end 'ofAReceiver'
+
+function tried() returns String
+	var names = other()
+	let v = try checked(sliced(names)) otherwise panic("bad")
+	names = other()
+	return read(v)
+end 'tried'
+
+function change(mutates names Names, p Part) returns String
+	names = other()
+	return read(p)
+end 'change'
+
+function beside() returns String
+	var names = other()
+	return change(names, p: given(sliced(names)))
+end 'beside'
+
+function ofALocal() returns borrowed Part
+	let names = other()
+	let p = sliced(names)
+	return given(p)
+end 'ofALocal'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 55:2 containing 'names' is lent to 's'
+// expect-error: E3186 at 62:2 containing 'names' is borrowed by 'v'
+// expect-error: E3186 at 71:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 80:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 88:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 96:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 103:2 containing 'names' is borrowed by 'v'
+// expect-error: E3186 at 114:26 containing 'names' and 'names' overlap
+// expect-error: E3926 at 120:9 containing this value borrows 'names'

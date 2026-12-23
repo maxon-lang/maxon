@@ -1,0 +1,49 @@
+// Pins that a function called through async returns on a view that it is given, one made for the call and one that a local
+// holds, whose result is kept: the view owns nothing, and what it borrows is the caller's.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+//> zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+typealias Labelled = (String, Part)
+
+function given(p Part) returns borrowed Part
+	return p
+end 'given'
+
+function labelled(p Part, s String) returns borrowed Labelled
+	return (s, p)
+end 'labelled'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	_ = overwrite()
+	let first = try v.get(0) otherwise panic("range")
+	return "{first}"
+end 'read'
+
+function keptOfAnAwait(names Names) returns String
+	let v = whole(names)
+	let q = await async given(v)
+	_ = overwrite()
+	return read(q)
+end 'keptOfAnAwait'
+
+function keptItemOfAnAwait(names Names) returns String
+	let label = long("label")
+	let v = whole(names)
+	let (s, q) = await async labelled(v, s: label)
+	_ = overwrite()
+	if s.byteLength() == 0 then panic("empty")
+	return read(q)
+end 'keptItemOfAnAwait'
+
+function main() returns ExitCode
+	let names = [long("zero")] as Names
+	print("{read(await async given(whole(names)))} {keptOfAnAwait(names)} {keptItemOfAnAwait(names)}\n")
+	return 0
+end 'main'

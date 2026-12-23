@@ -1,0 +1,106 @@
+// Generic code holds a value of a type parameter that may hold a borrow as one that may own what it lends too, since an
+// instance may: what it lends is not returned past a local that holds the value, nor read once that is given another, also
+// where the value lies in a tuple, and where a call lends it on. Owner owns the String that mark lends, beside its view.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+function long(name String) returns String
+	return "{name} in text of its own that is long enough to lie on the heap"
+end 'long'
+
+interface Walks
+	function current() returns borrowed String
+	function mark() returns borrowed String
+end 'Walks'
+
+// Owner borrows an array and owns a String beside that, which mark lends.
+type Owner implements Walks
+	export var part as Part
+	export var name as String
+
+	static function make(part Part, name String) returns Self
+		return Self{part: part, name: long(name)}
+	end 'make'
+
+	function current() returns borrowed String
+		return try part.get(0) otherwise panic("range")
+	end 'current'
+
+	function mark() returns borrowed String
+		return name
+	end 'mark'
+end 'Owner'
+
+interface Gives uses W where W implements Walks and Droppable
+	function walk(name String) returns W
+end 'Gives'
+
+extension Gives
+	function markOf(w W) returns borrowed String
+		return w.mark()
+	end 'markOf'
+
+	function escaped() returns borrowed String
+		let own = self.walk("own")
+		return own.mark()
+	end 'escaped'
+
+	function escapedThroughACall() returns borrowed String
+		let own = self.walk("own")
+		return self.markOf(own)
+	end 'escapedThroughACall'
+
+	function escapedOfATuple() returns borrowed String
+		let own = (self.walk("own"), 1)
+		return own.0.mark()
+	end 'escapedOfATuple'
+
+	function escapedOfATemporary() returns borrowed String
+		return self.walk("own").mark()
+	end 'escapedOfATemporary'
+
+	function replaced() returns String
+		var own = self.walk("own")
+		let mark = own.mark()
+		own = self.walk("other")
+		return mark.clone()
+	end 'replaced'
+
+	function replacedThroughACall() returns String
+		var own = self.walk("own")
+		let mark = self.markOf(own)
+		own = self.walk("other")
+		return mark.clone()
+	end 'replacedThroughACall'
+end 'Gives'
+
+type Source implements Gives with Owner
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+
+	function walk(name String) returns Owner
+		return Owner.make(part, name: name)
+	end 'walk'
+end 'Source'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function main() returns ExitCode
+	let names = ["zero"] as Names
+	let source = Source.make(whole(names))
+	print("{source.escaped()} {source.escapedThroughACall()} {source.escapedOfATuple()} {source.escapedOfATemporary()} {source.replaced()} {source.replacedThroughACall()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3926 at 46:10 containing 'own' lies in the local 'own'
+// expect-error: E3926 at 51:22 containing 'own' lies in the local 'own'
+// expect-error: E3926 at 56:14 containing 'own.0' lies in the local 'own'
+// expect-error: E3926 at 60:15 containing this is a value made here
+// expect-error: E3186 at 66:3 containing 'own' is lent to 'mark'
+// expect-error: E3186 at 73:3 containing 'own' is lent to 'mark'

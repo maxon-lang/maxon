@@ -1,0 +1,162 @@
+// Pins what a function returns out of a walk: a character of a String, from inside the loop that walks it, and what a cursor of
+// its own lends, an element as itself and in a box, which stays the array's when the cursor moves on or ends with the
+// function; and that a scalar field in a box keeps the value it had when the field is changed.
+// with: overwrites
+//> <a> <a> string a string a <x>
+//> 0 <a>
+//> 1 <a>
+//> a in text of its own that is long enough to lie on the heap string a in text of its own that is long enough to lie on the heap
+//> int 3+string a in text of its own that is long enough to lie on the heap int 3+string a in text of its own that is long enough to lie on the heap
+//> int 3+string a in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+extension int implements Shown
+	function shown() returns String
+		return "int {self}"
+	end 'shown'
+end 'int'
+
+extension String implements Shown
+	function shown() returns String
+		return "string {self}"
+	end 'shown'
+end 'String'
+
+typealias Pair = (Shown, Shown)
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function itself(v Shown) returns borrowed Shown
+	return v
+end 'itself'
+
+function two(a Shown, b Shown) returns borrowed Pair
+	return (a, b)
+end 'two'
+
+function say(v Shown) returns String
+	_ = overwrite()
+	return v.shown()
+end 'say'
+
+function sayPair(p Pair) returns String
+	_ = overwrite()
+	return "{p.0.shown()}+{p.1.shown()}"
+end 'sayPair'
+
+function firstOf(s String) returns borrowed String
+	for c in s 'each'
+		return c
+	end 'each'
+	return s
+end 'firstOf'
+
+function firstInATuple(s String) returns borrowed (String, Word)
+	for c in s 'each'
+		return (c, 1)
+	end 'each'
+	return (s, 2)
+end 'firstInATuple'
+
+function firstInABox(s String) returns borrowed Shown
+	return itself(firstOf(s))
+end 'firstInABox'
+
+function quoted(s String) returns String
+	_ = overwrite()
+	return "<{s}>"
+end 'quoted'
+
+type Walk
+	var part as Part
+	var n as ElementIndex
+
+	static function make(part Part) returns Self
+		return Self{part: part, n: 0}
+	end 'make'
+
+	function current() returns borrowed String
+		return try part.get(0) otherwise panic("range")
+	end 'current'
+
+	function boxed() returns borrowed Shown
+		return try part.get(0) otherwise panic("range")
+	end 'boxed'
+
+	function advance(mutates self)
+		part = try part.slice(1, endIndex: part.count() as ElementIndex) otherwise panic("range")
+	end 'advance'
+end 'Walk'
+
+type Numbered
+	export var part as Part
+	export var n as Word
+	export var on as bool
+
+	static function make(part Part, n Word) returns Self
+		return Self{part: part, n: n, on: true}
+	end 'make'
+
+	function boxes() returns borrowed Pair
+		return (n, try part.get(0) otherwise panic("r"))
+	end 'boxes'
+
+	function big() returns borrowed Shown
+		return itself(n)
+	end 'big'
+end 'Numbered'
+
+function ofALocal(names Names) returns borrowed Pair
+	var c = Numbered.make(whole(names), n: 3)
+	let b = c.boxes()
+	let d = c.big()
+	let e = two(d, b: b.0)
+	return two(e.1, b: b.1)
+end 'ofALocal'
+
+function ofATemporary(names Names) returns borrowed Pair
+	return two(Numbered.make(whole(names), n: 3).big(), b: Numbered.make(whole(names), n: 4).boxes().1)
+end 'ofATemporary'
+
+function ofAString()
+	let s = long("abc")
+	print("{quoted(firstOf(s))} {quoted(firstInATuple(s).0)} {say(firstInABox(s))} {say(firstOf(s))} {quoted(firstOf(long("xyz")))}\n")
+	var kept = firstOf(s)
+	for i in 0 upto 2 'laps'
+		kept = firstOf(s)
+		_ = overwrite()
+		print("{i} {quoted(kept)}\n")
+	end 'laps'
+end 'ofAString'
+
+function ofACursorThatMoves()
+	let names = [long("a"), long("b"), long("c")] as Names
+	var w = Walk.make(whole(names))
+	let first = w.current()
+	let second = w.boxed()
+	w.advance()
+	print("{first} {say(second)}\n")
+end 'ofACursorThatMoves'
+
+function ofACursorThatEnds()
+	let names = [long("a"), long("b"), long("c")] as Names
+	print("{sayPair(ofALocal(names))} {sayPair(ofATemporary(names))}\n")
+	var c = Numbered.make(whole(names), n: 3)
+	let b = c.boxes()
+	c.n = 9
+	print("{sayPair(b)}\n")
+end 'ofACursorThatEnds'
+
+function main() returns ExitCode
+	ofAString()
+	ofACursorThatMoves()
+	ofACursorThatEnds()
+	return 0
+end 'main'

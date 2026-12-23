@@ -151,11 +151,15 @@ release's version as its heading when the release is cut.
   the service was never ended.
   Fix: declare the parameter `consumes` and end the owner in the function, or leave the default out and have each caller
   spawn and end it.
-- A function that `returns borrowed` does not return a view that a tuple lent by a call holds, nor the view that a call is lent
-  of a whole array (`E3926`): `return two(p).0`, where `two` returns `borrowed (Part, Part)` and `Part` is an
-  `ArrayView with String`, and `return same(names)`, where `same` lends back its `Part` and `names` is an array. 0.7.0
-  compiled both, and the caller read the view's words in a frame that had ended.
-  Fix: return the view from where it lies, `return p`, or declare `returns Part`, which gives a view of its own.
+- A borrowed tuple holds no view that borrows from a `consumes` parameter (`E3927`): the view itself, `return (s, p)`
+  with `consumes p Part`, where `Part` is an `ArrayView with String`, or one that a record or a tuple holds,
+  `return (s, w.view)` with `consumes w Window`, `return (s, t.0)` with `consumes t (Part, Part)` or the same of
+  `consumes self`. 0.7.0 compiled these and held nothing for the caller, so a change of the array under the view freed
+  what the view read.
+  Fix: take the view, the record or the tuple by `let`, without `consumes`, and likewise `self`.
+- A borrowed tuple holds no view that borrows from a `lazy` parameter (`E3986`): `return (s, p)` with `lazy p Part`, or
+  `return (s, w.view)` with `lazy w Window`. 0.7.0 compiled these.
+  Fix: take the parameter without `lazy`.
 
 #### Loops, iterators and views
 

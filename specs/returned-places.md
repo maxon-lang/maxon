@@ -15,9 +15,12 @@ A `returns borrowed T` function returns a place that the caller lent, however th
   branch that gives no value stands for nothing.
 - **A `let` or a `for` variable** bound to a borrowed result is what lends it. A `var` is what it was bound to and every
   value stored in it.
-- **A value that holds a borrow and owns nothing**, as a cursor or a view, is what it borrows.
-- **A copy** (an interface value, a tuple, a view or a scalar held in a local) is the local's own.
-- **A view that a lent tuple holds**, and the view that a call is lent of a whole array, are copies in the function's frame.
+- **What is lent from a value that holds a borrow and owns nothing**, as a cursor or a view, lies in what that borrows.
+- **A view** is returned by its words, whatever made it or holds it, so what it borrows is what the caller must lend.
+  Take a view that is returned as a `let`: one that the function takes `consumes` is refused where it is returned.
+- **A scalar** is returned as its value, which lies in nothing, but by a method that lends it at its address in `self`.
+- **A value put in a box**, to be the interface that is returned, is the place that the value is, and a scalar is its value.
+- **A place lent to be changed** is a place in `self`, whatever its type.
 
 Each case here is a program that is refused. The programs that are accepted are in the corpus.
 
@@ -996,239 +999,6 @@ end 'main'
 error E3186: specs/returned-places/error.let-a-change-at-the-caller.maxon:16:2: 'all' is lent to 'got', which is still used at line 17, so 'all' cannot be changed or moved here; copy what 'got' is bound to with '.clone()', or change it after the last use of 'got'
 ```
 
-<!-- test: error.let-an-interface-value-is-a-copy -->
-### A let of an interface value
-The let holds a copy of the reference, whatever lent it.
-
-```maxon
-interface Shown
-	function shown() returns String
-end 'Shown'
-
-type Tag implements Shown
-	export var text as String
-
-	static function make(consumes text String) returns Self
-		return Self{text: text}
-	end 'make'
-
-	function shown() returns String
-		return text.clone()
-	end 'shown'
-end 'Tag'
-
-typealias Tags = Array with Shown
-
-function firstTag(tags Tags) returns borrowed Shown
-	return try tags.get(0) otherwise panic("range")
-end 'firstTag'
-
-function ofACall(tags Tags) returns borrowed Shown
-	let x = firstTag(tags)
-	return x
-end 'ofACall'
-
-function ofAnElement(tags Tags) returns borrowed Shown
-	let x = try tags.get(0) otherwise panic("range")
-	return x
-end 'ofAnElement'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.let-an-interface-value-is-a-copy.maxon:26:9: 'x' lies in the local 'x', which ends when 'ofACall' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-an-interface-value-is-a-copy.maxon:31:9: 'x' lies in the local 'x', which ends when 'ofAnElement' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-```
-
-<!-- test: error.let-a-tuple-is-a-copy -->
-### A let of a tuple that holds an interface value
-The let holds a copy of the reference that is in the tuple.
-
-```maxon
-interface Shown
-	function shown() returns String
-end 'Shown'
-
-type Tag implements Shown
-	export var text as String
-
-	static function make(consumes text String) returns Self
-		return Self{text: text}
-	end 'make'
-
-	function shown() returns String
-		return text.clone()
-	end 'shown'
-end 'Tag'
-
-typealias Tags = Array with Shown
-
-typealias Pair = (String, Shown)
-
-typealias Pairs = Array with Pair
-
-function pick(all Pairs) returns borrowed Pair
-	let x = try all.get(0) otherwise panic("range")
-	return x
-end 'pick'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.let-a-tuple-is-a-copy.maxon:26:9: 'x' lies in the local 'x', which ends when 'pick' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-```
-
-<!-- test: error.let-a-tuple-with-a-view-is-a-copy -->
-### A let of a tuple that holds a view, or what a type parameter names
-The view's words are among the tuple's, which are the let's own. In some instance the type parameter is an interface.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Turns = int(0 to 100)
-
-type Holder
-	export var part as Part
-	export var turns as Turns
-
-	function both() returns borrowed (Part, Turns)
-		return (part, turns)
-	end 'both'
-
-	function whole() returns borrowed (Part, Turns)
-		let x = self.both()
-		return x
-	end 'whole'
-
-	function view() returns borrowed Part
-		let x = self.both()
-		return x.0
-	end 'view'
-end 'Holder'
-
-type Box uses T
-	export var couple as (String, T)
-
-	function all() returns borrowed (String, T)
-		return couple
-	end 'all'
-
-	function byLet() returns borrowed (String, T)
-		let x = self.all()
-		return x
-	end 'byLet'
-end 'Box'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.let-a-tuple-with-a-view-is-a-copy.maxon:16:10: 'x' lies in the local 'x', which ends when 'whole' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-a-tuple-with-a-view-is-a-copy.maxon:21:12: 'view' returns a borrowed place, and 'x.0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-a-tuple-with-a-view-is-a-copy.maxon:34:10: 'x' lies in the local 'x', which ends when 'byLet' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-```
-
-<!-- test: error.let-a-type-parameter-is-a-copy -->
-### A let or a for variable of a type parameter
-In some instance the type is an interface, whose reference the local holds a copy of.
-
-```maxon
-type Box uses T
-	export var all as Array with T
-
-	function byLet() returns borrowed T
-		let x = try all.get(0) otherwise panic("range")
-		return x
-	end 'byLet'
-
-	function byFor() returns borrowed T
-		for x in all 'each'
-			return x
-		end 'each'
-		panic("empty")
-	end 'byFor'
-end 'Box'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.let-a-type-parameter-is-a-copy.maxon:7:10: 'x' lies in the local 'x', which ends when 'byLet' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-a-type-parameter-is-a-copy.maxon:12:11: 'x' lies in the local 'x', which ends when 'byFor' returns; return the element where it lies, by its index, or declare 'returns T' to give a value
-```
-
-<!-- test: error.let-a-view-is-a-copy -->
-### A let of a view that is lent
-The view's words are the let's own.
-
-```maxon
-typealias Part = ArrayView with String
-
-type Box
-	export var part as Part
-
-	function lent() returns borrowed Part
-		return part
-	end 'lent'
-end 'Box'
-
-function ofACall(box Box) returns borrowed Part
-	let x = box.lent()
-	return x
-end 'ofACall'
-
-function ofAField(box Box) returns borrowed Part
-	let x = box.part
-	return x
-end 'ofAField'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.let-a-view-is-a-copy.maxon:14:9: 'x' lies in the local 'x', which ends when 'ofACall' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-a-view-is-a-copy.maxon:19:9: 'x' lies in the local 'x', which ends when 'ofAField' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
-```
-
-<!-- test: error.let-a-scalar-is-a-copy -->
-### A let of a scalar
-The scalar's word is the let's own.
-
-```maxon
-typealias Small = int(0 to 255)
-
-typealias Smalls = Array with Small
-
-typealias Turns = int(0 to 1000)
-
-typealias Counts = Array with Turns
-
-function packed(all Smalls) returns borrowed Small
-	let x = try all.get(0) otherwise panic("range")
-	return x
-end 'packed'
-
-function word(all Counts) returns borrowed Turns
-	let x = try all.get(0) otherwise panic("range")
-	return x
-end 'word'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.let-a-scalar-is-a-copy.maxon:12:9: 'x' lies in the local 'x', which ends when 'packed' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-a-scalar-is-a-copy.maxon:17:9: 'x' lies in the local 'x', which ends when 'word' returns; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
-```
-
 <!-- test: error.let-lent-to-be-changed -->
 ### A let or a var returned by a method that changes its receiver
 A place lent to be changed is an address, and a local's is in the frame.
@@ -1257,6 +1027,312 @@ end 'main'
 ```maxoncstderr
 error E3926: specs/returned-places/error.let-lent-to-be-changed.maxon:9:10: 'byLet' lends a place to be changed, which lies in 'self', and 'x' lies in 'x'; return the call that 'x' is bound to in place of 'x', or declare 'returns T' to give a value
 error E3926: specs/returned-places/error.let-lent-to-be-changed.maxon:14:10: 'byVar' lends a place to be changed, which lies in 'self', and 'x' lies in 'x'; return the call that lends 'x' its place in place of 'x', or declare 'returns T' to give a value
+```
+
+<!-- test: error.box-a-local -->
+### A value of a local returned as an interface value
+The box that holds it is made at the return and leaves with the result, but names the value in the local.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function shown() returns String
+		return text.clone()
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Turns
+	export var y as Turns
+
+	static function make(x Turns, y Turns) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "{x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension String implements Shown
+	function shown() returns String
+		return self.clone()
+	end 'shown'
+end 'String'
+
+function itself(v Shown) returns borrowed Shown
+	return v
+end 'itself'
+
+function ofARecord() returns borrowed Shown
+	let own = Tag.make("own")
+	return own
+end 'ofARecord'
+
+function ofARecordInPlace() returns borrowed Shown
+	let own = Spot.make(1, y: 2)
+	return own
+end 'ofARecordInPlace'
+
+function ofACopy(s Spot) returns borrowed Shown
+	let copy = s.clone()
+	return itself(copy)
+end 'ofACopy'
+
+function ofAString(s String) returns borrowed Shown
+	let own = "{s} and more"
+	return itself(own)
+end 'ofAString'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.box-a-local.maxon:45:9: 'own' lies in the local 'own', which ends when 'ofARecord' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.box-a-local.maxon:50:9: 'own' lies in the local 'own', which ends when 'ofARecordInPlace' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.box-a-local.maxon:55:16: 'copy' lies in the local 'copy', which ends when 'ofACopy' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.box-a-local.maxon:60:16: 'own' lies in the local 'own', which ends when 'ofAString' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+```
+
+<!-- test: error.box-a-value-made-here -->
+### A value made here returned as an interface value
+Nothing owns the value that the box names, a default that the call leaves out among them. A scalar needs no owner.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function shown() returns String
+		return text.clone()
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Turns
+	export var y as Turns
+
+	static function make(x Turns, y Turns) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "{x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension String implements Shown
+	function shown() returns String
+		return self.clone()
+	end 'shown'
+end 'String'
+
+function itself(v Shown) returns borrowed Shown
+	return v
+end 'itself'
+
+function byDefault(v Shown = Spot.make(3, y: 4)) returns borrowed Shown
+	return v
+end 'byDefault'
+
+function made() returns borrowed Shown
+	return Spot.make(1, y: 2)
+end 'made'
+
+function passed() returns borrowed Shown
+	return itself(Tag.make("own"))
+end 'passed'
+
+function text(s String) returns borrowed Shown
+	return "{s} and more"
+end 'text'
+
+function leftOut() returns borrowed Shown
+	return byDefault()
+end 'leftOut'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.box-a-value-made-here.maxon:48:14: 'made' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.box-a-value-made-here.maxon:52:20: 'passed' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.box-a-value-made-here.maxon:56:9: 'text' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.box-a-value-made-here.maxon:60:9: 'leftOut' returns a borrowed place, and 'byDefault' may return a place in its parameter 'v', which this call leaves out: its default is made here, and nothing owns it once 'leftOut' returns; pass 'v' a place 'leftOut' was lent, or declare 'returns T' to give a value
+```
+
+<!-- test: error.box-a-consumed-parameter -->
+### A parameter that the function takes returned as an interface value
+The function owns the value that the box names, and ends it.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function shown() returns String
+		return text.clone()
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Turns
+	export var y as Turns
+
+	static function make(x Turns, y Turns) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "{x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension String implements Shown
+	function shown() returns String
+		return self.clone()
+	end 'shown'
+end 'String'
+
+function taken(consumes s Spot) returns borrowed Shown
+	return s
+end 'taken'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.box-a-consumed-parameter.maxon:40:9: 's' lies in 's', a 'consumes' parameter, which 'taken' owns and ends when it returns; take 's' as a let or a 'mutates' parameter, or declare 'returns T' to give a value
+```
+
+<!-- test: error.box-lent-to-be-changed -->
+### A value put in a box, lent to be changed
+A change of the interface value would reach the box alone.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function shown() returns String
+		return text.clone()
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Turns
+	export var y as Turns
+
+	static function make(x Turns, y Turns) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "{x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension String implements Shown
+	function shown() returns String
+		return self.clone()
+	end 'shown'
+end 'String'
+
+type Board
+	export var spot as Spot
+
+	function shown(mutates self) returns borrowed Shown
+		return spot
+	end 'shown'
+end 'Board'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.box-lent-to-be-changed.maxon:43:10: 'shown' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value
+```
+
+<!-- test: error.let-a-scalar-lent-to-be-changed -->
+### A scalar and a view held in a local, lent to be changed
+A change would reach the local's word alone, whatever the type of the place.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+type Board
+	export var turns as Turns
+	export var part as Part
+
+	function number(mutates self) returns borrowed Turns
+		let n = turns
+		return n
+	end 'number'
+
+	function made(mutates self) returns borrowed Turns
+		return 4
+	end 'made'
+
+	function viewed(mutates self) returns borrowed Part
+		let v = part
+		return v
+	end 'viewed'
+end 'Board'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:14:10: 'number' lends a place to be changed, which lies in 'self', and 'n' lies in 'n'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:18:10: 'made' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:23:10: 'viewed' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.for-over-a-local -->
@@ -2702,329 +2778,6 @@ end 'main'
 error E3927: specs/returned-places/error.cursor-dropped-while-a-tuple-holds-it.maxon:17:19: 'got' is bound to what 'pairOf' lends from this value, which ends with the statement, so 'got' would outlive it; bind the value to a variable first, or copy what 'got' is bound to with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.tuple-item-view -->
-### A view that a returned tuple holds
-The tuple holds the words of the view in the frame of the function that called for it, at any depth.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Two = (Part, Part)
-
-typealias Other = ArrayView with String
-
-typealias Nested = (Two, bool)
-
-function two(p Part) returns borrowed Two
-	return (p, p)
-end 'two'
-
-function nested(p Part) returns borrowed Nested
-	return (two(p), true)
-end 'nested'
-
-function direct(p Part) returns borrowed Part
-	return two(p).0
-end 'direct'
-
-function inner(p Part) returns borrowed Part
-	return nested(p).0.1
-end 'inner'
-
-function rebranded(p Part) returns borrowed Other
-	return two(p).0 as Other
-end 'rebranded'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-view.maxon:19:16: 'direct' returns a borrowed place, and 'two(p).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-view.maxon:23:21: 'inner' returns a borrowed place, and 'nested(p).0.1', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-view.maxon:27:16: 'rebranded' returns a borrowed place, and 'two(p).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-of-a-let -->
-### A view that a let of a returned tuple holds
-The call in place of the let is refused too, so no message names it.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Two = (Part, Part)
-
-function two(p Part) returns borrowed Two
-	return (p, p)
-end 'two'
-
-function same(p Part) returns borrowed Part
-	return p
-end 'same'
-
-function ofATuple(p Part) returns borrowed Part
-	let t = two(p)
-	return t.0
-end 'ofATuple'
-
-function ofAnItem(p Part) returns borrowed Part
-	let v = two(p).0
-	return v
-end 'ofAnItem'
-
-function passedOn(p Part) returns borrowed Part
-	let v = same(two(p).1)
-	return v
-end 'passedOn'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-of-a-let.maxon:16:11: 'ofATuple' returns a borrowed place, and 't.0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-of-a-let.maxon:21:9: 'v' lies in the local 'v', which ends when 'ofAnItem' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-of-a-let.maxon:26:9: 'v' lies in the local 'v', which ends when 'passedOn' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-in-a-try -->
-### A view that a tuple holds, through a try
-Neither the tuple on a success nor the item on a failure is a place the caller lent.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Two = (Part, Part)
-
-enum Bad implements Error
-	bad
-end 'Bad'
-
-function may(p Part, ok bool) returns borrowed Two throws Bad
-	if not ok then throw Bad.bad
-	return (p, p)
-end 'may'
-
-function mayPart(p Part, ok bool) returns borrowed Part throws Bad
-	if not ok then throw Bad.bad
-	return p
-end 'mayPart'
-
-function two(p Part) returns borrowed Two
-	return (p, p)
-end 'two'
-
-function success(p Part) returns borrowed Part
-	return (try may(p, ok: true) otherwise panic("bad")).0
-end 'success'
-
-function failure(p Part) returns borrowed Part
-	return try mayPart(p, ok: false) otherwise two(p).0
-end 'failure'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-in-a-try.maxon:25:55: 'success' returns a borrowed place, and '(try may(p, ok: true) otherwise panic("bad")).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-in-a-try.maxon:29:52: 'failure' returns a borrowed place, and 'two(p).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-awaited -->
-### A view that an awaited tuple holds
-What an awaited call lends lies where the call's own result does.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Two = (Part, Part)
-
-function two(p Part) returns borrowed Two
-	return (p, p)
-end 'two'
-
-function awaited(p Part) returns borrowed Part
-	return (await async two(p)).0
-end 'awaited'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-awaited.maxon:11:30: 'awaited' returns a borrowed place, and '(await async two(p)).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-passed-on -->
-### A view that a tuple holds, passed on
-The call gives back the view it is passed, by its address.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Two = (Part, Part)
-
-interface Itself
-	function itself() returns borrowed Self
-end 'Itself'
-
-extension ArrayView implements Itself
-	function itself() returns borrowed Self
-		return self
-	end 'itself'
-end 'ArrayView'
-
-function two(p Part) returns borrowed Two
-	return (p, p)
-end 'two'
-
-function same(p Part) returns borrowed Part
-	return p
-end 'same'
-
-function byArgument(p Part) returns borrowed Part
-	return same(two(p).0)
-end 'byArgument'
-
-function byReceiver(p Part) returns borrowed Part
-	return two(p).0.itself()
-end 'byReceiver'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-passed-on.maxon:25:21: 'byArgument' returns a borrowed place, and 'two(p).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-passed-on.maxon:29:16: 'byReceiver' returns a borrowed place, and 'two(p).0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-of-a-tuple-passed-on -->
-### A view in a tuple that is passed on
-The call gives the view where it lies in the tuple it is passed, which is in this frame.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Two = (Part, Part)
-
-function two(p Part) returns borrowed Two
-	return (p, p)
-end 'two'
-
-function second(t Two) returns borrowed Part
-	return t.1
-end 'second'
-
-function pick(p Part) returns borrowed Part
-	return second(two(p))
-end 'pick'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-of-a-tuple-passed-on.maxon:15:16: 'pick' returns a borrowed place, and the copy in 'two(p)' that 'second' is lent is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-of-a-type-parameter -->
-### An item whose type may be a view
-The type parameter may stand for a view, as it does here.
-
-```maxon
-typealias Part = ArrayView with String
-
-typealias Turns = int(0 to 100)
-
-interface Counts
-	function counts() returns Turns
-end 'Counts'
-
-extension ArrayView implements Counts
-	function counts() returns Turns
-		return 1
-	end 'counts'
-end 'ArrayView'
-
-interface Gives uses T where T implements Counts
-	function give() returns T
-	function lent() returns borrowed T
-end 'Gives'
-
-extension Gives
-	function pair() returns borrowed (T, Turns)
-		return (self.lent(), 1)
-	end 'pair'
-
-	function again() returns borrowed T
-		return self.pair().0
-	end 'again'
-end 'Gives'
-
-type Peek implements Gives with Part
-	var view as Part
-
-	static function make(view Part) returns Self
-		return Self{view: view}
-	end 'make'
-
-	function give() returns Part
-		return view
-	end 'give'
-
-	function lent() returns borrowed Part
-		return view
-	end 'lent'
-end 'Peek'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-of-a-type-parameter.maxon:27:22: 'again' returns a borrowed place, and 'self.pair().0', a copy that its tuple holds, is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
-<!-- test: error.tuple-item-of-an-array-lent-as-a-view -->
-### An array lent as a view
-The call is lent a view of the whole array, whose words are in this frame, and gives it back.
-
-```maxon
-typealias Names = Array with String
-
-typealias Turns = int(0 to 100)
-
-typealias Listed = (Names, Turns)
-
-typealias Part = ArrayView with String
-
-function same(p Part) returns borrowed Part
-	return p
-end 'same'
-
-function listed(names Names) returns borrowed Listed
-	return (names, 1)
-end 'listed'
-
-function direct(names Names) returns borrowed Part
-	return same(names)
-end 'direct'
-
-function ofAnItem(names Names) returns borrowed Part
-	return same(listed(names).0)
-end 'ofAnItem'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3926: specs/returned-places/error.tuple-item-of-an-array-lent-as-a-view.maxon:19:14: 'direct' returns a borrowed place, and the view of 'names' that 'same' is lent is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.tuple-item-of-an-array-lent-as-a-view.maxon:23:28: 'ofAnItem' returns a borrowed place, and the view of 'listed(names).0' that 'same' is lent is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
-```
-
 <!-- test: error.view-a-place-in-a-local -->
 ### A view of a local held in a var
 The element lies in the local.
@@ -3330,4 +3083,186 @@ end 'main'
 ```
 ```maxoncstderr
 error E3186: specs/returned-places/error.view-a-change-at-the-caller.maxon:13:2: 'all' is lent to 'got', which is still used at line 14, so 'all' cannot be changed or moved here; copy what 'got' is bound to with '.clone()', or change it after the last use of 'got'
+```
+
+<!-- test: error.view-made-of-a-local -->
+### A view made here of a local
+The view's words leave with the result, but what they borrow ends with the function: a local, a value made in the
+statement, or a fallback that borrows a local.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function same(p Part) returns borrowed Part
+	return p
+end 'same'
+
+function may(p Part) returns borrowed Part throws Bad
+	if p.count() == 9 then throw Bad.bad
+	return p
+end 'may'
+
+function direct() returns borrowed Part
+	let own = ["own"] as Names
+	return whole(own)
+end 'direct'
+
+function passedOn() returns borrowed Part
+	let own = ["own"] as Names
+	return same(whole(own))
+end 'passedOn'
+
+function held() returns borrowed Part
+	let own = ["own"] as Names
+	let v = same(whole(own))
+	return v
+end 'held'
+
+function ofATemporary() returns borrowed Part
+	return same(whole(["own"]))
+end 'ofATemporary'
+
+function fallback(p Part) returns borrowed Part
+	let own = ["own"] as Names
+	return try may(p) otherwise whole(own)
+end 'fallback'
+
+function item() returns borrowed (Part, Turns)
+	let own = ["own"] as Names
+	return (whole(own), 1)
+end 'item'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.view-made-of-a-local.maxon:27:9: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
+error E3926: specs/returned-places/error.view-made-of-a-local.maxon:32:9: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
+error E3926: specs/returned-places/error.view-made-of-a-local.maxon:38:9: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
+error E3926: specs/returned-places/error.view-made-of-a-local.maxon:42:9: 'ofATemporary' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.view-made-of-a-local.maxon:47:30: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
+error E3927: specs/returned-places/error.view-made-of-a-local.maxon:52:10: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
+```
+
+<!-- test: error.view-bound-by-an-if-try -->
+### A view that an if try binds
+An 'if try' binds no value that holds a borrow, so there is none to return.
+
+```maxon
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+function may(p Part) returns borrowed Part throws Bad
+	if p.count() == 9 then throw Bad.bad
+	return p
+end 'may'
+
+function pick(p Part) returns borrowed Part
+	if let v = try may(p) 'given'
+		return v
+	end 'given'
+	return p
+end 'pick'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/returned-places/error.view-bound-by-an-if-try.maxon:16:17: 'v' would hold a borrow, which 'if try' cannot bind; bind it with 'let v = try ... otherwise ...'
+```
+
+<!-- test: error.view-a-lazy-parameter -->
+### A view that a lazy parameter gives
+What the view borrows is fixed where each call stands, and no caller holds it, alone or as an item of a tuple.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+function pick(lazy p Part) returns borrowed Part
+	return p
+end 'pick'
+
+function item(lazy p Part) returns borrowed (Part, Turns)
+	return (p, 1)
+end 'item'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3986: specs/returned-places/error.view-a-lazy-parameter.maxon:9:9: 'p' lies in the lazy parameter 'p', whose value lives only until the statement that reads it ends, so 'pick' cannot lend it; take the parameter without 'lazy', or declare 'returns T' to give a value
+error E3986: specs/returned-places/error.view-a-lazy-parameter.maxon:13:10: 'p' lies in the lazy parameter 'p', whose value lives only until the statement that reads it ends, so 'item' cannot lend it; take the parameter without 'lazy', or declare 'returns T' to give a value
+```
+
+<!-- test: error.name-of-a-destructuring-of-an-own-tuple -->
+### A name of a destructuring of a tuple made here
+The name holds a part of the tuple, which ends with the function.
+
+```maxon
+typealias Turns = int(0 to 100)
+
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Pair = (String, Turns)
+
+typealias Pairs = Array with Pair
+
+function made() returns Pair
+	return ("own", 1)
+end 'made'
+
+function byLet() returns borrowed String
+	let (s, n) = made()
+	if n == 0 then panic("none")
+	return s
+end 'byLet'
+
+function byFor(consumes all Pairs) returns borrowed String
+	for (s, n) in all 'each'
+		if n > 0 then return s
+	end 'each'
+	panic("none")
+end 'byFor'
+
+function view() returns borrowed Part
+	let own = ["own"] as Names
+	let (v, n) = (try own.slice(0, endIndex: 1) otherwise panic("range"), 1)
+	if n == 0 then panic("none")
+	return v
+end 'view'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/returned-places/error.name-of-a-destructuring-of-an-own-tuple.maxon:19:9: 's' lies in the local 's', which ends when 'byLet' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.name-of-a-destructuring-of-an-own-tuple.maxon:24:24: 's' lies in what it is given: 'all' lies in 'all', a 'consumes' parameter, which 'byFor' owns and ends when it returns; take 'all' as a let or a 'mutates' parameter, or declare 'returns T' to give a value
+error E3926: specs/returned-places/error.name-of-a-destructuring-of-an-own-tuple.maxon:33:9: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
 ```

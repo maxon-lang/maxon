@@ -21,9 +21,9 @@ function fieldHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return holding(ms.types, reads: p.types, b: p.builtins, t: ty, holder: Holder.inField(record, index: index))
 end 'fieldHeld'
 
-// newArea is a frame area of words words of its own.
-function newArea(mutates l Lowerer, words Count) returns Reg
-	let area = newReg(l, kind: IrKind.kindScalar)
+// newArea is a frame area of words words of its own, in a register of the kind kind.
+function newArea(mutates l Lowerer, words Count, kind IrKind = IrKind.kindScalar) returns Reg
+	let area = newReg(l, kind: kind)
 	let instr = l.b.frameArea(area, words: words)
 	emit(l, i: instr)
 	return area
@@ -267,9 +267,9 @@ function placeSlot(mutates l Lowerer, slot Count)
 	emit(l, i: newStoreSlot(slot, src: area, borrow: true))
 end 'placeSlot'
 
-// resultWords is how many words the result result, of the type t, of a function takes where it writes it to an area its caller
-// passes after its arguments (ast.resultInPlace), and 0 otherwise. An instance has its types substituted, so every call of it and
-// its own body read the same count (as ast.lentTupleElements); the body of a closure has the type that the closure's declaration
+// resultWords is how many words the result result, of the type t, of a function takes where it is held in place and not lent
+// (ast.resultInPlace), so that its area holds the function's own words, and 0 otherwise. An instance has its types substituted,
+// so every call of it and its own body read the same count; the body of a closure has the type that the closure's declaration
 // writes, which the instance around it types (begin).
 function resultWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, result ast.ResultConv, t ast.TypeID) returns Count
 	if not ast.resultInPlace(tt, reads: reads, result: result, t: t) then return 0
@@ -284,18 +284,27 @@ function resultWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, resul
 	end 'holding'
 end 'resultWords'
 
-// resultAreas is how many words a function takes after its parameters for the address of an area its caller passes
-// for the result result, of the type t, a lent tuple's (ast.lentTupleElements) or one held in place (resultWords): 1 or 0.
-// Every convention that places a function's words beyond its parameters counts it from here.
-export function resultAreas(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, result ast.ResultConv, t ast.TypeID) returns Count
-	if ast.lentTupleElements(tt, reads: reads, result: result, t: t) > 0 or resultWords(tt, reads: reads, b: b, result: result, t: t) > 0 then return 1
-	return 0
-end 'resultAreas'
+// lentWords is how many words a lent view or interface value of the type t takes in the area that the caller of a function
+// passes (ast.takesResultArea), and 0 for every other result: a lent tuple's area has the tuple's shape (lentTupleArea).
+function lentWords(tt ast.TypeSlot, reads ast.TypeTable, result ast.ResultConv, t ast.TypeID) returns Count
+	if result != ast.ResultConv.resultBorrowed or not ast.takesResultArea(tt, reads: reads, result: result, t: t) or ast.isTupleType(tt, reads: reads, t: t) then return 0
+	return ifaceBoxWords if ast.isInterfaceValue(tt, reads: reads, t: t) else viewWords
+end 'lentWords'
+
+// callArea is a new frame area for the result, of the type t, of a call of a function that takes one (ast.takesResultArea) by
+// the convention result. A lent result's is in a register of the kind kind, the result's own, which the inlined callee
+// returns in its place; an owned one's words are the address of a record.
+function callArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, result ast.ResultConv, t ast.TypeID, kind IrKind) returns Reg
+	if ast.lentTupleElements(ms.types, reads: p.types, result: result, t: t) > 0 then return lentTupleArea(l, shape: tupleShape(p, ms: ms, t: t), kind: kind)
+	if result == ast.ResultConv.resultBorrowed then return newArea(l, words: lentWords(ms.types, reads: p.types, result: result, t: t), kind: kind)
+	return newArea(l, words: resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: t))
+end 'callArea'
 
 // resultAreaWord is the parameter word of the function fid that holds the address of the area its caller passes for the result,
-// if it takes one (resultAreas), for a function that is called by name; the body of a closure says its own (IrFunction.takesArea).
+// if it takes one (ast.takesResultArea), for a function that is called by name; the body of a closure says its own
+// (IrFunction.takesArea).
 export function resultAreaWord(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Option with Count
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-	if resultAreas(ms.types, reads: p.types, b: p.builtins, result: entry.result, t: entry.retTy) == 0 then return Option.none
+	if not ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then return Option.none
 	return Option.some(declaredWords(entry))
 end 'resultAreaWord'

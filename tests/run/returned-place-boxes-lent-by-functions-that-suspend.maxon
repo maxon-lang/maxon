@@ -1,0 +1,160 @@
+// Pins that a function that suspends lends tuples of boxes, made before it suspends or at its return, that its caller reads after
+// other frames have run, whichever ends first; and that one cancelled while it sleeps, with a caller of its own that awaits it
+// or with none, runs to its end and leaves nothing live.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+//> int 1+tag 0 in text of its own that is long enough to lie on the heap int 2+tag 0 in text of its own that is long enough to lie on the heap
+//> start tag own in text of its own that is long enough to lie on the heap
+//> start tag 0 in text of its own that is long enough to lie on the heap
+//> end tag own in text of its own that is long enough to lie on the heap int 5
+//> part 2
+//> end tag 0 in text of its own that is long enough to lie on the heap int 8
+//> outer int 8+tag 0 in text of its own that is long enough to lie on the heap
+//> start tag own in text of its own that is long enough to lie on the heap
+//> start tag 0 in text of its own that is long enough to lie on the heap
+//> end tag own in text of its own that is long enough to lie on the heap int 5
+//> part 2
+//> end tag 0 in text of its own that is long enough to lie on the heap int 8
+//> outer int 8+tag 0 in text of its own that is long enough to lie on the heap
+//> done
+
+typealias Part = ArrayView with String
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(text String) returns Self
+		return Self{text: long(text)}
+	end 'make'
+
+	function shown() returns String
+		return "tag {text}"
+	end 'shown'
+end 'Tag'
+
+type Spot implements Shown
+	export var x as Word
+	export var y as Word
+
+	static function make(x Word, y Word) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function shown() returns String
+		return "spot {x} {y}"
+	end 'shown'
+end 'Spot'
+
+extension int implements Shown
+	function shown() returns String
+		return "int {self}"
+	end 'shown'
+end 'int'
+
+extension String implements Shown
+	function shown() returns String
+		return "string {self}"
+	end 'shown'
+end 'String'
+
+typealias Shows = Array with Shown
+
+typealias Pair = (Shown, Shown)
+
+typealias Mixed = (Part, Shown)
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function two(a Shown, b Shown) returns borrowed Pair
+	return (a, b)
+end 'two'
+
+function at(all Shows, i ElementIndex) returns borrowed Shown
+	return try all.get(i) otherwise panic("range")
+end 'at'
+
+function sayPair(p Pair) returns String
+	_ = overwrite()
+	return "{p.0.shown()}+{p.1.shown()}"
+end 'sayPair'
+
+function slow(a Shown, b Shown, d Milliseconds) returns borrowed Pair
+	let t = two(b, b: a)
+	let u = two(t.0, b: 3)
+	sleep(d)
+	_ = overwrite()
+	return (u.0, t.1)
+end 'slow'
+
+function run(all Shows, n Word) returns borrowed Pair
+	let p = async slow(at(all, i: 0), b: n, d: 20)
+	let q = async slow(at(all, i: 1), b: n + 0, d: 1)
+	_ = overwrite()
+	let x = await q
+	_ = overwrite()
+	let y = await p
+	return two(x.0, b: y.1)
+end 'run'
+
+function asleep(a Shown, b Shown) returns borrowed Pair
+	print("start {a.shown()}\n")
+	sleep(ForeverMs)
+	_ = overwrite()
+	print("end {a.shown()} {b.shown()}\n")
+	return (b, a)
+end 'asleep'
+
+function asleepWithAView(p Part, n Word) returns borrowed Mixed
+	sleep(ForeverMs)
+	_ = overwrite()
+	print("part {p.count()}\n")
+	return (p, n)
+end 'asleepWithAView'
+
+function outer(a Shown, n Word) returns borrowed Pair
+	let p = async asleep(a, b: n)
+	let r = await p
+	print("outer {sayPair(r)}\n")
+	return two(r.1, b: r.0)
+end 'outer'
+
+function cancelled(all Shows, names Names)
+	let own = Tag.make("own")
+	let p = async asleep(own, b: 5)
+	let q = async asleepWithAView(whole(names), n: 6)
+	let r = async outer(at(all, i: 0), n: 8)
+	Scheduler.yield()
+	Scheduler.yield()
+	p.cancel()
+	q.cancel()
+	r.cancel()
+	_ = overwrite()
+end 'cancelled'
+
+function awaited()
+	let all = [Tag.make("0"), 7, Spot.make(1, y: 2)] as Shows
+	let a = run(all, n: 1)
+	let b = run(all, n: 2)
+	print("{sayPair(a)} {sayPair(b)}\n")
+end 'awaited'
+
+function ended()
+	let all = [Tag.make("0"), 7, Spot.make(1, y: 2)] as Shows
+	let names = [long("a"), long("b")] as Names
+	cancelled(all, names: names)
+	_ = overwrite()
+	cancelled(all, names: names)
+	print("done\n")
+end 'ended'
+
+function main() returns ExitCode
+	awaited()
+	ended()
+	return 0
+end 'main'
