@@ -1,7 +1,8 @@
 // Every command of the gate uses one compiler, maxon-bin/.maxon/maxon, always built through C1: the gate's step builds it, and build
 // and every command that compiles build it first when it is not of the sources as they are, so that nothing is ever made with a compiler
-// of other code. Its stamp, beside it, says what it was built from; a build that fails or whose sources changed while
-// it ran leaves none, and a compiler without one is not current.
+// of other code. Its stamp, beside it, says what it was built from and by whom; a build whose sources changed while it ran leaves none,
+// and a compiler without one is not current. Only `build --local`, a developer's build, has the compiler that is there build the next one,
+// and every other command takes that one for not current.
 
 // binDirectory is the directory every tool of the repository writes its outputs to.
 export let binDirectory = "bin"
@@ -16,6 +17,12 @@ let stampName = "maxon.stamp"
 
 // chainStampLine begins the stamp of every compiler that buildCompiler makes, the seed having built C1 and C1 it.
 export let chainStampLine = "built c1"
+
+// localStampLine begins the stamp of a compiler that the one before it built (Builder.buildLocal).
+let localStampLine = "built local"
+
+// libraryStampPrefix begins the stamp's line of the digest of the runtime/ and stdlib/ that the compiler was built against.
+let libraryStampPrefix = "library "
 
 // compilerStampPath is where the stamp of the compiler is.
 export function compilerStampPath() returns String
@@ -333,8 +340,23 @@ end 'cacheOffEnvironment'
 
 // compilerTrees are the compiler's own source, the runtime and the library that a build of it reads.
 export function compilerTrees() returns StringArray
-	return ["maxon-bin", "runtime", "stdlib"]
+	var trees = ["maxon-bin"]
+	trees.append(libraryTrees())
+	return trees
 end 'compilerTrees'
+
+// libraryTrees are the runtime and the library, which every program a compiler builds is compiled with.
+function libraryTrees() returns StringArray
+	return ["runtime", "stdlib"]
+end 'libraryTrees'
+
+// stampedLibrary is the digest of the library that the stamp's compiler was built against, or none in a stamp that names none.
+function stampedLibrary(stamp String) returns Option with String
+	for line in stamp.split("\n") 'lines'
+		if line.startsWith(libraryStampPrefix) then return Option.some(line.sliceBytes(libraryStampPrefix.byteLength(), endPos: line.byteLength()).trim().clone())
+	end 'lines'
+	return Option.none
+end 'stampedLibrary'
 
 // sourceTrees are the trees of the repository's Maxon source: the compiler's and the tools'.
 export function sourceTrees() returns StringArray
@@ -412,19 +434,59 @@ export type Builder
 		return Builder{root: root.clone(), defines: versionDefines(root)}
 	end 'make'
 
-	function compilerStamp(table hosts.Targets) returns String throws sys.Failure
+	// compilerStamp is the stamp of a compiler of the sources as they are, producer the line that says who built it.
+	function compilerStamp(table hosts.Targets, producer String) returns String throws sys.Failure
 		let sources = try sourcesDigest(root, table: table)
-		return "{chainStampLine}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
+		return "{producer}\nsources {sources}\ndefines {defines.joined(separator: " ")}\n{libraryStampPrefix}{try self.libraryDigest()}"
 	end 'compilerStamp'
 
-	// isCurrent is whether the compiler is there and was built through C1 from the sources as they are.
-	function isCurrent(table hosts.Targets) returns bool throws sys.Failure
-		if not File.exists(try sys.pathOf(sys.inRoot(root, path: compilerPath()))) then return false
-		return stamp.stampHolds(root, file: compilerStampPath(), stamp: try self.compilerStamp(table))
+	function libraryDigest() returns String throws sys.Failure
+		return try stamp.pathsDigest(root, paths: libraryTrees(), omit: stamp.Omitted.none())
+	end 'libraryDigest'
+
+	function hasCompiler() returns bool throws sys.Failure
+		return File.exists(try sys.pathOf(sys.inRoot(root, path: compilerPath())))
+	end 'hasCompiler'
+
+	// isCurrent is whether the compiler is there and producer built it from the sources as they are.
+	function isCurrent(table hosts.Targets, producer String) returns bool throws sys.Failure
+		if not (try self.hasCompiler()) then return false
+		return stamp.stampHolds(root, file: compilerStampPath(), stamp: try self.compilerStamp(table, producer: producer))
 	end 'isCurrent'
 
+	// canBuildLocally is whether the compiler that is there may build the next one: it was built against the runtime/ and stdlib/ as
+	// they are. Against others the code it makes and the runtime it links could disagree with no error.
+	function canBuildLocally() returns bool throws sys.Failure
+		let stampPath = sys.inRoot(root, path: compilerStampPath())
+		if not (try self.hasCompiler()) or not File.exists(try sys.pathOf(stampPath)) then return false
+		return match stampedLibrary(try sys.readText(stampPath)) 'library'
+			some(digest) gives digest == try self.libraryDigest()
+			none gives false
+		end 'library'
+	end 'canBuildLocally'
+
+	// buildLocal has the compiler that is there build the next one in its place, and is whether it did. A build it refuses leaves it
+	// and its stamp as they were: the sources may only be past what it compiles, which the build through C1 then decides. The self
+	// compile time is C1's to give, so none is recorded.
+	function buildLocal(table hosts.Targets) returns bool throws sys.Failure
+		let stampPath = sys.inRoot(root, path: compilerStampPath())
+		let kept = try sys.readText(stampPath)
+		let before = try self.compilerStamp(table, producer: localStampLine)
+		let compiler = try sys.absolute(root, path: compilerPath())
+		let args = try self.selfBuildArgs(compiler, path: compilerPath(), extra: StringArray.create(0))
+		// A build cut short leaves no stamp, since the compiler may then be either one.
+		sys.remove(stampPath)
+		let out = try sys.ran(root, env: sys.noEnvironment(), name: compiler, args: args)
+		if not out.succeeded 'refused'
+			try sys.writeText(stampPath, text: kept)
+			return false
+		end 'refused'
+		if (try self.compilerStamp(table, producer: localStampLine)) == before then try sys.writeText(stampPath, text: before)
+		return true
+	end 'buildLocal'
+
 	// buildCompiler has the seed build C1 against its release's library and C1 build the compiler against the tree's, and stamps
-	// it. It is the one producer of maxon-bin/.maxon/maxon: a compiler the seed alone built would carry the release's runtime while
+	// it. It is the one producer of the compiler that the gate uses: a compiler the seed alone built would carry the release's runtime while
 	// every program it builds links the tree's, and the two disagree wherever the runtime changed since the release.
 	//
 	// Where HEAD is a commit of main and the compiler's inputs are its own, C1's build is the self compile time of HEAD's tree:
@@ -432,13 +494,14 @@ export type Builder
 	export function buildCompiler(table hosts.Targets) throws sys.Failure
 		try sys.makeDirectories(sys.inRoot(root, path: binDirectory))
 		try sys.makeDirectories(sys.inRoot(root, path: compilerDirectory))
-		let before = try self.compilerStamp(table)
+		let before = try self.compilerStamp(table, producer: chainStampLine)
 		let recording = try selfcompile.Recording.begin(root, subject: selfcompile.Subject.mainHead(selfCompileInputs()))
-		sys.remove(sys.inRoot(root, path: compilerStampPath()))
 		let compiler = compilerPath()
 		let c1 = named("c1")
 		let c1Program = try sys.absolute(root, path: c1)
 		try self.buildBySeed(try seedFor(root, tree: repositoryTree, table: table), path: c1)
+		// Only C1's build writes the compiler, so sources that the seed refuses leave the one that is there with its stamp.
+		sys.remove(sys.inRoot(root, path: compilerStampPath()))
 		var figure = Option.none as Option with Figure
 		match consumes recording 'recording'
 			some(taking) then figure = Option.some(try self.timedForRecord(c1Program, path: compiler, recording: taking))
@@ -446,7 +509,7 @@ export type Builder
 		end 'recording'
 		sys.remove(c1Program)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
-		let after = try self.compilerStamp(table)
+		let after = try self.compilerStamp(table, producer: chainStampLine)
 		if after != before then return
 		try stampBuilt(root, stamp: after, figure: figure)
 	end 'buildCompiler'
@@ -473,15 +536,43 @@ export type Builder
 
 	// build makes the day-to-day compiler, unless it is already built from the sources as they are.
 	export function build(table hosts.Targets) throws sys.Failure
-		let built = try self.isCurrent(table)
+		let built = try self.isCurrent(table, producer: chainStampLine)
 		if built 'current'
 			print("build: {compilerPath()} is already built through C1 from the sources as they are\n")
 			return
 		end 'current'
+		try self.buildThroughC1(table)
+	end 'build'
+
+	function buildThroughC1(table hosts.Targets) throws sys.Failure
 		let start = sys.now()
 		try self.buildCompiler(table)
-		print("build: {compilerPath()} built through C1 from the sources as they are in {sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))}\n")
-	end 'build'
+		print("build: {compilerPath()} built through C1 from the sources as they are in {sinceText(start)}\n")
+	end 'buildThroughC1'
+
+	// buildPreferringLocal is `build --local`: the compiler that is there builds the next one where it can, and the seed starts the
+	// build where it cannot.
+	export function buildPreferringLocal(table hosts.Targets) throws sys.Failure
+		let current = (try self.isCurrent(table, producer: chainStampLine)) or (try self.isCurrent(table, producer: localStampLine))
+		if current 'current'
+			print("build: {compilerPath()} is already built from the sources as they are\n")
+			return
+		end 'current'
+		let usable = try self.canBuildLocally()
+		if not usable 'seed'
+			print("build: building from the seed: {compilerPath()} is missing or was built against another runtime/ or stdlib/\n")
+			try self.buildThroughC1(table)
+			return
+		end 'seed'
+		let start = sys.now()
+		let built = try self.buildLocal(table)
+		if built 'local'
+			print("build: {compilerPath()} built by the compiler before it from the sources as they are in {sinceText(start)}\n")
+			return
+		end 'local'
+		print("build: building from the seed: {compilerPath()} does not compile the sources as they are\n")
+		try self.buildThroughC1(table)
+	end 'buildPreferringLocal'
 
 	// current is the compiler made of the sources as they are, built first when it is missing or of other sources, as an
 	// absolute path.
@@ -515,6 +606,10 @@ export type Builder
 		_ = try succeededBuild(root, env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
 	end 'buildBySeed'
 end 'Builder'
+
+function sinceText(start sys.Nanos) returns String
+	return sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))
+end 'sinceText'
 
 // succeededBuild runs a build in dir with the gate's environment updated by env, and gives what it wrote, which a failure says. A
 // caller whose step removes the output drops it: its `Compiled -> <path>` would name a file that is gone.

@@ -480,3 +480,38 @@ test 'a figure that cannot be written fails the build and leaves the compiler wi
 	if stamped then panic("a stamp is left beside a figure that was not written, so no later command builds and records again")
 	if not stampedAfter then panic("a build that recorded its figure left no stamp")
 end 'a figure that cannot be written fails the build and leaves the compiler with no stamp'
+
+// localBuilder is the builder of a checkout that holds a stand-in compiler with the stamp of a build against its library as it is.
+function localBuilder(dir String) returns Builder
+	for tree in libraryTrees() 'trees'
+		try sys.makeDirectories(FilePath.joinedSpelling(dir, name: tree)) otherwise panic("no {tree}")
+		try sys.writeText(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: tree), name: "a.maxon"), text: "one") otherwise panic("no file of {tree}")
+	end 'trees'
+	let builder = Builder.make(dir)
+	try sys.writeText(FilePath.joinedSpelling(dir, name: compilerPath()), text: standInContent) otherwise panic("no compiler")
+	let digest = try builder.libraryDigest() otherwise panic("no digest of the library")
+	try sys.writeText(FilePath.joinedSpelling(dir, name: compilerStampPath()), text: "{chainStampLine}\nsources x\ndefines y\n{libraryStampPrefix}{digest}") otherwise panic("no stamp")
+	return builder
+end 'localBuilder'
+
+function mayBuildLocally(builder Builder) returns bool
+	return try builder.canBuildLocally() otherwise (error) 'failed'
+		panic("{error.text()}")
+	end 'failed'
+end 'mayBuildLocally'
+
+test 'the compiler that is there builds the next one only against the library it was built against'
+	let dir = committedCheckout()
+	let builder = localBuilder(dir)
+	let same = mayBuildLocally(builder)
+	try sys.writeText(FilePath.joinedSpelling(dir, name: "stdlib/a.maxon"), text: "two") otherwise panic("the library was not changed")
+	let changed = mayBuildLocally(builder)
+	try sys.writeText(FilePath.joinedSpelling(dir, name: "stdlib/a.maxon"), text: "one") otherwise panic("the library was not put back")
+	try sys.writeText(FilePath.joinedSpelling(dir, name: compilerStampPath()), text: "{chainStampLine}\nsources x") otherwise panic("no stamp")
+	let unnamed = mayBuildLocally(builder)
+	sys.remove(FilePath.joinedSpelling(dir, name: compilerStampPath()))
+	let unstamped = mayBuildLocally(builder)
+	sys.removeTree(dir)
+	if not same then panic("a compiler of the library as it is may not build the next one")
+	if changed or unnamed or unstamped then panic("a compiler may build the next one though its library changed ({changed}), its stamp names none ({unnamed}) or it has no stamp ({unstamped})")
+end 'the compiler that is there builds the next one only against the library it was built against'

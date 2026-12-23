@@ -116,6 +116,7 @@ launcher's output as it runs and exits with its code. Beyond the release and the
 Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git
 Bash. The seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS.
 CI's job `fresh-clone` checks this flow on every native target.
+Once a compiler is built there, `maxon run build` has it build the next one where it can, and starts from the seed where it cannot.
 
 ### Prerequisites
 
@@ -147,7 +148,7 @@ ones left beside it would be compiled in place of this tree's. `tools/scripts/fe
 unrecorded or mismatched seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`.
 
 ```powershell
-.\tools\gate.ps1 build                      # what maxon run build runs: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 build                      # through the seed: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
 .\tools\gate.ps1 check                      # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 

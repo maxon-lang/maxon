@@ -22,17 +22,6 @@ let windowsInstallScriptUrl = "https://maxon.dev/install.ps1"
 
 let posixInstallScriptUrl = "https://maxon.dev/install.sh"
 
-// Windows PowerShell by absolute path under the Windows directory, so that nothing on PATH can stand in for it, with its module
-// path set to its own: pwsh rewrites PSModulePath only for a Windows PowerShell it starts, so one started from here would
-// otherwise find another edition's modules first.
-let systemRootVariable = "SystemRoot"
-
-let powerShellUnderSystemRoot = "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-
-let powerShellModulePathVariable = "PSModulePath"
-
-let powerShellModulesUnderSystemRoot = "System32\\WindowsPowerShell\\v1.0\\Modules"
-
 let powerShellOptions = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]
 
 // The script's own switches: an upgrade leaves PATH as the install that is upgraded left it.
@@ -232,12 +221,12 @@ function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
 	environment.set(commandline.installRootVariable, value: root)
 	if hostIsWindows() 'windows'
 		let noPowerShell = "Windows PowerShell, which runs the install script, is looked for under the absolute directory {systemRootVariable} names, and it names none here"
-		let windowsDir = try Process.environmentVariable(systemRootVariable) otherwise return refuseUpgrade(noPowerShell)
-		let windowsPath = try FilePath.from(windowsDir) otherwise return refuseUpgrade(noPowerShell)
-		if not windowsPath.isAbsolute() then return refuseUpgrade(noPowerShell)
-		environment.set(powerShellModulePathVariable, value: FilePath.joinedSpelling(windowsDir, name: powerShellModulesUnderSystemRoot))
+		let found = windowsPowerShell()
+		if not found.isSome() then return refuseUpgrade(noPowerShell)
+		let shell = found.unwrap()
+		environment.set(powerShellModulePathVariable, value: shell.modules)
 		let script = "{presumeScriptFailed}; & ([scriptblock]::Create((irm {windowsInstallScriptUrl}))) {noPathUpdateSwitch}; {forwardScriptStatus}"
-		let installer = UpgradeStep.make(FilePath.joinedSpelling(windowsDir, name: powerShellUnderSystemRoot), arguments: argumentsEndingIn(powerShellOptions, last: script))
+		let installer = UpgradeStep.make(shell.program.clone(), arguments: argumentsEndingIn(powerShellOptions, last: script))
 		if dryRun then return printUpgradePlan(root, command: "{environment.rendered()} {installer.rendered()}")
 		announceUpgrade(root)
 		return runInstaller(installer, environment: environment, input: projectfile.ProgramInput.none)

@@ -80,9 +80,9 @@ not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' co
 
 builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scripts run it from: the seed builds C1 into `bin\` against its release's library, and C1
 builds `maxon-bin/` against the tree's, so it carries today's code generator and runtime. It is the one compiler of the gate and its regenerations, which build it first when it is
-not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) starts the same launcher, so a fresh clone
+not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) runs `gate build --local`, which has the compiler that is there build the next one where its library is the tree's and it compiles the sources, and builds through C1 otherwise; every other command of the gate builds a local build again through C1. So a fresh clone
 builds with only a release installed: `maxon.maxtasks` is compiled by the installed release the pin `tools/scripts/release-tag` names, never by the tree's
-compiler (the gate's steps `driver files` and `driver tasks` fetch that release once into `.bootstrap/release/`, and CI's job `fresh-clone` installs it), so it
+compiler (the gate's steps `driver files` and `driver tasks` fetch that release once into `.bootstrap/release/`, and CI's job `fresh-clone` installs it). `maxon run` in a checkout, by any other compiler, a stale build of the tree included, hands the command to that release, so it
 keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`
 (a focused gate on a host that cannot have the extension's VS Code leaves `install-extension` to CI).
 

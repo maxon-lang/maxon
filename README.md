@@ -118,7 +118,7 @@ Windows and `tools/gate.sh build` on Linux and macOS, which downloads the seed `
 release, checks it against the release's `SHA256SUMS`, and builds the compiler through it. The task shows the launcher's output
 as it runs and exits with its code. Beyond the release and the clone it needs only the system's own tools: Windows
 PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git Bash. The
-seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS.
+seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS. Once a compiler is built there, `maxon run build` has it build the next one where it can, and starts from the seed where it cannot.
 
 **Prerequisites for the rest of the repository's commands**
 
@@ -130,7 +130,7 @@ the seed `tools/scripts/seed-tag` pins for this host into `.bootstrap/maxon` whe
 builds the gate, and runs the command.
 
 ```powershell
-.\tools\gate.ps1 build                                                  # what maxon run build runs: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 build                                                  # through the seed: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
 .\maxon-bin\.maxon\maxon.exe execute examples/basic.maxon    # compile if needed, then run it
 .\maxon-bin\.maxon\maxon.exe build examples/basic.maxon      # or produce a binary to keep
 .\tools\gate.ps1 check                                                  # the gate: every check before a commit

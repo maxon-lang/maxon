@@ -98,3 +98,29 @@ test 'the compiler of a run is one copy of the running image in the run scratch,
 	expectText(left, expected: "made once", what: "the copy a second call leaves as it is")
 	_ = Directory.removeTree(run)
 end 'the compiler of a run is one copy of the running image in the run scratch, which names the home of the image'
+
+test 'the release a checkout pins is held only with its own record, and is the running image by its version'
+	let root = scratchPath("pinned")
+	_ = Directory.removeTree(root)
+	for name in [project.libraryDirName, project.runtimeDirName, project.compilerDirName] 'tiers'
+		table.madeDirectory(root.join(name))
+	end 'tiers'
+	expectTrue(not pinnedReleaseOf(root).isSome(), what: "a checkout with no pin pins no release")
+	table.madeDirectory(root.join(FilePath.fromSlash("tools/scripts")))
+	try File.writeText(root.join(FilePath.fromSlash(releasePinPath)), content: "v1.2.3\n") otherwise panic("the pin cannot be written")
+	let release = pinnedReleaseOf(root).unwrap()
+	expectText(release.tag, expected: "v1.2.3", what: "the pinned tag")
+	expectTrue(release.isRunning("1.2.3"), what: "an installed copy of the release is the release")
+	expectTrue(not release.isRunning("dev"), what: "a build of the checkout is not the release")
+	expectTrue(not release.isHeld(), what: "a release never fetched is not held")
+	table.madeDirectory(try release.compiler.parent() otherwise panic("the compiler has a directory"))
+	try File.writeText(release.compiler, content: "") otherwise panic("the compiler cannot be written")
+	expectTrue(not release.isHeld(), what: "a compiler with no record is not held")
+	let record = try FilePath.from("{release.compiler.path}{project.seedRecordSuffix}") otherwise panic("the record is not a path")
+	let host = ast.Target.host().name()
+	try File.writeText(record, content: "v1.2.2 {host}\n") otherwise panic("the record cannot be written")
+	expectTrue(not release.isHeld(), what: "the record of another release is not this release's")
+	try File.writeText(record, content: "v1.2.3 {host}\n") otherwise panic("the record cannot be written")
+	expectTrue(release.isHeld(), what: "a compiler with its record is held")
+	_ = Directory.removeTree(root)
+end 'the release a checkout pins is held only with its own record, and is the running image by its version'

@@ -193,6 +193,10 @@ with `__` is reserved for the library tier and is never listed. The words after 
 command line, and with no task named `maxon run` lists them. A task that describes no build ends the command with its exit
 code; one that describes a build has it built with the options of `build`.
 
+At the root of a checkout of the Maxon repository, `maxon run` runs the repository's own tasks with the release that
+`tools/scripts/release-tag` names, fetched once into `.bootstrap/release/`, so that `maxon run build` builds the compiler whichever
+`maxon` runs it.
+
 ### Several targets
 
 ```maxon

@@ -19,10 +19,13 @@ cd maxon
 maxon run build              # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
 ```
 
+In a checkout, `maxon run` runs the tasks with the release that `tools/scripts/release-tag` names, which it fetches once into
+`.bootstrap/release/`, so `maxon run build` works whichever `maxon` is on `PATH`, a build of the checkout older than its sources included.
+
 The installed `maxon` compiles none of the tree. `maxon run build`, a task of the root's `maxon.maxtasks`, starts the repository's
-launcher: `tools\gate.ps1 build` on Windows, through Windows PowerShell by its path under the Windows directory, and
-`tools/gate.sh build` on Linux and macOS. The launcher downloads the pinned seed from its public release and builds the compiler
-through it (below). The task shows the launcher's output as it runs and exits with its code. Beyond the release and the
+launcher: `tools\gate.ps1 build --local` on Windows, through Windows PowerShell by its path under the Windows directory, and
+`tools/gate.sh build --local` on Linux and macOS. In a fresh clone the launcher downloads the pinned seed from its public release and
+builds the compiler through it (below); after that, the compiler it built builds the next one where it can. The task shows the launcher's output as it runs and exits with its code. Beyond the release and the
 clone it needs only the system's own tools: Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and
 macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS.
 CI's `fresh-clone` job checks this flow on every native target. It installs that release,
@@ -69,10 +72,14 @@ runs the same steps, and a step is added or changed in the gate, never in a scri
 
 ```powershell
 .\tools\gate.ps1 build            # maxon-bin\.maxon\maxon.exe, built through C1
+.\tools\gate.ps1 build --local    # built by the compiler already there, where it can
 .\tools\gate.ps1 check            # the same gate on Windows
 ```
 
-`build`, which `maxon run build` starts, has the seed build C1, and C1 build `maxon-bin/`, so the result carries the code generator of the sources as they are. Run
+`build` has the seed build C1, and C1 build `maxon-bin/`, so the result carries the code generator of the sources as they are.
+`build --local`, which `maxon run build` starts, has the compiler already at `maxon-bin/.maxon/maxon` build the next one, where it was
+built against `runtime/` and `stdlib/` as they are and compiles the sources, and builds from the seed otherwise. Every other command of
+the gate builds the compiler again from the seed after a local build. Use `build` to start again after a change that broke the compiler. Run
 a compiler that lives inside the checkout, never one installed on your PATH, which would compile this tree's sources against the
 release's library.
 

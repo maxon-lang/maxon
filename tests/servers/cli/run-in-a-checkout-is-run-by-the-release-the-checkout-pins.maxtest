@@ -1,0 +1,35 @@
+let PinnedTasksCaseDirName = "cli-run-in-a-checkout-is-run-by-the-release-the-checkout-pins"
+
+let PinnedTag = "v0.0.1"
+
+let PinnedReleaseExitCode = 7
+
+// StandInRelease prints each word it was given and exits with PinnedReleaseExitCode.
+let StandInRelease = "function main() returns ExitCode\n\tlet arguments = CommandLine.args()\n\tfor position in 1 upto arguments.count() 'eachArgument'\n\t\tprint(\"\{arguments.get(position)\}\\n\")\n\tend 'eachArgument'\n\treturn 7\nend 'main'\n"
+
+// The library and the file of tasks are ones that no compiler compiles, as a checkout's are for a build older than a pull.
+let UncompilableSource = "this is no Maxon\n"
+
+function stagedRelease(staged harness.CommandCase) returns FilePath
+	return staged.tree.join(FilePath.fromSlash(".bootstrap/release/lib-{PinnedTag}-{harness.hostTarget()}"))
+end 'stagedRelease'
+
+test 'run in a checkout that pins a release hands its words to that release and compiles nothing of the checkout'
+	let files = [harness.TreeFile.make("maxon.maxtasks", content: UncompilableSource), harness.TreeFile.make("stdlib/core/Core.maxon", content: UncompilableSource), harness.TreeFile.make("runtime/start.maxon", content: UncompilableSource), harness.TreeFile.make("maxon-bin/main.maxon", content: UncompilableSource), harness.TreeFile.make("tools/scripts/release-tag", content: "{PinnedTag}\n")]
+	let staged = harness.CommandCase.stagedIn(PinnedTasksCaseDirName, files: files)
+	let source = staged.root.join("standin.maxon")
+	harness.writeStagedFile(source, content: StandInRelease)
+	let compiler = harness.executableIn(harness.stagingDir("{stagedRelease(staged).path}"), stem: "maxon")
+	let built = harness.spawnCompiler(["build", "{source.path}", "--output={compiler.path}"], staged: staged.root, environment: staged.environment())
+	try Expect.equal(built.exitCode(), expected: 0, message: "the stand-in release did not build: {built.stderr}")
+	harness.writeStagedFile(spelledRecord(compiler), content: "{PinnedTag} {harness.hostTarget()}\n")
+	let ran = staged.run([harness.RunCommandName, "build", "--", "--word"])
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "run\nbuild\n--\n--word\n", message: "the release was not given the command's words. The command wrote to stderr: {ran.stderr}")
+	try Expect.equal(ran.stderr, expected: "", message: "the command spoke beside the release")
+	try Expect.equal(ran.exitCode(), expected: PinnedReleaseExitCode, message: "the command did not end with the release's exit code")
+	staged.discard()
+end 'run in a checkout that pins a release hands its words to that release and compiles nothing of the checkout'
+
+function spelledRecord(compiler FilePath) returns FilePath
+	return try FilePath.from("{compiler.path}.tag") otherwise panic("{compiler.path} refuses a suffix")
+end 'spelledRecord'

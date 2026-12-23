@@ -60,6 +60,55 @@ export function compilerOfRun(runScratch FilePath) returns FilePath throws Repla
 	return copy
 end 'compilerOfRun'
 
+// releasePinPath is the file of a checkout that names the release its own file of tasks is written for.
+let releasePinPath = "tools/scripts/release-tag"
+
+// releaseSlotDirectory is where a checkout keeps that release, as the gate does (hosts.releaseDirectory in tools/gate/), apart from
+// the seed: fetch-seed.sh and fetch-seed.ps1 remove every other release staged beside the one they install.
+let releaseSlotDirectory = ".bootstrap/release"
+
+// stagedLibraryPrefix begins the name of the directory where those scripts stage a release with its runtime/ and stdlib/.
+let stagedLibraryPrefix = "lib-"
+
+// releaseTagPrefix is what the tag of a release has before its version.
+let releaseTagPrefix = "v"
+
+// PinnedRelease is the release a checkout pins for its file of tasks: its tag, the file the fetch scripts are given as the output,
+// relative to the checkout, and its compiler, which they stage beside the release's own library.
+export type PinnedRelease
+	export let tag as String
+	export let output as String
+	export let compiler as FilePath
+
+	static function make(consumes tag String, consumes output String, consumes compiler FilePath) returns PinnedRelease
+		return PinnedRelease{tag: tag, output: output, compiler: compiler}
+	end 'make'
+
+	// isHeld is whether the checkout holds the compiler, which the scripts put in place whole with its record.
+	export function isHeld() returns bool
+		let record = try FilePath.from("{compiler.path}{project.seedRecordSuffix}") otherwise panic("checkout: {compiler.path} names a file and refuses a suffix")
+		if not File.exists(compiler) or not File.exists(record) then return false
+		let text = try File.readText(record) otherwise return false
+		return project.recordNames(text, release: tag)
+	end 'isHeld'
+
+	// isRunning is whether the running image, of the given version, is this release, wherever it is installed.
+	export function isRunning(version String) returns bool
+		return tag == "{releaseTagPrefix}{version}" or isRunningImage(compiler)
+	end 'isRunning'
+end 'PinnedRelease'
+
+// pinnedReleaseOf is the release that the checkout at root pins, none where root is no checkout or pins none.
+export function pinnedReleaseOf(root FilePath) returns Option with PinnedRelease
+	if not isCheckout(root) then return Option.none
+	let pin = root.join(FilePath.fromSlash(releasePinPath))
+	let text = try File.readText(pin) otherwise return Option.none
+	let tag = text.trim().clone()
+	if tag.isEmpty() then return Option.none
+	let staging = root.join(FilePath.fromSlash(releaseSlotDirectory)).join("{stagedLibraryPrefix}{tag}-{ast.Target.host().name()}")
+	return Option.some(PinnedRelease.make(tag, output: "{releaseSlotDirectory}/{imageFileName()}", compiler: staging.join(imageFileName())))
+end 'pinnedReleaseOf'
+
 function isRunningImage(slot FilePath) returns bool
 	return project.samePlace(runningImage().path, b: slot.path)
 end 'isRunningImage'

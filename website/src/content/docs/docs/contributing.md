@@ -106,7 +106,7 @@ shell scripts, which on Windows need Git for Windows, whose Git Bash runs them. 
 the VS Code extension, and 22.12 or later to build the website.
 
 ```bash
-./tools/gate.sh build                    # what maxon run build runs: the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
+./tools/gate.sh build                    # through the seed: the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
 ./tools/gate.sh check                         # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 

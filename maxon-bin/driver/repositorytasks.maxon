@@ -1,0 +1,53 @@
+// `run` in a checkout of the repository: the checkout's own file of tasks is written for the release the checkout pins, against that
+// release's library, so that release runs it whichever compiler was asked. A build of the checkout cannot: it reads the checkout's
+// library, which a pull moves past it, and the file's task `build` is what builds it again.
+
+let repositoryTaskSpeaker = "maxon run"
+
+let fetchScriptWindows = "tools\\scripts\\fetch-seed.ps1"
+
+let fetchScriptPosix = "tools/scripts/fetch-seed.sh"
+
+let envPath = "/usr/bin/env"
+
+// runByPinnedRelease is the end of the command where the working directory is a checkout that pins a release other than the running
+// compiler: that release's, run with the command's own words and streams. It is none where the running compiler runs the task itself.
+function runByPinnedRelease() returns Option with ExitCode
+	let pinned = checkout.pinnedReleaseOf(Directory.currentPath())
+	if not pinned.isSome() then return Option.none
+	let release = pinned.unwrap()
+	if release.isRunning(commandline.compilerVersion) then return Option.none
+	if not release.isHeld() 'fetch'
+		printError("{repositoryTaskSpeaker}: fetching {release.tag}, the release that runs this repository's tasks\n")
+		let fetched = fetchRelease(release)
+		if fetched != 0 then return Option.some(fetched)
+		if not release.isHeld() 'missing'
+			printError("{repositoryTaskSpeaker}: the fetch of {release.tag} left no {release.compiler.path}\n")
+			return Option.some(projectfile.refusedExitCode)
+		end 'missing'
+	end 'fetch'
+	var words = StringArray.create(0)
+	let typed = CommandLine.args()
+	for i in 1 upto typed.count() 'words'
+		words.push(typed.get(i).clone())
+	end 'words'
+	return Option.some(forwardedForTasks(release.compiler.path, arguments: words, overrides: EnvMap.create()))
+end 'runByPinnedRelease'
+
+// fetchRelease installs the release with the checkout's own script, which checks it against its published checksums.
+function fetchRelease(release checkout.PinnedRelease) returns ExitCode
+	if not hostIsWindows() then return forwardedForTasks(envPath, arguments: ["bash", fetchScriptPosix, release.tag.clone(), "--output={release.output}"], overrides: EnvMap.create())
+	let found = windowsPowerShell()
+	if not found.isSome() 'noPowerShell'
+		printError("{repositoryTaskSpeaker}: Windows PowerShell, which fetches {release.tag}, is looked for under the absolute directory {systemRootVariable} names, and it names none here\n")
+		return projectfile.refusedExitCode
+	end 'noPowerShell'
+	let shell = found.unwrap()
+	var overrides = EnvMap.create()
+	overrides.upsert(powerShellModulePathVariable.clone(), value: shell.modules.clone())
+	return forwardedForTasks(shell.program, arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fetchScriptWindows, release.tag.clone(), "-Output", release.output.clone()], overrides: overrides)
+end 'fetchRelease'
+
+function forwardedForTasks(program String, arguments StringArray, overrides EnvMap) returns ExitCode
+	return exitOf(projectfile.runForwarded(program, arguments: arguments, overrides: overrides, directory: WorkingDirectory.inherit, input: projectfile.ProgramInput.inherit, speaker: repositoryTaskSpeaker))
+end 'forwardedForTasks'
