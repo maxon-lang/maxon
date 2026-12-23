@@ -1,0 +1,158 @@
+// An expression of a constant type is emitted as its type's value, and a case of an enum whose raw values are numbers as
+// the number folded for it. Neither says anything of a call, a branch or a try that the expression holds, or that a constant
+// it names was declared with, so every pass that takes such a value asks here first.
+
+// isNumberConstant is whether the type t is that of one number.
+export function isNumberConstant(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	return kind == TypeKind.constInt or kind == TypeKind.constFloat
+end 'isNumberConstant'
+
+// constantRuns is whether the expression e, whose value is known without running it, has to be run all the same. An operator
+// of constants is computed by the check, which refuses one that fails, so what runs in it is what its operands hold.
+export function constantRuns(p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
+	var cur = e
+	while t.kindOf(cur) == NodeKind.binaryExpr 'chain'
+		if constantRuns(p, ms: ms, t: t, typing: typing, e: binaryExprR(t, id: cur)) then return true
+		cur = binaryExprL(t, id: cur)
+	end 'chain'
+	// A value of an enum read as its number is the raw value of its case, which its type does not say.
+	if typing.rawReads.has(cur as Count) and rawOfValueRuns(p, ms: ms, t: t, typing: typing, e: cur, owner: contentType(ms.types, reads: p.types, t: nodeType(typing, node: cur))) then return true
+	return match t.kindOf(cur) 'kind'
+		intLit or
+		floatLit or
+		boolLit or
+		byteStrLit or
+		charLit or
+		selfExpr or
+		typeQueryExpr gives false
+		nameExpr gives nameRuns(p, ms: ms, typing: typing, e: cur)
+		memberExpr gives memberRuns(p, ms: ms, t: t, typing: typing, e: cur)
+		unaryExpr gives constantRuns(p, ms: ms, t: t, typing: typing, e: unaryExprE(t, id: cur))
+		castExpr gives constantRuns(p, ms: ms, t: t, typing: typing, e: castExprE(t, id: cur))
+		callExpr gives callRuns(p, ms: ms, t: t, typing: typing, e: cur)
+		strLit or
+		fromExpr or
+		asyncExpr or
+		awaitExpr or
+		rangeExpr or
+		condExpr or
+		tryExpr or
+		tupleExpr or
+		structLitExpr or
+		collectionLitExpr or
+		spawnExpr or
+		panicExpr or
+		matchExpr or
+		closureExpr gives true
+		binaryExpr or
+		none or
+		blockEnd or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		letStmt or
+		destructStmt or
+		bindName or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		ifStmt or
+		ifTryStmt or
+		requiresStmt or
+		whileStmt or
+		forStmt or
+		loopSetting or
+		tryStmt or
+		handlerBlock or
+		throwStmt or
+		returnStmt or
+		breakStmt or
+		continueStmt or
+		matchStmt or
+		matchCore or
+		matchArm or
+		pattern or
+		patternBinding or
+		structField or
+		arg or
+		closureParam panic("ast: the node {cur} is no expression of a constant type")
+	end 'kind'
+end 'constantRuns'
+
+// nameRuns is constantRuns of a name: a constant's value runs where it is read, and anything else a name reads has run.
+function nameRuns(p Project, ms ModuleState, typing Typing, e NodeID) returns bool
+	var slot as Count
+	if not typing.names.find(e as Count, slot: slot) then return false
+	let name = typing.names.valueAt(slot)
+	if name.kind != NameKind.nameConst then return false
+	return match consumes declConst(p, ms: ms, ref: name.decl) 'value'
+		some(value) gives value.runsWhereRead
+		none gives false
+	end 'value'
+end 'nameRuns'
+
+// memberRuns is constantRuns of a member: a name of a constant, a case or a raw value, which runs what the case's number
+// does, and any other member read from a type, which has no object to run.
+function memberRuns(p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
+	if isNameRead(t, typing: typing, e: e) then return nameRuns(p, ms: ms, typing: typing, e: e)
+	let member = typing.members.expect(e as Count, what: "member")
+	if member.kind == MemberKind.memberEnumCase or member.kind == MemberKind.memberUnionCase or member.kind == MemberKind.memberCaseRaw 'case'
+		return rawNumberRuns(p, ms: ms, t: member.ownerTy, index: member.enumCase).isSome()
+	end 'case'
+	if memberOfType(member.kind) then return false
+	let obj = memberExprObj(t, id: e)
+	let raw = member.kind == MemberKind.memberEnumRaw or member.kind == MemberKind.memberUnionRaw
+	if raw and rawOfValueRuns(p, ms: ms, t: t, typing: typing, e: obj, owner: member.ownerTy) then return true
+	return constantRuns(p, ms: ms, t: t, typing: typing, e: obj)
+end 'memberRuns'
+
+// rawOfValueRuns is whether a read of the raw value of e, a value of the enum or union owner, runs anything: that of the
+// case e names, or of any case where it names none.
+function rawOfValueRuns(p Project, ms ModuleState, t Tree, typing Typing, e NodeID, owner TypeID) returns bool
+	let origin = typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin()
+	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: namedCase(p, ms: ms, tree: t, typing: typing, e: e)) 'cases'
+		if rawNumberRuns(p, ms: ms, t: origin, index: i).isSome() then return true
+	end 'cases'
+	return false
+end 'rawOfValueRuns'
+
+// callRuns is constantRuns of a call: a copy is what it copies, and any other call runs.
+function callRuns(p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
+	let kind = typing.calls.expect(e as Count, what: "call").kind
+	if kind != CallKind.callCopy then return true
+	return constantRuns(p, ms: ms, t: t, typing: typing, e: callReceiver(t, e: e, kind: kind))
+end 'callRuns'
+
+// rawNumberRuns is the expression that a read of the raw value of the case at index of the enum or union t runs, in the
+// module that declares it (FoldedValue.runs), where it runs one: only a number that the constants stage folded from an
+// expression does.
+export function rawNumberRuns(p Project, ms ModuleState, t TypeID, index Count) returns Option with NodeID
+	let origin = typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
+	if not typeEntry(ms.types, reads: p.types, t: origin).rawValued then return Option.none
+	let kind = rawKindOf(p, ms: ms, t: origin)
+	if kind != RawKind.integer and kind != RawKind.float then return Option.none
+	let runs = caseRaw(p, ms: ms, t: origin, index: index).runs
+	return Option.some(runs) if runs != 0 else Option.none
+end 'rawNumberRuns'

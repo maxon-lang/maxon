@@ -151,6 +151,22 @@ it, so its first build with this release reports none of the changes below. `max
   `green = 20`, where 0.6.0 printed the case's position, `1`.
   Fix: where the position was relied on, write `.ordinal` on the value.
 
+- A `match` or a conditional expression whose arms give one constant is held to what it runs, alone or inside an operator,
+  a `try` or a copy. An operator, a `try` or a `.clone()` around one gave the constant and never made the calls, so a throw
+  there was lost (`1 + match ...`, `-(1 if f() else 1)`). Alone, an arm that threw with nothing to catch it went on with a
+  zero, and what its subject changed was still taken as proven, so an index past an array ran unchecked. Now the calls run,
+  a throwing call needs a `try` (`E3057`), a throwing arm needs a `try` or a function that `throws` (`E3059`), and what
+  they change is no longer proven afterwards. A constant that casts one with a panicking arm, `((1 if ok else panic("x"))
+  as Count, 2)`, panics where it is read. A `try` over constants that nothing can fail, `try 1 otherwise 1` or
+  `try width + 2 otherwise panic("x")`, is `E3944`.
+  Fix: cover the expression with `try ... otherwise`, or declare the function `throws`; remove a needless `try`, or run
+  `maxon fix`.
+- A module-level or `static let`, or the raw value of a case, that is one number given by a branch that panics
+  (`let x = 1 if limit > 5 else panic("x")`, alone, inside an operator such as `1 + (...)`, or through a constant that
+  names it) panics where it is read, as does a case counted up from such a case. 0.6.0 gave the number and never ran the
+  branch.
+  Fix: write the number the program means, or a condition that holds.
+
 #### Ownership and borrowing
 
 - A change through a place that a method or a collection's `get` lends is a change of the receiver: assigning through it,
@@ -249,6 +265,12 @@ it, so its first build with this release reports none of the changes below. `max
   naming the match's label: the match had no value then, and the program read one that was never written.
   Fix: give a value in its place (`otherwise words("none")`), name the loop to leave (`break 'each'`), or write the match as
   a statement that assigns a `var`.
+- A function that returns a value and ends with a `match` whose arms all return or panic, where a `break` in the handler
+  of a `try` leaves that `match` (`default then return f(try g() otherwise break 'which')`), is `E3013`. So is one that ends
+  with a call of a function whose own last statement is such a `match` with arms that panic. 0.6.0 compiled both: taking the
+  `break` reached the end of the function, which gave zero or died on an illegal instruction.
+  Fix: write a `return` or a `panic` after the `match`, or after the call, for when the `break` is taken; or stop in the
+  handler (`otherwise panic("why")`) where it never is.
 - A `for` is held to what the written calls of `createIterator()`, `current()` and `advance()` are. A `createIterator()`
   that takes `mutates self` needs a changeable collection, so a `let`, a `let` parameter or a field of one is `E2013`
   (through an interface too); so does a bound whose `createIterator()` returns a borrowed cursor without taking
@@ -1012,6 +1034,11 @@ it, so its first build with this release reports none of the changes below. `max
   inside it: the array of `take(words(), n: try f(try g() otherwise throw E.failed) otherwise 0)` where `g` failed. The program
   read freed memory or crashed. An argument that is consumed, a record, a tuple, a union, a list, an `async` call and a message
   to a service all met it. 0.6.0 has the fault too.
+- A `break` in the handler of a `try` that left a `match` whose arms all return or panic
+  (`default then return f(try g() otherwise break 'which')`) skipped the statements after the `match`, and a function that
+  returns a value returned zero without running them. 0.6.0 has the fault too.
+- A call written in a parallel loop's `@workers` setting (`@workers cap()`) was `E3004`, "call to undefined function".
+  0.6.0 has the fault too.
 - At a stop in optimized code, the debugger's `locals` and `print` now read the locals of an inlined function, and show an array's
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a

@@ -543,7 +543,7 @@ function checkWhile(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'badCond'
 	let invariant = ast.whileStmtInvariant(ms.tree(), id: s)
 	if invariant != 0 and not requireBool(c, p: p, ms: ms, e: invariant, keyword: "requires", errs: errs) then return
-	pushBlock(c, label: ast.whileStmtLabel(ms.tree(), id: s).clone(), isLoop: true, givesValue: false, node: s)
+	pushBlock(c, label: ast.whileStmtLabel(ms.tree(), id: s).clone(), givesValue: false, node: s)
 	checkBlock(c, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), errs: errs)
 	popBlock(c)
 end 'checkWhile'
@@ -655,7 +655,7 @@ function checkForBodyOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'checkForBodyOf'
 
 function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID)
-	pushBlock(c, label: ast.forStmtLabel(ms.tree(), id: s).clone(), isLoop: true, givesValue: false, node: s)
+	pushBlock(c, label: ast.forStmtLabel(ms.tree(), id: s).clone(), givesValue: false, node: s)
 	if ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
 		let top = table.predecessor(c.blocks.count())
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).isParallel = true
@@ -1922,9 +1922,7 @@ function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 end 'checkThrow'
 
 function checkJump(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, isBreak bool, mutates errs diag.ErrorList)
-	var label = ast.continueStmtLabel(ms.tree(), id: s).clone()
-	if isBreak then label = ast.breakStmtLabel(ms.tree(), id: s).clone()
-	match consumes resolveJump(c, p: p, ms: ms, s: s, label: label, isBreak: isBreak, errs: errs) 'target'
+	match consumes resolveJump(c, p: p, ms: ms, s: s, isBreak: isBreak, errs: errs) 'target'
 		some(node) then refuseParallelJump(c, p: p, ms: ms, s: s, target: node, isBreak: isBreak, errs: errs)
 		none then break
 	end 'target'
@@ -1952,22 +1950,20 @@ end 'refuseParallelJump'
 
 // resolveJump is the loop or match that a break or a continue leaves or repeats, or none after it reported why there is
 // none.
-function resolveJump(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, label String, isBreak bool, mutates errs diag.ErrorList) returns Option with ast.NodeID
+function resolveJump(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, isBreak bool, mutates errs diag.ErrorList) returns Option with ast.NodeID
+	let label = ast.jumpLabel(ms.tree(), jump: s).clone()
 	var word = "continue"
 	if isBreak then word = "break"
 	var i = c.blocks.count()
 	while i > 0 'blocks'
 		i = i - 1
 		let frame = c.blockAt(i).clone()
-		if label == "" 'unlabelled'
-			if not isBreak and not frame.isLoop then continue 'blocks'
-		end 'unlabelled' else 'labelled'
-			if frame.label != label then continue 'blocks'
-			if not isBreak and not frame.isLoop 'notLoop'
-				failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "'continue' names '{label}', which is not a loop", errs: errs)
-				return Option.none
-			end 'notLoop'
-		end 'labelled'
+		if not ast.takesJump(ms.tree(), node: frame.node, jump: s) then continue 'blocks'
+		// An unlabelled continue is never taken by a match, so this one names it.
+		if not isBreak and ms.tree().kindOf(frame.node) == ast.NodeKind.matchCore 'notLoop'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "'continue' names '{label}', which is not a loop", errs: errs)
+			return Option.none
+		end 'notLoop'
 		if frame.givesValue and isBreak 'valueless'
 			refuseValuelessBreak(c, p: p, ms: ms, s: s, at: i, errs: errs)
 			return Option.none

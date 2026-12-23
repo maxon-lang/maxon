@@ -255,6 +255,10 @@ end 'rows'
 A label may name the construct a bare `break` or `continue` already leaves. It is needed to reach an outer
 loop, including from inside a `match` arm (where a bare `break` leaves the `match`).
 
+A jump written in a `match`'s subject, a `while`'s condition or what a `for` walks, as the `break` of a
+`try` there is, belongs to what is around that statement. A `match` that a `break` leaves may be followed
+by more code even where every arm returns, so a function that returns a value needs a `return` after it.
+
 ## Match Statement
 
 `match` compares a value against patterns, one arm per line. Each arm is `pattern then <statement>` — a

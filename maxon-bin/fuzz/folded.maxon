@@ -1,0 +1,397 @@
+// The expressions of one constant that still run something, which each program's `folded` builds and checks: a match, a
+// conditional, a try and operators around them. The generator computes the value of each, the calls it makes in order and
+// whether it throws. The interpreter runs what the executable is lowered from, so only those show a call that was dropped.
+
+// foldedWrong starts the line that a program prints where a shape gives another value, or makes other calls, than computed.
+export let foldedWrong = "folded-wrong"
+
+// foldedSeedOffset keeps the stream of these shapes apart from the program's own, the knots' and the crowded loop's.
+let foldedSeedOffset = 224737 as Count
+
+let foldedShapes = 6 as Count
+
+// foldedDeepest is the most operators, branches and tries around one another, which keeps every value within a word.
+let foldedDeepest = 3 as Count
+
+// foldedLeaves is how many values a leaf draws from, and the most places a shift moves by.
+let foldedLeaves = 4 as Count
+
+// foldedThrown is what a shape that throws gives its caller, which no shape computes.
+let foldedThrown = "999999999"
+
+typealias FoldedValue = int(i64.min to i64.max)
+
+typealias FoldedDepth = int(0 to 8)
+
+// FoldedExpr is an expression and what running it does. value is what it gives, a float's in quarters. raises says that this
+// run of it throws, fails that something in it can, so a try or a throwing function must cover it, and constant that its
+// type is the one value.
+type FoldedExpr
+	var text as String
+	var value as FoldedValue
+	var log as String
+	var raises as bool
+	var fails as bool
+	var constant as bool
+
+	static function make(consumes text String, value FoldedValue) returns Self
+		return Self{text: text, value: value, log: "", raises: false, fails: false, constant: true}
+	end 'make'
+
+	// after is this expression where it runs once first has run.
+	function after(mutates self, first FoldedExpr)
+		self.fails = self.fails or first.fails
+		self.log = first.log.clone() if first.raises else "{first.log}{self.log}"
+		self.raises = self.raises or first.raises
+	end 'after'
+end 'FoldedExpr'
+
+// FoldedCall is a call that logs its number, and gives or throws by the argument k.
+type FoldedCall
+	var text as String
+	var log as String
+	var k as Count
+
+	static function make(consumes text String, consumes log String, k Count) returns Self
+		return Self{text: text, log: log, k: k}
+	end 'make'
+end 'FoldedCall'
+
+// FoldedOperator is an operator of a shape: the first two take any operands, the third integers, the rest constants that
+// are not negative, and the shifts one that moves by a few places.
+enum FoldedOperator
+	plus
+	minus
+	times
+	both
+	either
+	one
+	up
+	down
+
+	function text() returns String
+		return match self 'op'
+			plus gives "+"
+			minus gives "-"
+			times gives "*"
+			both gives kwAnd.clone()
+			either gives kwOr.clone()
+			one gives kwXor.clone()
+			up gives "shl"
+			down gives "shr"
+		end 'op'
+	end 'text'
+
+	function apply(left FoldedValue, right FoldedValue) returns FoldedValue
+		return match self 'op'
+			plus gives try left + right otherwise panic("fuzz: a value past a word")
+			minus gives try left - right otherwise panic("fuzz: a value past a word")
+			times gives try left * right otherwise panic("fuzz: a value past a word")
+			both gives left and right
+			either gives left or right
+			one gives left xor right
+			up gives try left shl right otherwise panic("fuzz: a shift past a word")
+			down gives try left shr right otherwise panic("fuzz: a shift past a word")
+		end 'op'
+	end 'apply'
+end 'FoldedOperator'
+
+type FoldedGen
+	var rng as Rand
+	var calls as Count
+	// real says that the shape being written is of floats, whose values are quarters.
+	var real as bool
+
+	static function new(seed Count) returns Self
+		return Self{rng: Rand.new((seed mod maxWord) + foldedSeedOffset), calls: 0, real: false}
+	end 'new'
+
+	function call(mutates self, name String) returns FoldedCall
+		self.calls = table.successor(self.calls)
+		let k = self.rng.pick(2)
+		return FoldedCall.make("{name}(t, id: {self.calls}, k: {k})", log: "{self.calls};", k: k)
+	end 'call'
+
+	// literal is the text of a value, in parentheses where it has a sign.
+	function literal(value FoldedValue) returns String
+		var magnitude = value
+		var sign = ""
+		if value < 0 'negative'
+			magnitude = try 0 - value otherwise panic("fuzz: a value past a word")
+			sign = "-"
+		end 'negative'
+		var text = "{sign}{magnitude}"
+		if self.real 'quarters'
+			let fraction = match magnitude mod 4 'quarter'
+				0 gives "0"
+				1 gives "25"
+				2 gives "5"
+				default gives "75"
+			end 'quarter'
+			text = "{sign}{magnitude / 4}.{fraction}"
+		end 'quarters'
+		return "({text})" if sign != "" else text
+	end 'literal'
+
+	function leaf(mutates self) returns FoldedExpr
+		let value = try self.rng.pick(foldedLeaves) as FoldedValue otherwise panic("fuzz: a leaf past a word")
+		return FoldedExpr.make(self.literal(value), value: value)
+	end 'leaf'
+
+	function expression(mutates self, depth FoldedDepth) returns FoldedExpr
+		if depth == 0 then return self.leaf()
+		let below = (depth - 1) as FoldedDepth
+		return match self.rng.pick(10) 'form'
+			0 gives self.leaf()
+			1 or
+			2 gives self.matched(below)
+			3 gives self.conditional(below)
+			4 gives self.risky(below)
+			5 gives self.unary(below)
+			6 or
+			7 gives self.binary(below)
+			default gives self.covered(below)
+		end 'form'
+	end 'expression'
+
+	// matched is a match of a call whose arms give one value, one of which may run more, and the other of which may throw.
+	function matched(mutates self, depth FoldedDepth) returns FoldedExpr
+		var inner = self.constantExpression(depth)
+		let value = inner.value
+		let called = self.call("foldedTalk")
+		let label = "m{self.calls}"
+		let innerFirst = self.rng.chance(50)
+		let throwing = self.rng.chance(40)
+		let plain = self.literal(value)
+		var zero = inner.text.clone() if innerFirst else plain.clone()
+		var other = plain.clone() if innerFirst else inner.text.clone()
+		var runsInner = (called.k == 0) == innerFirst
+		if throwing 'thrown'
+			zero = inner.text.clone()
+			other = ""
+			runsInner = called.k == 0
+		end 'thrown'
+		let fallback = "default {kwThrow}s FoldedBoom.bang" if throwing else "default {kwGives} {other}"
+		let text = "({kwMatch} {called.text} '{label}'{indentedLine("0 {kwGives} {zero}")}{indentedLine(fallback)}\n{kwEnd} '{label}')"
+		var out = FoldedExpr.make(text, value: value)
+		out.fails = inner.fails or throwing
+		if runsInner 'runs'
+			out.log = inner.log.clone()
+			out.raises = inner.raises
+		end 'runs'
+		if throwing and called.k != 0 then out.raises = true
+		out.log = "{called.log}{out.log}"
+		return out
+	end 'matched'
+
+	function conditional(mutates self, depth FoldedDepth) returns FoldedExpr
+		var inner = self.constantExpression(depth)
+		let called = self.call("foldedTalk")
+		let innerFirst = self.rng.chance(50)
+		let plain = self.literal(inner.value)
+		let yes = inner.text.clone() if innerFirst else plain.clone()
+		let no = plain.clone() if innerFirst else inner.text.clone()
+		var out = FoldedExpr.make("({yes} {kwIf} {called.text} == 0 {kwElse} {no})", value: inner.value)
+		out.fails = inner.fails
+		if (called.k == 0) == innerFirst 'runs'
+			out.log = inner.log.clone()
+			out.raises = inner.raises
+		end 'runs'
+		out.log = "{called.log}{out.log}"
+		return out
+	end 'conditional'
+
+	// risky is a conditional whose condition is a call that throws, so its first arm is the one that ever runs.
+	function risky(mutates self, depth FoldedDepth) returns FoldedExpr
+		var inner = self.constantExpression(depth)
+		let called = self.call("foldedRisky")
+		var out = FoldedExpr.make("({inner.text} {kwIf} ({kwTry} {called.text}) == 0 {kwElse} {self.literal(inner.value)})", value: inner.value)
+		out.fails = true
+		if called.k == 0 'runs'
+			out.log = inner.log.clone()
+			out.raises = inner.raises
+		end 'runs' else 'thrown'
+			out.raises = true
+		end 'thrown'
+		out.log = "{called.log}{out.log}"
+		return out
+	end 'risky'
+
+	function constantExpression(mutates self, depth FoldedDepth) returns FoldedExpr
+		let drawn = self.expression(depth)
+		if drawn.constant then return drawn
+		return self.leaf()
+	end 'constantExpression'
+
+	// unary negates, or flips the bits of an integer constant.
+	function unary(mutates self, depth FoldedDepth) returns FoldedExpr
+		var out = self.expression(depth)
+		let negated = try 0 - out.value otherwise panic("fuzz: a value past a word")
+		if out.constant and not self.real and self.rng.chance(40) 'flipped'
+			out.value = negated - 1
+			out.text = "({kwNot} {out.text})"
+			return out
+		end 'flipped'
+		out.value = negated
+		out.text = "(-{out.text})"
+		return out
+	end 'unary'
+
+	// binary is an operator on two expressions. An operator on bits and a shift take constants that are not negative, and a
+	// float takes + and - alone, one side of which may be an integer constant.
+	function binary(mutates self, depth FoldedDepth) returns FoldedExpr
+		let left = self.expression(depth)
+		let mixed = self.real and self.rng.chance(30)
+		if mixed then self.real = false
+		var right = self.constantExpression(depth) if mixed else self.expression(depth)
+		if mixed 'quartered'
+			self.real = true
+			right.value = try right.value * 4 otherwise panic("fuzz: a value past a word")
+		end 'quartered'
+		let bits = not self.real and left.constant and right.constant and left.value >= 0 and right.value >= 0
+		var forms = 2 as Count
+		if not self.real then forms = 3
+		if bits then forms = 6
+		if bits and right.value < foldedLeaves as FoldedValue then forms = 8
+		let op = try FoldedOperator.allCases.get(self.rng.pick(forms)) otherwise panic("fuzz: an operator past the last")
+		let value = op.apply(left.value, right: right.value)
+		var out = FoldedExpr.make("({left.text} {op.text()} {right.text})", value: value)
+		out.constant = left.constant and right.constant
+		out.log = right.log.clone()
+		out.fails = right.fails
+		out.raises = right.raises
+		out.after(left)
+		return out
+	end 'binary'
+
+	// covered is a try around an expression that can fail, whose other value is the same one, another, or a panic.
+	function covered(mutates self, depth FoldedDepth) returns FoldedExpr
+		var out = self.constantExpression(depth)
+		if not out.fails then return out
+		if not out.raises and self.rng.chance(30) 'kept'
+			out.text = "({kwTry} {out.text} {kwOtherwise} panic(\"folded\"))"
+			out.fails = false
+			return out
+		end 'kept'
+		var other = out.value
+		if self.rng.chance(50) 'differs'
+			other = try out.value + 1 otherwise panic("fuzz: a value past a word")
+			out.constant = false
+		end 'differs'
+		out.text = "({kwTry} {out.text} {kwOtherwise} {self.literal(other)})"
+		if out.raises then out.value = other
+		out.raises = false
+		out.fails = false
+		return out
+	end 'covered'
+
+	// wrapped is the body of a function that gives the value of e, through a place or a use of it.
+	function wrapped(mutates self, e FoldedExpr) returns StringList
+		let value = self.literal(e.value)
+		let off = self.literal(try e.value + 1 otherwise panic("fuzz: a value past a word"))
+		var forms = 4 as Count
+		if not self.real then forms = 7 if containsText(e.text, needle: "\n") else 8
+		let form = self.rng.pick(forms)
+		return match form 'form'
+			0 gives ["{kwReturn} {e.text}"]
+			1 gives ["{kwLet} v = {e.text}", "{kwReturn} v"]
+			2 gives ["{kwLet} p = ({e.text}, 7)", "{kwReturn} p.0"]
+			3 gives ["{kwIf} {e.text} == {value} 'same'", "{tabs(1)}{kwReturn} {value}", "{kwEnd} 'same'", "{kwReturn} {off}"]
+			4 gives ["{kwFor} x {kwIn} [{e.text}] 'each'", "{tabs(1)}{kwReturn} x", "{kwEnd} 'each'", "{kwReturn} {off}"]
+			5 gives ["{kwReturn} FoldedBox.make({e.text}).v"]
+			6 gives ["{kwReturn} foldedPass({e.text})"]
+			default gives ["{kwLet} s = \"{braced(e.text)}\"", "{kwIf} s == \"{e.value}\" 'same'", "{tabs(1)}{kwReturn} {value}", "{kwEnd} 'same'", "{kwReturn} {off}"]
+		end 'form'
+	end 'wrapped'
+
+	// shape writes the function of one shape into out, and what runs and checks it into checks.
+	function shape(mutates self, number Count, mutates out StringList, mutates checks StringList)
+		self.calls = 0
+		self.real = self.rng.chance(25)
+		let e = self.expression(foldedDeepest as FoldedDepth)
+		let body = self.wrapped(e)
+		let name = "folded{number}"
+		let word = "FoldedReal" if self.real else "FoldedWord"
+		let thrown = " {kwThrow}s FoldedBoom" if e.fails else ""
+		out.push("{kwFunction} {name}({kwMutates} t FoldedTrace) {kwReturns} {word}{thrown}")
+		for line in body 'body'
+			// A line of an expression starts under the statement that holds it.
+			let under = "\n{tabs(2)}" if line.startsWith(tabs(1)) else "\n{tabs(1)}"
+			out.push("{tabs(1)}{line.replace("\n", with: under)}")
+		end 'body'
+		out.push("{kwEnd} '{name}'")
+		out.push("")
+		let sentinel = "{foldedThrown}.0" if self.real else foldedThrown.clone()
+		let caller = "{kwTry} {name}(t{number}) {kwOtherwise} {sentinel}" if e.fails else "{name}(t{number})"
+		let wanted = sentinel.clone() if e.raises else self.literal(e.value)
+		checks.push("{tabs(1)}{kwVar} t{number} = FoldedTrace.make()")
+		checks.push("{tabs(1)}{kwLet} got{number} = {caller}")
+		checks.push("{tabs(1)}{printed("t{number}.log")}")
+		checks.push("{tabs(1)}{printed("got{number}")}")
+		checks.push("{tabs(1)}{kwIf} got{number} != {wanted} {kwOr} t{number}.log != {quoted(e.log)} 'wrong{number}'")
+		checks.push("{tabs(2)}{printedText("{foldedWrong} {name}")}")
+		checks.push("{tabs(1)}{kwEnd} 'wrong{number}'")
+	end 'shape'
+end 'FoldedGen'
+
+// indentedLine starts a line one level under the one that it ends, whose own further lines move under it too.
+function indentedLine(text String) returns String
+	return "\n{tabs(1)}{text.replace("\n", with: "\n{tabs(1)}")}"
+end 'indentedLine'
+
+// foldedDeclarations are what every shape uses.
+function foldedDeclarations() returns StringList
+	var out = StringList.create(0)
+	out.push("{kwTypealias} FoldedWord = int(i64.min {kwTo} i64.max)")
+	out.push("{kwTypealias} FoldedReal = float(f64.min {kwTo} f64.max)")
+	out.push("{kwTypealias} FoldedArgument = int(0 {kwTo} 1000)")
+	out.push("")
+	out.push("enum FoldedBoom {kwImplements} Error")
+	out.push("{tabs(1)}bang")
+	out.push("{kwEnd} 'FoldedBoom'")
+	out.push("")
+	out.push("{kwType} FoldedTrace")
+	out.push("{tabs(1)}{kwExport} {kwVar} log {kwAs} String")
+	out.push("{tabs(1)}{kwStatic} {kwFunction} make() {kwReturns} Self")
+	out.push("{tabs(2)}{kwReturn} Self{braced("log: \"\"")}")
+	out.push("{tabs(1)}{kwEnd} 'make'")
+	out.push("{kwEnd} 'FoldedTrace'")
+	out.push("")
+	out.push("{kwType} FoldedBox")
+	out.push("{tabs(1)}{kwExport} {kwVar} v {kwAs} FoldedWord")
+	out.push("{tabs(1)}{kwStatic} {kwFunction} make(v FoldedWord) {kwReturns} Self")
+	out.push("{tabs(2)}{kwReturn} Self{braced("v: v")}")
+	out.push("{tabs(1)}{kwEnd} 'make'")
+	out.push("{kwEnd} 'FoldedBox'")
+	out.push("")
+	out.push("{kwFunction} foldedPass(v FoldedWord) {kwReturns} FoldedWord")
+	out.push("{tabs(1)}{kwReturn} v")
+	out.push("{kwEnd} 'foldedPass'")
+	out.push("")
+	out.push("{kwFunction} foldedTalk({kwMutates} t FoldedTrace, id FoldedArgument, k FoldedArgument) {kwReturns} FoldedArgument")
+	out.push("{tabs(1)}t.log = \"{braced("t.log")}{braced("id")};\"")
+	out.push("{tabs(1)}{kwReturn} k")
+	out.push("{kwEnd} 'foldedTalk'")
+	out.push("")
+	out.push("{kwFunction} foldedRisky({kwMutates} t FoldedTrace, id FoldedArgument, k FoldedArgument) {kwReturns} FoldedArgument {kwThrow}s FoldedBoom")
+	out.push("{tabs(1)}t.log = \"{braced("t.log")}{braced("id")};\"")
+	out.push("{tabs(1)}{kwIf} k > 0 {kwThen} {kwThrow} FoldedBoom.bang")
+	out.push("{tabs(1)}{kwReturn} 0")
+	out.push("{kwEnd} 'foldedRisky'")
+	out.push("")
+	return out
+end 'foldedDeclarations'
+
+// foldedLines are the declarations of the shapes and of `folded`, which runs them.
+function foldedLines(seed Count) returns StringList
+	var gen = FoldedGen.new(seed)
+	var out = foldedDeclarations()
+	var checks = ["{kwFunction} folded()"]
+	for number in 0 upto foldedShapes 'shapes'
+		gen.shape(number, out: out, checks: checks)
+	end 'shapes'
+	out.append(checks)
+	out.push("{kwEnd} 'folded'")
+	out.push("")
+	return out
+end 'foldedLines'

@@ -173,7 +173,7 @@ function everyArmLeaves(t Tree, core NodeID) returns bool
 end 'everyArmLeaves'
 
 // armsEnd is whether each arm of a match panics or runs a statement that terminates, or with jumps one that leaves the
-// statement around the match (leavesMatch).
+// statement around the match (leavesMatch), and no break leaves the match to the statement after it.
 function armsEnd(t Tree, core NodeID, jumps bool) returns bool
 	let arms = matchCoreArmsRef(t, id: core)
 	for i in 0 upto t.listLen(arms) 'each'
@@ -184,8 +184,68 @@ function armsEnd(t Tree, core NodeID, jumps bool) returns bool
 		let ends = action != 0 and (leavesMatch(t, s: action) if jumps else terminates(t, s: action))
 		if not (form == ArmKind.armPanic or ends) then return false
 	end 'each'
-	return true
+	// Asked last: it walks the whole match.
+	return not isBrokenOutOf(t, core: core)
 end 'armsEnd'
+
+// takesJump is whether the break or the continue jump can go to node: a loop or a match that holds it past its label, since
+// a jump in a subject, a condition or what a 'for' walks goes to what is around, and that it names, or names none, where it
+// is a break or node is a loop. A jump goes to the innermost that takes it, of those in the same function or closure.
+export function takesJump(t Tree, node NodeID, jump NodeID) returns bool
+	let kind = t.kindOf(node)
+	var labelRef as diag.U32
+	var closer as NodeID
+	if kind == NodeKind.whileStmt 'while'
+		labelRef = whileStmtLabelRef(t, id: node)
+		closer = whileStmtCloser(t, id: node)
+	end 'while' else if kind == NodeKind.forStmt 'for'
+		labelRef = forStmtLabelRef(t, id: node)
+		closer = forStmtCloser(t, id: node)
+	end 'for' else if kind == NodeKind.matchCore 'match'
+		labelRef = matchCoreLabelRef(t, id: node)
+		closer = matchCoreCloser(t, id: node)
+	end 'match' else 'other'
+		return false
+	end 'other'
+	let at = t.startOf(jump)
+	if at < t.labelStart(labelRef) or at > t.startOf(closer) then return false
+	let named = jumpLabel(t, jump: jump)
+	if named != "" then return named == t.labelAt(labelRef)
+	return t.kindOf(jump) == NodeKind.breakStmt or kind != NodeKind.matchCore
+end 'takesJump'
+
+export function jumpLabel(t Tree, jump NodeID) returns borrowed String
+	if t.kindOf(jump) == NodeKind.breakStmt then return breakStmtLabel(t, id: jump)
+	return continueStmtLabel(t, id: jump)
+end 'jumpLabel'
+
+// isBrokenOutOf is whether a break written in the match goes to it, so that a run may go on after the match whatever its
+// arms end in: an arm is one statement, and a handler of a try in it writes such a break.
+export function isBrokenOutOf(t Tree, core NodeID) returns bool
+	if not writesBreak(t, core: core) then return false
+	var nodes = NodeIDList.create(0)
+	nodesOutsideClosures(t, root: core, out: nodes)
+	for node in nodes 'nodes'
+		if t.kindOf(node) != NodeKind.breakStmt or not takesJump(t, node: core, jump: node) then continue 'nodes'
+		if not takenInside(t, nodes: nodes, core: core, jump: node) then return true
+	end 'nodes'
+	return false
+end 'isBrokenOutOf'
+
+function writesBreak(t Tree, core NodeID) returns bool
+	for id in (core as Count) + 1 upto (matchCoreCloser(t, id: core) as Count) 'nodes'
+		if t.recordAt(id).kind == NodeKind.breakStmt then return true
+	end 'nodes'
+	return false
+end 'writesBreak'
+
+// takenInside is whether a loop or match among nodes, which core holds, takes the jump before core can.
+function takenInside(t Tree, nodes NodeIDList, core NodeID, jump NodeID) returns bool
+	for node in nodes 'nodes'
+		if node != core and takesJump(t, node: node, jump: jump) then return true
+	end 'nodes'
+	return false
+end 'takenInside'
 
 // terminatesBody is whether a statement of a body terminates: the statements after it never run (E3071), so the end of
 // the body is as unreachable when the last of them is code that follows it. The last is asked first, which decides every

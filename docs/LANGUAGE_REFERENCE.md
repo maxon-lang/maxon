@@ -2815,6 +2815,11 @@ case to order them by. Where they have no type yet when it is checked — the ra
 that closure, or an enum or a union declared before `Steps` needs it first — it is **E3902**, and reading them
 in a function makes it legal.
 
+An integer or float raw value that a branch gives, `low = 1 + (1 if base > 5 else panic("x"))`, or that names a
+constant that one does, is built at each read of that case's raw value, by `.rawValue`, a comparison, a
+conversion to a number, interpolation or `fromRawValue`, which reads those it compares: a branch that panics
+panics there. A case counted up from such a case is built with it.
+
 One integer type holds the integer raw values of all the cases, so they lie all within `i64.min to i64.max` or all within
 `0 to u64.max`, whether they are written, named, computed or counted up. A negative one beside one above `i64.max`, and a
 case that counts up past `u64.max`, is **E3032** at the case that makes it so.
@@ -4698,6 +4703,10 @@ end 'rows'
 
 A label may name the construct a bare `break` or `continue` already leaves. It is needed to reach an outer
 loop, including from inside a `match` arm (where a bare `break` leaves the `match`).
+
+A jump written in a `match`'s subject, a `while`'s condition or what a `for` walks, as the `break` of a
+`try` there is, belongs to what is around that statement. A `match` that a `break` leaves may be followed
+by more code even where every arm returns, so a function that returns a value needs a `return` after it.
 
 ### Match Statement
 
@@ -7611,6 +7620,9 @@ end 'main'
 ```
 
 An array or map literal bound by a local `let` is a fresh value like any other, not a shared image.
+
+A constant of one number that a branch gives, `let x = 1 if limit > 5 else panic("x")`, is built where it is
+read, as is every constant that names it: a branch that panics does so there.
 
 ### Shared Mutable State Lives in a Service
 

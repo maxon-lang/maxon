@@ -581,6 +581,9 @@ end 'main'
 
 An array or map literal bound by a local `let` is a fresh value like any other, not a shared image.
 
+A constant of one number that a branch gives, `let x = 1 if limit > 5 else panic("x")`, is built where it is
+read, as is every constant that names it: a branch that panics does so there.
+
 ## Shared Mutable State Lives in a Service
 
 There is no module-level mutable state: a top-level `var` is a syntax error. State that more than one thread changes

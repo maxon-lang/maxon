@@ -390,8 +390,19 @@ end 'rangeEval'
 // rangeExprSpan walks the expression e, but for the calls it makes with no call syntax (rangeNodeCalls).
 function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
-	if isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
 	let k = ms.tree().kindOf(e)
+	if ast.isNumberConstant(ms.types, reads: p.types, t: t) 'constant'
+		let runs = ast.constantRuns(p, ms: ms, t: ms.tree(), typing: r.typing, e: e)
+		if not runs and isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
+		// What lowering runs of a constant operator is its operands, and the operator is the check's.
+		let operands = ast.operatorOperands(ms.tree(), e: e)
+		if runs and operands.count() > 0 'operator'
+			for operand in operands 'each'
+				_ = rangeEval(r, p: p, ms: ms, e: operand)
+			end 'each'
+			return anySpan()
+		end 'operator'
+	end 'constant'
 	if k == ast.NodeKind.intLit then return Span.exactly(ast.intLitValue(ms.tree(), id: e))
 	if k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit then return anySpan()
 	if k == ast.NodeKind.strLit then return rangeStrLit(r, p: p, ms: ms, e: e)
@@ -500,7 +511,7 @@ function rangeLiteralConversions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 	for i in 0 upto elements.count() 'each'
 		let src = typeOf(r, e: elements.get(i))
 		// A constant element was cast to its column where it was typed (check.castConstant), which refuses one it does not hold.
-		if isNumberConstant(p, ms: ms, t: src) then continue 'each'
+		if ast.isNumberConstant(ms.types, reads: p.types, t: src) then continue 'each'
 		let column = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i)
 		let form = ast.castForm(ms.types, reads: p.types, src: src, target: column)
 		if form.recovers() and not isDead(r, s: r.st) then rangeFallible(r, p: p, ms: ms, site: elements.get(i), err: p.builtins.castErrorTy, why: Unchecked.recovered(src, ty: column))

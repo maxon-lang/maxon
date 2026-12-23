@@ -41,17 +41,13 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let iface = ast.boxedTo(p.typingAt(l.mi), node: e)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let boxes = iface != ast.noType and not standsForInterface(p, ms: ms, t: applied)
-	let branches = isBranching(p.moduleAt(l.mi).tree.kindOf(e))
-	let kind = ast.typeKind(ms.types, reads: p.types, t: ty)
-	if (kind == ast.TypeKind.constInt or kind == ast.TypeKind.constFloat) and not branches 'constant'
-		let word = wordOf(ast.typeEntry(ms.types, reads: p.types, t: ty).minVal) if kind == ast.TypeKind.constInt else floatWord(ast.floatLowBits(ms.types, reads: p.types, t: ty))
-		let c = konst(l, value: word)
+	if ast.isNumberConstant(ms.types, reads: p.types, t: ty) 'constant'
+		if ast.constantRuns(p, ms: ms, t: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) then runConstant(l, p: p, ms: ms, e: e)
+		let c = konst(l, value: constantWord(p, ms: ms, t: ty))
 		if boxes then return lowerBoxed(l, p: p, ms: ms, e: e, v: c, ty: ty, iface: iface)
 		return c
 	end 'constant'
-	if p.moduleAt(l.mi).tree.kindOf(e) == ast.NodeKind.tryExpr and ast.tryFailure(p.moduleAt(l.mi).tree, e: e).transparent(p.moduleAt(l.mi).tree) 'transparent'
-		return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredValue)
-	end 'transparent'
+	if isTransparentTry(l, p: p, e: e) then return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredValue)
 	if isViewExpr(l, p: p, e: e) 'view'
 		return lowerExpr(l, p: p, ms: ms, e: ast.memberExprObj(p.moduleAt(l.mi).tree, id: e))
 	end 'view'
@@ -80,6 +76,42 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'inFlight'
 	return v
 end 'exprValue'
+
+// constantWord is the word of the number that the constant type t is.
+function constantWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Word
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return floatWord(ast.floatLowBits(ms.types, reads: p.types, t: t))
+	return wordOf(ast.typeEntry(ms.types, reads: p.types, t: t).minVal)
+end 'constantWord'
+
+// runConstant runs what e, of a constant type, has to. Its value is not used: the constant is the value.
+function runConstant(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let operands = ast.operatorOperands(p.moduleAt(l.mi).tree, e: e)
+	if operands.count() > 0 'operator'
+		for operand in operands 'each'
+			_ = lowerExpr(l, p: p, ms: ms, e: operand)
+		end 'each'
+		return
+	end 'operator'
+	if p.moduleAt(l.mi).tree.kindOf(e) == ast.NodeKind.memberExpr 'member'
+		let member = memberInfoAt(p, module: l.module, node: e)
+		// A case read as its number is its index to visitExpr, which reads no raw value.
+		if member.kind == ast.MemberKind.memberEnumCase 'case'
+			runRawValue(l, p: p, ms: ms, t: member.ownerTy, index: member.enumCase)
+			return
+		end 'case'
+	end 'member'
+	let mark = l.pending.count()
+	if isTransparentTry(l, p: p, e: e) 'transparent'
+		_ = lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredValue)
+	end 'transparent' else 'other'
+		_ = visitExpr(l, p: p, ms: ms, e: e)
+	end 'other'
+	popPending(l, n: mark)
+end 'runConstant'
+
+function isTransparentTry(l Lowerer, p ast.Project, e ast.NodeID) returns bool
+	return p.moduleAt(l.mi).tree.kindOf(e) == ast.NodeKind.tryExpr and ast.tryFailure(p.moduleAt(l.mi).tree, e: e).transparent(p.moduleAt(l.mi).tree)
+end 'isTransparentTry'
 
 // settle gives the managed value v of e its owner, as far as the expression decides: a fresh value that is not consumed is
 // a temporary of the statement, and a consumed place that shares on copy, or a constant let that keeps its value, is copied.
@@ -144,12 +176,6 @@ function datumReg(mutates l Lowerer, consumes d Datum) returns Reg
 	emit(l, i: instr)
 	return r if key == 0 else taggedWord(l, payload: r, key: key)
 end 'datumReg'
-
-// isBranching is whether an expression of the kind picks a branch by a value it computes, so that its type can be one
-// constant that its branches agree on while the condition, the subject or an arm that panics still has to run.
-function isBranching(k ast.NodeKind) returns bool
-	return k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr
-end 'isBranching'
 
 function visitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let k = p.moduleAt(l.mi).tree.kindOf(e)
@@ -2007,11 +2033,25 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let sel = selectStart(l, kind: IrKind.kindScalar, index: index, count: count)
 	for i in 0 upto count 'each'
 		selectArm(l, s: sel, i: i)
+		runRawValue(l, p: p, ms: ms, t: origin, index: i)
 		let raw = konst(l, value: wordOf(ast.caseRaw(p, ms: ms, t: origin, index: i).value))
 		selectStore(l, s: sel, v: raw)
 	end 'each'
 	return selectEnd(l, s: sel)
 end 'rawValueOf'
+
+// runRawValue runs what a read of the number of the case at index of the enum or union t has to (ast.rawNumberRuns). The
+// value that runs is not used: the folded number is the raw value.
+function runRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Count)
+	let runs = ast.rawNumberRuns(p, ms: ms, t: t, index: index)
+	if not runs.isSome() then return
+	let module = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()).decl.module
+	pushScope(l, block: false)
+	let mark = l.pending.count()
+	_ = exprIn(l, p: p, ms: ms, e: ExprRef.make(module, node: runs.unwrap()))
+	popPending(l, n: mark)
+	popScope(l, p: p, ms: ms)
+end 'runRawValue'
 
 // builtRawValue is the raw value of the case that index says, when the cases write expressions: the one the case writes, built
 // where it is read, in the module that declares the type. Whoever reads it owns it, as for a call's result. Only the cases

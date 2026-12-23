@@ -1,0 +1,281 @@
+// A match or a conditional expression whose arms give one constant still runs: what it throws is caught by the try around
+// it, whose own operation cannot fail. What the statement computed before the try is taken once, and what was computed
+// inside it is dropped where it fails.
+//> argument 1 1
+//> ended 1
+//> argument 2 3
+//> ended 2
+//> field 1 1
+//> other 1 3
+//> list 2
+//> list 1
+//> text 1
+//> text none
+//> operand 1 6
+//> compared true false
+//> block 1 1
+//> caught block
+//> if 1
+//> if failed
+//> took 1 1
+//> bare ran
+//> bare failed
+//> passed 1
+//> passed 9
+//> passed block
+//> caller caught
+//> subject 10
+//> subject 3
+//> kept 1
+//> returned 4
+//> took 1 1
+//> handled bang
+//> condition 1
+//> condition 3
+//> nested 1
+//> nested 3
+typealias Count = int(0 to 1000)
+
+typealias Words = Array with String
+
+typealias Counts = Array with Count
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	export var id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+type Pair
+	export var w as Words
+	export var n as Count
+
+	static function of(k Count) returns Self
+		return try Self{w: words("field"), n: match k 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm'} otherwise Self{w: words("other"), n: 3}
+	end 'of'
+end 'Pair'
+
+function words(tag String) returns Words
+	var w = Words.create(0)
+	w.push("{tag} is a string long enough to live on the heap")
+	return w
+end 'words'
+
+function count(consumes w Words, n Count) returns Count
+	if w.count() == 7 then return 0
+	return n
+end 'count'
+
+function take(consumes t Token, n Count)
+	print("argument {t.id} {n}\n")
+	t.end()
+end 'take'
+
+function show(consumes w Words, n Count)
+	print("took {w.count()} {n}\n")
+end 'show'
+
+function risky(k Count) returns bool throws Boom
+	if k > 0 then throw Boom.bang
+	return true
+end 'risky'
+
+function argument(id Count, k Count)
+	take(Token.make(id), n: try count(words("argument"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise 3)
+end 'argument'
+
+function field(k Count)
+	let p = Pair.of(k)
+	let tag = "field" if p.n == 1 else "other"
+	print("{tag} {p.w.count()} {p.n}\n")
+end 'field'
+
+function element(k Count)
+	let list = try [9, match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm'] otherwise [3]
+	print("list {list.count()}\n")
+end 'element'
+
+function text(k Count)
+	let texts = try ["{words("text").count()}", "{1 if risky(k) else 1}"] otherwise ["none"]
+	print("text {try texts.get(texts.count() - 1) otherwise "missing"}\n")
+end 'text'
+
+function operands(k Count)
+	let sum = try (k + 6 - match k 'm'
+		0 gives 0
+		default throws Boom.bang
+	end 'm') otherwise 6
+	print("operand 1 {sum}\n")
+end 'operands'
+
+function compared(k Count) returns bool
+	return try (k == match k 'm'
+		0 gives 0
+		default throws Boom.bang
+	end 'm') otherwise false
+end 'compared'
+
+function block(k Count)
+	try 'whole'
+		let held = words("block")
+		let n = match k 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm'
+		print("block {held.count()} {n}\n")
+	end 'whole' otherwise 'caught'
+		print("caught block\n")
+	end 'caught'
+end 'block'
+
+function conditionalTry(k Count)
+	if let n = try count(words("if"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') 'ran'
+		print("if {n}\n")
+	end 'ran' else 'failed'
+		print("if failed\n")
+	end 'failed'
+end 'conditionalTry'
+
+function bareConditionalTry(k Count)
+	if try show(words("bare"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') 'ran'
+		print("bare ran\n")
+	end 'ran' else 'failed'
+		print("bare failed\n")
+	end 'failed'
+end 'bareConditionalTry'
+
+function passes(k Count) returns Count throws Boom
+	return try count(words("passed"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm')
+end 'passes'
+
+function passesBlock(k Count) throws Boom
+	try 'whole'
+		let n = match k 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm'
+		print("passed block\n")
+		if n > 1 then print("unreached\n")
+	end 'whole'
+end 'passesBlock'
+
+function subject(k Count)
+	let n = try count(words("subject"), n: match (match k 'inner'
+		0 gives 1
+		default throws Boom.bang
+	end 'inner') 'outer'
+		1 gives 10
+		default gives 10
+	end 'outer') otherwise 3
+	print("subject {n}\n")
+end 'subject'
+
+function kept(k Count)
+	let n = try count(words("kept"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise panic("kept")
+	print("kept {n}\n")
+end 'kept'
+
+function returned(k Count) returns Count
+	let n = try count(words("returned"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise return 4
+	return n
+end 'returned'
+
+function ignored(k Count)
+	try show(words("ignored"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise ignore
+end 'ignored'
+
+function handled(k Count)
+	try show(words("handled"), n: match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise (e) 'caught'
+		print("handled {e.name}\n")
+	end 'caught'
+end 'handled'
+
+function condition(k Count)
+	let n = try count(words("condition"), n: 1 if risky(k) else 1) otherwise 3
+	print("condition {n}\n")
+end 'condition'
+
+function nested(k Count)
+	let n = try count(words("nested"), n: 1 if k > 9 else (match k 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm')) otherwise 3
+	print("nested {n}\n")
+end 'nested'
+
+function main() returns ExitCode
+	argument(1, k: 0)
+	argument(2, k: 5)
+	field(0)
+	field(5)
+	element(0)
+	element(5)
+	text(0)
+	text(5)
+	operands(0)
+	print("compared {compared(0)} {compared(5)}\n")
+	block(0)
+	block(5)
+	conditionalTry(0)
+	conditionalTry(5)
+	bareConditionalTry(0)
+	bareConditionalTry(5)
+	print("passed {try passes(0) otherwise 9}\n")
+	print("passed {try passes(5) otherwise 9}\n")
+	try passesBlock(0) otherwise panic("passesBlock")
+	try passesBlock(5) otherwise 'caught'
+		print("caller caught\n")
+	end 'caught'
+	subject(0)
+	subject(5)
+	kept(0)
+	print("returned {returned(5)}\n")
+	ignored(0)
+	ignored(5)
+	handled(5)
+	condition(0)
+	condition(5)
+	nested(0)
+	nested(5)
+	return 0
+end 'main'

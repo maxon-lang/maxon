@@ -1,0 +1,502 @@
+// An operator, a try, a copy or a cast around a match or a conditional expression that gives one constant runs what is
+// inside: each call once and in order, and each failure to what covers it.
+//> neg
+//> talk 1 0
+//> = -1
+//> talk 1 1
+//> = 9
+//> not
+//> talk 2 0
+//> = -2
+//> operands
+//> talk 3 0
+//> talk 4 0
+//> = 2
+//> talk 3 1
+//> = 9
+//> talk 3 0
+//> talk 4 1
+//> = 9
+//> chain
+//> talk 5 0
+//> talk 6 0
+//> = 5
+//> shift and bits
+//> talk 7 0
+//> talk 8 0
+//> = 8
+//> fallbacks
+//> talk 9 0
+//> = 1
+//> talk 9 0
+//> = 1
+//> talk 9 1
+//> = 1
+//> talk 9 0
+//> = 2
+//> talk 9 1
+//> = 3
+//> passing
+//> talk 10 0
+//> = 2
+//> talk 10 1
+//> = 7
+//> talk 10 0
+//> talk 11 0
+//> = 2
+//> talk 10 0
+//> talk 11 1
+//> = 7
+//> leaving
+//> talk 12 0
+//> = -1
+//> talk 12 1
+//> = 8
+//> talk 13 0
+//> = -1
+//> talk 13 1
+//> handled bang
+//> = 7
+//> talk 14 0
+//> ran
+//> talk 14 1
+//> rethrown
+//> talk 15 0
+//> once -1
+//> talk 15 1
+//> talk 16 0
+//> talk 16 1
+//> talk 16 2
+//> = 4
+//> talk 16 2
+//> = -1
+//> block
+//> talk 17 0
+//> = 2
+//> talk 17 1
+//> caught
+//> condition
+//> risky 18
+//> talk 19 0
+//> = -1
+//> risky 18
+//> = 9
+//> talk 20 0
+//> = 2
+//> floats
+//> talk 21 0
+//> = -3.0 -2.5 1.0 2.0
+//> talk 21 1
+//> = 9.0 9.0 9.0 9.0
+//> held
+//> talk 30 0
+//> talk 31 0
+//> list -1 2
+//> talk 32 0
+//> talk 38 0
+//> record -1 -1
+//> talk 33 0
+//> map 2
+//> talk 34 0
+//> tuple -1 7
+//> talk 35 0
+//> case -1
+//> talk 36 0
+//> talk 37 0
+//> interpolated -1 2
+//> talk 39 0
+//> argument -1
+//> talk 40 0
+//> parameter default -1
+//> talk 41 0
+//> assigned -1
+//> talk 42 0
+//> closure -1
+//> talk 43 0
+//> looped 2
+//> talk 44 0
+//> matched two
+//> talk 45 0
+//> tested
+//> talk 46 0
+//> talk 46 0
+//> talk 46 0
+//> waited 2
+//> talk 47 0
+//> show -1
+//> talk 48 0
+//> raw 4
+//> talk 49 0
+//> copied 1
+//> talk 50 0
+//> cast 2
+//> talk 51 0
+//> discarded
+//> talk 52 0
+typealias Count = int(0 to 1000)
+
+typealias Small = int(-1000 to 1000)
+
+typealias Smalls = Array with Small
+
+typealias ByName = Map with (String, Small)
+
+typealias Real = float(f64.min to f64.max)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+enum Code
+	low = 3
+	high = 4
+end 'Code'
+
+union Shape
+	box(n Small)
+	nothing
+end 'Shape'
+
+type Holder
+	export var n as Small
+	export var preset = (-(match talk(38, k: 0) 'm'
+		default gives 1
+	end 'm')) as Small
+
+	static function make(n Small) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Holder'
+
+function talk(n Count, k Count) returns Count
+	print("talk {n} {k}\n")
+	return k
+end 'talk'
+
+function risky(n Count, k Count) returns Count throws Boom
+	print("risky {n}\n")
+	if k > 0 then throw Boom.bang
+	return 0
+end 'risky'
+
+// one is a constant 1 that calls talk, and throws where k is not 0.
+function one(n Count, k Count) returns Small throws Boom
+	return try (match talk(n, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm')
+end 'one'
+
+function negated(k Count) returns Small
+	return try -(match talk(1, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise 9
+end 'negated'
+
+function complemented() returns Small
+	return not (match talk(2, k: 0) 'm'
+		default gives 1
+	end 'm')
+end 'complemented'
+
+function operands(a Count, b Count) returns Small
+	return try ((match talk(3, k: a) 'a'
+		0 gives 1
+		default throws Boom.bang
+	end 'a') + (match talk(4, k: b) 'b'
+		0 gives 1
+		default throws Boom.bang
+	end 'b')) otherwise 9
+end 'operands'
+
+function chained() returns Small
+	return 1 + (match talk(5, k: 0) 'a'
+		default gives 1
+	end 'a') + 1 + (match talk(6, k: 0) 'b'
+		default gives 1
+	end 'b') + 1
+end 'chained'
+
+function shifted() returns Small
+	return (1 shl (match talk(7, k: 0) 'm'
+		default gives 3
+	end 'm')) or (0 and match talk(8, k: 0) 'b'
+		default gives 1
+	end 'b')
+end 'shifted'
+
+function fallbacks()
+	let kept = try (match talk(9, k: 0) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise panic("unused")
+	print("= {kept}\n")
+	for k in 0 upto 2 'both'
+		let same = try (match talk(9, k: k) 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm') otherwise 1
+		print("= {same}\n")
+	end 'both'
+	for k in 0 upto 2 'other'
+		let sum = try (1 + match talk(9, k: k) 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm') otherwise 3
+		print("= {sum}\n")
+	end 'other'
+end 'fallbacks'
+
+function implicit(k Count) returns Small throws Boom
+	return 1 + match talk(10, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm'
+end 'implicit'
+
+function written(k Count) returns Small throws Boom
+	return try 1 shl (match talk(11, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm')
+end 'written'
+
+function returned(k Count) returns Small
+	let n = try -(match talk(12, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise return 8
+	return n
+end 'returned'
+
+function handled(k Count) returns Small
+	let n = try -(match talk(13, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise (e) 'h'
+		print("handled {e.name}\n")
+		return 7
+	end 'h'
+	return n
+end 'handled'
+
+function rethrown(k Count) throws Boom
+	_ = try (1 + match talk(14, k: k) 'm'
+		0 gives 1
+		default throws Boom.bang
+	end 'm') otherwise throw Boom.bang
+	print("ran\n")
+end 'rethrown'
+
+function once(k Count)
+	for _ in 0 upto 1 'each'
+		let n = try -(match talk(15, k: k) 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm') otherwise break 'each'
+		print("once {n}\n")
+	end 'each'
+end 'once'
+
+function skipping()
+	var sum = 0 as Small
+	for k in 0 upto 3 'each'
+		let n = try (2 + 2 * match talk(16, k: k) 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm') otherwise continue 'each'
+		sum = n
+	end 'each'
+	print("= {sum}\n")
+	let last = try -one(16, k: 2) otherwise -1
+	print("= {last}\n")
+end 'skipping'
+
+function block(k Count)
+	try 'whole'
+		let n = 1 + match talk(17, k: k) 'm'
+			0 gives 1
+			default throws Boom.bang
+		end 'm'
+		print("= {n}\n")
+	end 'whole' otherwise 'failed'
+		print("caught\n")
+	end 'failed'
+end 'block'
+
+function condition(k Count) returns Small
+	return try -(1 if risky(18, k: k) == 0 and talk(19, k: 0) == 0 else 1) otherwise 9
+end 'condition'
+
+function conditional() returns Small
+	return 1 + (1 if talk(20, k: 0) == 0 else 1)
+end 'conditional'
+
+function real(k Count)
+	let negated = try 2.0 * -(match talk(21, k: k) 'm'
+		0 gives 1.5
+		default throws Boom.bang
+	end 'm') otherwise 9.0
+	print("= {negated}")
+	for added in realsAfter(k) 'each'
+		print(" {added}")
+	end 'each'
+	print("\n")
+end 'real'
+
+typealias Reals = Array with Real
+
+// realsAfter is values whose operands are computed once above, with no further call to print.
+function realsAfter(k Count) returns Reals
+	let added = try -2.5 - (match quiet(k) 'm'
+		0 gives 0.0
+		default throws Boom.bang
+	end 'm') otherwise 9.0
+	let converted = try (-(match quiet(k) 'm'
+		0 gives -1
+		default throws Boom.bang
+	end 'm')) + 0.0 otherwise 9.0
+	let whole = try 1.0 + (1 + match quiet(k) 'm'
+		0 gives 0
+		default throws Boom.bang
+	end 'm') otherwise 9.0
+	return [added, converted, whole]
+end 'realsAfter'
+
+function quiet(k Count) returns Count
+	return k
+end 'quiet'
+
+function defaulted(x Small = -(match talk(40, k: 0) 'm'
+	default gives 1
+end 'm')) returns Small
+	return x
+end 'defaulted'
+
+function identity(x Small) returns Small
+	return x
+end 'identity'
+
+function show(s Stringable)
+	print("show {s}\n")
+end 'show'
+
+function held()
+	let xs = [-(match talk(30, k: 0) 'm'
+		default gives 1
+	end 'm'), 1 + (1 if talk(31, k: 0) == 0 else 1)] as Smalls
+	print("list {try xs.get(0) otherwise 99} {try xs.get(1) otherwise 99}\n")
+	let record = Holder.make(-(match talk(32, k: 0) 'm'
+		default gives 1
+	end 'm'))
+	print("record {record.n} {record.preset}\n")
+	let named = ["a": 1 + (1 if talk(33, k: 0) == 0 else 1)] as ByName
+	print("map {try named.get("a") otherwise 99}\n")
+	let pair = (-(match talk(34, k: 0) 'm'
+		default gives 1
+	end 'm'), 7)
+	print("tuple {pair.0} {pair.1}\n")
+	let shape = Shape.box(-(match talk(35, k: 0) 'm'
+		default gives 1
+	end 'm'))
+	match shape 'sh'
+		box(v) then print("case {v}\n")
+		nothing then print("nothing\n")
+	end 'sh'
+	print("interpolated {-(1 if talk(36, k: 0) == 0 else 1)} {1 + (1 if talk(37, k: 0) == 0 else 1)}\n")
+	print("argument {identity(-(1 if talk(39, k: 0) == 0 else 1))}\n")
+	print("parameter default {defaulted()}\n")
+	var assigned = 0 as Small
+	assigned = -(1 if talk(41, k: 0) == 0 else 1)
+	print("assigned {assigned}\n")
+	let closure = function() gives -(1 if talk(42, k: 0) == 0 else 1)
+	print("closure {closure()}\n")
+	var looped = 0 as Small
+	for _ in 0 upto 1 + (1 if talk(43, k: 0) == 0 else 1) 'each'
+		looped = looped + 1
+	end 'each'
+	print("looped {looped}\n")
+	match 1 + (1 if talk(44, k: 0) == 0 else 1) 'two'
+		2 then print("matched two\n")
+		default then print("matched other\n")
+	end 'two'
+	if 1 + (1 if talk(45, k: 0) == 0 else 1) == 2 'tested'
+		print("tested\n")
+	end 'tested'
+	var waited = 0 as Small
+	while waited < 1 + (1 if talk(46, k: 0) == 0 else 1) 'wait'
+		waited = waited + 1
+	end 'wait'
+	print("waited {waited}\n")
+	show(-(match talk(47, k: 0) 'm'
+		default gives 1
+	end 'm'))
+	print("raw {Code.low + (1 if talk(48, k: 0) == 0 else 1)}\n")
+	let copied = (match talk(49, k: 0) 'm'
+		default gives 1
+	end 'm').clone()
+	print("copied {copied}\n")
+	let cast = (1 + (1 if talk(50, k: 0) == 0 else 1)) as Count
+	print("cast {cast}\n")
+	_ = 1 + (1 if talk(51, k: 0) == 0 else 1)
+	print("discarded\n")
+	let unread = -(1 if talk(52, k: 0) == 0 else 1)
+end 'held'
+
+function main() returns ExitCode
+	print("neg\n")
+	print("= {negated(0)}\n")
+	print("= {negated(1)}\n")
+	print("not\n")
+	print("= {complemented()}\n")
+	print("operands\n")
+	print("= {operands(0, b: 0)}\n")
+	print("= {operands(1, b: 0)}\n")
+	print("= {operands(0, b: 1)}\n")
+	print("chain\n")
+	print("= {chained()}\n")
+	print("shift and bits\n")
+	print("= {shifted()}\n")
+	print("fallbacks\n")
+	fallbacks()
+	print("passing\n")
+	print("= {try implicit(0) otherwise 7}\n")
+	print("= {try implicit(1) otherwise 7}\n")
+	for k in 0 upto 2 'passing'
+		print("= {try passes(k) otherwise 7}\n")
+	end 'passing'
+	print("leaving\n")
+	print("= {returned(0)}\n")
+	print("= {returned(1)}\n")
+	print("= {handled(0)}\n")
+	print("= {handled(1)}\n")
+	for k in 0 upto 2 'rethrowing'
+		try rethrown(k) otherwise 'caught'
+			print("rethrown\n")
+		end 'caught'
+	end 'rethrowing'
+	once(0)
+	once(1)
+	skipping()
+	print("block\n")
+	block(0)
+	block(1)
+	print("condition\n")
+	print("= {condition(0)}\n")
+	print("= {condition(1)}\n")
+	print("= {conditional()}\n")
+	print("floats\n")
+	real(0)
+	real(1)
+	print("held\n")
+	held()
+	return 0
+end 'main'
+
+// passes is a failure written to pass on, after one passed on unwritten.
+function passes(k Count) returns Small throws Boom
+	let first = try implicit(0)
+	let second = try written(k)
+	return second if first == 2 else first
+end 'passes'

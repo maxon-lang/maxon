@@ -1331,7 +1331,7 @@ function main() returns ExitCode
 	items.sortBy(function(x Integer, y Integer) gives ask(x, y: y, adversary: asker))
 	let unordered = try await handle.outOfOrder(items) otherwise panic("the adversary answers")
 	let calls = try await handle.compares() otherwise panic("the adversary answers")
-	let bound = try ComparesPerItemBound * Items otherwise panic("a bound that fits")
+	let bound = ComparesPerItemBound * Items
 
 	if unordered == 0 and calls >= Items and calls <= bound 'withinTheBound'
 		print("sorted within the bound\n")

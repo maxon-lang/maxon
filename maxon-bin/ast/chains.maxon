@@ -28,17 +28,34 @@ export function nextOperator(mutates chain NodeList, e NodeID) returns NodeID
 	return chain.pop()
 end 'nextOperator'
 
-// trimFolded ends a chain above the first operator whose value is a folded constant. A pass takes the value of such an
-// operator from its type without looking into it, so the operators nested in it are never reached: the operator that
-// holds it takes it as its left operand.
+// operatorOperands is the operands of the operator e and of the operators nested in its left operand, in the order they run.
+// It is empty for an expression that is no operator.
+export function operatorOperands(t Tree, e NodeID) returns NodeList
+	var operands = NodeList.create(0)
+	if t.kindOf(e) == NodeKind.unaryExpr 'unary'
+		operands.push(unaryExprE(t, id: e))
+		return operands
+	end 'unary'
+	if not isBinary(t, e: e) then return operands
+	var chain = leftChain(t, e: e)
+	var node = nextOperator(chain, e: e)
+	operands.push(binaryExprL(t, id: node))
+	while node != e 'inner'
+		operands.push(binaryExprR(t, id: node))
+		node = nextOperator(chain, e: e)
+	end 'inner'
+	operands.push(binaryExprR(t, id: e))
+	return operands
+end 'operatorOperands'
+
+// trimFolded ends a chain above the first operator whose value is a folded constant. A pass takes such an operator whole,
+// as the left operand of the one that holds it: its value is its type's, and of what it holds only the operands run.
 export function trimFolded(p Project, ms ModuleState, typing Typing, mutates chain NodeList)
 	var keep = chain.count()
 	for i in 0 upto chain.count() 'scan'
 		let nested = chain.get(i)
 		let ty = nodeType(typing, node: nested)
-		if i < keep and ty != noType and (typeKind(ms.types, reads: p.types, t: ty) == TypeKind.constInt or typeKind(ms.types, reads: p.types, t: ty) == TypeKind.constFloat) 'folded'
-			keep = i
-		end 'folded'
+		if i < keep and isNumberConstant(ms.types, reads: p.types, t: ty) then keep = i
 	end 'scan'
 	while chain.count() > keep 'trim'
 		_ = chain.pop()

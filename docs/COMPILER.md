@@ -6021,7 +6021,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   other code is a hole in the generator and fails the run, with the seed and the program. Every program it accepts must run
   clean, and one that does not is a hole. A program is a pure function of
   its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
-  `maxon-bin/fuzz/library.txt`. The generator writes a `try` on every piece of arithmetic, and one that the analysis proves
+  `maxon-bin/fuzz/library.txt`. Each program also runs expressions of one constant that hold calls, throws and `try`s
+  (`maxon-bin/fuzz/folded.maxon`): the generator computes their values and the order of their calls, and the program prints
+  `folded-wrong` where one differs, which fails the run, since the interpreter and the executable lower them alike. The
+  generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a
   sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
