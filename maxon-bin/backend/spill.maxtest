@@ -1105,6 +1105,128 @@ test 'the parameters of a full block that wait for their stores do not take turn
 	_ = spillOf("full", fn: fn)
 end 'the parameters of a full block that wait for their stores do not take turns'
 
+// mirCountedFrom enters a loop at header that carries accs, and starts its body, which its test leaves for exit after
+// spillIterations.
+function mirCountedFrom(mutates fn MirFunction, header MBlockID, body MBlockID, exit MBlockID, accs MRegList) returns CountedEntry
+	let zero = mirConst(fn, value: 0)
+	let entered = CountedEntry.enter(fn, target: header, args: mirListFrom(MRegList from [zero], rest: accs, start: 0))
+	mirSplitOnImm(fn, value: entered.counter, imm: spillIterations, cond: MCond.greaterEqual, target: exit, other: body)
+	return entered
+end 'mirCountedFrom'
+
+// passedAccs is how many accumulators the inner loop of the test of values passed on in memory carries: more than x64 has
+// registers, so some of its header's parameters are in memory.
+let passedAccs = 20
+
+// The blocks of that test's function, in order: the outer loop's header and body, the inner loop's, and the block after each.
+let passedOuter = 1
+
+let passedOuterBody = 2
+
+let passedInner = 3
+
+let passedInnerBody = 4
+
+let passedInnerAfter = 5
+
+let passedOuterAfter = 6
+
+test 'a loop that only passes a value on from slot to slot reads it'
+	var fn = newTestMir("passed", arch: ast.TargetArch.x64)
+	let carry = mirValue(fn, n: 1)
+	let starts = mirIdleValues(fn, count: passedAccs)
+	let outer = mirCountedFrom(fn, header: passedOuter, body: passedOuterBody, exit: passedOuterAfter, accs: MRegList from [carry])
+	let sum = try outer.accs.get(0) otherwise panic("acc: index out of range")
+	let first = mirConst(fn, value: 0)
+	let args = mirListFrom(MRegList from [first], rest: starts, start: 0)
+	let inner = mirMixingLoop(fn, header: passedInner, body: passedInnerBody, exit: passedInnerAfter, args: args, adds: MRegList.create(0))
+	let total = mirSum(fn, first: sum, values: inner.accs)
+	mirStepBack(fn, header: passedOuter, counter: outer.counter, carried: MRegList from [total])
+	mirReturnMasked(fn, value: sum)
+	fn.endBlock()
+	_ = spillUnder("passed", fn: fn, convs: Conventions.make(ast.Target.windowsX64()), rule: HotLoops.spill)
+end 'a loop that only passes a value on from slot to slot reads it'
+
+// The blocks of the test of parameters read only past two loops, in order: the outer loop's header and body, the inner one's,
+// the step of each back to its header, and the block each leaves for, the inner one's past both loops.
+let pastOuter = 1
+
+let pastOuterBody = 2
+
+let pastInner = 3
+
+let pastInnerBody = 4
+
+let pastInnerStep = 5
+
+let pastOuterStep = 6
+
+let pastBoth = 7
+
+let pastOuterAfter = 8
+
+test 'a loop that an edge gives a parameter in memory defines its value'
+	var fn = newTestMir("given", arch: ast.TargetArch.x64)
+	let starts = mirIdleValues(fn, count: passedAccs)
+	let others = mirIdleValues(fn, count: passedAccs)
+	let outer = mirCountedFrom(fn, header: pastOuter, body: pastOuterBody, exit: pastOuterAfter, accs: MRegList.create(0))
+	let inner = mirCountedFrom(fn, header: pastInner, body: pastInnerBody, exit: pastBoth, accs: starts)
+	mirSplitOnReg(fn, value: inner.counter, bound: outer.counter, cond: MCond.equal, target: pastOuterStep, other: pastInnerStep)
+	mirStepBack(fn, header: pastInner, counter: inner.counter, carried: others)
+	mirStepBack(fn, header: pastOuter, counter: outer.counter, carried: MRegList.create(0))
+	let total = mirSum(fn, first: inner.counter, values: inner.accs)
+	mirReturnMasked(fn, value: total)
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: outer.counter)
+	fn.endBlock()
+	_ = spillUnder("given", fn: fn, convs: Conventions.make(ast.Target.windowsX64()), rule: HotLoops.spill)
+end 'a loop that an edge gives a parameter in memory defines its value'
+
+// reloadedBlocks is how many blocks mirReloaded adds from its first: the outer loop's header and body, the inner loop's, the
+// one after that, and the one after both.
+let reloadedBlocks = 6
+
+// reloadedAccs is how many accumulators its inner loop carries, and reloadedIdle how many values of its own the outer loop holds
+// across the inner one: together far more than x64 has registers.
+let reloadedAccs = 8
+
+let reloadedIdle = 14
+
+// mirReloaded enters an outer loop at block first, which adds reads and what an inner loop makes to the sum it carries. The
+// inner loop holds reads idle, and values of the outer one. It gives the sum in the block after both.
+function mirReloaded(mutates fn MirFunction, first Count, sum MReg, reads MRegList) returns MReg
+	let outer = mirCountedFrom(fn, header: reloadedBlock(first, offset: 0), body: reloadedBlock(first, offset: 1), exit: reloadedBlock(first, offset: 5), accs: MRegList from [sum])
+	let step = mirAddImm(fn, left: outer.counter, imm: 1)
+	let idle = mirStairs(fn, first: step, count: reloadedIdle)
+	let starts = mirCountedStart(fn, accs: reloadedAccs)
+	let inner = mirMixingLoop(fn, header: reloadedBlock(first, offset: 2), body: reloadedBlock(first, offset: 3), exit: reloadedBlock(first, offset: 4), args: starts, adds: MRegList.create(0))
+	let carried = try outer.accs.get(0) otherwise panic("acc: index out of range")
+	let made = mirSum(fn, first: carried, values: inner.accs)
+	let held = mirSum(fn, first: made, values: idle)
+	let total = mirSum(fn, first: held, values: reads)
+	mirStepBack(fn, header: reloadedBlock(first, offset: 0), counter: outer.counter, carried: MRegList from [total])
+	return carried
+end 'mirReloaded'
+
+function reloadedBlock(first Count, offset Count) returns MBlockID
+	return try (first + offset) as MBlockID otherwise panic("a block past a branch")
+end 'reloadedBlock'
+
+// A block of more parameters than registers starts by loading some from memory. The first loop takes those out, which leaves
+// their first loads read by nothing and deleted; the second loop reads them, reloaded ahead of it, and its inner loop takes
+// them out again, when the edits for the first one's inner loop wait still.
+test 'a loop takes out a value whose first load an earlier loop left with no use'
+	var fn = newTestMir("reloaded", arch: ast.TargetArch.x64)
+	let carry = mirValue(fn, n: 1)
+	let starts = mirIdleValues(fn, count: passedAccs)
+	let params = mirEnter(fn, target: 1, args: starts)
+	let first = mirReloaded(fn, first: 2, sum: carry, reads: MRegList.create(0))
+	let second = mirReloaded(fn, first: 2 + reloadedBlocks, sum: first, reads: params)
+	mirReturnMasked(fn, value: second)
+	fn.endBlock()
+	_ = spillUnder("reloaded", fn: fn, convs: Conventions.make(ast.Target.windowsX64()), rule: HotLoops.spill)
+end 'a loop takes out a value whose first load an earlier loop left with no use'
+
 // callSegments is how many loops the test of the search for calls has, and callAccs how many accumulators each carries
 // across its call: with its counter, more than the convention keeps.
 let callSegments = 100

@@ -539,17 +539,27 @@ end 'isSpillCode'
 // it moves. A spill slot stands for one value, so the registers stored to it or loaded from it are that value's pieces; a
 // register is the piece of every slot it is stored to or loaded from, as the value that a loop defines and reads after it
 // is, kept in a slot of its own by a split and in a memory parameter's by the edge that passes it on (params_memory.maxon).
+// An edge that passes a value in memory to such a parameter reads the one and defines the other: a register loaded from one
+// slot and stored to the other.
 function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates problems NameList)
 	var pieceReg = project.CountList.create(0)
 	var pieceSlot = project.CountList.create(0)
+	var loadedReg = project.CountList.create(0)
+	var loadedSlot = project.CountList.create(0)
 	for k in 0 upto fn.instrs.count() 'instrs'
 		if isSpillCode(fn.instrs.get(k)) and isVirtual(fn.instrs.get(k).a) 'spill'
 			pieceReg.push(vregIndex(fn.instrs.get(k).a))
 			pieceSlot.push(spillSlotOf(fn.instrs.get(k)) as Count)
+			if fn.instrs.get(k).kind == MKind.reload 'loaded'
+				loadedReg.push(vregIndex(fn.instrs.get(k).a))
+				loadedSlot.push(spillSlotOf(fn.instrs.get(k)) as Count)
+			end 'loaded'
 		end 'spill'
 	end 'instrs'
 	var slotsOf = table.Csr.new()
 	slotsOf.build(pieceReg, targets: pieceSlot, nodes: fn.vregCount())
+	var loadedFrom = table.Csr.new()
+	loadedFrom.build(loadedReg, targets: loadedSlot, nodes: fn.vregCount())
 	var touchSlot = project.CountList.create(0)
 	var touchBlock = project.CountList.create(0)
 	var codeSlot = project.CountList.create(0)
@@ -564,6 +574,11 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 			if isSpillCode(fn.instrAt(k)) 'code'
 				codeSlot.push(spillSlotOf(fn.instrAt(k)) as Count)
 				codeAt.push(k)
+				if passesOn(fn, loadedFrom: loadedFrom, k: k) 'passed'
+					touch(loadedFrom, r: fn.instrAt(k).a, b: b, slots: touchSlot, blocks: touchBlock)
+					touchSlot.push(spillSlotOf(fn.instrAt(k)) as Count)
+					touchBlock.push(b)
+				end 'passed'
 				continue 'instrs'
 			end 'code'
 			ops.gather(fn, x: fn.instrAt(k), convs: convs)
@@ -606,6 +621,13 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 		end 'code'
 	end 'slots'
 end 'checkPlacement'
+
+// passesOn is whether the instruction at k stores to a slot what its register was loaded from another one.
+function passesOn(fn MirFunction, loadedFrom table.Csr, k Count) returns bool
+	if fn.instrAt(k).kind != MKind.spill or not isVirtual(fn.instrAt(k).a) then return false
+	let v = vregIndex(fn.instrAt(k).a)
+	return loadedFrom.rowLength(v) > 0 and loadedFrom.entryAt(loadedFrom.rowStart(v)) != spillSlotOf(fn.instrAt(k)) as Count
+end 'passesOn'
 
 // touch records that block b holds a piece of every slot the register r is stored to or loaded from.
 function touch(slotsOf table.Csr, r MReg, b Count, mutates slots Array with Count, mutates blocks Array with Count)
