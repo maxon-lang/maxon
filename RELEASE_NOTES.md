@@ -136,6 +136,13 @@ release's version as its heading when the release is cut.
   changed a copy, and the element kept its value.
   Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
 
+- A default that makes the owner of a service, or a value that holds one, and gives it to nothing that ends it is `E3919`, as
+  the same value written as an argument or in a statement is: `function lentKeep(keep Keep.owner = spawn Keep.create(5))`,
+  `n Num = lentKeep(spawn Keep.create(5))`, and the default of a field that computes with one so. 0.7.0 compiled these, and
+  the service was never ended.
+  Fix: declare the parameter `consumes` and end the owner in the function, or leave the default out and have each caller
+  spawn and end it.
+
 #### Loops, iterators and views
 
 - What a value lent is not read past a `break` or other way out that leaves a call for a failure, where the value had moved into

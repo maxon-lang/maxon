@@ -4611,7 +4611,9 @@ returned borrowed. The module that declares the default judges it
 (`ast.DefaultLends`), a field's too, which a record literal leaves out. The coroutine of an `async` call that its statement does not
 await, a message and the factory of a service own the default they are given for a `let` parameter: the value it makes, or a copy of
 the place it lends. It is typed against the parameter's type where
-the function is checked (ownership and ranges too, as the argument of a call), and the call keeps `0` in
+the function is checked (ownership and ranges too, as the argument of a call), so one that makes a value which cannot be
+dropped, the owner of a service or what holds one among them, is `E3919` (a promise `E3213`) unless its parameter is
+`consumes`, and so is one that leaves such a value within what it computes, a field's too (`check.checkHeldValue`). The call keeps `0` in
 `CallInfo.ordered` for it, which lowering fills from `ParamSpec.defaultExpr`. What it may wait for and send is the
 reader's, and a default that is a function value is the
 argument the call passes (see "Services", stored code). A call may leave out any parameter that has a default; the first argument may be named when the

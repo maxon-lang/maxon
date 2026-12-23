@@ -1,0 +1,68 @@
+// A default may make the owner of a service, or a value that holds one, for a parameter that consumes it or for a field: what
+// takes it ends it. A default may also end within itself the owner it makes, and a value given in its place leaves it unmade.
+//> made 5
+//> consumed 5
+//> made 6
+//> written 6
+//> made 7
+//> ended within 7
+//> made 9
+//> field 9
+//> made 3
+//> held 3
+typealias Num = int(0 to 1000)
+
+service Keep
+	var n as Num
+
+	static function create(n Num) returns Self
+		print("made {n}\n")
+		return Self{n: n}
+	end 'create'
+
+	export function ask() returns Num
+		return n
+	end 'ask'
+end 'Keep'
+
+function taken(consumes keep Keep.owner = spawn Keep.create(5)) returns Num
+	let n = try await keep.ask() otherwise 1
+	keep.handle.shutdown()
+	keep.wait()
+	return n
+end 'taken'
+
+function within(n Num = taken(spawn Keep.create(7))) returns Num
+	return n
+end 'within'
+
+type Holder
+	var keep = (spawn Keep.create(9)) as Keep.owner
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	static function of(consumes keep Keep.owner) returns Self
+		return Self{keep: keep}
+	end 'of'
+
+	function done(consumes self) returns Num
+		return taken(self.keep)
+	end 'done'
+end 'Holder'
+
+function held(consumes h Holder = Holder.of(spawn Keep.create(3))) returns Num
+	return h.done()
+end 'held'
+
+function main() returns ExitCode
+	print("consumed {taken()}\n")
+	print("written {taken(spawn Keep.create(6))}\n")
+	print("ended within {within()}\n")
+	print("field {Holder.make().done()}\n")
+	print("held {held()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

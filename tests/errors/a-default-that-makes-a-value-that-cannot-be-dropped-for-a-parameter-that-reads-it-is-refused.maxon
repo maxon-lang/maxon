@@ -1,0 +1,133 @@
+// A default is judged as the argument or the value written there: one that makes a value which cannot be dropped, the owner of
+// a service or what holds one among them, for a parameter that only reads it, or within what it computes, is refused where
+// it is written, whether or not a call leaves it out. A parameter that consumes it and a field, which own it, take it.
+// expect-error: E3919 at 71:33 containing 'Keep.owner' cannot be dropped
+// expect-error: E3919 at 75:32 containing 'Token' cannot be dropped
+// expect-error: E3919 at 79:35 containing 'Holder' cannot be dropped
+// expect-error: E3919 at 83:32 containing 'Plain' cannot be dropped
+// expect-error: E3919 at 87:28 containing 'Array with Keep.owner' cannot be dropped
+// expect-error: E3919 at 91:38 containing '(Keep.owner, Num)' cannot be dropped
+// expect-error: E3919 at 95:54 containing 'Option with Keep.owner' cannot be dropped
+// expect-error: E3213 at 99:40 containing this drops a promise that was never awaited
+// expect-error: E3919 at 103:40 containing 'Keep.owner' cannot be dropped
+// expect-error: E3919 at 107:36 containing 'Keep.owner' cannot be dropped
+// expect-error: E3919 at 111:35 containing 'Keep.owner' cannot be dropped
+// expect-error: E3919 at 115:45 containing 'Token' cannot be dropped
+// expect-error: E3919 at 119:43 containing 'Keep.owner' cannot be dropped
+// expect-error: E3919 at 124:15 containing 'Keep.owner' cannot be dropped
+// expect-error: E3919 at 125:22 containing 'Token' cannot be dropped
+typealias Num = int(0 to 1000)
+
+service Keep
+	var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	export function ask() returns Num
+		return n
+	end 'ask'
+end 'Keep'
+
+typealias Keeps = Array with Keep.owner
+
+type Token
+	var id as Num
+
+	static function make(id Num) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self) returns Num
+		return self.id
+	end 'end'
+end 'Token'
+
+type Holder
+	var keep as Keep.owner
+
+	static function make(consumes keep Keep.owner) returns Self
+		return Self{keep: keep}
+	end 'make'
+
+	function end(destructs self)
+		self.keep.wait()
+	end 'end'
+end 'Holder'
+
+type Plain
+	var keep as Keep.owner
+
+	static function make(consumes keep Keep.owner) returns Self
+		return Self{keep: keep}
+	end 'make'
+end 'Plain'
+
+function later() returns Num
+	return 1
+end 'later'
+
+function lets(keep Keep.owner = spawn Keep.create(5)) returns Num
+	return try await keep.ask() otherwise 1
+end 'lets'
+
+function token(t Token = Token.make(1)) returns Num
+	return t.id
+end 'token'
+
+function holder(h Holder = Holder.make(spawn Keep.create(1))) returns Num
+	return 1
+end 'holder'
+
+function plain(h Plain = Plain.make(spawn Keep.create(1))) returns Num
+	return 1
+end 'plain'
+
+function listed(ks Keeps = [spawn Keep.create(1)]) returns Num
+	return 1
+end 'listed'
+
+function pair(ks (Keep.owner, Num) = (spawn Keep.create(1), 2)) returns Num
+	return ks.1
+end 'pair'
+
+function optioned(ks Option with Keep.owner = Option.some(spawn Keep.create(1))) returns Num
+	return 1
+end 'optioned'
+
+function promised(p Promise with Num = async later()) returns Num
+	return 1
+end 'promised'
+
+function lazily(lazy keep Keep.owner = spawn Keep.create(5)) returns Num
+	return 1
+end 'lazily'
+
+function lazyNum(lazy n Num = lets(spawn Keep.create(5))) returns Num
+	return n
+end 'lazyNum'
+
+function handled(h Keep.handle = (spawn Keep.create(1)).handle) returns Num
+	return 1
+end 'handled'
+
+function inner(consumes n Num = token(Token.make(3))) returns Num
+	return n
+end 'inner'
+
+function innerOwner(consumes n Num = lets(spawn Keep.create(5))) returns Num
+	return n
+end 'innerOwner'
+
+type Fields
+	var a = lets(spawn Keep.create(5)) as Num
+	var b = token(Token.make(3)) as Num
+	var c = (spawn Keep.create(9)) as Keep.owner
+end 'Fields'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

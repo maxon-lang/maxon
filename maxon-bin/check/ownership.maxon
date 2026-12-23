@@ -1153,8 +1153,8 @@ type Ownership
 	// linearDrains are the walks of a drain whose elements cannot be dropped that enclose the code being checked, innermost
 	// last: a way out of one that ends it early is refused (leaveDrains).
 	var linearDrains as OwnDrains
-	// ownerFound are the owner analysis's findings of the function being checked, which join errs when its check ends, unless it
-	// has an error of its own: a function whose ownership is wrong has no ends to write, and a certain error halts it
+	// ownerFound are the owner analysis's findings of the function or the held value (checkHeldValue) being checked, which join
+	// errs when its check ends, unless it has an error of its own: a function whose ownership is wrong has no ends to write, and a certain error halts it
 	// (dropFindingsBesideErrors).
 	var ownerFound as diag.ErrorList
 	// stale are the changes of places that lets bound to borrowed results hold, queued until the call that makes each has
@@ -1330,12 +1330,20 @@ function checkParamValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			resetOwn(o, fid: ast.noFunc)
 			_ = judgedDefault(o, p: p, ms: ms, e: f.params.get(i).defaultRef)
 			o.defaultOf = fid
-			_ = argument(o, p: p, ms: ms, e: f.params.get(i).defaultRef, conv: ast.parseConvention(f.params.get(i).convention), dest: OwnDest.make(OwnDestKind.destParameter, name: f.params.get(i).name.clone()), s: OwnState.clean())
+			checkHeldValue(o, p: p, ms: ms, e: f.params.get(i).defaultRef, conv: ast.parseConvention(f.params.get(i).convention), dest: OwnDest.make(OwnDestKind.destParameter, name: f.params.get(i).name.clone()))
 			o.defaultOf = ast.noFunc
 		end 'default'
 	end 'each'
 	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
 end 'checkParamValues'
+
+// checkHeldValue checks e, an expression that a declaration holds outside any function body, as an argument given to dest as
+// conv says, with all that a function's check reports at its end.
+function checkHeldValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, consumes dest OwnDest)
+	resetOwn(o, fid: ast.noFunc)
+	_ = argument(o, p: p, ms: ms, e: e, conv: conv, dest: dest, s: OwnState.clean())
+	dropFindingsBesideErrors(o)
+end 'checkHeldValue'
 
 // checkFunctionOwn checks a function. The checker answers for the function's own bounds on its type's parameters from
 // here on.
@@ -1849,7 +1857,7 @@ function namesItsDrop(code String) returns bool
 	return code == diag.errNotDroppable or code == diag.errPromiseDropped or code == diag.errTiedPromise
 end 'namesItsDrop'
 
-/// dropFindingsBesideErrors ends the check of a function: the misfits held for it are reported unless the pass refused something
+// dropFindingsBesideErrors ends the check of a function or a held value: the misfits held for it are reported unless the pass refused something
 // in it, and its owner findings join its errors unless it has errors of its own.
 function dropFindingsBesideErrors(mutates o Ownership)
 	let found = exchange(o.ownerFound, value: diag.ErrorList.create(0))
@@ -2063,7 +2071,6 @@ end 'checkFieldValues'
 
 function checkValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, consumes scope Option with ExtensionScope)
 	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: scope)
-	resetOwn(o, fid: ast.noFunc)
-	_ = consume(o, p: p, ms: ms, e: e, dest: OwnDest.make(OwnDestKind.destField, name: name.clone()), s: OwnState.clean())
+	checkHeldValue(o, p: p, ms: ms, e: e, conv: ast.Convention.convConsumes, dest: OwnDest.make(OwnDestKind.destField, name: name.clone()))
 	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
 end 'checkValue'

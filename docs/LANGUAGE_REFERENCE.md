@@ -3753,6 +3753,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
+A default is judged as the argument written there would be. One that makes a value which cannot be dropped, such as
+`keep Keep.owner = spawn Keep.create(5)`, is **E3919** on a parameter that only reads it, since nothing would end the
+value: declare the parameter `consumes` and end the value in the function.
+
 A default may sit on any parameter, before or after the required ones. When the first parameter has a
 default, a call may omit it and name a later argument first:
 
