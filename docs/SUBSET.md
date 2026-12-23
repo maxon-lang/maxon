@@ -859,8 +859,12 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   function values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
   failure gives the place it lends. The place is of the declared result's type, held alike and with its range
   (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
-  widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
-  own), since a tuple is lent as a box of borrows, which are read-only. The call passes its
+  widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. No tuple is lent
+  to be changed (`ast.lendsTupleToChange`), since a tuple is lent as a box of borrows, which are read-only: a `mutates
+  self` method or requirement whose result is a tuple is `E9000` at its name, whatever it returns and however its callers
+  use what it lends (lend each place from a method of its own, or drop `mutates` to lend the tuple to be read). Where the
+  declared result is no tuple and an instance of generic code makes it one, a `T` bound to a tuple or an associated type
+  that one binds, a build refuses the method at that instance, naming it (`check` accepts it). The call passes its
   receiver `mutates`, so the receiver must be a variable that may change, and the place holds the receiver, and nothing
   else, as long as the caller uses it: changing the receiver while an assignment's value or a later argument is computed,
   and two places it lends passed `mutates` to one call, are `E3186`. The callee returns the address of the place's word,

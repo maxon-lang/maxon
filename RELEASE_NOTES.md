@@ -1444,6 +1444,10 @@ release's version as its heading when the release is cut.
   field, no longer goes where `TallyBox.Message` is declared, or into a variable that a case made and no type names. Nor does
   a collection made of such cases go where one of an instance's messages is declared. Each is `E3005`; 0.6.0 compiled them.
   Fix: declare both places by one name.
+- A `mutates self` method or requirement whose result is `borrowed` and a tuple is `E9000`, at the method, or at the
+  instance of generic code that makes the result a tuple. 0.6.0 refused it only where a `return` wrote the tuple out;
+  everywhere else it compiled, and a value assigned to an element through the lend (`h.lend().1 = 5`) was lost.
+  Fix: lend each place of the tuple from a method of its own, or drop `mutates` where callers only read the tuple.
 
 ### Added
 

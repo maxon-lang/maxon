@@ -6906,6 +6906,11 @@ Through an interface or a type parameter, and where a `return` cannot be followe
 another of its parameters can so make a caller of it fail to compile. A result that holds a borrow, such as an iterator,
 is judged by the signature, and borrows every argument that could hold it, whatever the body does.
 
+A tuple is lent only to be read, so a `mutates self` method or requirement does not return `borrowed` a tuple
+(**E9000**). That holds too where a generic type's result is a type parameter that an instance binds to a tuple, which
+the build reports for that instance. Lend each place of the tuple from a method of its own, or drop `mutates` to lend
+the tuple to be read.
+
 A place is changed through a lend only as the declared result's type, the exactness a `mutates` argument has. A method
 with a read-only receiver that returns a place of another type (an `int` field as a `float`, a range as another
 typealias, a subtype as its parent) gives the converted value, to be read only (**E2013** to change it), and a

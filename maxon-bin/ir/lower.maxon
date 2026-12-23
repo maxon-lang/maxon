@@ -56,7 +56,23 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	declareSlots(l, p: p, ms: ms, ids: locals)
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
+	if l.lentElements > 0 then refuseInstanceLendingTuple(l, p: p, ms: ms)
 end 'begin'
+
+// refuseInstanceLendingTuple refuses, at the declaration, the function being lowered where it would lend a tuple to be changed
+// (ast.lendsTupleToChange) only as this instance: the declared result is no tuple, so the checker could not see it.
+function refuseInstanceLendingTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin)
+	if not ast.lendsToChange(entry.result, selfConv: entry.selfConv) or ast.lentTupleElements(ms.types, reads: p.types, result: entry.result, t: entry.retTy) > 0 then return
+	let name = entry.name.clone()
+	let result = entry.retTy
+	let at = p.moduleAt(l.mi).tree.reportStartOf(entry.nodeID)
+	let declaredSelf = selfType(l, p: p, ms: ms)
+	let receiver = applyType(l, p: p, ms: ms, t: declaredSelf)
+	let lent = applyType(l, p: p, ms: ms, t: result)
+	let instance = " for a '{ast.typeName(ms.types, reads: p.types, t: receiver)}', whose result is the tuple '{ast.typeName(ms.types, reads: p.types, t: lent)}'"
+	refuse(l, site: diag.Site.make(l.module, offset: at), code: diag.errUnsupported, message: diag.tupleLentToChange(name, instance: instance))
+end 'refuseInstanceLendingTuple'
 
 // declaredOwned is which of the places parameter words of the function fn hold a value that its declaration gives it to own
 // (IrFunction.ownedParams).

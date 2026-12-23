@@ -1,0 +1,56 @@
+// Whether a generic result is a tuple depends on what an instance binds, so a 'mutates self' method that lends it is judged
+// at each instance: a 'Box with String' lends its value, and a 'Box with Row' is refused at the method, as is what an
+// interface extension lends of an associated type that the instance makes a tuple. A method that lends the value to be
+// read is refused at no instance.
+typealias Num = int(0 to 1000000)
+
+typealias Row = (String, Num)
+
+typealias Pair = (Num, Num)
+
+interface Lends uses Held
+	function lent(mutates self) returns borrowed Held
+end 'Lends'
+
+extension Lends
+	function again(mutates self) returns borrowed Held
+		return self.lent()
+	end 'again'
+end 'Lends'
+
+type Box uses T implements Lends with T
+	export var v as T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	function lent(mutates self) returns borrowed T
+		return self.v
+	end 'lent'
+
+	function read() returns borrowed T
+		return self.v
+	end 'read'
+end 'Box'
+
+typealias Names = Box with String
+
+typealias Boxes = Box with Row
+
+typealias Pairs = Box with Pair
+
+function main() returns ExitCode
+	var names = Names.make("z")
+	print("{names.again()}\n")
+	var rows = Boxes.make(("a", 1))
+	rows.again().1 = 5
+	var pairs = Pairs.make((2, 3))
+	pairs.lent().1 = 6
+	print("{rows.read().1} {pairs.read().1}\n")
+	return 0
+end 'main'
+
+// expect-error: E9000 at 16:11 containing 'again' lends a tuple to be changed for a 'Box with (String, Num)', whose result is the tuple '(String, Num)'
+// expect-error: E9000 at 28:11 containing 'lent' lends a tuple to be changed for a 'Box with (Num, Num)', whose result is the tuple '(Num, Num)'
+// expect-error: E9000 at 28:11 containing 'lent' lends a tuple to be changed for a 'Box with (String, Num)', whose result is the tuple '(String, Num)'

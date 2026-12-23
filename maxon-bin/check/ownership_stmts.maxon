@@ -1012,10 +1012,12 @@ function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	return OwnState.unreachable()
 end 'returnStmtOwn'
 
-// lendsToBeChanged is whether the function being checked lends the place it returns to be changed (ast.lendsToChange).
-function lendsToBeChanged(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
+// lendsToBeChanged is whether the function being checked lends the place it returns to be changed (ast.lendsToChange). One
+// that would so lend a tuple is refused at its declaration, and its returns are judged as a lend to be read, so that they
+// report nothing that would follow from the refusal.
+function lendsToBeChanged(o Ownership, p ast.Project, mutates ms ast.ModuleState) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn)
-	return ast.lendsToChange(entry.result, selfConv: entry.selfConv)
+	return ast.lendsToChange(entry.result, selfConv: entry.selfConv) and not ast.lendsTupleToChange(ms.types, reads: p.types, result: entry.result, selfConv: entry.selfConv, t: entry.retTy)
 end 'lendsToBeChanged'
 
 // failOfFunction refuses at e what the function being checked does, in a message that words follow its name.
@@ -1112,9 +1114,6 @@ end 'lentAsPlace'
 // as a borrow of one is; a view is its value too, and what it borrows leaves with it, as a returned value's does. The tuple
 // holds those borrows and no value of its own (docs/SUBSET.md, "Tuples").
 function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	if lendsToBeChanged(o, p: p, ms: ms) 'changing'
-		failOfFunction(o, p: p, ms: ms, e: e, code: diag.errUnsupported, words: "lends a tuple to be changed, and a tuple, a box of borrows, is lent only to be read; lend each place from a method of its own")
-	end 'changing'
 	let lit = try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the tuple at node {e} was not typed")
 	let elements = lit.ordered.clone()
 	var out = s
