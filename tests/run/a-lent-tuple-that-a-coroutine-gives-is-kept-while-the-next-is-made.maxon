@@ -1,0 +1,62 @@
+// Pins that a tuple a coroutine gives back, lent out of its argument, is kept in a variable while the next coroutine is made
+// and awaited.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+
+typealias Row = (String, Word)
+
+type Ledger
+	export var item as Row
+	export var rows as Array with Row
+
+	static function make() returns Self
+		return Self{item: made(1), rows: [made(3), made(4)]}
+	end 'make'
+
+	function lent() returns borrowed Row
+		return item
+	end 'lent'
+
+	function row(at ElementIndex) returns borrowed Row
+		return try rows.get(at) otherwise panic("no row")
+	end 'row'
+end 'Ledger'
+
+function made(n Word) returns Row
+	return (long("item {n}"), n)
+end 'made'
+
+function shown(row Row) returns String
+	return "[{row.0} {row.1}]"
+end 'shown'
+
+function lentOf(ledger Ledger) returns borrowed Row
+	Scheduler.yield()
+	return ledger.lent()
+end 'lentOf'
+
+function rowOf(ledger Ledger, at ElementIndex) returns borrowed Row
+	Scheduler.yield()
+	return ledger.row(at)
+end 'rowOf'
+
+function main() returns ExitCode
+	var ledger = Ledger.make()
+	var last = lentOf(ledger)
+	for i in 0 upto 3 'rounds'
+		let next = async rowOf(ledger, at: (i mod 2) as ElementIndex)
+		_ = overwrite()
+		print("{shown(last)}")
+		last = await next
+		_ = overwrite()
+	end 'rounds'
+	print("{shown(last)}\n")
+	let pending = async lentOf(ledger)
+	let lent = await pending
+	_ = overwrite()
+	print("{shown(lent)}\n")
+	return 0
+end 'main'
+
+//> [item 1 in text of its own that is long enough to lie on the heap 1][item 3 in text of its own that is long enough to lie on the heap 3][item 4 in text of its own that is long enough to lie on the heap 4][item 3 in text of its own that is long enough to lie on the heap 3]
+//> [item 1 in text of its own that is long enough to lie on the heap 1]

@@ -29,6 +29,7 @@ enum OrderedTaker
 	carton = "a union case"
 	pairs = "a map literal"
 	exchanged = "an exchange"
+	mutated = "a call that changes an array element"
 	assigned = "an assignment to a field of what a call lends"
 	keys = "a run of a table's keys"
 	owner = "the literal of a table and keys of it"
@@ -53,6 +54,7 @@ enum OrderedTaker
 			ended gives false
 			pairs or
 			exchanged or
+			mutated or
 			assigned gives true
 		end 'taker'
 	end 'keepsPlaces'
@@ -75,7 +77,8 @@ enum OrderedTaker
 			pairs or
 			assigned or
 			keys gives true
-			exchanged gives at == 1
+			exchanged or
+			mutated gives at == 1
 			message or
 			refused or
 			owner or
@@ -89,8 +92,6 @@ let sendingTakers = [OrderedTaker.factory, OrderedTaker.message, OrderedTaker.re
 
 // lazyTakers are those whose parameters may be lazy, which no coroutine and no message takes.
 let lazyTakers = [OrderedTaker.called, OrderedTaker.method, OrderedTaker.typeMethod]
-
-let tupleKinds = [NestedKind.pair, NestedKind.dotAndWorth, NestedKind.worthInside]
 
 // OrderedConv is how a part is taken: lent, given, or read late, where the callee reads it.
 enum OrderedConv
@@ -192,12 +193,11 @@ function mixedOf(got Count, worth Count) returns Count
 end 'mixedOf'
 
 // orderedKinds are the kinds of the parts of a taker. No parameter that takes over a value takes a view, a service is sent no String
-// behind an interface, which may wait (E3221), a map's values are read by a copy, and
-// an exchange finds no address of an element that is a tuple, with which the compiler panics.
+// behind an interface, which may wait (E3221), and a map's values are read by a copy.
 function orderedKinds(taker OrderedTaker) returns OrderedKinds
 	var out = OrderedKinds.create(0)
 	for kind in NestedKind.allCases 'kinds'
-		if kind.views() or (sendingTakers.contains(taker) and kind == NestedKind.shown) or (taker == OrderedTaker.pairs and not kind.isCopied()) or (taker == OrderedTaker.exchanged and tupleKinds.contains(kind)) then continue 'kinds'
+		if kind.views() or (sendingTakers.contains(taker) and kind == NestedKind.shown) or (taker == OrderedTaker.pairs and not kind.isCopied()) then continue 'kinds'
 		out.push(kind)
 	end 'kinds'
 	return out
@@ -547,10 +547,11 @@ function orderedPairsText(mutates g OrderedGen, kind NestedKind) returns Ordered
 	return OrderedText.make(lines, result: result)
 end 'orderedPairsText'
 
-// orderedExchange gives an element of an array of two values of the kind another value.
-function orderedExchange(mutates g OrderedGen, kind NestedKind) returns OrderedText
+// Both operations must change the array itself. Only exchange gives the old value to read too.
+function orderedElement(mutates g OrderedGen, kind NestedKind, exchanges bool) returns OrderedText
 	let name = "{g.helper}Rows"
-	g.helpers.push([aliased(name, to: "Array {kwWith} {kind.typeName()}")])
+	// In parentheses, since a tuple's own would be read as those of two type arguments.
+	g.helpers.push([aliased(name, to: "Array {kwWith} ({kind.typeName()})")])
 	// What reads a row does not know how many there are.
 	let reader = "{g.helper}RowAt"
 	g.helpers.push(method("{kwFunction} {reader}(rows {name}, at ElementIndex) {kwReturns} {kwBorrowed} {kind.typeName()}", name: reader, body: ["{kwReturn} {tried("rows.get(at)", fallback: panicking("no row"))}"]))
@@ -559,10 +560,15 @@ function orderedExchange(mutates g OrderedGen, kind NestedKind) returns OrderedT
 	var held = [g.number(), g.number()] as project.CountList
 	var lines = ["{kwVar} rows = [{kind.value(table.itemAt(held, at: 0))}, {kind.value(table.itemAt(held, at: 1))}] {kwAs} {name}", "{kwVar} got = 0 {kwAs} Tag"]
 	var result = 0 as Count
-	let was = table.itemAt(held, at: at)
-	lines.push("{kwLet} was = exchange({tried("rows.get({g.first()})", fallback: panicking("no row"))}, value: {g.second()})")
-	lines.push("got = mixed(got, worth: {kind.worth("was", n: was)})")
-	result = mixedOf(result, worth: was)
+	let place = tried("rows.get({g.first()})", fallback: panicking("no row"))
+	if exchanges 'exchange'
+		let was = table.itemAt(held, at: at)
+		lines.push("{kwLet} was = exchange({place}, value: {g.second()})")
+		lines.push("got = mixed(got, worth: {kind.worth("was", n: was)})")
+		result = mixedOf(result, worth: was)
+	end 'exchange' else 'mutates'
+		lines.push("put({place}, to: {g.second()})")
+	end 'mutates'
 	table.setItemAt(held, at: at, value: given)
 	for (place, n) in held.enumerated() 'rows'
 		lines.push("got = mixed(got, worth: {kind.worth("{reader}(rows, at: {place})", n: n)})")
@@ -570,7 +576,7 @@ function orderedExchange(mutates g OrderedGen, kind NestedKind) returns OrderedT
 	end 'rows'
 	lines.push("{kwReturn} got")
 	return OrderedText.make(lines, result: result)
-end 'orderedExchange'
+end 'orderedElement'
 
 // orderedAssigned gives a field of a record that a call lends the second part, where the first is the call's argument.
 function orderedAssigned(mutates g OrderedGen, kind NestedKind) returns OrderedText
@@ -629,7 +635,8 @@ function orderedText(mutates g OrderedGen, taker OrderedTaker, kind NestedKind, 
 		record gives OrderedText.make(orderedRecord(g), result: result)
 		carton gives OrderedText.make(orderedCarton(g), result: result)
 		pairs gives orderedPairsText(g, kind: kind)
-		exchanged gives orderedExchange(g, kind: kind)
+		exchanged or
+		mutated gives orderedElement(g, kind: kind, exchanges: taker == OrderedTaker.exchanged)
 		assigned gives orderedAssigned(g, kind: kind)
 		keys gives orderedKeys(g)
 		owner or

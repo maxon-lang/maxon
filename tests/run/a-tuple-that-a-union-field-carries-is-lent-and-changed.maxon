@@ -1,0 +1,89 @@
+// Pins that a tuple a method lends out of the union in a field, by a 'return' in an arm of a match, is changed where it lies,
+// and so is a lent union that carries a tuple, exchanged whole or changed in an arm.
+// with: overwrites
+
+typealias Pair = (Word, Word)
+
+typealias MaybePair = Option with Pair
+
+type Holder
+	export var one as MaybePair
+	export var many as Array with MaybePair
+
+	static function make() returns Self
+		return Self{one: Option.some((1 as Word, 2 as Word)), many: [Option.some((3 as Word, 4 as Word)), Option.none]}
+	end 'make'
+
+	function lent() returns borrowed MaybePair
+		return one
+	end 'lent'
+
+	function at(index ElementIndex) returns borrowed MaybePair
+		return try many.get(index) otherwise panic("no row")
+	end 'at'
+
+	function payload(mutates self) returns borrowed Pair
+		match one 'one'
+			some(mutates pair) then return pair
+			none then panic("none")
+		end 'one'
+	end 'payload'
+
+	function second(mutates self) returns borrowed Word
+		match one 'one'
+			some(mutates pair) then return pair.1
+			none then panic("none")
+		end 'one'
+	end 'second'
+
+	function read() returns borrowed Pair
+		match one 'one'
+			some(pair) then return pair
+			none then panic("none")
+		end 'one'
+	end 'read'
+end 'Holder'
+
+function nothing() returns MaybePair
+	return Option.none
+end 'nothing'
+
+function shown(maybe MaybePair) returns String
+	return match maybe 'maybe'
+		some(pair) gives "{pair.0} {pair.1};"
+		none gives "none;"
+	end 'maybe'
+end 'shown'
+
+function change(mutates pair Pair, n Word)
+	_ = overwrite()
+	pair = (n, n)
+end 'change'
+
+function main() returns ExitCode
+	var h = Holder.make()
+	change(h.payload(), n: 10)
+	h.payload().1 = 11
+	let second = exchange(h.second(), value: 12)
+	let old = exchange(h.payload(), value: (13 as Word, 14 as Word))
+	print("{second} {old.0} {old.1} {shown(h.one)}\n")
+	match h.at(0) 'row'
+		some(mutates pair) then change(pair, n: 20)
+		none then panic("none")
+	end 'row'
+	print("{shown(h.at(0))}{shown(h.at(1))}\n")
+	_ = exchange(h.at(1), value: Option.some((5 as Word, 6 as Word)))
+	_ = exchange(h.at(0), value: nothing())
+	print("{shown(h.at(0))}{shown(h.at(1))}\n")
+	let read = h.read()
+	_ = overwrite()
+	print("{read.0} {read.1} ")
+	_ = exchange(h.lent(), value: nothing())
+	print("{shown(h.one)}\n")
+	return 0
+end 'main'
+
+//> 11 10 12 13 14;
+//> 20 20;none;
+//> none;5 6;
+//> 13 14 none;

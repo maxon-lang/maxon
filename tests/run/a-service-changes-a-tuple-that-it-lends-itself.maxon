@@ -1,0 +1,72 @@
+// Pins that the handler of a service changes where it lies a tuple that a type of its state lends, and one that a method of the
+// service lends.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+
+typealias Row = (String, Word)
+
+type Box
+	export var item as Row
+
+	static function make() returns Self
+		return Self{item: made(2)}
+	end 'make'
+
+	function lent() returns borrowed Row
+		return item
+	end 'lent'
+
+	function open(mutates self) returns borrowed Row
+		return item
+	end 'open'
+end 'Box'
+
+service Keeper
+	var box as Box
+	var own as Row
+
+	static function create() returns Self
+		return Self{box: Box.make(), own: made(1)}
+	end 'create'
+
+	function lentOwn() returns borrowed Row
+		return own
+	end 'lentOwn'
+
+	export function bump(mutates self, n Word) returns String
+		box.lent().1 = sum(box.lent().1, b: n)
+		change(box.open(), n: box.item.1)
+		self.lentOwn().1 = sum(self.lentOwn().1, b: 1)
+		let kept = self.lentOwn()
+		Scheduler.yield()
+		_ = overwrite()
+		return "{shown(box.item)} {shown(kept)}"
+	end 'bump'
+end 'Keeper'
+
+function sum(a Word, b Word) returns Word
+	return try a + b otherwise panic("a sum past its range")
+end 'sum'
+
+function made(n Word) returns Row
+	return (long("item {n}"), n)
+end 'made'
+
+function shown(row Row) returns String
+	return "[{row.0} {row.1}]"
+end 'shown'
+
+function change(mutates row Row, n Word)
+	_ = overwrite()
+	row.0 = long("item {n}")
+	row.1 = sum(n, b: 1)
+end 'change'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	print("{try await keeper.bump(3) otherwise "no reply"} {try await keeper.bump(4) otherwise "no reply"}\n")
+	keeper.stop()
+	return 0
+end 'main'
+
+//> [item 5 in text of its own that is long enough to lie on the heap 6] [item 1 in text of its own that is long enough to lie on the heap 2] [item 10 in text of its own that is long enough to lie on the heap 11] [item 1 in text of its own that is long enough to lie on the heap 3]

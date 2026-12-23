@@ -1,0 +1,184 @@
+// Pins that a 'mutates self' method lends a tuple of 'self' to be changed, whatever gives it the place: a field, an element of
+// an array, another such method, a branch of a conditional, a tuple of numbers held in place, a method that throws, one that an
+// extension adds, one of a generic type, a requirement called on an interface value and one that an extension of the interface
+// lends on.
+// with: overwrites
+
+typealias Num = int(0 to 1000000)
+
+typealias Row = (String, Num)
+
+typealias Pair = (Num, Num)
+
+typealias Rows = Array with Row
+
+type Held
+	export var row as Row
+	export var other as Row
+	export var rows as Rows
+	export var pair as Pair
+	export var count as Num
+
+	static function make() returns Self
+		return Self{row: made(1), other: made(2), rows: [made(3)], pair: (4, 5), count: 6}
+	end 'make'
+
+	function aField(mutates self) returns borrowed Row
+		return self.row
+	end 'aField'
+
+	function anElement(mutates self) returns borrowed Row
+		return try self.rows.get(0) otherwise panic("no row")
+	end 'anElement'
+
+	function ofACall(mutates self) returns borrowed Row
+		return self.aField()
+	end 'ofACall'
+
+	function aChoice(mutates self) returns borrowed Row
+		return self.row if self.count > 0 else self.other
+	end 'aChoice'
+
+	function ofWords(mutates self) returns borrowed Pair
+		return self.pair
+	end 'ofWords'
+
+	function thrown(mutates self) returns borrowed Row throws ArrayError
+		return try self.rows.get(0)
+	end 'thrown'
+
+	function read() returns borrowed Row
+		return self.row
+	end 'read'
+end 'Held'
+
+extension Held
+	function added(mutates self) returns borrowed Row
+		return self.row
+	end 'added'
+end 'Held'
+
+type Box uses T
+	export var both as (T, Num)
+
+	static function make(consumes v T) returns Self
+		return Self{both: (v, 7)}
+	end 'make'
+
+	function lend(mutates self) returns borrowed (T, Num)
+		return self.both
+	end 'lend'
+end 'Box'
+
+typealias Boxes = Box with String
+
+interface Lends
+	function lent(mutates self) returns borrowed Row
+end 'Lends'
+
+type Shelf implements Lends
+	export var row as Row
+
+	static function make() returns Self
+		return Self{row: made(8)}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Row
+		return self.row
+	end 'lent'
+end 'Shelf'
+
+extension Lends
+	function again(mutates self) returns borrowed Row
+		return self.lent()
+	end 'again'
+end 'Lends'
+
+function made(n Num) returns Row
+	return (long("row {n}"), n)
+end 'made'
+
+function change(mutates row Row, n Num)
+	_ = overwrite()
+	row = made(n)
+end 'change'
+
+function show(row Row)
+	print("{row.0} {row.1}\n")
+end 'show'
+
+function ofARecord()
+	var h = Held.make()
+	change(h.aField(), n: 11)
+	show(h.row)
+	h.anElement().0 = long("element")
+	show(h.read())
+	show(try h.rows.get(0) otherwise panic("no row"))
+	let old = exchange(h.ofACall(), value: made(12))
+	show(old)
+	show(h.row)
+	h.aChoice().1 = 13
+	h.count = 0
+	change(h.aChoice(), n: 14)
+	show(h.row)
+	show(h.other)
+	h.ofWords().1 = 15
+	print("{h.pair.0} {h.pair.1}\n")
+	change(try h.thrown() otherwise panic("no row"), n: 16)
+	show(try h.rows.get(0) otherwise panic("no row"))
+	h.added().0 = long("added")
+	_ = overwrite()
+	show(h.row)
+end 'ofARecord'
+
+function ofAGenericType()
+	var b = Boxes.make(long("b"))
+	b.lend().1 = 21
+	let old = exchange(b.lend(), value: made(22))
+	b.lend().0 = long("generic")
+	_ = overwrite()
+	show(old)
+	show(b.both)
+end 'ofAGenericType'
+
+function throughTheInterface(mutates lender Lends)
+	change(lender.lent(), n: 31)
+	show(lender.lent())
+	lender.again().0 = long("again")
+	show(exchange(lender.lent(), value: made(32)))
+end 'throughTheInterface'
+
+function throughABound(mutates lender T) uses T where T implements Lends
+	lender.lent().1 = 33
+	change(lender.again(), n: 34)
+	lender.lent().0 = long("bound")
+end 'throughABound'
+
+function main() returns ExitCode
+	ofARecord()
+	ofAGenericType()
+	var shelf = Shelf.make()
+	throughABound(shelf)
+	show(shelf.row)
+	var lender = shelf as Lends
+	throughTheInterface(lender)
+	show(lender.again())
+	return 0
+end 'main'
+
+//> row 11 in text of its own that is long enough to lie on the heap 11
+//> row 11 in text of its own that is long enough to lie on the heap 11
+//> element in text of its own that is long enough to lie on the heap 3
+//> row 11 in text of its own that is long enough to lie on the heap 11
+//> row 12 in text of its own that is long enough to lie on the heap 12
+//> row 12 in text of its own that is long enough to lie on the heap 13
+//> row 14 in text of its own that is long enough to lie on the heap 14
+//> 4 15
+//> row 16 in text of its own that is long enough to lie on the heap 16
+//> added in text of its own that is long enough to lie on the heap 13
+//> b in text of its own that is long enough to lie on the heap 21
+//> generic in text of its own that is long enough to lie on the heap 22
+//> bound in text of its own that is long enough to lie on the heap 34
+//> row 31 in text of its own that is long enough to lie on the heap 31
+//> again in text of its own that is long enough to lie on the heap 31
+//> row 32 in text of its own that is long enough to lie on the heap 32

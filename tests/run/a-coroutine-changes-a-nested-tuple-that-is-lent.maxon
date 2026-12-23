@@ -1,0 +1,220 @@
+// Pins that a coroutine given a lent tuple of tuples to change, or one of the tuples in it, changes it where it lies, out of
+// a field, an element of an array, a generic type and a bound, across a yield.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+
+typealias Byte = int(0 to 255)
+
+typealias Named = (String, Word)
+
+typealias Flagged = (bool, Byte)
+
+typealias Entry = (Named, Flagged)
+
+typealias Entries = FixedArray with 2 Entry
+
+interface Writes
+	function open(mutates self) returns borrowed Entry
+end 'Writes'
+
+type Holder uses T
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function lent() returns borrowed T
+		return item
+	end 'lent'
+
+	function open(mutates self) returns borrowed T
+		return item
+	end 'open'
+end 'Holder'
+
+typealias EntryHolder = Holder with Entry
+
+type Ledger implements Writes
+	export var item as Entry
+	export var rows as Array with Entry
+
+	static function make() returns Self
+		return Self{item: entry(1), rows: [entry(3), entry(4)]}
+	end 'make'
+
+	function lent() returns borrowed Entry
+		return item
+	end 'lent'
+
+	function row(at ElementIndex) returns borrowed Entry
+		return try rows.get(at) otherwise panic("no row")
+	end 'row'
+
+	function open(mutates self) returns borrowed Entry
+		return item
+	end 'open'
+end 'Ledger'
+
+function entry(n Word) returns Entry
+	return ((long("item {n}"), n), (n > 2, 9))
+end 'entry'
+
+function shown(e Entry) returns String
+	return "[{e.0.0} {e.0.1} {e.1.0} {e.1.1}]"
+end 'shown'
+
+function change(mutates place Entry, n Word) returns String
+	Scheduler.yield()
+	_ = overwrite()
+	place = entry(n)
+	Scheduler.yield()
+	return shown(place)
+end 'change'
+
+function put(mutates place T, consumes value T) uses T returns Word where T implements Droppable
+	Scheduler.yield()
+	_ = overwrite()
+	place = value
+	Scheduler.yield()
+	return 1
+end 'put'
+
+function later(e Entry) returns String
+	Scheduler.yield()
+	_ = overwrite()
+	return shown(e)
+end 'later'
+
+function renameLater(mutates place Named) returns Word
+	Scheduler.yield()
+	_ = overwrite()
+	place = (long("later"), 5)
+	return 1
+end 'renameLater'
+
+function rename(mutates place Named)
+	_ = overwrite()
+	place = (long("at once"), 6)
+end 'rename'
+
+function flagLater(mutates place Flagged) returns Word
+	Scheduler.yield()
+	_ = overwrite()
+	place = (true, 3)
+	return 1
+end 'flagLater'
+
+function flag(mutates place Flagged)
+	_ = overwrite()
+	place = (false, 4)
+end 'flag'
+
+function throughABound(mutates target T, n Word) uses T returns String where T implements Writes
+	let pending = async change(target.open(), n: n)
+	_ = overwrite()
+	return await pending
+end 'throughABound'
+
+function ofWholeTuples(mutates ledger Ledger, mutates held EntryHolder, mutates other Ledger)
+	let ofAField = async change(ledger.lent(), n: 11)
+	let ofAGeneric = async change(held.lent(), n: 12)
+	let ofAnElement = async change(other.row(1), n: 13)
+	_ = overwrite()
+	let first = await ofAField
+	let second = await ofAGeneric
+	let third = await ofAnElement
+	_ = overwrite()
+	print("{first}{second}{third}{shown(ledger.item)}{shown(held.item)}{shown(other.row(1))}\n")
+	let element = async change(ledger.row(1), n: 14)
+	let opened = async change(held.open(), n: 15)
+	let fourth = await element
+	let fifth = await opened
+	print("{fourth}{fifth}{shown(ledger.row(1))}{shown(ledger.row(0))}{shown(held.item)}\n")
+	let zeroth = async change(ledger.row(0), n: 16)
+	print("{await zeroth}{shown(ledger.row(0))}\n")
+	let whole = async put(ledger.lent(), value: entry(17))
+	print("{await whole}{shown(ledger.item)}\n")
+	let wholeRow = async put(ledger.row(1), value: entry(18))
+	print("{await wholeRow}{shown(ledger.row(1))}{shown(ledger.row(0))}\n")
+	print("{throughABound(ledger, n: 19)}{shown(ledger.item)}\n")
+end 'ofWholeTuples'
+
+function ofReads(ledger Ledger, held EntryHolder, entries Entries)
+	let ofAField = async later(ledger.lent())
+	let ofAnElement = async later(ledger.row(0))
+	let ofAFixedArray = async later(entries.get(0))
+	let ofAGeneric = async later(held.lent())
+	_ = overwrite()
+	print("{await ofAField}{await ofAnElement}{await ofAFixedArray}{await ofAGeneric}\n")
+end 'ofReads'
+
+function ofAField(mutates ledger Ledger)
+	let named = async renameLater(ledger.lent().0)
+	print("{await named}{shown(ledger.lent())}")
+	rename(ledger.lent().0)
+	print("{shown(ledger.lent())}")
+	let flagged = async flagLater(ledger.lent().1)
+	print("{await flagged}{shown(ledger.lent())}")
+	flag(ledger.lent().1)
+	print("{shown(ledger.item)}\n")
+end 'ofAField'
+
+function ofAnElement(mutates ledger Ledger)
+	let named = async renameLater(ledger.row(1).0)
+	print("{await named}{shown(ledger.row(1))}")
+	rename(ledger.row(1).0)
+	print("{shown(ledger.row(1))}")
+	let flagged = async flagLater(ledger.row(1).1)
+	print("{await flagged}{shown(ledger.row(1))}")
+	flag(ledger.row(1).1)
+	print("{shown(ledger.row(1))}\n")
+end 'ofAnElement'
+
+function ofAGeneric(mutates held EntryHolder)
+	let named = async renameLater(held.lent().0)
+	print("{await named}{shown(held.lent())}")
+	rename(held.lent().0)
+	print("{shown(held.lent())}")
+	let flagged = async flagLater(held.lent().1)
+	print("{await flagged}{shown(held.lent())}")
+	flag(held.lent().1)
+	print("{shown(held.item)}\n")
+end 'ofAGeneric'
+
+function ofAMutatesMethod(mutates ledger Ledger)
+	let named = async renameLater(ledger.open().0)
+	print("{await named}{shown(ledger.open())}")
+	rename(ledger.open().0)
+	print("{shown(ledger.open())}")
+	let flagged = async flagLater(ledger.open().1)
+	print("{await flagged}{shown(ledger.open())}")
+	flag(ledger.open().1)
+	print("{shown(ledger.item)}\n")
+end 'ofAMutatesMethod'
+
+function main() returns ExitCode
+	var ledger = Ledger.make()
+	var held = EntryHolder.make(entry(5))
+	var other = Ledger.make()
+	var entries = Entries from [entry(6), entry(7)]
+	ofWholeTuples(ledger, held: held, other: other)
+	ofReads(ledger, held: held, entries: entries)
+	ofAField(ledger)
+	ofAnElement(ledger)
+	ofAGeneric(held)
+	ofAMutatesMethod(ledger)
+	return 0
+end 'main'
+
+//> [item 11 in text of its own that is long enough to lie on the heap 11 true 9][item 12 in text of its own that is long enough to lie on the heap 12 true 9][item 13 in text of its own that is long enough to lie on the heap 13 true 9][item 11 in text of its own that is long enough to lie on the heap 11 true 9][item 12 in text of its own that is long enough to lie on the heap 12 true 9][item 13 in text of its own that is long enough to lie on the heap 13 true 9]
+//> [item 14 in text of its own that is long enough to lie on the heap 14 true 9][item 15 in text of its own that is long enough to lie on the heap 15 true 9][item 14 in text of its own that is long enough to lie on the heap 14 true 9][item 3 in text of its own that is long enough to lie on the heap 3 true 9][item 15 in text of its own that is long enough to lie on the heap 15 true 9]
+//> [item 16 in text of its own that is long enough to lie on the heap 16 true 9][item 16 in text of its own that is long enough to lie on the heap 16 true 9]
+//> 1[item 17 in text of its own that is long enough to lie on the heap 17 true 9]
+//> 1[item 18 in text of its own that is long enough to lie on the heap 18 true 9][item 16 in text of its own that is long enough to lie on the heap 16 true 9]
+//> [item 19 in text of its own that is long enough to lie on the heap 19 true 9][item 19 in text of its own that is long enough to lie on the heap 19 true 9]
+//> [item 19 in text of its own that is long enough to lie on the heap 19 true 9][item 16 in text of its own that is long enough to lie on the heap 16 true 9][item 6 in text of its own that is long enough to lie on the heap 6 true 9][item 15 in text of its own that is long enough to lie on the heap 15 true 9]
+//> 1[later in text of its own that is long enough to lie on the heap 5 true 9][at once in text of its own that is long enough to lie on the heap 6 true 9]1[at once in text of its own that is long enough to lie on the heap 6 true 3][at once in text of its own that is long enough to lie on the heap 6 false 4]
+//> 1[later in text of its own that is long enough to lie on the heap 5 true 9][at once in text of its own that is long enough to lie on the heap 6 true 9]1[at once in text of its own that is long enough to lie on the heap 6 true 3][at once in text of its own that is long enough to lie on the heap 6 false 4]
+//> 1[later in text of its own that is long enough to lie on the heap 5 true 9][at once in text of its own that is long enough to lie on the heap 6 true 9]1[at once in text of its own that is long enough to lie on the heap 6 true 3][at once in text of its own that is long enough to lie on the heap 6 false 4]
+//> 1[later in text of its own that is long enough to lie on the heap 5 false 4][at once in text of its own that is long enough to lie on the heap 6 false 4]1[at once in text of its own that is long enough to lie on the heap 6 true 3][at once in text of its own that is long enough to lie on the heap 6 false 4]

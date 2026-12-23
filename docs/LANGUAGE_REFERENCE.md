@@ -8064,8 +8064,8 @@ depth, or the result of another such call. A place in a value that the function 
 parameter, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent (below).
 A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may change only
 if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
-`mutates self` method lends a place to be changed. A string literal, a cast and a `try` that gives a value on a failure
-give what is only read, so a `mutates self` method returns none of them (**E3926**).
+`mutates self` method lends a place to be changed. A string literal, a tuple literal, a cast and a `try` that gives a
+value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
 Where the function lends no place to be changed, it may also return two kinds of value that lie in no place the caller
 lent:
@@ -8222,10 +8222,36 @@ say), the result borrows every argument that could hold it. A function whose bod
 another of its parameters can so make a caller of it fail to compile. A result that holds a borrow, such as an iterator,
 is judged by the signature, and borrows every argument that could hold it, whatever the body does.
 
-A tuple is lent only to be read, so a `mutates self` method or requirement does not return `borrowed` a tuple
-(**E9000**). That holds too where a generic type's result is a type parameter that an instance binds to a tuple, which
-the build reports for that instance. Lend each place of the tuple from a method of its own, or drop `mutates` to lend
-the tuple to be read.
+A tuple is lent as any other value is: one that lies in `self` is changed where it lies, whole or item by item, and so is
+one that an instance of a generic type binds to its type parameter. A tuple that the `return` writes, as
+`return (name, count)` does, lends its items to be read only: a change through it is **E2013**, and a `mutates self`
+method that returns one is **E3926**.
+
+```maxon
+typealias Amount = int(0 to 100)
+
+typealias Entry = (String, Amount)
+
+type Ledger
+	var last as Entry
+
+	static function create() returns Self
+		return Self{last: ("rent", 40)}
+	end 'create'
+
+	function entry() returns borrowed Entry
+		return last
+	end 'entry'
+end 'Ledger'
+
+function main() returns ExitCode
+	var ledger = Ledger.create()
+	ledger.entry().1 = 55 // changes 'last' where it lies
+	let old = exchange(ledger.entry(), value: ("food", 12 as Amount))
+	print("{old.0} {old.1}, {ledger.entry().0} {ledger.entry().1}\n") // rent 55, food 12
+	return 0
+end 'main'
+```
 
 A place is changed through a lend only as the declared result's type, the exactness a `mutates` argument has. A method
 with a read-only receiver that returns a place of another type (an `int` field as a `float`, a range as another

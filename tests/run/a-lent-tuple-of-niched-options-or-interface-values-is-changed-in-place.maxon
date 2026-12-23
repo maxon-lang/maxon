@@ -1,0 +1,287 @@
+// Pins that a lent tuple whose items are options packed in niches, or interface values, is changed where it lies, out of a
+// written-out type, a generic one, an interface value and a bound, and that a coroutine reads it as changed.
+// with: overwrites
+// unsupported-targets: wasm32-wasi
+
+typealias Level = int(0 to 100)
+
+typealias Dial = (Option with Level, Option with bool, String)
+
+interface Says extends Copyable
+	function say() returns String
+end 'Says'
+
+type Spot implements Says
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function say() returns String
+		return "spot {n}"
+	end 'say'
+end 'Spot'
+
+type Label implements Says
+	export var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function say() returns String
+		return "label {text}"
+	end 'say'
+end 'Label'
+
+typealias Voices = (Says, Says, String)
+
+interface Reads
+	function lent() returns borrowed Dial
+end 'Reads'
+
+interface Writes
+	function open(mutates self) returns borrowed Dial
+end 'Writes'
+
+type Panel implements Reads, Writes
+	export var first as Dial
+	export var second as Dial
+	export var rows as Array with Dial
+	export var spare as Option with Dial
+	export var voices as Voices
+
+	static function make() returns Self
+		return Self{first: dial(1), second: dial(2), rows: [dial(3), dial(4)], spare: Option.some(dial(5)), voices: voicesOf(1)}
+	end 'make'
+
+	function lent() returns borrowed Dial
+		return first
+	end 'lent'
+
+	function pick(left bool) returns borrowed Dial
+		return first if left else second
+	end 'pick'
+
+	function row(at ElementIndex) returns borrowed Dial
+		return try rows.get(at) otherwise panic("no row")
+	end 'row'
+
+	function inSpare() returns borrowed Dial
+		return match spare 'spare'
+			some(held) gives held
+			none gives first
+		end 'spare'
+	end 'inSpare'
+
+	function open(mutates self) returns borrowed Dial
+		return first
+	end 'open'
+
+	function lentVoices() returns borrowed Voices
+		return voices
+	end 'lentVoices'
+end 'Panel'
+
+type Holder uses T
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function lent() returns borrowed T
+		return item
+	end 'lent'
+
+	function open(mutates self) returns borrowed T
+		return item
+	end 'open'
+end 'Holder'
+
+typealias DialHolder = Holder with Dial
+
+typealias VoicesHolder = Holder with Voices
+
+function dial(n Level) returns Dial
+	return (Option.some(n), Option.none, "dial {n}")
+end 'dial'
+
+function voicesOf(n Word) returns Voices
+	return (Label.make(long("q{n}")), Spot.make(n), "voice {n}")
+end 'voicesOf'
+
+function shown(d Dial) returns String
+	let level = match d.0 'level'
+		some(n) gives "{n}"
+		none gives "-"
+	end 'level'
+	let flag = match d.1 'flag'
+		some(b) gives "{b}"
+		none gives "-"
+	end 'flag'
+	return "[{level} {flag} {d.2}]"
+end 'shown'
+
+function said(v Voices) returns String
+	return "[{v.0.say()}; {v.1.say()}; {v.2}]"
+end 'said'
+
+function change(mutates place Dial, consumes to Dial)
+	_ = overwrite()
+	place = to
+end 'change'
+
+function changeVoices(mutates place Voices, consumes to Voices)
+	_ = overwrite()
+	place = to
+end 'changeVoices'
+
+function put(mutates place T, consumes value T) uses T where T implements Droppable
+	place = value
+end 'put'
+
+function swapped(mutates place T, consumes value T) uses T returns T
+	return exchange(place, value: value)
+end 'swapped'
+
+function viaValue(source Reads) returns borrowed Dial
+	return source.lent()
+end 'viaValue'
+
+function viaBound(source T) uses T returns borrowed Dial where T implements Reads
+	return source.lent()
+end 'viaBound'
+
+function writeThroughValue(mutates target Writes, n Level)
+	change(target.open(), to: dial(n))
+	_ = overwrite()
+	print("value {shown(target.open())}\n")
+end 'writeThroughValue'
+
+function writeThroughBound(mutates target T, n Level) uses T where T implements Writes
+	change(target.open(), to: dial(n))
+	_ = overwrite()
+	print("bound {shown(target.open())}\n")
+end 'writeThroughBound'
+
+function later(panel Panel) returns borrowed Dial
+	Scheduler.yield()
+	return panel.lent()
+end 'later'
+
+function laterPicked(panel Panel, left bool) returns borrowed Dial
+	Scheduler.yield()
+	return panel.pick(left)
+end 'laterPicked'
+
+function laterHeld(holder DialHolder) returns borrowed Dial
+	Scheduler.yield()
+	return holder.lent()
+end 'laterHeld'
+
+function ofDials()
+	var panel = Panel.make()
+	let first = exchange(panel.lent(), value: dial(11))
+	let second = exchange(panel.pick(false), value: dial(12))
+	let row = exchange(panel.row(1), value: dial(13))
+	_ = overwrite()
+	print("{shown(first)}{shown(second)}{shown(row)}{shown(panel.lent())}{shown(panel.pick(false))}{shown(panel.row(1))}{shown(panel.inSpare())}\n")
+	change(panel.lent(), to: dial(21))
+	change(panel.pick(false), to: dial(22))
+	change(panel.row(0), to: dial(23))
+	_ = overwrite()
+	print("{shown(panel.first)}{shown(panel.second)}{shown(panel.row(0))}{shown(panel.inSpare())}\n")
+	put(panel.open(), value: dial(25))
+	let old = swapped(panel.row(1), value: dial(26))
+	_ = overwrite()
+	print("{shown(old)}{shown(panel.first)}{shown(panel.row(1))}\n")
+	panel.lent().0 = Option.none
+	panel.row(0).0 = Option.none
+	panel.lent().1 = Option.some(true)
+	panel.row(0).1 = Option.some(false)
+	panel.lent().2 = long("item")
+	panel.row(0).2 = long("row")
+	_ = overwrite()
+	print("{shown(panel.first)}{shown(panel.row(0))}\n")
+	print("{shown(viaValue(panel))}{shown(viaBound(panel))}\n")
+	writeThroughBound(panel, n: 31)
+	var holder = DialHolder.make(dial(41))
+	change(holder.lent(), to: dial(42))
+	let was = exchange(holder.open(), value: dial(43))
+	_ = overwrite()
+	print("{shown(was)}{shown(holder.item)}")
+	holder.lent().0 = Option.none
+	holder.lent().1 = Option.some(true)
+	holder.lent().2 = long("held")
+	_ = overwrite()
+	print("{shown(holder.item)}\n")
+	let kept = holder.lent()
+	let read = async shown(panel.lent())
+	let readHeld = async shown(holder.lent())
+	let ofPanel = async later(panel)
+	let ofHolder = async laterHeld(holder)
+	let lent = await ofPanel
+	let held = await ofHolder
+	let ofPick = async laterPicked(panel, left: false)
+	let ofValue = async viaValue(panel)
+	let picked = await ofPick
+	let valued = await ofValue
+	_ = overwrite()
+	print("{await read}{await readHeld}{shown(kept)}{shown(lent)}{shown(held)}{shown(picked)}{shown(valued)}\n")
+	var copy = panel.lent().clone()
+	change(copy, to: dial(33))
+	print("{shown(copy)}{shown(panel.lent())}\n")
+	for d in panel.rows 'rows'
+		print("{shown(d)}")
+	end 'rows'
+	print("\n")
+	var writes = panel as Writes
+	writeThroughValue(writes, n: 32)
+end 'ofDials'
+
+function ofVoices()
+	var panel = Panel.make()
+	let old = exchange(panel.lentVoices(), value: voicesOf(2))
+	_ = overwrite()
+	print("{said(old)}{said(panel.voices)}\n")
+	changeVoices(panel.lentVoices(), to: voicesOf(3))
+	panel.lentVoices().0 = Spot.make(4)
+	panel.lentVoices().1 = Label.make(long("m"))
+	panel.lentVoices().2 = long("item")
+	_ = overwrite()
+	print("{said(panel.voices)}\n")
+	var holder = VoicesHolder.make(voicesOf(5))
+	changeVoices(holder.lent(), to: voicesOf(6))
+	let was = exchange(holder.open(), value: voicesOf(7))
+	_ = overwrite()
+	print("{said(was)}{said(holder.item)}\n")
+	holder.lent().0 = Spot.make(8)
+	holder.lent().1 = Label.make(long("h"))
+	holder.lent().2 = long("held")
+	_ = overwrite()
+	print("{said(holder.item)}\n")
+end 'ofVoices'
+
+function main() returns ExitCode
+	ofDials()
+	ofVoices()
+	return 0
+end 'main'
+
+//> [1 - dial 1][2 - dial 2][4 - dial 4][11 - dial 11][12 - dial 12][13 - dial 13][5 - dial 5]
+//> [21 - dial 21][22 - dial 22][23 - dial 23][5 - dial 5]
+//> [13 - dial 13][25 - dial 25][26 - dial 26]
+//> [- true item in text of its own that is long enough to lie on the heap][- false row in text of its own that is long enough to lie on the heap]
+//> [- true item in text of its own that is long enough to lie on the heap][- true item in text of its own that is long enough to lie on the heap]
+//> bound [31 - dial 31]
+//> [42 - dial 42][43 - dial 43][- true held in text of its own that is long enough to lie on the heap]
+//> [31 - dial 31][- true held in text of its own that is long enough to lie on the heap][- true held in text of its own that is long enough to lie on the heap][31 - dial 31][- true held in text of its own that is long enough to lie on the heap][22 - dial 22][31 - dial 31]
+//> [33 - dial 33][31 - dial 31]
+//> [- false row in text of its own that is long enough to lie on the heap][26 - dial 26]
+//> value [32 - dial 32]
+//> [label q1 in text of its own that is long enough to lie on the heap; spot 1; voice 1][label q2 in text of its own that is long enough to lie on the heap; spot 2; voice 2]
+//> [spot 4; label m in text of its own that is long enough to lie on the heap; item in text of its own that is long enough to lie on the heap]
+//> [label q6 in text of its own that is long enough to lie on the heap; spot 6; voice 6][label q7 in text of its own that is long enough to lie on the heap; spot 7; voice 7]
+//> [spot 8; label h in text of its own that is long enough to lie on the heap; held in text of its own that is long enough to lie on the heap]

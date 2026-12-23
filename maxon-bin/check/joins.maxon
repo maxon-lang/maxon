@@ -218,7 +218,9 @@ end 'JoinStand'
 // value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
 // what it is not, an interface that boxes it say, and slot is which of the columns or the parameters of the place the value
 // is for. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
-// waits where a value that has no type alone, and so none here, is to stand once it is read (typesAlone).
+// waits where a value that has no type alone, and so none here, is to stand once it is read (typesAlone). literal is
+// whether it is an argument written for its place (isWrittenForItsPlace), which is read for that place where it is no value
+// of what the place wants.
 type JoinedPart
 	var node as ast.NodeID
 	var ty as ast.TypeID
@@ -229,9 +231,10 @@ type JoinedPart
 	var slot as Count
 	var statedAt as ast.TypeID
 	var waits as Option with LeftMarks
+	var literal as bool
 
 	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none}
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
@@ -261,6 +264,67 @@ end 'marksBefore'
 function hasOneType(kind ast.NodeKind) returns bool
 	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr
 end 'hasOneType'
+
+// isWrittenForItsPlace is whether e writes a value whose type its place says: a tuple, array, map or byte string literal,
+// or a conditional or a match each of whose values is one of those or a number.
+function isWrittenForItsPlace(t ast.Tree, e ast.NodeID) returns bool
+	var pending = ast.NodeIDList.create(0)
+	pending.push(e)
+	var branched = false
+	while not pending.isEmpty() 'values'
+		let value = ast.through(t, e: pending.pop())
+		let k = t.kindOf(value)
+		if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branches'
+			branched = true
+			pending.append(ast.branchValues(t, e: value))
+			continue 'values'
+		end 'branches'
+		if k == ast.NodeKind.tupleExpr or k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.byteStrLit then continue 'values'
+		// A number alone goes into any place that holds it, so it is read once.
+		if not branched or not isWrittenNumber(t, e: value) then return false
+	end 'values'
+	return true
+end 'isWrittenForItsPlace'
+
+function isWrittenNumber(t ast.Tree, e ast.NodeID) returns bool
+	let written = ast.unaryExprE(t, id: e) if t.kindOf(e) == ast.NodeKind.unaryExpr else e
+	return t.kindOf(written) == ast.NodeKind.intLit or t.kindOf(written) == ast.NodeKind.floatLit
+end 'isWrittenNumber'
+
+// noteLiteral marks the last of parts, that of an argument written for its place, which typesAlone added.
+function noteLiteral(mutates parts JoinedParts)
+	(try parts.last() otherwise panic("noteLiteral: a literal with no part")).literal = true
+	// One that was typed is judged again against its parameter; one that waits is read there.
+	if not (try parts.last() otherwise panic("noteLiteral: a literal with no part")).waits.isSome() 'typed'
+		(try parts.last() otherwise panic("noteLiteral: a literal with no part")).settled = false
+	end 'typed'
+end 'noteLiteral'
+
+// isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it,
+// so no literal is read for it.
+function isOfBareLiteral(p ast.Project, ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
+	if not holdsBareNumbers(p, ms: ms, t: want) then return false
+	for part in parts 'literals'
+		if part.literal and part.ty == want then return true
+	end 'literals'
+	return false
+end 'isOfBareLiteral'
+
+// refuseWaitingLiteral tells what refuses the first literal argument of call that has no type alone (parts), if one waits,
+// in place of the errors since mark of an inference that had nothing of it.
+function refuseWaitingLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, parts JoinedParts, mark Count, mutates errs diag.ErrorList)
+	for part in parts 'waiting'
+		if not part.literal or not part.waits.isSome() then continue 'waiting'
+		var told = diag.ErrorList.create(0)
+		_ = checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: ast.noType, errs: told)
+		if told.isEmpty() then continue 'waiting'
+		errs.truncate(mark)
+		for one in told 'told'
+			errs.push(one.clone())
+		end 'told'
+		return
+	end 'waiting'
+end 'refuseWaitingLiteral'
 
 // notePart adds the value node to parts, whose first reading, begun at marks, just gave it the type t, where t holds messages.
 function notePart(c Checker, p ast.Project, ms ast.ModuleState, mutates parts JoinedParts, node ast.NodeID, t ast.TypeID, consumes marks MarksBefore, erred bool, slot Count = 0 as Count)
@@ -355,9 +419,9 @@ function waitsFor(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, want 
 end 'waitsFor'
 
 // rereadParts reads again, with what it wants stated, each of parts, which stand in the order they were read, that waits for
-// that (waitsFor) and is not settled, and is whether each has a type. All of them are forgotten before one is read
-// (forgetReadings). One that was read for that already (readStated) is not read again. isJoin is whether the place wants of a
-// part only what the parts joined at, which admits no let that they hold (withdrawHeld).
+// that (waitsFor, or a literal that is no value of it) and is not settled, and is whether each has a type. All of them are
+// forgotten before one is read (forgetReadings). One that was read for that already (readStated) is not read again. isJoin
+// is whether the place wants of a part only what the parts joined at, which admits no let that they hold (withdrawHeld).
 function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, isJoin bool, mutates errs diag.ErrorList) returns bool
 	var again = table.Places.create(0)
 	var readings = Readings.create(0)
@@ -370,7 +434,11 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'waiting'
 		end 'stated'
 		// What was read as another type than its place wants of it now is read for that, whatever else is so of it.
-		if stated == ast.noType and (parts.get(i).settled or not waitsFor(p, ms: ms, t: parts.get(i).ty, want: want, targetReads: c.reads)) then continue 'waiting'
+		if stated == ast.noType 'first'
+			if parts.get(i).settled then continue 'waiting'
+			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: want, targetReads: c.reads) and not isOfBareLiteral(p, ms: ms, parts: parts, want: want)
+			if not misfits and not waitsFor(p, ms: ms, t: parts.get(i).ty, want: want, targetReads: c.reads) then continue 'waiting'
+		end 'first'
 		let first = exchange(parts.get(i).reading, value: noReading())
 		match consumes first 'reading'
 			none then continue 'waiting'
@@ -603,12 +671,20 @@ function hintOf(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, 
 end 'hintOf'
 
 // closeArguments reads again each of parts, the arguments of the call that were read before its type arguments were known,
-// that is open where the parameter of specs it goes to is not, and is whether each has a type.
+// that is open where the parameter of specs it goes to is not, and each literal that is no value of that parameter's type,
+// and reads the literals that had no type alone, and is whether each has a type.
 function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates parts JoinedParts, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
+	var waiting = openPayload(specs.count())
+	var stated = specs.clone()
 	for i in 0 upto parts.count() 'each'
-		parts.get(i).want = argumentWant(table.itemAt(specs, at: parts.get(i).slot))
+		let slot = parts.get(i).slot
+		parts.get(i).want = argumentWant(table.itemAt(specs, at: slot))
 		parts.get(i).stands = JoinStand.argument(call)
+		if not parts.get(i).literal or not parts.get(i).waits.isSome() then continue 'each'
+		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
+		if isOfBareLiteral(p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
 	end 'each'
+	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: stated, ordered: waiting, parts: parts, errs: errs) then return false
 	return rereadParts(c, p: p, ms: ms, parts: parts, isJoin: false, errs: errs)
 end 'closeArguments'
 

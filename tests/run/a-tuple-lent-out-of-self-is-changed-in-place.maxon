@@ -1,0 +1,203 @@
+// Pins that a tuple a method lends out of 'self' is changed where it lies, by an exchange, by a 'mutates' argument and by an
+// assignment to an item, whether the method takes 'self' as a let or 'mutates', lends the field itself or on from another
+// method, and declares the tuple or is given it by an instance; and that a read after the change sees it.
+// with: overwrites
+
+typealias Pair = (String, Word)
+
+typealias Nested = (Pair, String)
+
+typealias Numbers = (Word, Word)
+
+type Holder uses T
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function lent() returns borrowed T
+		return item
+	end 'lent'
+
+	function again() returns borrowed T
+		return self.lent()
+	end 'again'
+
+	function open(mutates self) returns borrowed T
+		return item
+	end 'open'
+end 'Holder'
+
+type Ledger
+	export var item as Pair
+	export var rows as Array with Pair
+
+	static function make() returns Self
+		return Self{item: numbered(1), rows: [numbered(101), numbered(201)]}
+	end 'make'
+
+	function lent() returns borrowed Pair
+		return item
+	end 'lent'
+
+	function again() returns borrowed Pair
+		return self.lent()
+	end 'again'
+
+	function open(mutates self) returns borrowed Pair
+		return item
+	end 'open'
+
+	function row(at ElementIndex) returns borrowed Pair
+		return try rows.get(at) otherwise panic("no row")
+	end 'row'
+
+	function openRow(mutates self, at ElementIndex) returns borrowed Pair
+		return try rows.get(at) otherwise panic("no row")
+	end 'openRow'
+end 'Ledger'
+
+typealias PairHolder = Holder with Pair
+
+typealias NestedHolder = Holder with Nested
+
+typealias NumbersHolder = Holder with Numbers
+
+function numbered(n Word) returns Pair
+	return (long("item {n}"), n)
+end 'numbered'
+
+function nested(n Word) returns Nested
+	return (numbered(n), long("beside {n}"))
+end 'nested'
+
+function twice(n Word) returns Numbers
+	return (n, n)
+end 'twice'
+
+function shown(pair Pair) returns String
+	return "[{pair.0} {pair.1}]"
+end 'shown'
+
+function shownNested(whole Nested) returns String
+	return "[{shown(whole.0)} {whole.1}]"
+end 'shownNested'
+
+function shownNumbers(pair Numbers) returns String
+	return "[{pair.0} {pair.1}]"
+end 'shownNumbers'
+
+function replace(mutates pair Pair, n Word)
+	_ = overwrite()
+	pair = numbered(n)
+end 'replace'
+
+function replaceNested(mutates whole Nested, n Word)
+	_ = overwrite()
+	whole = nested(n)
+end 'replaceNested'
+
+function replaceNumbers(mutates pair Numbers, n Word)
+	_ = overwrite()
+	pair = (n, n)
+end 'replaceNumbers'
+
+function ofAnInstance()
+	var h = PairHolder.make(numbered(1))
+	let first = exchange(h.lent(), value: numbered(2))
+	let second = exchange(h.again(), value: numbered(3))
+	let third = exchange(h.open(), value: numbered(4))
+	_ = overwrite()
+	print("{shown(first)} {shown(second)} {shown(third)} {shown(h.item)}\n")
+	replace(h.lent(), n: 5)
+	print("{shown(h.lent())}")
+	replace(h.again(), n: 6)
+	print("{shown(h.again())}")
+	replace(h.open(), n: 7)
+	print("{shown(h.item)}\n")
+	h.lent().0 = long("text")
+	h.again().1 = 8
+	_ = overwrite()
+	print("{shown(h.lent())}")
+	h.open().0 = long("other")
+	h.open().1 = 9
+	_ = overwrite()
+	print("{shown(h.item)}\n")
+	setText(h.lent().0, over: overwrite())
+	setWord(h.again().1, over: overwrite())
+	let kept = h.lent()
+	_ = overwrite()
+	print("{shown(kept)} {shown(h.item)}\n")
+end 'ofAnInstance'
+
+function ofADeclaredTuple()
+	var l = Ledger.make()
+	let first = exchange(l.lent(), value: numbered(2))
+	let second = exchange(l.again(), value: numbered(3))
+	let third = exchange(l.open(), value: numbered(4))
+	let row = exchange(l.openRow(1), value: numbered(5))
+	_ = overwrite()
+	print("{shown(first)} {shown(second)} {shown(third)} {shown(l.item)} {shown(row)} {shown(l.row(1))}\n")
+	replace(l.lent(), n: 5)
+	replace(l.again(), n: 6)
+	replace(l.openRow(0), n: 7)
+	print("{shown(l.lent())} {shown(l.row(0))}\n")
+	l.lent().0 = long("text")
+	l.again().1 = 8
+	l.openRow(0).0 = long("row")
+	_ = overwrite()
+	print("{shown(l.item)} {shown(l.row(0))}\n")
+end 'ofADeclaredTuple'
+
+function ofATupleInATuple()
+	var h = NestedHolder.make(nested(1))
+	let whole = exchange(h.lent(), value: nested(2))
+	let inner = exchange(h.lent().0, value: numbered(3))
+	_ = overwrite()
+	print("{shownNested(whole)} {shown(inner)} {shownNested(h.item)}\n")
+	replaceNested(h.again(), n: 4)
+	replace(h.again().0, n: 5)
+	h.lent().0.0 = long("inner")
+	h.open().0.1 = 6
+	h.open().1 = long("outer")
+	_ = overwrite()
+	print("{shownNested(h.lent())}\n")
+	h.lent().0 = numbered(7)
+	_ = overwrite()
+	print("{shownNested(h.item)}\n")
+end 'ofATupleInATuple'
+
+function ofNumbers()
+	var h = NumbersHolder.make((1, 2))
+	let whole = exchange(h.lent(), value: twice(3))
+	let read = h.again()
+	print("{shownNumbers(whole)} {shownNumbers(read)}")
+	replaceNumbers(h.again(), n: 5)
+	print("{shownNumbers(h.lent())}")
+	h.lent().0 = 7
+	h.open().1 = 8
+	print("{shownNumbers(h.item)}\n")
+end 'ofNumbers'
+
+function main() returns ExitCode
+	ofAnInstance()
+	ofADeclaredTuple()
+	ofATupleInATuple()
+	ofNumbers()
+	return 0
+end 'main'
+
+//> [item 1 in text of its own that is long enough to lie on the heap 1] [item 2 in text of its own that is long enough to lie on the heap 2] [item 3 in text of its own that is long enough to lie on the heap 3] [item 4 in text of its own that is long enough to lie on the heap 4]
+//> [item 5 in text of its own that is long enough to lie on the heap 5][item 6 in text of its own that is long enough to lie on the heap 6][item 7 in text of its own that is long enough to lie on the heap 7]
+//> [text in text of its own that is long enough to lie on the heap 8][other in text of its own that is long enough to lie on the heap 9]
+//> was other in text of its own that is long enough to lie on the heap
+//> was 9
+//> [written 7 7 in text of its own that is long enough to lie on the heap 5555] [written 7 7 in text of its own that is long enough to lie on the heap 5555]
+//> [item 1 in text of its own that is long enough to lie on the heap 1] [item 2 in text of its own that is long enough to lie on the heap 2] [item 3 in text of its own that is long enough to lie on the heap 3] [item 4 in text of its own that is long enough to lie on the heap 4] [item 201 in text of its own that is long enough to lie on the heap 201] [item 5 in text of its own that is long enough to lie on the heap 5]
+//> [item 6 in text of its own that is long enough to lie on the heap 6] [item 7 in text of its own that is long enough to lie on the heap 7]
+//> [text in text of its own that is long enough to lie on the heap 8] [row in text of its own that is long enough to lie on the heap 7]
+//> [[item 1 in text of its own that is long enough to lie on the heap 1] beside 1 in text of its own that is long enough to lie on the heap] [item 2 in text of its own that is long enough to lie on the heap 2] [[item 3 in text of its own that is long enough to lie on the heap 3] beside 2 in text of its own that is long enough to lie on the heap]
+//> [[inner in text of its own that is long enough to lie on the heap 6] outer in text of its own that is long enough to lie on the heap]
+//> [[item 7 in text of its own that is long enough to lie on the heap 7] outer in text of its own that is long enough to lie on the heap]
+//> [1 2] [3 3][5 5][7 8]

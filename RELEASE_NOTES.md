@@ -173,6 +173,10 @@ release's version as its heading when the release is cut.
 - A borrowed tuple holds no view that borrows from a `lazy` parameter (`E3986`): `return (s, p)` with `lazy p Part`, or
   `return (s, w.view)` with `lazy w Window`. 0.7.0 compiled these.
   Fix: take the parameter without `lazy`.
+- An assignment to an item of a tuple that a method of a generic type lends out of its value changes the value:
+  `h.lent().0 = 2`, where `lent() returns borrowed T` returns a field and an instance binds `T` to a tuple. 0.7.0 changed a
+  copy, so the value kept its number, or a `String` that the assignment had freed.
+  Fix: where the value is to stay as it is, change a copy: `var item = h.lent().clone()`.
 
 #### Loops, iterators and views
 

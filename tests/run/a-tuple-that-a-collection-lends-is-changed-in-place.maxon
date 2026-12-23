@@ -1,0 +1,189 @@
+// Pins that a tuple which a collection lends is changed where it lies, by an exchange, by a 'mutates' argument and by an
+// assignment to an item, where the tuple is a box of its own and where it is numbers held in place, and that a match on a lent
+// union changes the tuple it carries.
+// with: overwrites
+
+typealias Row = (String, Word)
+
+typealias Pair = (Word, Word)
+
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias RowArray = Array with Row
+
+typealias PairArray = Array with Pair
+
+typealias TwoRows = FixedArray with 2 Row
+
+typealias RowList = List with Row
+
+typealias RowMap = Map with String, Row
+
+typealias PairMap = Map with String, Pair
+
+typealias RowTable = Table with (NodeKey, Row)
+
+typealias RowCell = Cell with Row
+
+typealias PairCell = Cell with Pair
+
+type Shelf uses T
+	export var held as Option with T
+
+	static function make(consumes held Option with T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function lent() returns borrowed Option with T
+		return held
+	end 'lent'
+end 'Shelf'
+
+typealias RowShelf = Shelf with Row
+
+typealias PairShelf = Shelf with Pair
+
+function made(n Word) returns Row
+	return (long("row {n}"), n)
+end 'made'
+
+function twice(n Word) returns Pair
+	return (n, n)
+end 'twice'
+
+function change(mutates row Row, n Word)
+	_ = overwrite()
+	row = made(n)
+end 'change'
+
+function changePair(mutates pair Pair, n Word)
+	pair = twice(n)
+end 'changePair'
+
+function show(row Row)
+	_ = overwrite()
+	print("{row.0} {row.1}\n")
+end 'show'
+
+function showPair(pair Pair)
+	print("{pair.0} {pair.1}\n")
+end 'showPair'
+
+function ofAnArray()
+	var rows = RowArray from [made(1), made(2), made(3)]
+	change(try rows.first() otherwise panic("empty"), n: 4)
+	show(exchange(try rows.last() otherwise panic("empty"), value: made(5)))
+	(try rows.get(1) otherwise panic("no row")).0 = long("second")
+	(try rows.get(1) otherwise panic("no row")).1 = 6
+	for row in rows 'rows'
+		show(row)
+	end 'rows'
+	var pairs = PairArray from [twice(1), twice(2)]
+	changePair(try pairs.first() otherwise panic("empty"), n: 3)
+	(try pairs.get(1) otherwise panic("no pair")).1 = 4
+	showPair(exchange(try pairs.first() otherwise panic("empty"), value: twice(5)))
+	for pair in pairs 'pairs'
+		showPair(pair)
+	end 'pairs'
+end 'ofAnArray'
+
+function ofAFixedArray()
+	var rows = TwoRows from [made(11), made(12)]
+	change(rows.get(0), n: 13)
+	rows.get(1).1 = 14
+	show(rows.get(0))
+	show(rows.get(1))
+end 'ofAFixedArray'
+
+function ofAList()
+	var rows = RowList.create()
+	rows.append(made(21))
+	rows.append(made(22))
+	change(try rows.get(0) otherwise panic("no row"), n: 23)
+	(try rows.last() otherwise panic("empty")).0 = long("last")
+	show(try rows.get(0) otherwise panic("no row"))
+	show(try rows.get(1) otherwise panic("no row"))
+end 'ofAList'
+
+function ofAMap()
+	var rows = RowMap.create()
+	rows.upsert("a", value: made(31))
+	change(try rows.get("a") otherwise panic("no row"), n: 32)
+	(try rows.get("a") otherwise panic("no row")).0 = long("mapped")
+	show(exchange(try rows.get("a") otherwise panic("no row"), value: made(33)))
+	show(try rows.get("a") otherwise panic("no row"))
+	var pairs = PairMap.create()
+	pairs.upsert("a", value: twice(31))
+	(try pairs.get("a") otherwise panic("no pair")).1 = 32
+	showPair(try pairs.get("a") otherwise panic("no pair"))
+end 'ofAMap'
+
+function ofATable()
+	var table = RowTable.create()
+	let key = table.push(made(41))
+	var side = table.side(made(42))
+	change(table.get(key), n: 43)
+	side.get(key).0 = long("beside")
+	show(table.get(key))
+	show(side.get(key))
+end 'ofATable'
+
+function ofACell()
+	var cell = RowCell.create("row")
+	cell.fill(made(51))
+	change(cell.held(), n: 52)
+	cell.held().1 = 53
+	show(cell.held())
+end 'ofACell'
+
+function ofAUnion()
+	var shelf = RowShelf.make(Option.some(made(61)))
+	match shelf.lent() 'held'
+		some(mutates row) then change(row, n: 62)
+		none then panic("empty")
+	end 'held'
+	match shelf.lent() 'held'
+		some(row) then show(row)
+		none then panic("empty")
+	end 'held'
+	var pairs = PairShelf.make(Option.some(twice(61)))
+	match pairs.lent() 'held'
+		some(mutates pair) then changePair(pair, n: 62)
+		none then panic("empty")
+	end 'held'
+	match pairs.lent() 'held'
+		some(pair) then showPair(pair)
+		none then panic("empty")
+	end 'held'
+end 'ofAUnion'
+
+function main() returns ExitCode
+	ofAnArray()
+	ofAFixedArray()
+	ofAList()
+	ofAMap()
+	ofATable()
+	ofACell()
+	ofAUnion()
+	return 0
+end 'main'
+
+//> row 3 in text of its own that is long enough to lie on the heap 3
+//> row 4 in text of its own that is long enough to lie on the heap 4
+//> second in text of its own that is long enough to lie on the heap 6
+//> row 5 in text of its own that is long enough to lie on the heap 5
+//> 3 3
+//> 5 5
+//> 2 4
+//> row 13 in text of its own that is long enough to lie on the heap 13
+//> row 12 in text of its own that is long enough to lie on the heap 14
+//> row 23 in text of its own that is long enough to lie on the heap 23
+//> last in text of its own that is long enough to lie on the heap 22
+//> mapped in text of its own that is long enough to lie on the heap 32
+//> row 33 in text of its own that is long enough to lie on the heap 33
+//> 31 32
+//> row 43 in text of its own that is long enough to lie on the heap 43
+//> beside in text of its own that is long enough to lie on the heap 42
+//> row 52 in text of its own that is long enough to lie on the heap 53
+//> row 62 in text of its own that is long enough to lie on the heap 62
+//> 62 62

@@ -264,7 +264,8 @@ end 'orderArgs'
 // arguments come from them. An argument with no type and no error of its own, a call of a function whose declaration was
 // refused, leaves the call unjudged: its type arguments cannot be told from what is unknown, and the refusal is reported where
 // the function was declared. params are the type parameters that the call is to fix, result what it gives, of which the
-// context may say what messages the arguments hold (hintedArguments), and parts takes the arguments that hold some.
+// context may say what messages the arguments hold (hintedArguments), and parts takes the arguments that hold some, and
+// the literals, which are read for their parameters once the type arguments are known (closeArguments).
 function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, sets ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, ordered: ordered, errs: errs) then return false
@@ -275,8 +276,18 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	for i in 0 upto ordered.count() 'each'
 		let e = ordered.get(i)
 		if e == 0 then continue 'each'
+		let hint = hintAt(hints, index: i)
+		if hint == ast.noType and isWrittenForItsPlace(ms.tree(), e: e) 'literal'
+			// One that has no type alone waits for the other arguments to say it, and a lone one, which has none, is read
+			// as any value, which tells what is wrong with it.
+			if typesAlone(c, p: p, ms: ms, e: e, parts: parts, slot: i) or ordered.count() > 1 'kept'
+				noteLiteral(parts)
+				continue 'each'
+			end 'kept'
+			_ = try parts.pop() otherwise panic("checkedArgs: typesAlone added no part")
+		end 'literal'
 		let marks = marksBefore(c, ms: ms, node: e, joins: joins)
-		let t = checkExpecting(c, p: p, ms: ms, e: e, want: hintAt(hints, index: i), errs: errs, isHint: true)
+		let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
 		if joins then notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: marks, erred: failedSince(errs, mark: mark), slot: i)
 		if t != ast.noType then continue 'each'
 		if failedSince(errs, mark: mark) then break 'each'
@@ -314,7 +325,7 @@ function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if typed 'kept'
 		let before = parts.count()
 		notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: Option.some(from.clone()), erred: false, slot: slot)
-		if parts.count() == before then parts.push(JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from, c: c)), settled: true, slot: slot, statedAt: ast.noType))
+		if parts.count() == before then parts.push(JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from, c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e)))
 		if reachesRefused then noteReachesRefused(c)
 		return true
 	end 'kept'
@@ -871,8 +882,9 @@ end 'openArgs'
 // type arguments are known, then from the bounds again, which the result may have fixed a type of, and last from the bare
 // literals given them (inferRest): where the bounds leave a parameter to two bindings, only an argument or where the result
 // goes chooses. code is the refusal of a call that fixes some of them by none. erasable are
-// the parameters that may stay open (inferRest).
-function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, result ast.TypeID, erasable ast.TypeIDList, code String, sets args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
+// the parameters that may stay open (inferRest). parts are the arguments' (checkedArgs): a literal among them that has no
+// type alone is not read yet, and where the type arguments are not all fixed, what refuses it is told in place of that.
+function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, parts JoinedParts, result ast.TypeID, erasable ast.TypeIDList, code String, sets args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
 	args = openArgs(params.count())
 	let mark = errs.count()
 	joinDirectArgs(c, p: p, ms: ms, node: node, callee: callee, params: params, specs: specs, ordered: ordered, args: args, errs: errs)
@@ -887,7 +899,10 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	let spans = literalSpans(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered)
 	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentAdvice(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, args: args), spans: spans, undecided: undecided, erasable: erasable, code: code, errs: errs)
 	args = chosen
-	if failedSince(errs, mark: mark) then return false
+	if failedSince(errs, mark: mark) 'unfixed'
+		refuseWaitingLiteral(c, p: p, ms: ms, call: node, parts: parts, mark: mark, errs: errs)
+		return false
+	end 'unfixed'
 	return not refusesArgumentsApart(c, p: p, ms: ms, params: params, args: args, specs: specs, ordered: ordered, errs: errs)
 end 'infer'
 

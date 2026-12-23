@@ -1,0 +1,277 @@
+// Pins that a tuple is changed where it lies when it is lent on through an extension, an interface with an associated type,
+// a method of another type that may throw or fall back, and a generic type, and that a tuple made of lent ones reads them.
+// with: overwrites
+
+typealias Row = (String, Word)
+
+typealias Big = (Row, Word)
+
+interface Source uses T
+	function get() returns borrowed T
+	function open(mutates self) returns borrowed T
+end 'Source'
+
+interface Reads
+	function get() returns borrowed Row
+end 'Reads'
+
+interface Tries extends Reads
+	function tried(fail bool) returns borrowed Row throws ArrayError
+end 'Tries'
+
+type Ledger implements Source with Row, Tries
+	export var item as Row
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{item: made(n), n: n}
+	end 'make'
+
+	function get() returns borrowed Row
+		return item
+	end 'get'
+
+	function open(mutates self) returns borrowed Row
+		return item
+	end 'open'
+
+	function tried(fail bool) returns borrowed Row throws ArrayError
+		if fail then throw ArrayError.indexOutOfBounds
+		return item
+	end 'tried'
+
+	function counted() returns borrowed Big
+		return (item, n)
+	end 'counted'
+
+	function countedOfACall() returns borrowed Big
+		return (get(), n)
+	end 'countedOfACall'
+
+	function both(other Ledger) returns borrowed (Row, Row)
+		return (other.get(), get())
+	end 'both'
+
+	function twice() returns borrowed (Row, Row)
+		return (get(), item)
+	end 'twice'
+end 'Ledger'
+
+type Box uses T implements Source with T
+	export var item as T
+	export var rest as Array with T
+
+	static function make(consumes item T, consumes second T) returns Self
+		return Self{item: item, rest: [second]}
+	end 'make'
+
+	function get() returns borrowed T
+		return item
+	end 'get'
+
+	function open(mutates self) returns borrowed T
+		return try rest.get(0) otherwise panic("no row")
+	end 'open'
+end 'Box'
+
+typealias RowBox = Box with Row
+
+type Case
+	export var ledger as Ledger
+	export var box as RowBox
+
+	static function make() returns Self
+		return Self{ledger: Ledger.make(1), box: RowBox.make(made(2), second: made(3))}
+	end 'make'
+
+	function ofTheLedger() returns borrowed Row
+		return ledger.get()
+	end 'ofTheLedger'
+
+	function ofTheBox() returns borrowed Row
+		return box.get()
+	end 'ofTheBox'
+
+	function openOfTheBox(mutates self) returns borrowed Row
+		return box.open()
+	end 'openOfTheBox'
+
+	function either(left bool) returns borrowed Row
+		return ledger.get() if left else box.get()
+	end 'either'
+
+	function theLedger() returns borrowed Ledger
+		return ledger
+	end 'theLedger'
+
+	function theBox(mutates self) returns borrowed RowBox
+		return box
+	end 'theBox'
+
+	function tried(fail bool) returns borrowed Row throws ArrayError
+		return try ledger.tried(fail)
+	end 'tried'
+
+	function triedOrTheBox(fail bool) returns borrowed Row
+		return try ledger.tried(fail) otherwise box.get()
+	end 'triedOrTheBox'
+end 'Case'
+
+extension Source
+	function again() returns borrowed T
+		return self.get()
+	end 'again'
+
+	function openAgain(mutates self) returns borrowed T
+		return self.open()
+	end 'openAgain'
+end 'Source'
+
+extension Reads
+	function extended() returns borrowed Row
+		return self.get()
+	end 'extended'
+end 'Reads'
+
+extension Ledger
+	function ofItsField() returns borrowed Row
+		return self.item
+	end 'ofItsField'
+
+	function ofItsMethod(mutates self) returns borrowed Row
+		return self.get()
+	end 'ofItsMethod'
+end 'Ledger'
+
+function made(n Word) returns Row
+	return (long("item {n}"), n)
+end 'made'
+
+function shown(row Row) returns String
+	return "[{row.0} {row.1}]"
+end 'shown'
+
+function change(mutates row Row, n Word)
+	_ = overwrite()
+	row = made(n)
+end 'change'
+
+function throughABound(mutates source S, n Word) uses S where S implements Source with Row
+	change(source.open(), n: n)
+	change(source.openAgain(), n: n)
+	let got = source.get()
+	let again = source.again()
+	_ = overwrite()
+	print("{shown(got)}{shown(again)}{shown(source.open())}\n")
+end 'throughABound'
+
+function throughAValue(mutates source Source with Row, n Word)
+	change(source.open(), n: n)
+	change(source.openAgain(), n: n)
+	let got = source.get()
+	let again = source.again()
+	_ = overwrite()
+	print("{shown(got)}{shown(again)}{shown(source.open())}\n")
+end 'throughAValue'
+
+function exchanged(mutates source Source with T, consumes value T) uses T returns T
+	return exchange(source.open(), value: value)
+end 'exchanged'
+
+function triedOrGot(source Tries) returns borrowed Row
+	return try source.tried(false) otherwise source.get()
+end 'triedOrGot'
+
+function ofTries(source Tries, other Row) returns String
+	let failed = try source.tried(true) otherwise other
+	let held = try source.tried(false) otherwise other
+	let got = source.get()
+	let fellBack = try source.tried(true) otherwise source.get()
+	_ = overwrite()
+	return "{shown(failed)}{shown(held)}{shown(got)}{shown(fellBack)}{shown(triedOrGot(source))}"
+end 'ofTries'
+
+function ofBig(big Big) returns String
+	_ = overwrite()
+	return "{shown(big.0)}{big.1}"
+end 'ofBig'
+
+function ofTwo(two (Row, Row)) returns String
+	_ = overwrite()
+	return "{shown(two.0)}{shown(two.1)}"
+end 'ofTwo'
+
+function ofALedger()
+	var ledger = Ledger.make(1)
+	change(ledger.ofItsField(), n: 2)
+	print("{shown(ledger.item)}")
+	change(ledger.ofItsMethod(), n: 3)
+	print("{shown(ledger.item)}{ofBig(ledger.counted())}{ofBig(ledger.countedOfACall())}{ofTwo(ledger.twice())}")
+	let counted = ledger.countedOfACall()
+	let both = ledger.both(ledger)
+	print("{ofBig(counted)}{ofTwo(both)}\n")
+	throughABound(ledger, n: 4)
+	print("{shown(ledger.item)}\n")
+	print("{ofTries(ledger, other: made(30))}{shown(ledger.extended())}\n")
+end 'ofALedger'
+
+function ofAGenericType()
+	var box = RowBox.make(made(5), second: made(6))
+	change(box.get(), n: 7)
+	change(box.open(), n: 8)
+	throughABound(box, n: 9)
+	print("{shown(box.item)}\n")
+end 'ofAGenericType'
+
+function ofAnotherType()
+	var outer = Case.make()
+	change(outer.ofTheLedger(), n: 12)
+	change(outer.ofTheBox(), n: 13)
+	change(outer.openOfTheBox(), n: 14)
+	print("{shown(outer.ledger.item)}{shown(outer.box.item)}{shown(outer.box.open())}\n")
+	change(outer.either(true), n: 15)
+	change(outer.either(false), n: 16)
+	print("{shown(outer.ledger.item)}{shown(outer.box.item)}\n")
+	change(outer.theLedger().get(), n: 17)
+	change(outer.theBox().get(), n: 18)
+	change(outer.theBox().open(), n: 19)
+	print("{shown(outer.ofTheLedger())}{shown(outer.ofTheBox())}{shown(outer.openOfTheBox())}\n")
+	change(try outer.tried(false) otherwise panic("failed"), n: 20)
+	print("{shown(outer.ofTheLedger())}{shown(outer.triedOrTheBox(true))}{shown(outer.triedOrTheBox(false))}\n")
+	let fellBack = outer.triedOrTheBox(true)
+	let caught = try outer.tried(true) otherwise outer.triedOrTheBox(false)
+	_ = overwrite()
+	print("{shown(fellBack)}{shown(caught)}\n")
+end 'ofAnotherType'
+
+function ofAnInterfaceValue()
+	var ledger = Ledger.make(21) as Source with Row
+	throughAValue(ledger, n: 22)
+	var box = RowBox.make(made(23), second: made(24)) as Source with Row
+	throughAValue(box, n: 25)
+	let old = exchanged(box, value: made(26))
+	print("{shown(old)}{shown(box.open())}{shown(box.get())}\n")
+end 'ofAnInterfaceValue'
+
+function main() returns ExitCode
+	ofALedger()
+	ofAGenericType()
+	ofAnotherType()
+	ofAnInterfaceValue()
+	return 0
+end 'main'
+
+//> [item 2 in text of its own that is long enough to lie on the heap 2][item 3 in text of its own that is long enough to lie on the heap 3][item 3 in text of its own that is long enough to lie on the heap 3]1[item 3 in text of its own that is long enough to lie on the heap 3]1[item 3 in text of its own that is long enough to lie on the heap 3][item 3 in text of its own that is long enough to lie on the heap 3][item 3 in text of its own that is long enough to lie on the heap 3]1[item 3 in text of its own that is long enough to lie on the heap 3][item 3 in text of its own that is long enough to lie on the heap 3]
+//> [item 4 in text of its own that is long enough to lie on the heap 4][item 4 in text of its own that is long enough to lie on the heap 4][item 4 in text of its own that is long enough to lie on the heap 4]
+//> [item 4 in text of its own that is long enough to lie on the heap 4]
+//> [item 30 in text of its own that is long enough to lie on the heap 30][item 4 in text of its own that is long enough to lie on the heap 4][item 4 in text of its own that is long enough to lie on the heap 4][item 4 in text of its own that is long enough to lie on the heap 4][item 4 in text of its own that is long enough to lie on the heap 4][item 4 in text of its own that is long enough to lie on the heap 4]
+//> [item 7 in text of its own that is long enough to lie on the heap 7][item 7 in text of its own that is long enough to lie on the heap 7][item 9 in text of its own that is long enough to lie on the heap 9]
+//> [item 7 in text of its own that is long enough to lie on the heap 7]
+//> [item 12 in text of its own that is long enough to lie on the heap 12][item 13 in text of its own that is long enough to lie on the heap 13][item 14 in text of its own that is long enough to lie on the heap 14]
+//> [item 15 in text of its own that is long enough to lie on the heap 15][item 16 in text of its own that is long enough to lie on the heap 16]
+//> [item 17 in text of its own that is long enough to lie on the heap 17][item 18 in text of its own that is long enough to lie on the heap 18][item 19 in text of its own that is long enough to lie on the heap 19]
+//> [item 20 in text of its own that is long enough to lie on the heap 20][item 18 in text of its own that is long enough to lie on the heap 18][item 20 in text of its own that is long enough to lie on the heap 20]
+//> [item 18 in text of its own that is long enough to lie on the heap 18][item 20 in text of its own that is long enough to lie on the heap 20]
+//> [item 22 in text of its own that is long enough to lie on the heap 22][item 22 in text of its own that is long enough to lie on the heap 22][item 22 in text of its own that is long enough to lie on the heap 22]
+//> [item 23 in text of its own that is long enough to lie on the heap 23][item 23 in text of its own that is long enough to lie on the heap 23][item 25 in text of its own that is long enough to lie on the heap 25]
+//> [item 25 in text of its own that is long enough to lie on the heap 25][item 26 in text of its own that is long enough to lie on the heap 26][item 23 in text of its own that is long enough to lie on the heap 23]

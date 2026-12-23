@@ -898,9 +898,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
   where they lend: a method whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a
   change through it is `E2013`, saying so), one whose declared result is a String (a view of bytes; a generic method's `T`
-  is not one, at any instance) or a tuple (a box of borrows), a place reached through a `let` field, the contents of a
-  frozen value, a place in a parameter, and a built-in that lends a view. A read through the address is the load the
-  value's read was. What a change selects from a place that a call lends is judged as the same selection from a variable
+  is not one, at any instance), a place reached through a `let` field, the contents of a frozen value, a place in a
+  parameter, a tuple written in a `return` (see "Tuples"), and a built-in that lends a view. A read through the address is
+  the load the value's read was. What a change selects from a place that a call lends is judged as the same selection from a variable
   is: through a `let` field it is `E2013`, and in a frozen value's contents `E3197`, whatever the lend allows, and the
   same holds where a further call of a chain takes such a selection as its receiver.
   A conformance, of the type's declaration or of an extension in any module, changes nothing of how the method lends: a
@@ -918,12 +918,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   function value, a copy of a reference, and a try that gives a value on a failure are none (`E3926`), returned alone or
   by a branch of a conditional or a `match`; a try that leaves on a failure gives the place it lends. The place is of the declared result's type, held alike and with its range
   (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
-  widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. No tuple is lent
-  to be changed (`ast.lendsTupleToChange`), since a tuple is lent as a box of borrows, which are read-only: a `mutates
-  self` method or requirement whose result is a tuple is `E9000` at its name, whatever it returns and however its callers
-  use what it lends (lend each place from a method of its own, or drop `mutates` to lend the tuple to be read). Where the
-  declared result is no tuple and an instance of generic code makes it one, a `T` bound to a tuple or an associated type
-  that one binds, a build refuses the method at that instance, naming it (`check` accepts it). The call passes its
+  widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. A tuple that
+  lies in `self` is lent to be changed as any other value is, and so is one that an instance of generic code makes of a `T`
+  or of an associated type. A tuple written in a `return` (`return (name, count)`) is a box of borrows made in the method,
+  which has no place that a change could reach, so it is `E3926`, alone or in a branch: return a tuple of `self`, lend each
+  item from a method of its own, or take `self` as a `let` to lend the tuple to be read. The call passes its
   receiver `mutates`, so the receiver must be a variable that may change, and the place holds the receiver, and nothing
   else, as long as the caller uses it: changing the receiver while an assignment's value or a later argument is computed,
   and two places it lends passed `mutates` to one call, are `E3186`. The callee returns the address of the place's word,
@@ -1566,7 +1565,13 @@ end 'wrap'
   the result goes, or an argument whose type names it, fixes it, and a bare literal never chooses between the two. The
   order is the arguments, the bounds, where the result goes and the bounds again, so the order of the `where` clauses never decides.
   With nothing else to go by the call is `E3179` (`E3162`
-  for a user-declared static called through a generic type's bare name), and where two bindings are the reason it names both. A static called through the bare name (`Box.probe()`) may leave
+  for a user-declared static called through a generic type's bare name), and where two bindings are the reason it names both.
+  A tuple, array, map or byte string literal given as an argument, or a conditional or a match that gives one, takes part
+  in that with the type it has by itself, and where the type arguments then make its parameter another type, it is typed
+  again as where that type is written: `exchange(e, value: ("food", 12))` over an `e` of `(String, Amount)`. One with no
+  type by itself, a conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. A
+  type of bare numbers that a literal has by itself is one no place states, and no other literal is typed as it.
+  A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service
   made where nothing names its instance leaves a parameter open in the same way, and takes the instance of a message it is
@@ -1919,12 +1924,15 @@ end 'main'
   captured by a tuple). It is
   lowered with no box: the caller passes a frame area laid out as the tuple's box after the arguments (`ir.FrameArea`,
   `ast.lentTupleElements`), the function writes the borrows there, a view's words among them, and returns it, and a call
-  through a requirement or an interface's table does the same at the instance it calls. The area is of the call's place in the
+  through a requirement or an interface's table does the same at the instance it calls. A tuple that lies in `self` and
+  that the method lends by address (`ast.lendsByAddress`) is written in no area: the method returns the address of the place
+  that holds it, as for any other value, and a requirement met by such a method, but lending no place to be changed, calls it
+  through a stub that fills the area. The area is of the call's place in the
   code, so it holds what the last run of that call gave and no more, also where a coroutine runs it, which writes there when it
   finishes. Whatever holds a lent tuple past the expression that gives it
   is a local, and it copies the borrows to an area of its own (`ir.keepLent`): a variable that is given another (`z =
   turned(z)` in a loop) holds them until it is given the next, and what was bound to it before (`let a = try f() otherwise z`)
-  keeps what `z` had. A `let` of what a call just gave reads the call's area, since that call runs again only once the `let`
+  keeps what `z` had. A `let` of what a call just wrote in its area reads it there, since that call runs again only once the `let`
   has ended, unless the tuple holds an interface value, which may be the box of a variable of the caller's: then it is copied
   too. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a match's payload, are read where
   they lie, and the variable of a `for mutates` or of a

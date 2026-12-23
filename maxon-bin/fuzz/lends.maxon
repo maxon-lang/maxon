@@ -9,6 +9,8 @@
 enum LentWord
 	text
 	pair
+	// tuple is a String and a number, whose items are changed where they lie.
+	tuple
 	tag
 	level
 	spot
@@ -85,6 +87,9 @@ let lentWriteForms = 5 as Count
 
 let wholeWriteForms = 3 as Count
 
+// tupleWriteForms are the forms of a write as tupleDrawn draws them, each of an item's twice.
+let tupleWriteForms = [0, 1, 2, 3, 4, 3, 4] as project.CountList
+
 // lentOneIn is the share of the draws that lend an array, or whose receiver may only be read, as 1 in this many.
 let lentOneIn = 4 as Count
 
@@ -131,7 +136,7 @@ type LentDraw
 	var sealed as bool
 
 	static function draw(mutates rng Rand) returns LentDraw
-		let words = [LentWord.text, LentWord.pair, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue]
+		let words = [LentWord.text, LentWord.pair, LentWord.tuple, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue]
 		let word = try words.get(rng.pick(words.count())) otherwise panic("fuzz: a draw past the lent words")
 		let listed = rng.pick(lentOneIn) == 0
 		let places = LentPlace.allCases
@@ -310,8 +315,11 @@ function convertible(word LentWord) returns bool
 end 'convertible'
 
 function managedWord(word LentWord) returns bool
-	return word == LentWord.text or word == LentWord.pair or word == LentWord.nodes
+	return word == LentWord.text or partWords.contains(word) or word == LentWord.nodes
 end 'managedWord'
+
+// partWords are the words whose value is a record or a tuple: a part of one is changed where it lies, and no string holds one.
+let partWords = [LentWord.pair, LentWord.tuple]
 
 // Lending is a case's lender: its draw, and the number that names what the case declares.
 type Lending
@@ -402,6 +410,7 @@ function wordType(word LentWord) returns String
 	return match word 'word'
 		text gives "String"
 		pair gives "Pair"
+		tuple gives "Duo"
 		tag gives "Tag"
 		level gives "Level"
 		spot gives "Spot"
@@ -436,6 +445,8 @@ function wordValue(word LentWord, k Count) returns String
 	return match word 'word'
 		text gives made("w{k}")
 		pair gives "Pair.make({k})"
+		// Named, since a call of generic code gives a bare literal no type to take.
+		tuple gives "(({made("w{k}")}, {k}2) {kwAs} {wordType(word)})"
 		tag gives "{k}01"
 		level gives "{k}1"
 		spot gives "{k mod 4}"
@@ -484,6 +495,7 @@ function wordRead(word LentWord, e String) returns String
 	return match word 'word'
 		text gives "digestText({e})"
 		pair gives "digestText({e}.left)"
+		tuple gives "duoRead({e})"
 		tag or
 		level or
 		spot or
@@ -894,10 +906,9 @@ function ownHelpers(l Lending) returns Blocks
 	return [block("{kwFunction} {l.helper("Put")}({kwMutates} x {held}, {kwConsumes} to {held})", label: l.helper("Put"), body: ["x = to"]), block("{kwFunction} {l.helper("Look")}(x {given}, n Tag){givingTag()}", label: l.helper("Look"), body: joined(lentReads(l, e: "x"), after: ["{kwReturn} n"])), block("{kwFunction} {l.helper("Fill")}({kwMutates} x {given}, pick Tag){givingTag()}", label: l.helper("Fill"), body: ["x = {lentValue(l, k: changedValue)}", "{kwReturn} 5"]), receiverFunction(l, name: l.helper("Change"), returned: givingTag(), body: change)]
 end 'ownHelpers'
 
-// lentWrites is the statement that writes the value numbered k through a lend, in one of lentWriteForms: a call that takes the
-// place 'mutates', an exchange, or a change of a part of a record or an array.
-function lentWrites(l Lending, k Count, form Count) returns String
-	let place = selection(l, root: "s")
+// lentWrites is the statement that writes the value numbered k to place, what a lend gave, in one of lentWriteForms: a call
+// that takes the place 'mutates', an exchange, or a change of a part of a record, a tuple or an array.
+function lentWrites(l Lending, place String, k Count, form Count) returns String
 	let value = innerValue(l, k: k)
 	if form == 1 then return "{l.helper("Put")}({place}, to: {value})"
 	if form == 2 'exchanged'
@@ -909,9 +920,34 @@ function lentWrites(l Lending, k Count, form Count) returns String
 		if form != wholeWriteForms then return "{place}.clear()"
 		return "{place}.push({rowValue(l, k: k) if l.d.deep else wordValue(l.d.word, k: k)})"
 	end 'listed'
-	if form >= wholeWriteForms and l.d.word == LentWord.pair then return "{place}.left = {made("left {k}")}" if form == wholeWriteForms else "grow({place}.left)"
+	if form >= wholeWriteForms and partWords.contains(l.d.word) then return partWritten(l.d.word, place: place, k: k, form: form)
 	return "put({place}, to: {value})"
 end 'lentWrites'
+
+// partWritten is the statement that changes a part of the record or the tuple at place: its String, or a tuple's number.
+function partWritten(word LentWord, place String, k Count, form Count) returns String
+	let first = form == wholeWriteForms
+	if word == LentWord.tuple then return "{place}.0 = {made("left {k}")}" if first else "{place}.1 = {k}9"
+	return "{place}.left = {made("left {k}")}" if first else "grow({place}.left)"
+end 'partWritten'
+
+// writtenAndHeld is the write through the lend, made to a copy of what the lend gave too, and then a read of the owner's place
+// that must give what one of the copy does. A change that the lowering loses leaves the executable and the interpreter alike,
+// so only the copy shows it. An array is not held so.
+function writtenAndHeld(l Lending, k Count, form Count) returns StringList
+	let lent = selection(l, root: "s")
+	let write = lentWrites(l, place: lent, k: k, form: form)
+	if l.d.listed then return [write]
+	var owner = lent.clone()
+	// A caller that names the receiver by an interface alone reads the place through the lend, as one does whose function does
+	// not see the array a view is over.
+	if not l.d.abstract() and l.d.place != LentPlace.view 'named'
+		let place = placeOf(l, root: "s")
+		owner = "{place}.{keptField}" if l.d.tailed() else place
+	end 'named'
+	let held = mustRead(quoted(braced(wordRead(l.d.word, e: owner))), want: braced(wordRead(l.d.word, e: "want")))
+	return ["{kwVar} want = {copiedIf(lent, calm: l.d.managed())}", write, lentWrites(l, place: "want", k: k, form: form), held]
+end 'writtenAndHeld'
 
 // receiverChanged is the statement that changes the receiver root, its place being given the value numbered changedValue.
 function receiverChanged(l Lending, root String, change LentChange) returns String
@@ -1020,17 +1056,31 @@ end 'lendConvertedCase'
 // lendWrittenCase writes through a lend and reads the place back, through the lend and where it lies. It is E2013 where the
 // caller may only read the receiver, and where the method lends no place that the caller could write. Calmed, the receiver may
 // change and the method lends the place to be changed.
-function lendWrittenCase(d CaseDraw, number Count, calm bool) returns CaseText
-	var s = d.lent.clone()
+function lendWrittenCase(lent LentDraw, number Count, calm bool) returns CaseText
+	var s = lent.clone()
 	s.converts = 0
 	s.settle()
 	let ruled = not s.writable()
 	if ruled and calm then s.settleWritable()
 	let l = Lending.make(s, number: number)
 	let read = lentReads(l, e: lend(l, root: "s"))
-	let lines = joined(joined(read, after: [lentWrites(l, k: changedValue, form: s.write)]), after: read)
+	let lines = joined(joined(read, after: writtenAndHeld(l, k: changedValue, form: s.write)), after: read)
 	return staged(l, use: LendUse.coded(lines, facts: "written through", ruled: ruled, breaks: false, code: diag.errAssignToImmutable))
 end 'lendWrittenCase'
+
+// tupleDrawn is lent as a draw of a write of a tuple, lent mostly by a generic type, whose result only an instance makes a
+// tuple, and mostly of an item: among all that lendWritten draws these are too rare for a run of the lane to meet them.
+function tupleDrawn(lent LentDraw) returns LentDraw
+	var s = lent.clone()
+	s.word = LentWord.tuple
+	s.listed = false
+	let forms = tupleWriteForms.count()
+	s.write = try tupleWriteForms.get(s.formOf(forms)) otherwise panic("fuzz: a form past the writes of a tuple")
+	// Which of four the reach is, and of its two generic ones, from the rest of the form.
+	let reach = s.formAfter(forms, count: 8)
+	if reach mod 4 != 0 then s.reach = LentReach.generic if reach < 4 else LentReach.genericChain
+	return s
+end 'tupleDrawn'
 
 // SealedUse is what a case does with what a seal makes read-only: writes it, writes an element of the array it is, assigns the
 // field selected from a lend, or only reads it.
@@ -1094,7 +1144,7 @@ function lendSealedCase(d CaseDraw, number Count, calm bool, seals LentSeals) re
 	let l = Lending.make(s, number: number)
 	let read = innerReads(l, e: selection(l, root: "s"))
 	let write = match use 'write'
-		written gives [lentWrites(l, k: changedValue, form: s.write)]
+		written gives writtenAndHeld(l, k: changedValue, form: s.write)
 		element gives ["put({cellOf(selection(l, root: "s"), index: middleIndex)}, to: {wordValue(s.word, k: changedValue)})"]
 		assigned gives ["{selection(l, root: "s")} = {innerValue(l, k: changedValue)}"]
 		read gives StringList.create(0)
@@ -1174,7 +1224,7 @@ function lendHeldCase(d CaseDraw, number Count, calm bool) returns CaseText
 	var s = d.lent.clone()
 	let holds = HeldBy.allCases
 	var by = try holds.get(s.formOf(holds.count())) otherwise panic("fuzz: a form past what holds a lend")
-	if by == HeldBy.part and (s.listed or s.word == LentWord.pair) then by = HeldBy.argument
+	if by == HeldBy.part and (s.listed or partWords.contains(s.word)) then by = HeldBy.argument
 	if d.changes or by == HeldBy.argument or by == HeldBy.part then s.fixed = false
 	s.settle()
 	if s.place == LentPlace.view then return lendViewCase(Lending.make(s, number: number), d: d, calm: calm)
@@ -1626,16 +1676,16 @@ function lendWalkedCase(d CaseDraw, number Count, calm bool) returns CaseText
 	return out
 end 'lendWalkedCase'
 
-// elementWritten changes the variable of a for mutates, whole or, of a record, in a part.
+// elementWritten changes the variable of a for mutates, whole or, of a record or a tuple, in a part.
 function elementWritten(d LentDraw) returns String
 	let value = wordValue(d.word, k: laterValue)
 	if d.write == 1 then return "put(x, to: {value})"
-	if writesPart(d) then return "x.left = {made("left")}"
+	if writesPart(d) then return partWritten(d.word, place: "x", k: laterValue, form: d.write)
 	return "x = {value}"
 end 'elementWritten'
 
 function writesPart(d LentDraw) returns bool
-	return d.write >= wholeWriteForms and d.word == LentWord.pair
+	return d.write >= wholeWriteForms and partWords.contains(d.word)
 end 'writesPart'
 
 function walkChanged(a WalkedArray, readsAfter bool, calm bool) returns LendUse
@@ -1663,8 +1713,8 @@ function walkBesideArray(a WalkedArray, d CaseDraw, calm bool) returns LendUse
 	return LendUse.held(lines, facts: "passed to be changed beside {whose}", ruled: d.changes, breaks: d.changes)
 end 'walkBesideArray'
 
-// walkBesideLet holds the first element, which the loop's first pass changes. A change of a part of a record leaves the record
-// where it is, so a read of it then reads nothing freed.
+// walkBesideLet holds the first element, which the loop's first pass changes. A change of a part of a record or a tuple leaves
+// it where it is, so a read of it then reads nothing freed.
 function walkBesideLet(a WalkedArray, d CaseDraw, calm bool) returns LendUse
 	let managed = managedWord(a.l.d.word)
 	let held = printed(wordRead(a.l.d.word, e: "h"))

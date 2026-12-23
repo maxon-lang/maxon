@@ -1,0 +1,123 @@
+// Pins that a generic type lends on what a requirement of its bound lends, to be read and to be changed, through wrappers of
+// wrappers, whether the conformer lends a field or a tuple it makes.
+// with: overwrites
+
+typealias Row = (String, Word)
+
+interface Reads
+	function lent() returns borrowed Row
+end 'Reads'
+
+interface Writes
+	function open(mutates self) returns borrowed Row
+end 'Writes'
+
+type Whole implements Reads, Writes
+	export var item as Row
+
+	static function make(n Word) returns Self
+		return Self{item: made(n)}
+	end 'make'
+
+	function lent() returns borrowed Row
+		return item
+	end 'lent'
+
+	function open(mutates self) returns borrowed Row
+		return item
+	end 'open'
+end 'Whole'
+
+type Parts implements Reads
+	export var name as String
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{name: long("item {n}"), n: n}
+	end 'make'
+
+	function lent() returns borrowed Row
+		return (name, n)
+	end 'lent'
+end 'Parts'
+
+type ReadWrapper uses X implements Reads where X implements Reads
+	export var inner as X
+
+	static function make(consumes inner X) returns Self
+		return Self{inner: inner}
+	end 'make'
+
+	function lent() returns borrowed Row
+		return inner.lent()
+	end 'lent'
+end 'ReadWrapper'
+
+type WriteWrapper uses X implements Writes where X implements Writes
+	export var inner as X
+
+	static function make(consumes inner X) returns Self
+		return Self{inner: inner}
+	end 'make'
+
+	function open(mutates self) returns borrowed Row
+		return inner.open()
+	end 'open'
+end 'WriteWrapper'
+
+typealias OfWhole = ReadWrapper with Whole
+
+typealias OfParts = ReadWrapper with Parts
+
+typealias OfOfWhole = ReadWrapper with OfWhole
+
+typealias Writer = WriteWrapper with Whole
+
+typealias WriterOfWriter = WriteWrapper with Writer
+
+typealias Readers = Array with Reads
+
+function made(n Word) returns Row
+	return (long("item {n}"), n)
+end 'made'
+
+function shown(row Row) returns String
+	return "[{row.0} {row.1}]"
+end 'shown'
+
+function change(mutates row Row, n Word)
+	_ = overwrite()
+	row = made(n)
+end 'change'
+
+function ofABound(reader X) uses X returns String where X implements Reads
+	let lent = reader.lent()
+	_ = overwrite()
+	return "{shown(lent)}{shown(reader.lent())}"
+end 'ofABound'
+
+function ofAValue(reader Reads) returns String
+	let lent = reader.lent()
+	_ = overwrite()
+	return "{shown(lent)}{reader.lent().1}"
+end 'ofAValue'
+
+function main() returns ExitCode
+	print("{ofABound(OfWhole.make(Whole.make(1)))}{ofABound(OfParts.make(Parts.make(2)))}{ofABound(OfOfWhole.make(OfWhole.make(Whole.make(3))))}\n")
+	print("{ofAValue(OfWhole.make(Whole.make(1)))}{ofAValue(OfParts.make(Parts.make(2)))}{ofAValue(OfOfWhole.make(OfWhole.make(Whole.make(3))))}\n")
+	var writer = WriterOfWriter.make(Writer.make(Whole.make(4)))
+	change(writer.open(), n: 5)
+	writer.open().1 = 7
+	print("{shown(writer.inner.inner.item)}\n")
+	let readers = [Whole.make(8) as Reads, Parts.make(9) as Reads, OfParts.make(Parts.make(10)) as Reads] as Readers
+	for reader in readers 'readers'
+		print("{ofAValue(reader)}")
+	end 'readers'
+	print("\n")
+	return 0
+end 'main'
+
+//> [item 1 in text of its own that is long enough to lie on the heap 1][item 1 in text of its own that is long enough to lie on the heap 1][item 2 in text of its own that is long enough to lie on the heap 2][item 2 in text of its own that is long enough to lie on the heap 2][item 3 in text of its own that is long enough to lie on the heap 3][item 3 in text of its own that is long enough to lie on the heap 3]
+//> [item 1 in text of its own that is long enough to lie on the heap 1]1[item 2 in text of its own that is long enough to lie on the heap 2]2[item 3 in text of its own that is long enough to lie on the heap 3]3
+//> [item 5 in text of its own that is long enough to lie on the heap 7]
+//> [item 8 in text of its own that is long enough to lie on the heap 8]8[item 9 in text of its own that is long enough to lie on the heap 9]9[item 10 in text of its own that is long enough to lie on the heap 10]10

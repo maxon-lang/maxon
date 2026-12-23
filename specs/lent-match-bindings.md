@@ -20,7 +20,8 @@ A binding of a `match` that does not consume its subject owns nothing: it stands
   held in place.
 - **While the arm runs** its subject is not changed, and while the caller holds the result what lent it is not.
 
-Each case here is a program that is refused. The programs that are accepted are in the corpus.
+Each `error.` case here is a program that is refused. The programs that are accepted are in the corpus, but for a tuple that
+only an instance makes, the last case.
 
 ## Tests
 
@@ -1272,9 +1273,9 @@ end 'main'
 error E3926: specs/lent-match-bindings/error.the-subject-is-a-let-bound-to-a-borrowed-result.maxon:29:26: 'r' is part of the subject of its 'match': 'changed' lends a place to be changed, which lies in 'self', and 'it' lies in 'it'; match on the call that 'it' is bound to in place of 'it', or declare 'returns T' to give a value
 ```
 
-<!-- test: error.a-tuple-that-only-an-instance-makes-is-lent-to-be-changed -->
+<!-- test: a-tuple-that-only-an-instance-makes-is-lent-to-be-changed -->
 ### A tuple that only an instance makes, lent to be changed
-The method and each payload it binds take `mutates`, and lending to be read takes neither.
+The tuple lies behind the payload that `mutates` binds, so the caller changes it where it lies.
 
 ```maxon
 union Slot uses T
@@ -1313,10 +1314,14 @@ typealias PairCase = Case with Pair
 
 function main() returns ExitCode
 	var pair = PairCase.of(("a", 1))
+	pair.lent().0 = "a text long enough to lie on the heap"
+	let old = exchange(pair.lent().1, value: 2)
+	print("{old} {pair.lent().0}\n")
 	print("{pair.lent().1}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E9000: specs/lent-match-bindings/error.a-tuple-that-only-an-instance-makes-is-lent-to-be-changed.maxon:22:11: 'lent' lends a tuple to be changed for a 'Case with (String, Count)', whose result is the tuple '(String, Count)', and a tuple, a box of borrows, is lent only to be read; lend each place from a method of its own, or drop 'mutates', from the method and from each payload it binds, to lend the tuple to be read
+```stdout
+1 a text long enough to lie on the heap
+2
 ```

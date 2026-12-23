@@ -1118,6 +1118,8 @@ function lentValueOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if refusesBranchesUnderTry(o, p: p, ms: ms, e: e) then return
 	let flight = o.inFlight.count()
 	if ms.tree().kindOf(e) == ast.NodeKind.tupleExpr 'tuple'
+		let walk = returnWalk(o, p: p, ms: ms, value: e)
+		if walk.changing and refusesForm(o, p: p, ms: ms, e: e, walk: walk) then return
 		let lent = lentTupleOwn(o, p: p, ms: ms, e: e, s: s)
 		leaveByReturn(o, p: p, ms: ms, st: at.st, flight: flight, s: lent)
 		return
@@ -1164,12 +1166,10 @@ function refusesBranchesUnderTry(mutates o Ownership, p ast.Project, mutates ms 
 	return false
 end 'refusesBranchesUnderTry'
 
-// lendsToBeChanged is whether the function being checked lends the place it returns to be changed (ast.lendsToChange). One
-// that would so lend a tuple is refused at its declaration, and its returns are judged as a lend to be read, so that they
-// report nothing that would follow from the refusal.
-function lendsToBeChanged(o Ownership, p ast.Project, mutates ms ast.ModuleState) returns bool
+// lendsToBeChanged is whether the function being checked lends the place it returns to be changed (ast.lendsToChange).
+function lendsToBeChanged(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn)
-	return ast.lendsToChange(entry.result, selfConv: entry.selfConv) and not ast.lendsTupleToChange(ms.types, reads: p.types, result: entry.result, selfConv: entry.selfConv, t: entry.retTy)
+	return ast.lendsToChange(entry.result, selfConv: entry.selfConv)
 end 'lendsToBeChanged'
 
 // failOfFunction refuses at e what the function being checked does, in a message that words follow its name.
@@ -1523,8 +1523,13 @@ function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 end 'lentTupleOwn'
 
 // refusesForm refuses e, a place returned to be changed, where the form it is written in gives no place that a change could
-// reach, and says whether it did: a value put in a box, and a try that gives a value on a failure.
+// reach, and says whether it did: a tuple literal, a value put in a box, and a try that gives a value on a failure.
 function refusesForm(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk) returns bool
+	if ms.tree().kindOf(e) == ast.NodeKind.tupleExpr 'tuple'
+		let others = "lend each item from a method of its own, or take 'self' as a let to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: 0 as ast.NodeID) else "or lend each item from a method of its own"
+		refuseReturn(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and this tuple is made here, a box of borrows with no place of its own that a change could reach; return a tuple that lies in 'self', {others}")
+		return true
+	end 'tuple'
 	if ast.boxedTo(o.c.typing, node: e) != ast.noType 'boxed'
 		refuseReturn(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: walk.code, msg: "'{walk.fnName}' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value")
 		return true

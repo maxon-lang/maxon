@@ -5272,7 +5272,7 @@ the words in a frame area of its own, which every store to it copies into (`Lowe
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
 result) holds the lender's address, but for a lent value whose words may be written again: an interface value's box is copied
 to a frame box of the local's own, a view's words to an area of the local's own, and a lent tuple's borrows likewise
-(`keepLent`, `ast.LentForm`). A tuple or an interface value that a call just wrote in its site's area is read where it lies
+(`keepLent`, `storeLocal`, `ast.LentForm`). A tuple or an interface value that a call just wrote in its site's area is read where it lies
 (`lendsInArea`), and so are an element that
 `get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
 the checker holds while they are lent. The variable of
@@ -5475,10 +5475,10 @@ runtime each implement the entries. The element is always visible in the call:
   allocator see nothing new. A tuple, a view or an interface value is instead the address of words that live as long as what
   the result borrows, and a function that returns one takes the address of an area of its caller's after its arguments
   (`ast.takesResultArea`, decided by the type alone, so that every function that meets a requirement is called the same way).
-  A tuple is written in the area, and returned as it, whoever lends it: its words as its box holds them, each interface
+  A tuple is written in the area, and returned as it: its words as its box holds them, each interface
   value among its elements in an inner box of the area (`maxon-bin/ir/lenttuples.maxon`). A view's three words, or the words
-  of an interface value's box, are copied to the area in the same way, but by a function that lends by address
-  (`ast.lendsByAddress`), which returns the lender's address and leaves the area unwritten.
+  of an interface value's box, are copied to the area in the same way. A function that lends by address
+  (`ast.lendsByAddress`) returns the address of the lender's place, a tuple's too, and leaves the area unwritten.
   The area belongs to the call's site, an `async` call's included, whose promise is tied, and the copy owns nothing: it is
   never dropped or counted. The interpreter holds such a return to giving a live value that an owner still holds, or
   one that the function was lent, itself or as a part of a lent tuple or interface value (`interp.lentByCaller`), which a
