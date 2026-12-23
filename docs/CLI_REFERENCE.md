@@ -1,7 +1,7 @@
 # Maxon CLI Reference
 
-The commands of the compiler (`maxon`, built from `maxon-bin/`), their flags, the targets, and what the old compiler had that
-this one does not yet. The compiler is described in `COMPILER.md`.
+The commands of the compiler (`maxon`, built from `maxon-bin/`), their flags, and the targets. The compiler is described in
+`COMPILER.md`.
 
 ## Commands
 
@@ -92,7 +92,7 @@ define compiles the module again, and every module that names it, and a module o
 `build`, `run` and `test` write the debug info of the program they build beside its executable, as `<out>.mxdbg`, and leave the executable byte for byte the one a build without it makes; `--no-debug-info` writes none, as does `debug_info = false` in the project file. `corpus` writes it only under `--debug-info` (see "Debug info" in COMPILER.md).
 `--coverage` (on `build`) builds an executable that counts the statements and the branch arms of the program's own modules that it runs (the library's and the runtime's have none: see "Coverage" in COMPILER.md), and writes the counts, when it ends by main's return, `Process.exit`, a panic or a fault, to `<out>.mxcov` (`foo.exe` writes `foo.exe.mxcov`), which `maxon coverage` reads with the sidecar. It needs the sidecar, so `--coverage` with `--no-debug-info` is refused, as is `debug_info = false` in the project file, with exit 1: `error: --coverage requires the debug-info sidecar, which --no-debug-info turns off: drop one of the two`. A build with it accepts and refuses the same programs as one without, and the program prints, exits and fails the same; every build deletes the `<out>.mxcov` of an earlier one. The counts are exact, and each is one atomic increment.
 
-`--heap-profile` (on `build`) builds an executable that samples the boxes its heap allocates, each with the stack of return addresses that allocated it, and writes the profile, when it ends by main's return, `Process.exit`, a panic or a fault, to `<out>.mxheap` (`foo.exe` writes `foo.exe.mxheap`), which `maxon heap` reads with the sidecar. The mean number of bytes between samples is read from `MAXON_HEAP_PROFILE_RATE` as the program starts (below). It needs the sidecar, as `--coverage` does: `--heap-profile` with `--no-debug-info` is refused, as is `debug_info = false` in the project file, with exit 1: `error: --heap-profile requires the debug-info sidecar, which --no-debug-info turns off: drop one of the two`. A build with it accepts and refuses the same programs as one without, and the program prints, exits and fails the same.
+`--heap-profile` (on `build`) builds an executable that samples the boxes its heap allocates, each with the stack of return addresses that allocated it, and writes the profile, when it ends by main's return, `Process.exit`, a panic or a fault, to `<out>.mxheap` (`foo.exe` writes `foo.exe.mxheap`), which `maxon heap` reads with the sidecar. The mean number of bytes between samples is read from `MAXON_HEAP_PROFILE_RATE` as the program starts (below). It needs the sidecar, as `--coverage` does: `--heap-profile` with `--no-debug-info` is refused, as is `debug_info = false` in the project file, with exit 1: `error: --heap-profile requires the debug-info sidecar, which --no-debug-info turns off: drop one of the two`. A build with it accepts and refuses the same programs as one without, and the program prints, exits and fails the same. It is the one heap profile: `--census-by-tag` and `--allocations-by-tag` are refused as unknown options, and what the profile groups boxes by is the stack that allocated them, never a compile phase.
 `--emit-ir` writes the IR of every function beside the executable, the runtime's first and then the program's and the library's modules', as `<out>.ir`, in SSA form as instruction selection gets it,
 a string operand (`str "..."`, an `import`'s name, the message of a `fails`) between double quotes as Go's `strconv.Quote` writes it, so a tab is `\t`, a control byte `\xNN`, a code point that does not print `\uNNNN` and a byte that is no UTF-8 `\xNN`; and `--emit-map` the map of its code,
 as `<out>.map`: a line per function and routine the link kept, in address order, with its RVA and size in hexadecimal
@@ -1411,12 +1411,3 @@ directories, standard input, process identity and the path of the executable, `S
 threads' clocks, and the scheduler: green threads, `async`, `parallel` loops, `spawn`, services and their messages, behaviours and the scheduler's queries. The runtime's own source, which shares its files with the other systems, is not refused; a call there of what the system
 does not lower is a trap where it is reached. A program that drops or clones a type that leads back to itself (a linked list) uses WebAssembly's tail calls (`return_call`), so an engine without them cannot run it. Run a component with the wasmtime of `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`; `vendor/wasmtime/wasmtime run -S cli-exit-with-code=y <file>.wasm`), as the
 runner of `test`, `corpus` and `spec-test` does (above).
-
-
-## Not yet in this compiler
-
-The old compiler had these; the compiler of `maxon-bin/` brings them back in a later release, and until then the command or
-flag is refused or absent.
-
-- `maxon lint --define`, `--metrics` and the target word (#794).
-- `maxon debug --dump-info` of the section `statements`, and of a `.mxdbg` path as its input (#795).

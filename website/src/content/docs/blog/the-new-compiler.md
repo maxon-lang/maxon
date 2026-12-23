@@ -66,7 +66,7 @@ release.
 - The debugger on Linux and macOS. `maxon debug` runs on x64 Windows, and `--symbolize` and `--dump-info` work everywhere.
 - WebAssembly output, coverage, `maxon lint`, scriptlib and `maxon profile`.
 
-[Returns in a Later Release](/docs/cli/later-releases/) has the full list and what to use until then. Syntax highlighting, `maxon fmt`
+[Returns in a Later Release](https://github.com/maxon-lang/maxon/blob/v0.6.0/website/src/content/docs/docs/cli/later-releases.md) has the full list and what to use until then. Syntax highlighting, `maxon fmt`
 and `maxon check` work in your editor today.
 
 ## How to upgrade

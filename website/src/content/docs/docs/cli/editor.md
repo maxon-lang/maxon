@@ -6,7 +6,7 @@ sidebar:
 ---
 
 `maxon lsp` is the language server. It speaks the Language Server Protocol over standard input and output, and its
-diagnostics are what [`maxon check`](/docs/cli/#commands) prints for the same texts, because it runs the same compile
+diagnostics are what [`maxon check`](/docs/cli/) prints for the same texts, because it runs the same compile
 over the texts of the open buffers. `maxon dap` is the Debug Adapter Protocol server, driving the debugger's session
 over standard input and output; see [Debugging and Profiling](/docs/cli/debugging/).
 
@@ -23,7 +23,7 @@ The VS Code extension, **Maxon** on the
 `maxon.serverPath` setting names, else from `PATH`, else from the install directory (`~/.maxon/bin`), and a compiler that is older than the extension works with, or has
 no `maxon lsp`, is named in one message offering Install. It hands the server every document whose language is Maxon, an
 unsaved buffer included, which the server checks as a program of its own. It also debugs programs and tests through `maxon dap`
-with the compiler the language server names (`maxon/compiler`), on hosts where `maxon debug` runs (x64 Windows; on other hosts,
+with the compiler the language server names (`maxon/compiler`), on hosts where `maxon debug` runs (x64 Windows, x64 and arm64 Linux and arm64 macOS; on other hosts,
 launch is refused with `maxon debug`'s message). Its Test Explorer lists and runs tests through `maxon test` with that compiler: a
 listing has 180 s, and a run is bounded only by its `maxon.testExplorer.runDeadlineSeconds` setting (whole seconds, at least 1),
 past which the compiler is asked for the dump of its runtime's state, then ended by the close of its standard input, which has it end every program it runs and exit (one that has not exited 6 s later is killed), and the tests show
@@ -38,7 +38,7 @@ that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that chec
 - **Diagnostics**, published for every document of a project after its check, with the code of the error (`E3005`), the place
   `maxon check` names, and quick fixes where the diagnostic names a fix: the one `maxon fix` makes, and one more action,
   "Fix every problem of this file that has one repair", where a document has several that are each the only change.
-- **Hover**, **go to definition**, **rename** (within the document; a method and the requirements it meets throughout the program), **completion** after a `.`, **semantic tokens**,
+- **Hover**, **go to definition**, **find references** and **rename** (throughout the program), **completion** after a `.`, **semantic tokens**,
   **document symbols**, **folding** and **linked editing** of a block's name and its `end` label, and **formatting** (one edit
   that lays the document out as `maxon fmt` does).
 - **Hover** also says what the check found where the cursor is: that a value read there was moved or lent, and at which

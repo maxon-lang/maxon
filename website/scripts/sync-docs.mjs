@@ -55,7 +55,7 @@ const SOURCES = [
   {
     source: 'docs/CLI_REFERENCE.md',
     pages: [
-      { page: 'cli/index.md', sections: [PREAMBLE, 'Commands', 'Not yet in this compiler'] },
+      { page: 'cli/index.md', sections: [PREAMBLE, 'Commands'] },
       { page: 'cli/project-structure.md', sections: ['Project Structure'] },
       { page: 'cli/targets.md', sections: ['Targets'] },
     ],
@@ -145,13 +145,11 @@ const STAGE_BANDS_SOURCE = ERROR_CODE_REGISTRY;
 // content that no sync would ever correct.
 const GENERATED_DIRS = ['cli', 'language', 'stdlib', 'spec', 'best-practices'];
 
-// The pages of a generated directory that are written by hand, because no document of the repository is their source: the commands
-// that return in a later release, and how the compiler itself is developed.
+// The pages of a generated directory that are written by hand, because no document of the repository is their source.
 const HAND_WRITTEN_PAGES = new Set([
   'cli/compiler-development.md',
   'cli/debugging.md',
   'cli/editor.md',
-  'cli/later-releases.md',
   'cli/mcp-server.md',
 ]);
 

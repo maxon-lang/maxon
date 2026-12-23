@@ -79,10 +79,11 @@ statically-typed, compiled language:
   [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md), "The language server".
 - **Model Context Protocol (MCP)** server — `maxon mcp` (`maxon-bin/mcp/`), which the repository's `.mcp.json` starts; see
   [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md), "The MCP server".
-- **Debug Adapter (DAP)** — `maxon dap` serves the Debug Adapter Protocol on x64 Windows and arm64 macOS; on Linux it returns in a
-  later release (`docs/CLI_REFERENCE.md`, "Not yet in this compiler").
+- **Debug Adapter (DAP)** — `maxon dap` serves the Debug Adapter Protocol and runs a program where `maxon debug` does: on x64
+  Windows, x64 and arm64 Linux and arm64 macOS.
 - **VS Code extension** (`vscode-extension/`) and **Claude Code plugin** — the plugin gives Claude Code the language
-  server; the extension gives syntax highlighting, and its language-server features come back when it starts `maxon lsp`.
+  server; the extension gives syntax highlighting, language-server features through `maxon lsp`, debugging through `maxon dap`
+  and a Test Explorer.
 
 ## Install
 

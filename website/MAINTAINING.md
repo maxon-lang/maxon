@@ -99,8 +99,8 @@ re-run the sync. `node website/scripts/sync-docs.mjs` builds every page under `c
 - `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md` and `docs/BEST_PRACTICES.md` are one page each.
 - `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of
   `codes.tsv` names.
-- Five pages of `cli/` are written by hand, because no document is their source (`HAND_WRITTEN_PAGES` in the script): `compiler-development`,
-  `editor`, and the pages of what returns in a later release (`debugging`, `mcp-server`, `later-releases`). The sync writes no compiler source.
+- Four pages of `cli/` are written by hand, because no document is their source (`HAND_WRITTEN_PAGES` in the script): `compiler-development`,
+  `debugging`, `editor` and `mcp-server`. The sync writes no compiler source.
 
 A page's front matter (`title`, `description`, `sidebar.order`) is the one part written by hand, and the
 sync never touches it. **Quote any `description` containing a colon** — an unquoted `key: value` colon is
@@ -170,7 +170,7 @@ This is the one map of where the site's documentation comes from.
 | Target support | `docs/CLI_REFERENCE.md`, Targets |
 | Language server behaviour | `docs/CLI_REFERENCE.md`, Commands › The language server (the requests and messages), and `website/src/content/docs/docs/cli/editor.md`, which is written by hand (how a file's project is found and a project file run) |
 | VS Code behaviour | `website/src/content/docs/docs/cli/editor.md` (the extension's page), and `vscode-extension/README.md` and `vscode-extension/CHANGELOG.md` |
-| MCP server behaviour (a tool, an argument, an answer, the framing) | `docs/CLI_REFERENCE.md`, Commands › The MCP server, and `website/src/content/docs/docs/cli/mcp-server.md`, which is written by hand, and `later-releases.md` for the tools not served yet |
+| MCP server behaviour (a tool, an argument, an answer, the framing) | `docs/CLI_REFERENCE.md`, Commands › The MCP server, and `website/src/content/docs/docs/cli/mcp-server.md`, which is written by hand |
 | A change that breaks an existing project, script or workflow | `RELEASE_NOTES.md`: an entry under `## Unreleased` › `### Breaking changes`, with the `Fix:` line that follows it. `tools/scripts/announce.sh` writes the site's release notes page from the same file when a release is cut |
 | The install scripts | `public/install.sh` / `public/install.ps1`, and the pages listed under [Install and build instructions](#install-and-build-instructions-follow-the-scripts-and-the-repository) |
 | The syntax grammar | `vscode-extension/syntaxes/maxon.tmLanguage.json`, which the site reads in place and which is generated from the syntax in `maxon-bin/syntax/` (the site has no copy) |

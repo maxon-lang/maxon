@@ -181,7 +181,7 @@ its `.maxproj` target lists, as `maxon build` compiles them — runs them and ex
 without running them. A test binary's heap is checked for leaks like any program's, and a leaking test is
 reported as such. `maxon test <file>.maxtest` runs that one file's tests, compiled with the source of the
 project it is in and no other file of tests: its directory's source where no `.maxproj` file or tier of the compiler's home
-states another root (see [which project a path is in](/docs/cli/project-structure/#which-project-a-path-is-in)). See the [CLI reference](/docs/cli/#commands) for its flags.
+states another root (see [which project a path is in](/docs/cli/project-structure/#which-project-a-path-is-in)). See the [CLI reference](/docs/cli/) for its flags.
 
 A test that fails is the last that its process runs, and the tests after it run in a new one. So nothing that a failed
 test left in its process reaches another test, be it a pinned thread, a file lock, a listening socket, an environment

@@ -958,7 +958,7 @@ commands of the previous compiler are not in this release and return in a later 
 ### Not in this release
 
 These return in a later release, and a command or option that is not here is refused. See
-[Returns in a Later Release](/docs/cli/later-releases/).
+[Returns in a Later Release](https://github.com/maxon-lang/maxon/blob/v0.6.0/website/src/content/docs/docs/cli/later-releases.md).
 
 - The language server (`maxon lsp-server`), the debug adapter (`maxon dap-server`) and the VS Code features that need them.
 - The MCP server (`maxon mcp-server`) and the agent instructions it served.

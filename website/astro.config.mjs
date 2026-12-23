@@ -24,6 +24,7 @@ export default defineConfig({
   site: 'https://maxon.dev',
   redirects: {
     '/docs/changelog': '/docs/release-notes/',
+    '/docs/cli/later-releases': '/docs/cli/',
   },
   markdown: {
     processor: satteri({ mdastPlugins: [sharedDocsLinks(new URL('./', import.meta.url))] }),

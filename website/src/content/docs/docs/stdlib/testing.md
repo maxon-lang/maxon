@@ -8,7 +8,7 @@ sidebar:
 `Expect` is the assertion library a `test` declaration uses. Every matcher throws `TestFailure.assertion`
 when it does not hold, so a test stops at its first failed assertion. A test body calls matchers without
 `try`; in a helper function a test calls, a matcher needs `try` like any throwing call.
-`maxon test` runs a project's tests — see [CLI_REFERENCE.md](/docs/cli/#commands).
+`maxon test` runs a project's tests — see [CLI_REFERENCE.md](/docs/cli/).
 
 ```maxon
 test 'splits on commas'
@@ -82,7 +82,7 @@ reported as a failure naming the error and the line of the operation that threw 
 ## TestScratch
 
 `TestScratch` names the two directories `maxon test` makes for each test process, empty when the process
-starts ([Scratch directories](/docs/cli/#commands)). The runner removes both when the process ends,
+starts ([Scratch directories](/docs/cli/)). The runner removes both when the process ends,
 and a process that passes but leaves an entry in either fails, naming the entry. Each directory is named by
 its physical path, every symbolic link along it resolved.
 

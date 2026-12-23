@@ -65,6 +65,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `fmt` | `maxon fmt`: formats the source under `path` in place |
 | `check` | `maxon check`: reports the diagnostics of a program and writes nothing |
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
+| `references` | the language server's answer for the symbol at the zero-based `line` and `character` of the source file `path`: its uses, and with `includeDeclaration` its declarations |
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
 | `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
