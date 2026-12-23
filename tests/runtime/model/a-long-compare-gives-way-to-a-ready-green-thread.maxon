@@ -1,0 +1,47 @@
+// Main compares two long runs of bytes over and over through bytesEqual, a function of the runtime that keeps no frame record
+// and that the program calls itself, until a green thread that is ready behind it has answered. With one processor that green
+// thread runs only once main is stopped, and nearly every ask lands in a compare, where no stop is made: main gives way as
+// the compare returns. The machine model's stop oracle fails a return into main with the ask still set.
+// unsupported-targets: wasm32-wasi
+//> 4 answers, each to a loop of long compares
+// model-harness: processors 1, stops
+
+let testRounds = 4 as Count
+
+let testBytes = 4096 as Count
+
+let testByte = 7 as Byte
+
+function main() returns ExitCode
+	let one = testFilled()
+	let other = testFilled()
+	let answered = alloc(wordBytes)
+	var answers = 0 as Count
+	for round in 0 upto testRounds 'rounds'
+		__Raw.storeWord(answered, offset: 0, value: unset)
+		let answerer = greenSpawn(__Raw.codeAddress("testAnswerer"))
+		greenSetArgument(answerer, index: 0, value: answered)
+		greenReady(answerer)
+		while __Raw.loadAcquire(answered, offset: 0) == unset 'compare'
+			if not bytesEqual(one, other: other, count: testBytes) then panic("two runs of one byte differ")
+		end 'compare'
+		_ = greenAwait(answerer)
+		answers = __Raw.wrappingAdd(answers, right: 1)
+	end 'rounds'
+	free(one)
+	free(other)
+	free(answered)
+	write(standardOutputStream, text: "{answers} answers, each to a loop of long compares\n")
+	return 0
+end 'main'
+
+function testFilled() returns Count
+	let bytes = alloc(testBytes)
+	fillBytes(bytes, count: testBytes, value: testByte)
+	return bytes
+end 'testFilled'
+
+function testAnswerer(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: set)
+	return 0
+end 'testAnswerer'

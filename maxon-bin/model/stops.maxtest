@@ -1,0 +1,38 @@
+// What the oracle stopOwed keeps of the returns it holds to a stop.
+
+test 'a return held to a stop is judged once however many asks land below it, and is held until it is made'
+	var stops = StopsOwed.none()
+	Expect.isTrue(stops.isEmpty())
+	stops.hold(0x9000, owed: StopOwed.make(0x100, landed: "one"))
+	stops.hold(0x9000, owed: StopOwed.make(0x100, landed: "two"))
+	Expect.equal(stops.tally.judged, expected: 1)
+	match consumes stops.made(0x9000) 'held'
+		some(owed) then table.assertEqStr(owed.landed, expected: "two", label: "where the last ask landed")
+		none then panic("a held return is not held")
+	end 'held'
+	Expect.isTrue(stops.isEmpty())
+	Expect.isFalse(stops.made(0x9000).isSome(), message: "a return that was made is held still")
+end 'a return held to a stop is judged once however many asks land below it, and is held until it is made'
+
+test 'the returns held on a stack are those whose word lies in it'
+	var stops = StopsOwed.none()
+	for slot in [0x3000, 0x1000, 0x2000, 0x0ff8] as Words 'slots'
+		stops.hold(slot, owed: StopOwed.make(0x100, landed: "f"))
+	end 'slots'
+	let within = stops.within(0x1000, high: 0x3000)
+	Expect.equal(within.count(), expected: 2)
+	Expect.equal(table.itemAt(within, at: 0), expected: 0x1000)
+	Expect.equal(table.itemAt(within, at: 1), expected: 0x2000)
+end 'the returns held on a stack are those whose word lies in it'
+
+test 'a held return that is judged no more is taken where the ask was and excused where it stands, and the tallies add'
+	var stops = StopsOwed.none()
+	stops.hold(0x1000, owed: StopOwed.make(0x100, landed: "f"))
+	stops.hold(0x2000, owed: StopOwed.make(0x100, landed: "f"))
+	stops.settled(false)
+	stops.settled(true)
+	var tally = StopTally.none()
+	tally.add(stops.tally)
+	tally.add(stops.tally)
+	table.assertEqStr(tally.text(), expected: "stops: 4 judged, 2 taken, 2 excused", label: "the tallies of two runs")
+end 'a held return that is judged no more is taken where the ask was and excused where it stands, and the tallies add'

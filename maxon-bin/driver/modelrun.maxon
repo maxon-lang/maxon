@@ -87,14 +87,16 @@ typealias PercentShare = int(1 to 100)
 
 // ModelHarness is what a test's model-harness directive (modelHarnessPrefix) says: the counts of processors that the search of
 // a seed draws from, the most steps one run of the test took over its baseline (the lane prints it as the largest run of the
-// harness), and its share of the seeds, none for a harness that has an equal part of those that no share takes.
+// harness), its share of the seeds, none for a harness that has an equal part of those that no share takes, and whether it is
+// there to have the oracle stopOwed judge stops, so that a lane that runs it and judges none fails.
 type ModelHarness
 	var processors as model.ProcessorChoices
 	var largestSteps as Option with Count
 	var share as Option with PercentShare
+	var judgesStops as bool
 
-	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare) returns ModelHarness
-		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), share: share.clone()}
+	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare, judgesStops bool) returns ModelHarness
+		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), share: share.clone(), judgesStops: judgesStops}
 	end 'make'
 
 	// stepLimit is the steps a run of the test may take before it ends as a livelock.
@@ -118,12 +120,15 @@ let harnessStepsWord = "steps"
 
 let harnessShareWord = "share"
 
-// readModelHarness reads value, the text of a model-harness directive after modelHarnessPrefix: the processors, then the steps
-// and the share, each after a comma and at most once.
+let harnessStopsWord = "stops"
+
+// readModelHarness reads value, the text of a model-harness directive after modelHarnessPrefix: the processors, then the steps,
+// the share and the word of a harness of stops, each after a comma and at most once.
 function readModelHarness(value String) returns ModelHarnessRead
 	var processors = model.ProcessorChoices.empty()
 	var largestSteps = Option.none as Option with Count
 	var share = Option.none as Option with PercentShare
+	var judgesStops = false
 	for (at, clause) in value.split(commaText).enumerated() 'clauses'
 		let words = clauseWords(clause)
 		if at == 0 'first'
@@ -135,7 +140,12 @@ function readModelHarness(value String) returns ModelHarnessRead
 			end 'counts'
 			continue 'clauses'
 		end 'first'
-		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is neither `{harnessStepsWord} <n>` nor `{harnessShareWord} <percent>`")
+		if words.count() == 1 and words.get(0) == harnessStopsWord and not judgesStops 'stops'
+			judgesStops = true
+			continue 'clauses'
+		end 'stops'
+		if judgesStops then return ModelHarnessRead.refused("`{trimSpace(clause)}` follows `{harnessStopsWord}`, which comes last")
+		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is none of `{harnessStepsWord} <n>`, `{harnessShareWord} <percent>` and `{harnessStopsWord}`")
 		let name = words.get(0)
 		let number = parseCount(words.get(1))
 		if name == harnessStepsWord and not largestSteps.isSome() and not share.isSome() 'steps'
@@ -145,10 +155,10 @@ function readModelHarness(value String) returns ModelHarnessRead
 			if not number.isSome() or number.clone().unwrap() < 1 or number.clone().unwrap() > wholePercent then return ModelHarnessRead.refused("`{harnessShareWord}` takes a percent from 1 to {wholePercent}")
 			share = Option.some(try number.clone().unwrap() as PercentShare otherwise panic("model harness: a share past the whole"))
 		end 'share' else 'other'
-			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, then `{harnessShareWord}`")
+			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, `{harnessShareWord}` and `{harnessStopsWord}`")
 		end 'other'
 	end 'clauses'
-	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share))
+	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share, judgesStops: judgesStops))
 end 'readModelHarness'
 
 // clauseWords are the words of a clause of a directive, which spaces separate.
@@ -175,7 +185,7 @@ function applyModelHarness(mutates expect Expectation, line String, file String)
 	end 'second'
 	match consumes readModelHarness(trimSpace(afterPrefix(line, prefix: modelHarnessPrefix))) 'read'
 		read(harness) then expect.modelHarness = Option.some(harness)
-		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>]`")
+		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>][, {harnessStopsWord}]`")
 	end 'read'
 end 'applyModelHarness'
 
