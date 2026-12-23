@@ -1,0 +1,39 @@
+// A green thread whose ready comes as it parks, after it looked for one, runs on at once on its thread (execute, Go's park_m), before a
+// green thread that a turn of its processor takes from the global run queue first. Through runnext, with no thread woken, it would wait
+// behind that one, and behind a blocking call that one makes. Main puts the other on the global queue with no wake, brings its processor
+// to a turn that looks at that queue first, readies itself and switches to its scheduler as a park does. Another thread may take the
+// other meanwhile, so what is asked is that main's own thread does not run it before main.
+//> the park went on at once
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
+	let ranOn = alloc(wordBytes)
+	__Raw.storeWord(ranOn, offset: 0, value: noThread)
+	let other = greenSpawn(__Raw.codeAddress("noteThread"))
+	greenSetArgument(other, index: 0, value: ranOn)
+	if not markReady(other) then panic("a new green thread was readied already")
+	lock(scheduler, offset: schedLockOffset)
+	globalPut(scheduler, g: other)
+	unlock(scheduler, offset: schedLockOffset)
+	let context = __Raw.threadContext()
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	while not globalsTurn(proc) 'turn'
+		_ = addWord(proc, offset: procSchedTickOffset, change: 1)
+	end 'turn'
+	if markReady(greenCurrent()) then panic("a running green thread was queued by its ready")
+	switchToScheduler(context, intent: intentPark)
+	let first = __Raw.loadAcquire(ranOn, offset: 0) == context
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(other)
+	free(ranOn)
+	print("another green thread ran first\n" if first else "the park went on at once\n")
+	return 0
+end 'main'
+
+function noteThread(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: __Raw.threadContext())
+	return 0
+end 'noteThread'
+
+// unsupported-targets: wasm32-wasi

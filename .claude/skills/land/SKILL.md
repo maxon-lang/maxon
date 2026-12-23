@@ -246,7 +246,7 @@ repository path the documents cite: regenerate with `node website/scripts/sync-d
 and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc --noEmit` in
 `vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
 TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `tools/gate/scale/`
-adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under a tree
+adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under `runtime/`, `maxon-bin/model/` or `tests/runtime/model/`, the scheduler lane's driver files (`fuzzscheduler.maxon`, `modelrun.maxon`) or a test of the runtime with a `// model-harness:` line adds `fuzz scheduler` (200 seeds of `fuzz --scheduler`, about three minutes on 4 processors); a path under a tree
 of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/benchrun/`,
 `tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) adds that tree's `lint <tree>` (`maxon lint`, with
 `--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules; the library's, ~10 s, judges it

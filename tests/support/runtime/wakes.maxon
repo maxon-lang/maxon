@@ -76,8 +76,17 @@
 
 	// partyCancel cancels the coroutine of a party while it waits (cancelWaits), and partyParked is whether it waits on.
 	export function partyCancel(party Count)
-		_ = cancelWaits(__Raw.threadContext(), g: __Raw.loadWord(party, offset: partyGreenOffset))
+		cancelFromHere(__Raw.loadWord(party, offset: partyGreenOffset))
 	end 'partyCancel'
+
+	// cancelFromHere cancels a green thread's coroutine from the running thread (cancelWaits), which readies what it wakes on that
+	// thread's processor. No stop lands between the read of the thread's context and the cancel's end (stopHeldOff): a green thread that
+	// is stopped there goes on on another thread, with the context of one that it does not run on.
+	function cancelFromHere(g Count)
+		locksHeldStep(1)
+		_ = cancelWaits(__Raw.threadContext(), g: g)
+		locksHeldStep(stepDown)
+	end 'cancelFromHere'
 
 	export function partyParked(party Count) returns bool
 		return waitsInPark(__Raw.loadWord(party, offset: partyGreenOffset))
@@ -109,7 +118,7 @@
 
 	function partyMain(g Count) returns Count
 		let party = greenArgument(g, index: 0)
-		if __Raw.loadWord(party, offset: partySelfCancelOffset) == set then _ = cancelWaits(__Raw.threadContext(), g: g)
+		if __Raw.loadWord(party, offset: partySelfCancelOffset) == set then cancelFromHere(g)
 		let answer = __Raw.callCode1(__Raw.loadWord(party, offset: partyCodeOffset), arg1: __Raw.loadWord(party, offset: partyArgumentOffset))
 		__Raw.storeWord(party, offset: partyAnswerOffset, value: answer)
 		__Raw.storeRelease(party, offset: partyHasAnswerOffset, value: set)

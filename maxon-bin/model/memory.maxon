@@ -18,6 +18,8 @@ let mmapCeiling = 0x7ffff7fff000 as Count
 
 let mmapFloor = 0x10000 as Count
 
+let highestAddress = 0xffffffffffffffff as Count
+
 let bitsPerByte = 8 as Count
 
 let bytesPerWord = 8 as Count
@@ -121,7 +123,8 @@ function pageStart(page Count) returns Count
 end 'pageStart'
 
 // Memory is the address space: the mapped ranges (sorted, disjoint, each with its protection) and the pages that have been
-// touched, each a page of the arena. A range's end is one past it.
+// touched, each a page of the arena. A range's end is one past it. The writes that a page's protection allows are held besides to the
+// addresses from writesFrom up to writesTo, which are every address but while a probe runs (confineWrites).
 type Memory
 	var starts as Counts
 	var ends as Counts
@@ -134,10 +137,32 @@ type Memory
 	var cachedPage as Count
 	var cachedBase as Count
 	var cachedProtection as Count
+	var writesFrom as Count
+	var writesTo as Count
 
 	static function new() returns Memory
-		return Memory{starts: Counts.create(0), ends: Counts.create(0), protections: Counts.create(0), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0}
+		return Memory{starts: Counts.create(0), ends: Counts.create(0), protections: Counts.create(0), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, writesFrom: 0, writesTo: highestAddress}
 	end 'new'
+
+	// mapProbeStack maps the stack of the probes, past the end of the process's space, so that no call of the process finds it in its
+	// way and no limit of the process counts it.
+	function mapProbeStack(mutates self)
+		starts.push(probeStackLow)
+		ends.push(probeStackTop)
+		protections.push(linuxProtReadWrite)
+		cacheHolds = false
+	end 'mapProbeStack'
+
+	// confineWrites has every write outside a stack fault, and freeWrites ends it.
+	function confineWrites(mutates self, stack StackSpan)
+		writesFrom = stack.low
+		writesTo = table.predecessor(stack.high)
+	end 'confineWrites'
+
+	function freeWrites(mutates self)
+		writesFrom = 0
+		writesTo = highestAddress
+	end 'freeWrites'
 
 	function rangeOf(address Count) returns Option with Count
 		var low = 0 as Count
@@ -213,6 +238,7 @@ type Memory
 		if count == 0 then return
 		let last = ir.wrapAdd(address, b: count - 1)
 		if last < address then throw Fault.of(access, address: address)
+		if access == Access.write and (address < writesFrom or last > writesTo) then throw Fault.write(address)
 		var at = address
 		while at <= last 'pages'
 			_ = try self.base(at, access: access)

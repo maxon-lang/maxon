@@ -8,7 +8,7 @@
 
 let laterIndices = 64 as Count
 
-// recordTries is the most times a record is kept and taken again before the thread is held to have moved to other processors every time.
+// recordTries is the most times a record is kept on a processor and taken again before the test fails.
 let recordTries = 1000 as Count
 
 function main() returns ExitCode
@@ -31,18 +31,22 @@ function main() returns ExitCode
 end 'main'
 
 // cancelledRecordMadeAgain keeps the record of a cancelled green thread on the processor and takes it again (carvedRecord): the
-// processor gives back the record it kept last, so a thread that stayed on its processor between the two gets the same one, and
-// that record is not cancelled. A thread that moved gets another, and tries again.
+// processor gives back the record it kept last, so the same one comes, and that record is not cancelled. A processor whose list of
+// free records was full sends it to the scheduler's, and the next round tries again.
 function cancelledRecordMadeAgain()
-	let context = __Raw.threadContext()
-	let scheduler = schedulerOf(context)
+	let scheduler = schedulerOfThread()
 	for _ in 0 upto recordTries 'tries'
+		// No stop lands in a round (stopHeldOff): a green thread that is stopped there goes on on another thread, with the context and
+		// the processor of one that it does not run on.
+		locksHeldStep(1)
+		let context = __Raw.threadContext()
 		let kept = newCell(context)
 		__Raw.storeWord(kept, offset: greenCancelOffset, value: cancelled)
-		putFreeGreen(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset), g: kept)
+		putFreeGreen(scheduler, proc: runningProc(context), g: kept)
 		let again = newCell(context)
 		let cancelledAgain = isCancelled(again)
-		putFreeGreen(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset), g: again)
+		putFreeGreen(scheduler, proc: runningProc(context), g: again)
+		locksHeldStep(stepDown)
 		if again == kept 'same'
 			if cancelledAgain then panic("a record that held a cancelled green thread is cancelled when it is made again")
 			return

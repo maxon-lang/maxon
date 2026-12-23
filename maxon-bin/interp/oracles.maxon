@@ -13,15 +13,21 @@
 // A sender is a service, for the messages of all its handlers, or a thread that runs no message (a task), as senderTag
 // encodes them.
 //
-// The machine model's threads (maxon-bin/model) have three oracles of their own in the same set, which end a run as
-// ModelEnd.found and which no directive excuses:
-// - hang: every live thread waits in the system, with no deadline anywhere and no signal a waiter could take;
+// The machine model's threads (maxon-bin/model) have oracles of their own in the same set, which end a run as
+// ModelEnd.found and which no directive excuses. Those of what is owed are asked of the runtime (rt.schedOwed) at an instant when every
+// thread is blocked, and judge by its state, never by the clock:
+// - timer owed: a timer of an idle processor is armed, and no thread in the event queue waits for it;
+// - ready owed: a green thread is queued where a thread was to have taken it, with a processor idle;
+// - hang: every live thread waits in the system, with no deadline anywhere and no signal a waiter could take, or main has not
+//   returned and the runtime has nothing left that could run again;
 // - run twice: a switch of stacks would have two threads run on one stack;
-// - livelock: the run took the steps its limit allows and was not over, with a thread still able to run.
+// - livelock: the run took the steps its limit allows and was not over, with a thread still able to run;
+// - probe: the call of rt.schedOwed did more than load. It judges the function, which is no oracle once it changes what it reads.
 
 // Oracle is an oracle of the interpreter: those of backpressure, the held wait oracle (heldwait.maxon) and the race oracle
-// (race.maxon); or of the machine model's threads: every thread waits with nothing to end a wait (hang), two threads run on
-// one stack (runTwice), and a run is not over after its steps (livelock).
+// (race.maxon); or of the machine model's threads: an idle processor's timer that nobody waits for (timerOwed), a queued green thread
+// that nobody was woken for (readyOwed), every thread waits with nothing to end a wait or to run again (hang), two threads run on
+// one stack (runTwice), a run is not over after its steps (livelock), and a call of rt.schedOwed that does more than load (probe).
 export enum Oracle
 	exactlyOnce
 	senderOrder
@@ -29,9 +35,12 @@ export enum Oracle
 	queueBound
 	heldWait
 	dataRace
+	timerOwed
+	readyOwed
 	hang
 	runTwice
 	livelock
+	probe
 end 'Oracle'
 
 // oracleName is how a report names an oracle.
@@ -43,9 +52,12 @@ function oracleName(oracle Oracle) returns String
 		queueBound gives "queue bound"
 		heldWait gives "held wait"
 		dataRace gives "data race"
+		timerOwed gives "timer owed"
+		readyOwed gives "ready owed"
 		hang gives "hang"
 		runTwice gives "run twice"
 		livelock gives "livelock"
+		probe gives "probe"
 	end 'oracle'
 end 'oracleName'
 

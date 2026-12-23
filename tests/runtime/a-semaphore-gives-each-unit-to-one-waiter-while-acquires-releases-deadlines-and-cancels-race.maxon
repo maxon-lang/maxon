@@ -16,6 +16,7 @@
 //> each unit given was taken by one wait or is in its semaphore's word
 //> a thread took each unit given at about a deadline of its waits
 //> a cancelled waiter waits on until it is given a unit
+// model-harness: processors 1 2 3 4, steps 8757563
 
 let reuseRounds = 32 as Count
 
@@ -106,7 +107,7 @@ function testCoordinator(g Count) returns Count
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	testCancelled(false, deadline: 0)
 	testCancelled(true, deadline: 0)
-	testCancelled(false, deadline: __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: farNanos))
+	testCancelled(false, deadline: __Raw.wrappingAdd(monotonicNanos(), right: farNanos))
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	testWrite("a cancelled waiter waits on until it is given a unit\n")
 	return 0
@@ -149,7 +150,7 @@ function lastUser(g Count) returns Count
 		testAcquire(semaphore)
 		// The memory is a new record's from here on, whose semaphore nobody knows.
 		__Raw.storeWord(record, offset: recordSemOffset, value: 0)
-		let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: reuseNanos)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: reuseNanos)
 		if greenSemAcquireUntil(semaphore, deadline: deadline, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject) then panic("a waiter was given a unit that nobody gave")
 		if __Raw.loadAcquire(record, offset: recordSemOffset) != 0 or __Raw.loadWord(record, offset: recordGuardOffset) != recordGuard then panic("a release touched a record that its unit's taker had let go of")
 	end 'rounds'
@@ -237,7 +238,7 @@ function raceWaiter(g Count) returns Count
 		if number == waiterLast or number == waiterFirst 'untimed'
 			greenSemAcquire(address, lifo: number == waiterFirst, greenThread: true, reason: semaphoreWaitReason, subject: address)
 		end 'untimed' else 'timed'
-			let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: raceMargin(turn, number: number))
+			let deadline = __Raw.wrappingAdd(monotonicNanos(), right: raceMargin(turn, number: number))
 			got = greenSemAcquireUntil(address, deadline: deadline, greenThread: true, reason: semaphoreWaitReason, subject: address)
 		end 'timed'
 		if got then taken = __Raw.wrappingAdd(taken, right: 1)
@@ -294,7 +295,7 @@ function testTrade()
 			__Raw.spinPause()
 		end 'spin'
 		greenSemRelease(semaphore, handoff: false)
-		__Raw.storeRelease(trade, offset: tradeGivenAtOffset, value: nanotime(__Raw.threadContext()))
+		__Raw.storeRelease(trade, offset: tradeGivenAtOffset, value: monotonicNanos())
 		__Raw.storeRelease(trade, offset: tradeGivenOffset, value: i + 1)
 	end 'units'
 	testAcquire(__Raw.wrappingAdd(trade, right: tradeEndedOffset))
@@ -306,7 +307,7 @@ end 'testTrade'
 function tradeDue(trade Count, taken Count) returns bool
 	if __Raw.loadAcquire(trade, offset: tradeTakenOffset) != taken or __Raw.loadAcquire(trade, offset: tradeDeadlineOffset) == 0 then return false
 	let lead = taken mod tradeLeads * tradeLeadNanos
-	return __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: lead) >= __Raw.loadAcquire(trade, offset: tradeDeadlineOffset)
+	return __Raw.wrappingAdd(monotonicNanos(), right: lead) >= __Raw.loadAcquire(trade, offset: tradeDeadlineOffset)
 end 'tradeDue'
 
 function tradeTaker(context Count) returns Count

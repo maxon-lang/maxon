@@ -1548,6 +1548,40 @@ which runs a batch of 16 seeds of a harness on the processors and prints their l
 20, with the steps of every run the same as alone). `scheduler`, whose two waves make millions of behaviours, is the lane's
 cost: 2,000 seeds of it are about 13 hours one at a time and about 3 hours as it is.
 
+**2026-12-23 — `fuzz --scheduler`: THE LANE IN THE GATE AND THE NIGHTLY.** The lane's harnesses are the tests of the runtime that
+carry a `// model-harness:` line, each seed runs one of them, the model probes the scheduler wherever every thread waits and
+moves its clock 100 ns for each step of the IR.
+
+Measured on a quiet x64 Linux host of 4 processors over the seeds 0 to 1999, none of which failed:
+
+| Harness | Runs | Mean time of a run | Largest run, steps | Instants judged |
+|---|---:|---:|---:|---:|
+| `a-cancel-of-a-coroutine-reaches-a-helper-of-a-...` | 175 | 22 ms | 184,406 | 36 |
+| `a-deadline-on-an-event-wait-is-never-lost` | 148 | 2,508 ms | 60,281,491 | 0 |
+| `a-semaphore-gives-each-unit-to-one-waiter-while-...` | 156 | 98 ms | 4,622,055 | 1,951 |
+| `a-service-that-ends-as-it-is-adopted-gives-its-...` | 164 | 21 ms | 120,828 | 0 |
+| `a-take-s-green-thread-put-with-no-processor-idle-is-...` | 157 | 16 ms | 71,608 | 0 |
+| `green-events` | 180 | 20 ms | 104,803 | 471 |
+| `green-timers` | 158 | 51 ms | 485,195 | 2,470 |
+| `model/a-park-that-meets-its-ready-is-not-left-...` | 155 | 334 ms | 6,909,572 | 2,974 |
+| `model/a-ready-or-yield-then-a-blocking-call-loses-...` | 190 | 231 ms | 2,504,198 | 41,703 |
+| `model/a-timer-armed-while-the-claim-is-given-back-...` | 170 | 155 ms | 1,855,494 | 14,734 |
+| `model/a-timer-moved-earlier-while-a-heap-is-scanned-...` | 176 | 397 ms | 8,717,048 | 5,896 |
+| `scheduler` | 19 | 48,745 ms | 493,788,463 | 0 |
+| `the-close-of-a-record-ends-with-its-last-user-while-...` | 152 | 89 ms | 1,141,710 | 0 |
+
+- **The probes** take 1.2% of the steps of 100 seeds of the light harnesses (all but `scheduler`), about 900 steps for each instant judged.
+  In the two that judge most they take more: 10.2% in `model/a-ready-or-yield-...` and 7.7% in `model/a-timer-armed-...`. The steps, the
+  output and the end of each run are the same with the probes off. Paired times could not tell the two apart: they differ by 10%
+  and more either way in harnesses that no probe runs in.
+- **The gate's step**, 200 seeds: 173 s of wall time and 273 s of processor time, in which one seed drew `scheduler`.
+- **The nightly's 20,000 seeds**: 64 to 97 minutes on 4 processors, ten times the 1,540 s and the 2,333 s of processor time that 2,000 seeds
+  took on two occasions. `scheduler`, with its 1% of the seeds, is 60% of it. CI's runner was not measured.
+- **What a seed finds**: with one historic fix of a lost wakeup undone at a time, 1,000 seeds of the lane found 61436d82 in 36, d11dea65 in
+  7, ddd83910 in 5 and 05c95210 in 31, so about 130, 660, 920 and 150 seeds find each with a probability of 99%. That was with 11
+  harnesses; with the 13 of the table the first seeds that find them by the scheduler's state are 68, 172, 1 and 16.
+- **The corpus** runs `green-preempt-runtime`, which waits for the model's time to pass, in 11 s where it took 0.8 s at 1000 ns a step.
+
 ## Bugs this uncovered
 
 Removing the dummy exposed a leak it had been half-hiding, and the leak in turn exposed a hole in the

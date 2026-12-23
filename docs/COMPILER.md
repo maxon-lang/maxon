@@ -336,18 +336,25 @@ waits on `pending` and fails at once on `error`, which re-running the failed job
 every lane whose row of `tools/scripts/targets/targets.tsv` has the role `nightly-fuzz` (`x64-linux`, `arm64-macos` and `arm64-linux`). By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
 run the same seeds, and each mode runs the whole range but `--modules`, which runs its first 5,000 seeds (a `count` given by hand is every mode's). Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
 GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table; its `cross-built-compiler`
-job builds the compiler for the `cross-built-compiler` row by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix jobs `fuzz` (the native mode), `fuzz-waits` (the waits mode), `fuzz-ownership` (the ownership mode, each seed's executable built with `--sanitize`) and `fuzz-modules` (the modules mode, programs of several files), each one job for each of those lanes, take each lane's compiler
+job builds the compiler for the `cross-built-compiler` row by `cross-built-compiler.yml`, as `ci.yml` does. The job `fuzz-scheduler` runs
+`fuzz --scheduler` over the night's whole range on x64 Linux alone, since a seed of the machine model runs the same on every host: it is no
+target's lane, so it runs on the services runner, and it builds its compiler as an x64 Linux lane does. Its matrix's `slice` lists one item
+for each job, and the jobs split the night's seeds into that many equal parts in the order of the items (`strategy.job-index` of
+`strategy.job-total`). Its step sets `MAXON_MAX_PROCS=1`, since the lane runs its seeds on every processor it is given and
+`fuzzshards` already starts a shard for each. Then the matrix jobs `fuzz` (the native mode), `fuzz-waits` (the waits mode), `fuzz-ownership` (the ownership mode, each seed's executable built with `--sanitize`) and `fuzz-modules` (the modules mode, programs of several files), each one job for each of those lanes, take each lane's compiler
 through the composite action `.github/actions/nightly-fuzz-compiler`: the lane
 with the role `cross-built-compiler` downloads the cross-built one into the place the others build theirs, and every other lane builds its own from the seed
 (`./tools/gate.sh build`). The action then builds `tools/fuzzshards/`
 with it, and the job runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> <the mode's flags>` over the night's seeds. The modes are jobs of their own, since each has a bound of its own and a job's name and `timeout-minutes` are fixed text
-(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes, the waits job's 180, the ownership job's 240 and the modules job's 120, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact.
-`tools/fuzzshards/times.tsv` holds the minutes that each of those jobs takes on each lane, the longest of its usual nights rounded up, or `-` until a night has measured it. `tools/scripts/test-workflows.sh` fails when a row is over three quarters of its
+(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes, the waits job's 180, the ownership job's 240, the modules job's 120 and the scheduler job's 180, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact.
+`tools/fuzzshards/times.tsv` holds the minutes that each of those jobs takes on each lane (`fuzz-scheduler` on x64 Linux alone), the longest of its usual nights rounded up, or `-` until a night has measured it. `tools/scripts/test-workflows.sh` fails when a row is over three quarters of its
 job's `timeout-minutes`, or a lane has no row. A job over that share must have its seeds split over more jobs, none dropped; those of `arm64-macos`, whose runners the gate of `main` waits for too, must then run one after another. A night that takes a job over that share
 opens the job's issue (above). The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
 does, and names the lowest failing seed and the command that reproduces it in the step's summary, headed by the flags of its run. The job keeps the failing
-programs as an artifact, `fuzz-native-failures-<target>`, `fuzz-waits-failures-<target>`, `fuzz-ownership-failures-<target>` or `fuzz-modules-failures-<target>`: each form a failing seed is kept in, the directory of a program of several files whole. The workflow writes nothing to the repository, and it runs the same locally, as in
+programs as an artifact, `fuzz-native-failures-<target>`, `fuzz-waits-failures-<target>`, `fuzz-ownership-failures-<target>` or `fuzz-modules-failures-<target>`: each form a failing seed is kept in, the directory of a program of several files whole. The scheduler lane keeps no program: the report
+of each of its shards shows the lane's counts whole, that of a failure gives the report of the lowest failing seed with the command that
+replays it, and the artifact, `fuzz-scheduler-failures-<slice>`, holds the logs of the failed shards. The workflow writes nothing to the repository, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native`.
 
 
@@ -425,7 +432,7 @@ held to their invariants and with its source positions, the same as CI's native 
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host, the one no other lane runs them for (`x64-windows` on the Mac, none on Windows or Linux, since the Mac's gate and CI run `arm64-macos`'s spec tests natively on every push; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
 an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 and arm64 Linux, and arm64 macOS; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
-and counts the new passes), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure), `fuzz --waits --count=200` (200 programs of the waits lane, run under the interpreter alone), `fuzz --splits --count=20` (20 programs of the splits lane, each checked in six forms) and `fuzz --concurrent --native --count=40` (40 programs of parallel loops, lends and services, each under six schedules and natively). It stops at the
+and counts the new passes), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure), `fuzz --waits --count=200` (200 programs of the waits lane, run under the interpreter alone), `fuzz --splits --seed=252 --count=16` (16 programs of the splits lane, each checked in six forms), `fuzz --concurrent --native --count=40` (40 programs of parallel loops, lends and services, each under six schedules and natively) and `fuzz --scheduler --count=200` (200 seeds of the scheduler lane, each a harness of `tests/runtime` on the machine model under a search of its own). It stops at the
 first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
 C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). It runs on
 every gate rather than only after a renewal, and is how CI proves each platform's seed (`maxon-bin/AGENTS.md`, "Building and testing").
@@ -603,7 +610,7 @@ the verdict it gives one, is CI's:
 
 The focused gate stops at the first step that fails, so it runs the quick steps first: the steps before the suites, the suites' steps but the
 long ones, the case steps, with `wasm cases` first, then the long steps (`longSteps` in `tools/gate/check/focused.maxon`: `real git tests`,
-`driver tasks`, `examples and benchmarks`, `lint support files`, `compile grows linearly` and `debug info`), and `compiler reproduces itself` last.
+`driver tasks`, `examples and benchmarks`, `lint support files`, `compile grows linearly`, `debug info` and `fuzz scheduler`), and `compiler reproduces itself` last.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
 only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir --debug-info` on the host, then
@@ -689,7 +696,10 @@ checks against the dependencies the lock has moved on from. No other step of the
 `.maxtasks` file outside `tests/`), or a change of `tools/gate.ps1`, `tools/gate.sh`, `tools/scripts/`, `tools/gate/` or
 `vscode-extension/`, adds `driver tasks` (below): the tasks start the launchers, which fetch the seed with `tools/scripts/` and run
 the gate, and package and install the extension. A change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain
-builds the compiler as the task `build` does.
+builds the compiler as the task `build` does. A path under `runtime/`, `maxon-bin/model/` or `tests/runtime/model/`, the lane's driver
+(`maxon-bin/driver/fuzzscheduler.maxon` and `modelrun.maxon`), or a program below `tests/runtime/` with a `// model-harness:` line adds
+`fuzz scheduler`, the one fuzz step that the focused gate runs (`schedulerLaneChange` in `tools/gate/check/focused.maxon`): it runs the
+runtime's own code, which the cases a change touches do not search.
 
 Of those tasks only `install-extension` needs a VS Code. Before its first step, a focused gate whose plan has `driver tasks` asks
 `node scripts/vscode-reach.js`, in `vscode-extension/`, whether it can be had. The script prints one line: `cached` (the user's cache holds a copy
@@ -710,7 +720,7 @@ the behaviours, `benchmarks compile`, the debug info for any other change, `chec
 `check stdlib`, `stdlib's tests` of every module the change does not touch, `server tests` (a changed file of `tests/servers/` runs through
 `test files`, and so do the tests of `spec-test` for a change of the spec runner), `coverage tests`, the generators' tests but for a
 generator change, the converter, the driver files, `driver tasks` for a change of the compiler, its runtime or its library,
-`install-extension` where its VS Code cannot be had, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
+`install-extension` where its VS Code cannot be had, the fuzz steps but `fuzz scheduler`, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
 `cache after a rerun`, `stdlib compiles for <target>` and the chain for a change outside what calls for them, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time and processor use, ends with `gate time: total X min; slowest: ...` and the time and processor use of every step, prints main's last decided CI
@@ -1273,6 +1283,7 @@ Directives in comments say what the program must do:
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
 | `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, where it runs under more than one; for a program of thousands of behaviours |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
+| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
 **Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
@@ -6651,40 +6662,54 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   never happened.
 
   All of the graphs take about twelve minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`).
-- **`fuzz --scheduler [--seed=N] [--count=M]`** runs the tests of the runtime that exercise the scheduler (`tests/runtime`:
-  `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`,
-  `a-deadline-on-an-event-wait-is-never-lost`,
-  `a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop`,
-  `a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race`,
-  `the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again` and
-  `a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it`, the lane's fixed set,
-  `schedulerHarnesses`) on the machine model (see "The
-  machine model") under the search of each seed from N up, M of them (`maxon-bin/driver/fuzzscheduler.maxon`). A harness decides
-  its verdict from the runtime's own state, such as the state word of an event entry, and never from an upper bound on elapsed
-  time: a search's clock jumps and its starved threads make any bound on the model's clock fail a run in which nothing was
-  lost. A run has no
-  program to write, so the lane takes no worker processes: each harness is built for the model once, with its IR verified
-  (`--verify-ir`), its calibration run, the
-  count of switch points other than the kernel's tick that the search draws its change points over, is made once as `interp --model` makes it, and each seed
-  then runs the harness under `Schedule.searched` of that count with the seed as the search's and `getrandom`'s. Every run is
-  judged by the corpus's own judge (`judgedModelRun`, `maxon-bin/driver/modeljudge.maxon`): the program's `// expect-exit:` and
-  `//>` directives hold the run as they hold its native run. A run that ends in a gap (a `ModelVerdictKind.gapped`), whatever the
-  directives say (`GapExcuse.never`: the corpus lets a `// model-gap:` directive excuse its gap, a harness of the lane has none
-  to excuse) is counted apart from the other failures, and either fails the lane. A run that is not over after its harness's
-  steps ends as a `livelock`, a finding of the search that fails the seed as a `hang` does: its limit is `livelockMultiple` (4)
-  times the most steps one run of the harness took over the baseline of the seeds 0 to 199 (the row of the harness in
-  `schedulerHarnesses`, which the lane's summary prints against the largest run it had), so that a seed that never ends costs
-  seconds and not the 4,000,000,000 steps of the flat bound. The lane prints, for each
-  harness, its runs, failures and gaps, the mean and the largest steps and the mean milliseconds of a run, and exits 1 where any run failed or met a
-  gap (2 where a harness cannot be built or run at all). A failing seed prints one line: the seed, the harness, whether it was
-  a failure or a gap and how the run ended, the search the seed drew (its strategy, `pct d=N` or `random p=1/N`, its
-  processors and the knobs it turns on) and the command that replays it, `MAXON_HASH_SEED=<seed> MAXON_HASH_TIER=<tier> maxon
-  --hash-env interp --model=x64-linux --seed=N <harness>` (`modelReplayCommand`, which also writes the `rerun:` line of a failed
-  corpus job, without the seed): that run has the same arguments, standard input, environment (the run's hash pins, which the
-  line sets), calibration and step limit, all from one `ModelPlan`, so the same schedule and the same end, to the step. Where
-  `runtime/` is not HEAD's (the run compiles it from the working tree) the line ends with `; runtime/ differs from HEAD
-  (runtime digest <digest>)`, since HEAD does not replay it (see "Which runtime a run compiled").
-  `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`.
+- **`fuzz --scheduler [--seed=N] [--count=M]`** searches the runtime's scheduler on the machine model (see "The machine model"),
+  once for each seed from N up, M of them, 20 unless `--count` says (`maxon-bin/driver/fuzzscheduler.maxon`). The gate runs 200 seeds
+  and the nightly 20,000 (see "Continuous integration").
+  - **The harnesses** are the programs below `tests/runtime` with a `// model-harness:` line (see "Tests", the directives), each named
+    by its place there without the extension. The line is the one list of them. A harness decides its verdict from the runtime's own
+    state, such as the state word of an event entry, and never from an upper bound on elapsed time: a search's clock jumps and its
+    starved threads make any bound on the model's clock fail a run in which nothing was lost. Those in `tests/runtime/model/` were
+    written for the lane and use no test hold; each runs natively too, held to the same lines, as every test of the runtime is.
+  - **Each seed runs one harness**, which the seed draws from a stream of its own (`model.harnessDraws`), apart from those of the
+    search, so that the search of a seed is the same whichever harness it is given. A harness with a `share` has that percent of the
+    seeds, and the others split the rest equally. `scheduler.maxon`, whose run makes millions of behaviours and takes about a
+    thousand times that of another harness, has a share of 1. The lane refuses (exit 2) where there is no harness,
+    where the shares pass 100, where they fall short of it and every harness has one, where they come to 100 and a harness has
+    none, or where a program below `tests/runtime` has a refused directive.
+  - **The runs.** A run has no program to write, so the lane takes no worker processes: a harness is built for the model once, with
+    its IR verified (`--verify-ir`), when a seed first draws it, and its calibration run, the count of switch points other than the
+    kernel's tick that the search draws its change points over, is made once as `interp --model` makes it. A seed then runs it under
+    `Schedule.searched` of that count, the seed being the search's and `getrandom`'s and the processors one of the harness's list.
+    Seeds run on every processor of the process, 256 at a time, and the line of each that failed is printed in the order of the
+    seeds.
+  - **A searched run's inputs** are the same everywhere: the program's one argument is its file's name alone, its environment the
+    two hash pins alone and its standard input its `// stdin:` directives. A program copies its argument and its environment, so each
+    byte of them would move its schedule; as it is, a seed with the same pins gives the same run in any shell, checkout and host.
+  - **The verdict** is the corpus's own judge's (`judgedModelRun`, `maxon-bin/driver/modeljudge.maxon`): the program's
+    `// expect-exit:` and `//>` directives hold the run as they hold its native run. A run that ends in a gap (a
+    `ModelVerdictKind.gapped`), whatever the directives say (`GapExcuse.never`: the corpus lets a `// model-gap:` directive excuse
+    its gap, a harness of the lane has none to excuse) is counted apart from the other failures, and either fails the lane. A run
+    that is not over after its step limit ends as a `livelock`, a finding that fails the seed as a `hang` does. The limit is
+    `livelockMultiple` (4) times the `steps` of the harness's line, so that a seed that never ends costs seconds and not the
+    4,000,000,000 steps of the flat bound.
+  - **A failed seed** prints the seed, the harness, whether it was a failure or a gap and how the run ended (for what an oracle
+    found, the whole report: see "The machine model", the oracles), the search the seed drew (its strategy, `pct d=N` or
+    `random p=1/N`, its processors and the knobs it turns on) and the replay line, `MAXON_HASH_SEED=<seed> MAXON_HASH_TIER=<tier>
+    maxon --hash-env interp --model=x64-linux --seed=N <harness>` (`modelReplayCommand`, which also writes the `rerun:` line of a
+    failed corpus job, without the seed): that run has the same pins, which the line sets, and, all from one `ModelPlan`, the same
+    arguments, standard input, calibration, processors and step limit, so the same schedule and the same end, to the step.
+    `fuzz --scheduler --seed=N --count=1` runs the same harness under the same search, with the pins of its own run. Where
+    `runtime/` is not HEAD's (the run compiles it from the working tree) the line ends with `; runtime/ differs from HEAD (runtime
+    digest <digest>)`, since HEAD does not replay it (see "Which runtime a run compiled").
+  - **The summary** is a line for each harness, in the order of their names: its runs, failures and gaps, the mean steps of a run and
+    the largest against the limit, the mean milliseconds of a run, and what the probes of the scheduler's state came to, `probes: J
+    judged, P of them past work left to the monitor, K skipped (<reason> <count>, ...)`; then the same for every harness together
+    (`every harness: probes: ...`). An oracle that skips every instant, or is asked at none, finds nothing and leaves a run as clean
+    as one it judged, and these counts are what tells the two apart. The lane exits 1 where any run failed or met a gap, and 2 where
+    a harness cannot be found, built or run.
+  - **A fix of a lost wakeup** is proven by a harness of the lane and the seed that finds the loss without the fix, and adds no bit
+    to the test holds of the runtime: the search reaches the window that a hold would hold open.
+  `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`; `--keep` keeps nothing of this lane.
 
 ### The machine model
 
@@ -6735,11 +6760,13 @@ same routines and the same image.
   would hold a second worker and the monitor off for seconds of the model's time while one thread runs. The corpus runs the
   threads in turn; `interp --model`'s seed draws a search (`search.maxon`) over the
   switch points other than the tick that a run in turn counts: a strategy (PCT of depth 1 to 3, or random preemption), the knobs it turns on (clock
-  jumps, spurious futex and event queue wakes, signal delay, preemption) and 1 to 4 processors, each from a stream of its own. `rt.threadStart` makes a thread by `clone` with
+  jumps, spurious futex and event queue wakes, signal delay, preemption) and its processors, 1 to 4 or one of the counts of the
+  test's `// model-harness:` line, each from a stream of its own. `rt.threadStart` makes a thread by `clone` with
   the worker's flags; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
   EAGAIN where the word differs and ends at a wake or its timeout, and a wake wakes the first to wait first; `exit` ends the
   calling thread, and the process with the last one, and `exit_group` the process; `nanosleep` waits. The clock is the process's
-  one: each step of any thread moves it a fixed step, a thread's CPU clock reads its own steps, and where every thread waits it
+  one: each step of the IR that any thread takes moves it 100 ns (`stepNanos`, `clock.maxon`), a thread's CPU clock reads its own
+  steps, and where every thread waits it
   moves to the earliest deadline, or, with none and no signal to deliver, the run ends as the oracle `hang`. The deadlines are
   one set: a futex wait's timeout, a sleep's end, an `epoll_wait`'s timeout and the next expiry of a timerfd that a wait
   watches. The process's fds (`fds.maxon`) are the standard streams and the eventfds, timerfds and event queues it makes,
@@ -6773,13 +6800,12 @@ same routines and the same image.
   `rt.asyncPreempt` and `rt.sigreturn`) run as their stubs do (`handlers.maxon`), with the texts and the table of signals that
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
-  where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `runTwice`, `livelock`).
-  A `livelock` is the run that took the steps it was given and was not over: the steps are the limit of its harness where the
-  test is one of the scheduler lane's (`harnessStepLimit`: `livelockMultiple`, 4, times the most steps one run of the harness
-  took over the lane's baseline, a row of `schedulerHarnesses`), and `model.stepBound`, 4,000,000,000, for any other test of the
-  corpus and `interp`; it names the function the run was in and where in it (the block of a function, the step of a routine, 0
-  in an intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end and the bytes the process
-  wrote to standard output and standard error by then.
+  where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `readyOwed`, `timerOwed`, `runTwice`,
+  `livelock`, `probe`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
+  are 4 times the `steps` of the test's `// model-harness:` line, and `model.stepBound`, 4,000,000,000, for a test that states
+  none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
+  intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
+  wrote to standard output and standard error by then, and what the run's probes came to.
 - **Gaps.** A `gap` has a kind. `files`, `processes`, `residue` and `memory` are the kinds that a test of the runtime may say in
   `// model-gap:` (see "Tests"): a test that reads `/proc`, makes a directory or maps a file; one that asks the system for its
   processors' affinity or signals another process; one that reads the vector registers or the stack that a call leaves
@@ -6799,12 +6825,48 @@ same routines and the same image.
   (`ModelVerdictKind`): the corpus fails its job for either of the last two, and `fuzz --scheduler` (see "Tests") counts them
   apart and fails for either; neither decides a verdict itself.
 - **The oracles.** What the model's threads can get wrong ends the run as `ModelEnd.found` with an `interp.OracleFailure` of the
-  interpreter's `Oracle` (`maxon-bin/interp/oracles.maxon`, one set for the interpreter and the model): `hang`, where every live
-  thread waits in the system, no deadline exists anywhere and no signal can be delivered (decided only where every thread
-  waits, `Machine.allBlocked`), `runTwice`, where a switch of stacks goes to a stack that holds neither frames the model parked nor the start of a green thread,
-  or starts a stack that a thread is running on: two threads would run on one stack, and `livelock`, where the run has taken
-  its step limit (see "How a run ends") and is not over, which a thread that can run still keeps from ending. A finding is never a gap and no directive excuses it: the corpus and the scheduler lane
-  fail the run, and `interp --model` exits 4.
+  interpreter's `Oracle` (`maxon-bin/interp/oracles.maxon`, one set for the interpreter and the model). Each judges by state, never
+  by the clock or the monitor's deadline: a thread kept from its processor is late and has lost nothing. Two of them need no
+  question to the runtime: `runTwice`, where a switch of stacks goes to a stack that holds neither frames the model parked nor the
+  start of a green thread, or starts a stack that a thread is running on (two threads would run on one stack), and `livelock`,
+  where the run has taken its step limit (see "How a run ends") and is not over, which a thread that can run still keeps from
+  ending. A finding is never a gap and no directive excuses it: the corpus and the scheduler lane fail the run, and
+  `interp --model` exits 4.
+- **The probe.** At each instant where every thread waits and no signal is about to be delivered (a wake on its way), before the
+  clock moves, the model calls `rt.schedOwed` (`runtime/deadlock.maxon`): Go's `checkdead` asked not only whether anything can run
+  again but whether anything waits that a thread was to have taken. It is a root of the model's link alone
+  (`backend.RuntimeOptions.forModel`), found by its symbol, so no ordinary program holds it; a program without the scheduler owes
+  nothing. It runs on a thread that is none of the process's and moves neither the clock, the count of steps nor the search, so a
+  run with its probes is the run without them. A probe that stores outside its own stack, calls the system, makes an atomic
+  read-modify-write, switches stacks or takes more than 1,000,000 steps ends the run as the oracle `probe`, which judges the
+  function and not the program. Every run of the model is probed, a corpus job's too. What it finds:
+
+  | Oracle | At an instant when every thread waits |
+  |---|---|
+  | `readyOwed` | a green thread waits on the run queue or in the `runnext` of an idle processor; with a processor idle and no thread spinning, one waits on the global run queue, or in the `runnext` of a processor in a blocking call; or the processors that no thread holds (unmade, idle or with no thread) are not as many as the scheduler counts idle, so a thread was given a processor and never woken |
+  | `timerOwed` | with no thread spinning, an idle processor's timer is armed and every processor is idle with nobody holding the event queue's claim, or the claim's holder waits past that timer, or for no timer, or its word says that it waits no later than the timer and no thread waits in the event queue until a deadline; or a wait for an event is pending with no timer armed, and either every processor is idle with nobody holding the claim, or the claim is held and no thread is in the event queue's wait |
+  | `hang` | every thread waits with no deadline anywhere and no signal a waiter could take; or `main` has not returned, every processor is idle and nothing is queued, armed, in a call or waiting for an event, so that nothing runs again. Where the scheduler still counts a thread that runs, which a thread with no processor is, the second is found only where no thread but the monitor waits until a deadline |
+
+  **Skips.** An instant is not judged, and is counted by its reason, where the program has made no scheduler, `main` has returned,
+  the exit is under way, a dump or a fatal listing has frozen the world, a test holds a party (any bit of the hold set but
+  `testWatch`), the scheduler's lock or a processor's timers lock is held, or a debugger holds a green thread. A thread that spins
+  looks at every queue and heap before it idles, so a count of spinning threads holds back the verdicts on the global queue, the
+  `runnext` of a processor in a call, the timers and the waits for events, and none of the others. A spinner is blocked only in
+  its backoff's sleep: where no thread but the monitor waits in a sleep the count is itself a loss, and where one does the instant
+  is counted as skipped for a spinning thread.
+
+  **What is not judged, on purpose.** Lateness that the design leaves to the monitor's retake, as Go leaves it: a timer or a queued
+  green thread of a busy processor or of one in a call (its `runnext` apart, as above), the ring behind a `runnext`, where
+  `goyield`, `behaviourYields` and `globalGet`'s share put and wake nobody, and a timer that nobody has claimed while a processor
+  is busy. A judged instant that passed over such work is counted apart among the judged, and no oracle holds the monitor to its
+  bound. Also
+  unjudged are the drain after `main` returns, which the exit code and the output hold, and a behaviour started twice, which runs
+  as two green threads and so never as one stack twice: a harness that runs behaviours prints an exact count of the starts.
+- **The report of a finding.** After an oracle's finding (but `probe`'s) the model sends the process `SIGQUIT`, as `kill -QUIT`
+  does, and runs it on under the same schedule, unprobed, for at most 20,000,000 steps, so that the runtime writes its own dump.
+  The run's ending holds what was found, a line for each thread (what it does, when its wait ends by itself, whether it is the
+  runtime's monitor, and the innermost functions of its frames) and that dump, or what was written of it with a line that says the
+  dump did not end. The run's output and counts are those of the finding.
 - **Which runtime a run compiled.** `interp --model`, the corpus's model jobs and the scheduler lane compile `runtime/` from the
   working tree as they run, so a run over a `runtime/` that is not HEAD's cannot be repeated from HEAD. The line that reports
   a run (a failed seed of the lane, the end of an `interp --model` run that did not exit) therefore ends with
@@ -6813,23 +6875,26 @@ same routines and the same image.
   `runtimeNoteSuffix` in `maxon-bin/driver/runtimenote.maxon`, for all of them), and with `; runtime/ cannot be compared with
   HEAD (<why>; runtime digest ...)` where git cannot say; it says nothing where `runtime/` is HEAD's.
 - **The program's inputs.** The corpus's job, `interp --model` and the scheduler lane of fuzz take one `ModelPlan`
-  (`maxon-bin/driver/modelrun.maxon`): the program's one argument is its source path as the command names it (not the path of
-  an executable, which no replay could name), its standard input the text of its `// stdin:` directives, and its environment
-  (`modelEnvironment`), the one a native run gives its program: the command's own, in its order, with `MAXON_HASH_SEED` and
-  `MAXON_HASH_TIER` set to the run's pins (what `MAXON_HASH_SEED`, `MAXON_HASH_TIER` and `--hash-env` pin, or a seed drawn for
-  the run), so a program that starts a process finds `PATH` as it does natively. The program is a Linux one, so it reads the
-  command's entries as a Linux program does (`linuxEntries`): on Linux and macOS as they are, and on Windows with the search
-  path, which Windows spells `Path` in any case and apart by `;`, as `PATH` apart by `:`, each directory as WSL spells it
-  (`Wsl.path`, `C:\dir` as `/mnt/c/dir`) and one with no drive (empty, relative or UNC) left out, since WSL mounts drives alone. The `rerun:` line of a failed job and the
-  replay line of a failed seed of the lane (`modelReplayCommand`) set the pins and name the same path, so that run starts
-  from the same stack and the same bytes of environment, and replays in a shell of the same environment to the same step.
+  (`maxon-bin/driver/modelrun.maxon`), and the standard input of every run is the text of the program's `// stdin:` directives. A run
+  in turn (the corpus's job, and `interp --model` without `--seed`) has as the program's one argument its source path as the command
+  names it (not the path of an executable, which no replay could name), and as its environment (`modelEnvironment`) the one a
+  native run gives its program: the command's own, in its order, with `MAXON_HASH_SEED` and `MAXON_HASH_TIER` set to the run's pins
+  (what `MAXON_HASH_SEED`, `MAXON_HASH_TIER` and `--hash-env` pin, or a seed drawn for the run), so a program that starts a process
+  finds `PATH` as it does natively. The program is a Linux one, so it reads the command's entries as a Linux program does
+  (`linuxEntries`): on Linux and macOS as they are, and on Windows with the search path, which Windows spells `Path` in any case
+  and apart by `;`, as `PATH` apart by `:`, each directory as WSL spells it (`Wsl.path`, `C:\dir` as `/mnt/c/dir`) and one with no
+  drive (empty, relative or UNC) left out, since WSL mounts drives alone. The `rerun:` line of a failed job sets the pins and names
+  the same path, so that run starts from the same stack and the same bytes of environment, and replays in a shell of the same
+  environment to the same step. A searched run (a seed of the lane, and `interp --model --seed=N`) takes the file's name alone and
+  the pins alone (see "Tests", `fuzz --scheduler`), so its replay line replays it in any shell.
 - **From the command line.** `maxon interp --model=x64-linux` runs the threads in turn, as the corpus does, and with `--seed=N`
   under the search of that seed, so that the command a failing seed of `fuzz --scheduler` prints replays its run; it prints what
   the program wrote and exits with its code, or 128
-  and the signal's number where a signal's default action ended it; the other ends print one line on standard error and exit 6
-  (a gap) or 4 (an oracle's finding, a livelock among them), and a line that ends the run names the runtime/ it compiled where
-  that is not HEAD's (see "Which runtime a run compiled"). A test that is one of the scheduler lane's runs to its harness's step
-  limit, which is how the replay of a seed of the lane ends at the step the seed did.
+  and the signal's number where a signal's default action ended it; the other ends say how on standard error (a finding with its
+  whole report) and exit 6 (a gap) or 4 (an oracle's finding, a livelock among them), naming after it the runtime/ it compiled
+  where that is not HEAD's (see "Which runtime a run compiled"), and then what the probes came to. A test with a `// model-harness:`
+  line runs to that line's step limit and, under `--seed`, on one of its counts of processors, which is how the replay of a seed
+  of the lane is the seed's run; a test with a refused directive is refused.
 
 ### The sanitizer
 

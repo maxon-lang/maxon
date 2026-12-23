@@ -22,6 +22,11 @@ let sampleDocumentsPrefix = "docs/"
 
 let documentExtension = ".md"
 
+let runtimeTestsPrefix = "tests/runtime/"
+
+// harnessDirective starts the line that makes a test of the runtime a harness of `fuzz --scheduler`.
+let harnessDirective = "// model-harness:"
+
 // generatorInputs are the files outside tools/gen/ that a generator reads (the generators name them by path).
 function generatorInputs() returns StringArray
 	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/syntax/Maxon.g4 maxon-bin/syntax/keywords.tsv runtime/hashfold.maxon runtime/hashfinish.maxon runtime/growth.maxon runtime/textops.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md")
@@ -48,6 +53,8 @@ union Match
 	classedAs(kind PathKind)
 	// sampleDocument is a document of docs/ that is there, whose samples the step `samples` checks.
 	sampleDocument
+	// schedulerHarness is a test of the runtime that is there and that the scheduler lane runs (isSchedulerHarness).
+	schedulerHarness
 	// generated is a file a generator reads outside tools/gen/, or a file a generator writes.
 	generated
 	compilerInput
@@ -62,6 +69,7 @@ union Match
 			within(prefixes, suffixes) gives startsWithOne(path, prefixes: prefixes) and endsWithOne(path, suffixes: suffixes)
 			classedAs(kind) gives classify(root, path: path) == kind
 			sampleDocument gives isSampleDocument(root, path: path)
+			schedulerHarness gives isSchedulerHarness(root, path: path)
 			generated gives generatorInputs().contains(path) or sys.isGeneratedPath(path)
 			compilerInput gives isCompilerInput(path)
 			driverFile gives suites.isDriverFilePath(path)
@@ -95,6 +103,18 @@ function isSampleDocument(root String, path String) returns bool
 	if not path.endsWith(documentExtension) or name.contains("/") then return false
 	return File.exists(try sys.pathOf(sys.inRoot(root, path: path)) otherwise return false)
 end 'isSampleDocument'
+
+// isSchedulerHarness is whether the path is a program below tests/runtime, there, with a line of the model-harness directive.
+function isSchedulerHarness(root String, path String) returns bool
+	if not path.startsWith(runtimeTestsPrefix) or not path.endsWith(programExtension) then return false
+	let at = try sys.pathOf(sys.inRoot(root, path: path)) otherwise return false
+	if not File.exists(at) then return false
+	let text = try File.readText(at) otherwise panic("focused: {path} is there and cannot be read")
+	for line in text.lines() 'lines'
+		if line.trim().startsWith(harnessDirective) then return true
+	end 'lines'
+	return false
+end 'isSchedulerHarness'
 
 typealias Matches = Array with Match
 
@@ -227,6 +247,13 @@ function waitsLedgerChange() returns Trigger
 	return tests.plus(specs).plus(filesOfTests).plus(specReader).plus(Trigger.under("tools/waits/ tools/gate/waits/ maxon-bin/waitscan/ maxon-bin/driver/waitscan.maxon maxon-bin/syntax/callables.maxon"))
 end 'waitsLedgerChange'
 
+// schedulerLaneChange is a change to what `fuzz scheduler` tests: the runtime, the machine model, the lane's driver and each
+// harness. The directory of the harnesses written for the lane is named too, so that a deleted one calls for it.
+function schedulerLaneChange() returns Trigger
+	let tested = Trigger.under("runtime/ maxon-bin/model/ {runtimeTestsPrefix}model/ maxon-bin/driver/fuzzscheduler.maxon maxon-bin/driver/modelrun.maxon")
+	return tested.plus(Trigger.of("a harness of the scheduler lane", kind: Match.schedulerHarness))
+end 'schedulerLaneChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
@@ -307,6 +334,8 @@ function ruleOf(c Candidate) returns Rule
 	if name == debugInfoStep then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
+	// The other fuzz steps are CI's: this one runs the runtime's own code, which the cases a change touches do not search.
+	if name == suites.schedulerFuzzStep then return Rule.when(schedulerLaneChange())
 	return Rule.none
 end 'ruleOf'
 
@@ -315,7 +344,7 @@ let debugInfoStep = "debug info"
 // longSteps are the suites' steps that take from half a minute to minutes. The focused gate, which stops at the first failure, runs
 // them last, so that a change finds out in seconds what a quick step refuses.
 function longSteps() returns StringArray
-	return [suites.realGitStep.clone(), suites.driverTasksStep.clone(), suites.examplesStep.clone(), suites.lintSupportFilesStep.clone(), suites.growthStep.clone(), debugInfoStep.clone()]
+	return [suites.realGitStep.clone(), suites.driverTasksStep.clone(), suites.examplesStep.clone(), suites.lintSupportFilesStep.clone(), suites.growthStep.clone(), debugInfoStep.clone(), suites.schedulerFuzzStep.clone()]
 end 'longSteps'
 
 // Doing is what a step of the focused gate does: a step of `gate check`, a step of the suites, or a case step.

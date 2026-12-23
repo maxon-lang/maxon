@@ -1,0 +1,149 @@
+// A timer moved earlier while its heap is scanned is waited for. In each round the crowder arms a sleep hours away on its processor's heap,
+// with many dead entries behind it, and awaits the sleeper, so that its thread's next search for work scans the heap to take them off
+// (timersAdjust, forced). The mover, which spins on another processor, moves the sleep to now (expireSleep) between the scan's store of
+// the heap's next timer and its clear of the modified when, which it sees since the crowder moved another timer, the companion's, on
+// that heap: the two are then one time. The heap's wake is late from there until the scan ends, and a thread that reads it waits in the
+// event queue until the companion's time, hours away: the thread that scanned breaks that wait as it idles. The mover goes on in a
+// blocking call, so that its own thread does not look at the timers meanwhile, and at two processors ends, so that it may be the one that
+// waits. The round ends with an event that comes before its waiter's deadline, which leaves the waiter's timer dead on whichever heap it
+// is on. Broken by nobody, the wait would last for hours, and the machine model sees it at once.
+//> 24 timers moved earlier fired, 24 events came before their deadlines
+// model-harness: processors 2 3 4, steps 13303469
+
+let hourNanos = 3600000000000 as Count
+
+let testRounds = 24 as Count
+
+// testDead dead entries make the scan last as long as another thread's way into the event queue.
+let testDead = 64 as Count
+
+// testLooks bounds the mover's looks at a scan, which another thread may have made.
+let testLooks = 400 as Count
+
+let testStartMicros = 300 as Count
+
+// testCallMicros outlasts the scan and the search for work after it.
+let testCallMicros = 3000 as Count
+
+// The words the green threads share: the round's heap and its sleeper, how many sleepers ran, and the event that ends a
+// round.
+let testHeapOffset = 0 as Count
+
+let testSleeperOffset = 8 as Count
+
+let testFiredOffset = 16 as Count
+
+let testEndedOffset = 24 as Count
+
+let testRecordBytes = 32 as Count
+
+function main() returns ExitCode
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testFiredOffset, value: 0)
+	let ended = eventUserNew()
+	__Raw.storeWord(shared, offset: testEndedOffset, value: ended)
+	let crowder = greenSpawn(__Raw.codeAddress("testCrowder"))
+	greenSetArgument(crowder, index: 0, value: shared)
+	greenReady(crowder)
+	let events = greenAwait(crowder)
+	eventUserFree(ended)
+	print("{__Raw.loadWord(shared, offset: testFiredOffset)} timers moved earlier fired, {events} events came before their deadlines\n")
+	free(shared)
+	return 0
+end 'main'
+
+function testCrowder(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let dead = alloc(testDead * wordBytes)
+	for i in 0 upto testDead 'spawn'
+		__Raw.storeWord(dead, offset: i * wordBytes, value: greenSpawn(__Raw.codeAddress("testNothing")))
+	end 'spawn'
+	var events = 0 as Count
+	for round in 0 upto testRounds 'rounds'
+		locksHeldStep(1)
+		__Raw.storeWord(shared, offset: testHeapOffset, value: runningProc(__Raw.threadContext()))
+		locksHeldStep(stepDown)
+		let sleeper = greenSpawn(__Raw.codeAddress("testSleeper"))
+		greenSetArgument(sleeper, index: 0, value: shared)
+		__Raw.storeWord(shared, offset: testSleeperOffset, value: sleeper)
+		testArm(sleeper, due: eventDeadline(3 * hourNanos))
+		let later = eventDeadline(4 * hourNanos)
+		for i in 0 upto testDead 'crowd'
+			let entry = __Raw.loadWord(dead, offset: i * wordBytes)
+			testArm(entry, due: later)
+			greenTimerClear(entry)
+		end 'crowd'
+		let companion = greenSpawn(__Raw.codeAddress("testNothing"))
+		testArm(companion, due: later)
+		lockEntry(companion)
+		greenTimerMove(schedulerOfThread(), g: companion, due: eventDeadline(2 * hourNanos))
+		let mover = greenSpawn(__Raw.codeAddress("testMover"))
+		greenSetArgument(mover, index: 0, value: shared)
+		greenReady(mover)
+		// The call keeps the processor and does not look at its heap while another processor's thread takes the mover.
+		testCall(testStartMicros)
+		greenWait(sleeper)
+		testExpire(companion)
+		_ = greenAwait(companion)
+		// The sleeper's record is given back once the mover, which may still be at its timer, has finished.
+		if eventWait(__Raw.loadWord(shared, offset: testEndedOffset), mode: eventRead, deadline: eventDeadline(hourNanos)) == eventReady then events = __Raw.wrappingAdd(events, right: 1)
+		_ = greenAwait(mover)
+		_ = greenTake(sleeper)
+	end 'rounds'
+	for i in 0 upto testDead 'end'
+		let entry = __Raw.loadWord(dead, offset: i * wordBytes)
+		greenReady(entry)
+		_ = greenAwait(entry)
+	end 'end'
+	free(dead)
+	return events
+end 'testCrowder'
+
+// testArm arms, on the running processor's heap or where its dead timer is, the timer of a green thread that has not started, which
+// waits for it as one that sleeps does. No stop lands between a read of the thread's context and the end of what takes it (stopHeldOff),
+// here, in testExpire and in testCrowder: a green thread that is stopped there goes on on another thread, with the context of one that it
+// does not run on.
+function testArm(g Count, due Count)
+	locksHeldStep(1)
+	if not greenTimerArm(__Raw.threadContext(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
+	locksHeldStep(stepDown)
+end 'testArm'
+
+// testExpire ends the sleep of a green thread as a cancel does (expireSleep).
+function testExpire(g Count)
+	locksHeldStep(1)
+	expireSleep(__Raw.threadContext(), g: g)
+	locksHeldStep(stepDown)
+end 'testExpire'
+
+function testMover(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let heap = __Raw.loadWord(shared, offset: testHeapOffset)
+	for _ in 0 upto testLooks 'scan'
+		let next = __Raw.loadAcquire(heap, offset: procTimerNextOffset)
+		if next != noTimer and __Raw.loadAcquire(heap, offset: procTimerModifiedOffset) == next then break 'scan'
+		__Raw.spinPause()
+	end 'scan'
+	testExpire(__Raw.loadWord(shared, offset: testSleeperOffset))
+	if procCount(schedulerOfThread()) > 2 then testCall(testCallMicros)
+	eventSignal(__Raw.loadWord(shared, offset: testEndedOffset))
+	return 0
+end 'testMover'
+
+function testSleeper(g Count) returns Count
+	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: testFiredOffset, value: 1)
+	return 0
+end 'testSleeper'
+
+function testNothing(g Count) returns Count
+	return 0
+end 'testNothing'
+
+// testCall is a blocking call that sleeps in the system. Its end may go on on another thread.
+function testCall(micros Count)
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: micros)
+	exitBlocking()
+end 'testCall'
+
+// unsupported-targets: wasm32-wasi
