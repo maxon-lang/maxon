@@ -516,8 +516,10 @@ field or method use. Modules do not depend on each other in a cycle (E2012).
 function main() returns ExitCode
 	#if os(Windows)
 		print("windows\n")
+	#elseif os(Linux)
+		print("linux\n")
 	#else
-		print("not windows\n")
+		print("neither\n")
 	#endif
 	#if arch(x64)
 		// x64-specific code
@@ -528,7 +530,7 @@ end 'main'
 ```
 
 A directive stands on a line of its own at the indentation of the code around it, and the code of a branch one tab deeper.
-Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)`, `arch(wasm32)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`, `debugstream(...)` and `bootstrap(...)`; any other function is E2064, and a malformed condition is E2065. (`os(Wasi)` and `arch(wasm32)` are true in a build for `wasm32-wasi`, and false in every other.) Boolean operators: `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Can appear at top-level, inside function bodies, and inside `type`, `enum`, `union`, `interface`, and `extension` bodies. Nested `#if` blocks are supported. An `#if` with no `#endif`, or an `#else` or `#endif` with no `#if`, is E2063.
+Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)`, `arch(wasm32)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`, `debugstream(...)` and `bootstrap(...)`; any other function is E2064, and a malformed condition is E2065. (`os(Wasi)` and `arch(wasm32)` are true in a build for `wasm32-wasi`, and false in every other.) Boolean operators: `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Can appear at top-level, inside function bodies, and inside `type`, `enum`, `union`, `interface`, and `extension` bodies. Nested `#if` blocks are supported. `#elseif condition` adds an arm before the `#else`: the first arm whose condition holds is compiled, and a condition after it is not read. An `#if` with no `#endif`, or an `#elseif`, `#else` or `#endif` with no `#if`, is E2063.
 
 ## Control Flow
 

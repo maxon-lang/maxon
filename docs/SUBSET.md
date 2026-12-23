@@ -4593,31 +4593,35 @@ with a segment of its own that the runner's launch names to the program, and hel
 
 ### Conditional compilation, tests and annotations
 
-`#if condition`, `#else` and `#endif` include or leave out code by the target, as Maxon's do (`docs/LANGUAGE_REFERENCE.md`,
-"Conditional Compilation"). A directive stands on a line of its own, between declarations, between the statements of a
-function or between the members of a `type`, `enum`, `union`, `interface` or `extension`, and the regions nest. A condition
-combines `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)` and `arch(wasm32)` (an argument of
-another name is false, and the case of the argument does not matter) with `not`, `and`, `or` and parentheses (`or` binds
-loosest). The target is `ast.Target` (`maxon-bin/ast/target.maxon`), the one place that names it, which a project holds as its
-`target`: x64 Windows, until another target is added there. `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are flags
-this compiler does not have, so each holds for `false` only; `debugstream(true)` holds in a build given `--debugstream`
-and `debugstream(false)` in any other, as maxon's. `bootstrap(true)` holds in a build by a seed, given `--bootstrap`, and
-`bootstrap(false)` in any other: where the seed's library and the tree's differ in something the compiler's own code uses,
-the code writes the seed's spelling under `#if bootstrap(true)` and the tree's under `#else` (`maxon-bin/AGENTS.md`,
-"Building and testing"). Any other function in a condition is `E2064`; a condition that does not read, or that text follows on its
-line, is `E2065`; an `#if` with no `#endif`, or an `#else` or an `#endif` with no `#if`, is `E2063`. The directives are
-resolved over the tokens of a module before anything reads them (`resolveDirectives`, `maxon-bin/syntax/directives.maxon`), so a
-branch that the target leaves out is lexed, and so still has to be lexed cleanly, but is not parsed or resolved, and
-nothing of it exists. A condition inside such a branch is not read at all. The lexer gives the three directives a token
-each, and the branch's own indent and dedent tokens go with them; a body whose every line was in a branch that is left out
-has no body.
+`#if condition`, `#elseif condition`, `#else` and `#endif` include or leave out code by the target
+(`docs/LANGUAGE_REFERENCE.md`, "Conditional Compilation"). A directive stands on a line of its own, between declarations,
+between the statements of a function or between the members of a `type`, `enum`, `union`, `interface` or `extension`, and
+the regions nest. The arm compiled is the first whose condition holds, or the `#else` arm where none does; the condition of
+an `#elseif` after the arm taken is not read, and an `#elseif` after the `#else` is never compiled. A condition combines
+`os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)` and `arch(wasm32)` (an argument of another
+name is false, and the case of the argument does not matter) with `not`, `and`, `or` and parentheses (`or` binds loosest).
+The target is `ast.Target` (`maxon-bin/ast/target.maxon`), the one place that names it, which a project holds as its
+`target`: x64 Windows, until another target is added there. `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are
+flags this compiler does not have, so each holds for `false` only; `debugstream(true)` holds in a build given
+`--debugstream` and `debugstream(false)` in any other, as maxon's. `bootstrap(true)` holds in a build by a seed, given
+`--bootstrap`, and `bootstrap(false)` in any other: where the seed's library and the tree's differ in something the
+compiler's own code uses, the code writes the seed's spelling under `#if bootstrap(true)` and the tree's under `#else`
+(`maxon-bin/AGENTS.md`, "Building and testing"). Any other function in a condition is `E2064`; a condition that does not
+read, or that text follows on its line, is `E2065`; an `#if` with no `#endif`, or an `#elseif`, an `#else` or an `#endif`
+with no `#if`, is `E2063`; a `#` word that is none of the four, `#ifos` among them, is `E1009`. The directives are resolved
+over the tokens of a module before anything reads them (`resolveDirectives`, `maxon-bin/syntax/directives.maxon`), so a
+branch that the target leaves out is lexed, and so still has to be lexed cleanly, but is not parsed or resolved, and nothing
+of it exists. A condition inside such a branch is not read at all. The lexer gives each of the four directives a token of
+its own, and the branch's own indent and dedent tokens go with them; a body whose every line was in a branch that is left
+out has no body.
 
 A directive starts its line, and the code of a branch is indented one tab deeper than the `#if` (`E2010` where it is not).
-`fmt` writes the lines of a directive at the indentation of the code around the `#if`; no blank line after an `#if` or an
-`#else` or before an `#else` or an `#endif`; and the blank lines before an `#if` and after an `#endif` those the line the
-`#if` stands for would have (one between top-level declarations, one before a function of a type). The formatter lays out
-every branch, as it only moves whitespace: a branch that the target leaves out has to parse too for `fmt`, and `fmt --check`
-over a program says the same on every target. A branch holds whole declarations, members or statements, never part of one.
+`fmt` writes the lines of a directive at the indentation of the code around the `#if`; no blank line after an `#if`, an
+`#elseif` or an `#else` or before an `#elseif`, an `#else` or an `#endif`; and the blank lines before an `#if` and after an
+`#endif` those the line the `#if` stands for would have (one between top-level declarations, one before a function of a
+type). The formatter lays out every branch, as it only moves whitespace: a branch that the target leaves out has to parse
+too for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
+statements, never part of one.
 
 A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
 tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the

@@ -1,23 +1,29 @@
 ---
 feature: compiler-directives
 status: stable
-keywords: directive, if, else, endif, conditional, preprocessor
+keywords: directive, if, elseif, else, endif, conditional, preprocessor
 category: language
 ---
 # Compiler directives
 
 ## Documentation
 
-Maxon supports conditional compilation via `#if` / `#else` / `#endif` directives. The condition is evaluated at parse time against the active build target.
+Maxon supports conditional compilation via `#if` / `#elseif` / `#else` / `#endif` directives. The condition is evaluated at parse time against the active build target.
 
 **Syntax:**
 ```maxon
 #if os(Windows)
 // Windows-only code
+#elseif os(Linux)
+// Linux-only code
 #else
-// non-Windows code
+// code for every other system
 #endif
 ```
+
+**Arms:** `#elseif condition` stands between an `#if` and its `#else` or `#endif`, any number of times. The arm compiled
+is the first whose condition holds, or the `#else` arm where none does. The condition of an `#elseif` that follows the arm
+taken is not read, and an `#elseif` after the `#else` is never compiled.
 
 **Supported predicates:**
 - `os(Name)` — matches the build target's OS (`Windows`, `Linux`, `Macos`, `Wasi`).

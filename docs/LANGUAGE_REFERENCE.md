@@ -91,7 +91,7 @@ is **E2029**.
 
 ### Conditional Compilation
 
-`#if`, `#else` and `#endif` include or exclude code by compilation target. They are evaluated while parsing:
+`#if`, `#elseif`, `#else` and `#endif` include or exclude code by compilation target. They are evaluated while parsing:
 
 ```maxon
 #if os(Windows)
@@ -103,12 +103,19 @@ is **E2029**.
 function main() returns ExitCode
 	#if (os(Linux) or os(Macos)) and arch(x64)
 		print("x64 Unix\n")
+	#elseif os(Windows)
+		print("Windows\n")
 	#else
 		print("separator {separator}\n")
 	#endif
 	return 0
 end 'main'
 ```
+
+`#elseif condition` stands between an `#if` and its `#else` or `#endif`, any number of times. The arm that is
+compiled is the first one whose condition holds, or the `#else` arm where none does; a chain needs no `#else`. A
+condition that follows the arm taken is not read, as a condition inside a branch that is left out is not. An
+`#elseif` after the `#else` is never compiled.
 
 **Conditions:**
 
@@ -126,7 +133,9 @@ Conditions combine with `not`, `and` and `or` (in increasing looseness) and pare
 is **E2064**.
 
 Directives may surround top-level declarations, statements inside a function body, and members inside a
-`type`, `enum`, `union`, `interface` or `extension` body. `#if` blocks nest.
+`type`, `enum`, `union`, `interface` or `extension` body. `#if` blocks nest. An `#if` with no `#endif`, or an
+`#elseif`, `#else` or `#endif` with no `#if`, is **E2063**. A directive is the whole of its `#` word:
+`#ifos(Windows)` is the unknown directive `#ifos`, **E1009**.
 
 ---
 
@@ -4285,7 +4294,7 @@ comment after the line.
 A `match` expression or a block handler inside brackets, as in an argument, keeps its lines: the break after the label that
 ends its header opens a block whose arms or statements stand one per line, one tab deeper than the code line the statement
 starts on, and whose closing `end` stands at that indentation and goes on in the brackets (`f(match a 'm'`, the arms,
-`end 'm', 2)`). The condition of a `#if` is written on one line.
+`end 'm', 2)`). The condition of a `#if` or `#elseif` is written on one line.
 
 ### Expression Statements
 

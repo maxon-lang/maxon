@@ -221,47 +221,41 @@ end 'cpuHasAvx2'
 		end 'structured'
 		return found
 	end 'probeCpu'
-#else
-	#if os(Linux)
-		function probeCpu() returns Count
-			// NEON is part of every arm64 processor.
-			var found = featureVectors
-			let hwcap = auxiliaryValue(auxHwcap)
-			if (hwcap and hwcapAes) == hwcapAes then found = found or featureAes
-			if (hwcap and hwcapSha1) != 0 then found = found or featureSha1
-			if (hwcap and hwcapSha2) != 0 then found = found or featureSha
-			if (hwcap and hwcapSha512) != 0 then found = found or featureSha512
-			return found
-		end 'probeCpu'
-	#endif
+#elseif os(Linux)
+	function probeCpu() returns Count
+		// NEON is part of every arm64 processor.
+		var found = featureVectors
+		let hwcap = auxiliaryValue(auxHwcap)
+		if (hwcap and hwcapAes) == hwcapAes then found = found or featureAes
+		if (hwcap and hwcapSha1) != 0 then found = found or featureSha1
+		if (hwcap and hwcapSha2) != 0 then found = found or featureSha
+		if (hwcap and hwcapSha512) != 0 then found = found or featureSha512
+		return found
+	end 'probeCpu'
+#elseif os(macOS)
+	// Every arm64 Mac has the cryptographic extension; the SHA-512 instructions are asked of sysctl (probeSha512).
+	function probeCpu() returns Count
+		return featureAes or featureSha or featureSha1 or featureVectors or probeSha512()
+	end 'probeCpu'
 
-	#if os(macOS)
-		// Every arm64 Mac has the cryptographic extension; the SHA-512 instructions are asked of sysctl (probeSha512).
-		function probeCpu() returns Count
-			return featureAes or featureSha or featureSha1 or featureVectors or probeSha512()
-		end 'probeCpu'
+	// The name ends in its own NUL, so sysctl reads it where the literal lies: the start allocates nothing, and an idle
+	// program's heap holds only the allocator's own state.
+	let sha512Sysctl = "hw.optional.arm.FEAT_SHA512\u0000"
 
-		// The name ends in its own NUL, so sysctl reads it where the literal lies: the start allocates nothing, and an idle
-		// program's heap holds only the allocator's own state.
-		let sha512Sysctl = "hw.optional.arm.FEAT_SHA512\u0000"
-
-		// probeSha512 is featureSha512 where the Mac has the SHA-512 instructions, as sysctl's hw.optional.arm.FEAT_SHA512 says (an
-		// int that is 1 where it does), and 0 where it does not. It is the start's one sysctl call.
-		function probeSha512() returns Count
-			var present = 0 as Count
-			var size = intBytes
-			let result = checkedInt(__Raw.callImport5("sysctlbyname", arg1: __Raw.stringBytes(sha512Sysctl), arg2: __Raw.addressOf(present), arg3: __Raw.addressOf(size), arg4: 0, arg5: 0))
-			if failed(result) or (present and lowHalfMask) == 0 then return 0
-			return featureSha512
-		end 'probeSha512'
-	#endif
-
-	#if os(Wasi)
-		// WebAssembly has no instruction of the cryptographic extensions: a program takes the software routines.
-		function probeCpu() returns Count
-			return 0
-		end 'probeCpu'
-	#endif
+	// probeSha512 is featureSha512 where the Mac has the SHA-512 instructions, as sysctl's hw.optional.arm.FEAT_SHA512 says (an
+	// int that is 1 where it does), and 0 where it does not. It is the start's one sysctl call.
+	function probeSha512() returns Count
+		var present = 0 as Count
+		var size = intBytes
+		let result = checkedInt(__Raw.callImport5("sysctlbyname", arg1: __Raw.stringBytes(sha512Sysctl), arg2: __Raw.addressOf(present), arg3: __Raw.addressOf(size), arg4: 0, arg5: 0))
+		if failed(result) or (present and lowHalfMask) == 0 then return 0
+		return featureSha512
+	end 'probeSha512'
+#elseif os(Wasi)
+	// WebAssembly has no instruction of the cryptographic extensions: a program takes the software routines.
+	function probeCpu() returns Count
+		return 0
+	end 'probeCpu'
 #endif
 
 // aesRoundsOf is the round count of round keys of a size, each keyBytes bytes (a schedule's pair of an encryption and a

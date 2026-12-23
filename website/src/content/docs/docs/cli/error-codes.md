@@ -41,7 +41,7 @@ The compiler reports it as:
 
 ### E1009 — `lexerUnknownDirective`
 
-A '\#' starts no directive the language has, as a shebang line anywhere but at the start of the file.
+A '\#' and the word after it are no directive the language has, as in '\#ifos(Windows)', where the '\#if' runs on into the word after it, or a shebang line stands anywhere but at the start of the file.
 
 The compiler reports it as:
 
@@ -421,7 +421,7 @@ The compiler reports it as:
 
 ### E2063 — `directiveUnbalanced`
 
-A '\#if' has no '\#endif', or an '\#else' or '\#endif' has no '\#if'.
+A '\#if' has no '\#endif', or an '\#elseif', '\#else' or '\#endif' has no '\#if'.
 
 The compiler reports it as:
 
@@ -430,7 +430,7 @@ The compiler reports it as:
 
 ### E2064 — `directiveUnknownPredicate`
 
-A '\#if' condition calls a function that is not 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream' or 'bootstrap'.
+A '\#if' or '\#elseif' condition calls a function that is not 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream' or 'bootstrap'.
 
 The compiler reports it as:
 
@@ -438,12 +438,12 @@ The compiler reports it as:
 
 ### E2065 — `directiveMalformedCondition`
 
-A '\#if' condition is not a combination of predicate calls, or text follows it on its line.
+A '\#if' or '\#elseif' condition is not a combination of predicate calls, or text follows it on its line.
 
 The compiler reports it as:
 
-- `Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses`
-- `Unexpected text after the '#if' condition -- a condition ends at the end of its own line`
+- `Malformed '{directive}' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses`
+- `Unexpected text after the '{directive}' condition -- a condition ends at the end of its own line`
 
 ### E2067 — `builtinArgNamed`
 

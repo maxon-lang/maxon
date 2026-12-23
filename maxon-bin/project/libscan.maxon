@@ -298,7 +298,7 @@ export type LibraryScan
 	function declarationAt(mutates self, text String, from Count, stop Count) returns bool
 		let line = DeclarationLine.read(text, from: from, stop: stop)
 		let nameAt = wordAfter(text, endAt: line.keywordEnd, stop: stop)
-		let nameEnd = wordEnd(text, at: nameAt, stop: stop)
+		let nameEnd = ast.identEnd(text, at: nameAt, stop: stop)
 		if wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "extension") 'extension'
 			owner = extendedName(text, from: nameAt, stop: stop)
 			return true
@@ -319,7 +319,7 @@ export type LibraryScan
 		let isStatic = wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "static")
 		if isStatic then line.skipKeyword(text, stop: stop)
 		let nameAt = wordAfter(text, endAt: line.keywordEnd, stop: stop)
-		let nameEnd = wordEnd(text, at: nameAt, stop: stop)
+		let nameEnd = ast.identEnd(text, at: nameAt, stop: stop)
 		if nameEnd == nameAt then return
 		let isAlias = wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "typealias")
 		let isFunction = wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "function")
@@ -344,10 +344,7 @@ export type LibraryScan
 		end 'name'
 		if start == dot or (start > 0 and text.byteAt(start - 1) == dotByte) then return
 		let first = text.sliceBytes(start, endPos: dot)
-		var nameEnd = next
-		while nameEnd < text.byteLength() and ast.isIdentByte(text.byteAt(nameEnd)) 'member'
-			nameEnd = nameEnd + 1
-		end 'member'
+		let nameEnd = ast.identEnd(text, at: next, stop: text.byteLength())
 		var ordinal = 0 as Count
 		var namesModule = false
 		for head in heads.heads 'heads'
@@ -458,15 +455,6 @@ function extendedName(text String, from Count, stop Count) returns String
 	return text.sliceBytes(start, endPos: at).clone()
 end 'extendedName'
 
-// wordEnd is where the word that starts at at ends: the first byte that is no part of a name, or stop.
-function wordEnd(text String, at Count, stop Count) returns Count
-	var last = at
-	while last < stop and ast.isIdentByte(text.byteAt(last)) 'word'
-		last = last + 1
-	end 'word'
-	return last
-end 'wordEnd'
-
 // wordAfter is where the word after the one that ends at endAt starts: past the spaces, or stop.
 function wordAfter(text String, endAt Count, stop Count) returns Count
 	var at = endAt
@@ -485,7 +473,7 @@ type DeclarationLine
 	export var keywordEnd as Count
 
 	static function read(text String, from Count, stop Count) returns DeclarationLine
-		let firstEnd = wordEnd(text, at: from, stop: stop)
+		let firstEnd = ast.identEnd(text, at: from, stop: stop)
 		let exported = wordIs(text, at: from, endAt: firstEnd, word: "export")
 		var line = DeclarationLine{visible: exported or wordIs(text, at: from, endAt: firstEnd, word: "public"), exported: exported, keywordAt: from, keywordEnd: firstEnd}
 		if line.visible then line.skipKeyword(text, stop: stop)
@@ -494,7 +482,7 @@ type DeclarationLine
 
 	function skipKeyword(mutates self, text String, stop Count)
 		keywordAt = wordAfter(text, endAt: keywordEnd, stop: stop)
-		keywordEnd = wordEnd(text, at: keywordAt, stop: stop)
+		keywordEnd = ast.identEnd(text, at: keywordAt, stop: stop)
 	end 'skipKeyword'
 end 'DeclarationLine'
 
@@ -504,9 +492,9 @@ function wordIs(text String, at Count, endAt Count, word String) returns bool
 	return length == word.byteLength() and text.sliceBytes(at, endPos: endAt) == word
 end 'wordIs'
 
-// startsWithWord is whether the line from at to stop begins with the word, which ends where the line does or at a space.
+// startsWithWord is whether the line from at to stop begins with the word, whole: no identifier byte follows it.
 function startsWithWord(text String, at Count, stop Count, word String) returns bool
 	let last = try at + word.byteLength() otherwise return false
 	if last > stop or text.sliceBytes(at, endPos: last) != word then return false
-	return last == stop or text.byteAt(last) == spaceByte
+	return last == stop or not ast.isIdentByte(text.byteAt(last))
 end 'startsWithWord'

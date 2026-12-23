@@ -64,8 +64,6 @@ let byteLowerU = 117 as Byte
 
 let byteLowerX = 120 as Byte
 
-let byteLowerZ = 122 as Byte
-
 let byteLBrace = 123 as Byte
 
 let byteRBrace = 125 as Byte
@@ -645,7 +643,10 @@ type Lexer
 				if kind == TokenKind.testName then _ = try textRunEnd(src, errs: errors, file: file, from: start, limit: i, close: ast.byteNewline)
 			end 'label' else if kind == TokenKind.kw_match and depth > self.blockDepth() 'header'
 				if self.startsMatchHeader(src, stop: i) then headers.push(depth)
-			end 'header'
+			end 'header' else if src.text.byteAt(start) == byteHash and ast.identEnd(src.text, at: i, stop: limit) > i 'runsOn'
+				// The DFA ends a directive at its last letter, so one that its word runs on past is refused here.
+				throw self.unknownDirective(src, at: start)
+			end 'runsOn'
 			try self.emit(src, kind: kind, start: start, stop: i)
 		end 'tokens'
 		// The brackets held never closed: lexLine goes back to their first break before the line ends.
@@ -802,9 +803,9 @@ type Lexer
 		blocks.truncate(0)
 	end 'rewind'
 
-	// opensDirective is whether the line whose first token is the one at first is a `#if`.
+	// opensDirective is whether the line whose first token is the one at first is a directive that takes a condition.
 	function opensDirective(first Count) returns bool
-		return tokens.count() > first and tokens.get(first).kind == TokenKind.hashIf
+		return tokens.count() > first and takesCondition(tokens.get(first).kind)
 	end 'opensDirective'
 
 	// isIntegerBeforePoint is whether the DFA, which reads the longest token and never backs off, took a `.` after the
@@ -849,13 +850,7 @@ type Lexer
 	function unfinished(mutates self, src Source, state Count, start Count) returns SyntaxError
 		// A directive and a block comment are known by their first bytes, and maxon names what is wrong with each.
 		let first = src.text.byteAt(start)
-		if first == byteHash 'directive'
-			var nameEnd = table.successor(start)
-			while nameEnd < limit and src.text.byteAt(nameEnd) >= byteLowerA and src.text.byteAt(nameEnd) <= byteLowerZ 'name'
-				nameEnd = nameEnd + 1
-			end 'name'
-			return self.failWith(src, code: diag.errUnknownDirective, message: diag.unknownDirective(src.text.sliceBytes(table.successor(start), endPos: nameEnd).clone()), at: start)
-		end 'directive'
+		if first == byteHash then return self.unknownDirective(src, at: start)
 		if first == byteApostrophe 'quoted'
 			// A quoted label, test name or character that its line ends is maxon's unterminated literal.
 			return self.failWith(src, code: diag.errUnterminatedString, message: diag.unterminatedString(), at: start)
@@ -871,6 +866,13 @@ type Lexer
 		let ch = runeAt(src.text, at: start, limit: limit)
 		return self.fail(src, message: "unexpected character '{ch}'", at: start)
 	end 'unfinished'
+
+	// unknownDirective is the error for the `#` word at at, which is no directive.
+	function unknownDirective(mutates self, src Source, at Count) returns SyntaxError
+		let name = table.successor(at)
+		let word = src.text.sliceBytes(name, endPos: ast.identEnd(src.text, at: name, stop: limit)).clone()
+		return self.failWith(src, code: diag.errUnknownDirective, message: diag.unknownDirective(word), at: at)
+	end 'unknownDirective'
 
 	function errorAt(at Count) returns borrowed diag.CompileError
 		return try errors.get(at) otherwise panic("Lexer.errors: an index past the end")

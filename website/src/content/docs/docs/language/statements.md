@@ -33,7 +33,7 @@ comment after the line.
 A `match` expression or a block handler inside brackets, as in an argument, keeps its lines: the break after the label that
 ends its header opens a block whose arms or statements stand one per line, one tab deeper than the code line the statement
 starts on, and whose closing `end` stands at that indentation and goes on in the brackets (`f(match a 'm'`, the arms,
-`end 'm', 2)`). The condition of a `#if` is written on one line.
+`end 'm', 2)`). The condition of a `#if` or `#elseif` is written on one line.
 
 ## Expression Statements
 

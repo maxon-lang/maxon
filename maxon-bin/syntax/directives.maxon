@@ -1,8 +1,8 @@
-// Conditional compilation: the lines `#if condition`, `#else` and `#endif` include or leave out the code between them,
-// by the target the program is compiled for. A branch is indented one tab deeper than its directives, so that the lexer's
-// indent and dedent tokens stay balanced inside it; resolveDirectives takes the directive lines and the indentation of
-// their branches out of the tokens, and a branch that is left out with them. What the parser reads is the tokens of the
-// program as if the directives had never been written.
+// Conditional compilation: the lines `#if condition`, `#elseif condition`, `#else` and `#endif` include or leave out the
+// code between them, by the target the program is compiled for. A branch is indented one tab deeper than its directives,
+// so that the lexer's indent and dedent tokens stay balanced inside it; resolveDirectives takes the directive lines and
+// the indentation of their branches out of the tokens, and a branch that is left out with them. What the parser reads is
+// the tokens of the program as if the directives had never been written.
 
 // The names a condition may call, which the message of E2064 lists.
 let predicateOs = "os"
@@ -117,9 +117,19 @@ end 'DirectiveFrame'
 typealias DirectiveFrames = Array with DirectiveFrame
 
 // isDirective is whether a token of kind is a directive.
-function isDirective(kind TokenKind) returns bool
-	return kind == TokenKind.hashIf or kind == TokenKind.hashElse or kind == TokenKind.hashEndif
+export function isDirective(kind TokenKind) returns bool
+	return kind == TokenKind.hashIf or continuesOrCloses(kind)
 end 'isDirective'
+
+// takesCondition is whether a token of kind is a directive that a condition follows.
+function takesCondition(kind TokenKind) returns bool
+	return kind == TokenKind.hashIf or kind == TokenKind.hashElseif
+end 'takesCondition'
+
+// continuesOrCloses is whether a token of kind is a directive of an `#if` already open.
+function continuesOrCloses(kind TokenKind) returns bool
+	return kind == TokenKind.hashElseif or kind == TokenKind.hashElse or kind == TokenKind.hashEndif
+end 'continuesOrCloses'
 
 // holdsDirective is whether the tokens hold a directive, or a refused line, which may be one.
 function holdsDirective(toks Tokens) returns bool
@@ -251,7 +261,7 @@ type DirectiveWalker
 	// endsBranch is whether the token at at ends a branch that holds no code, which an opening directive line is followed by.
 	function endsBranch(at Count) returns bool
 		let kind = self.kindAt(at)
-		return kind == TokenKind.hashElse or kind == TokenKind.hashEndif or kind == TokenKind.dedent or kind == TokenKind.fileEnd or kind == TokenKind.eof
+		return continuesOrCloses(kind) or kind == TokenKind.dedent or kind == TokenKind.fileEnd or kind == TokenKind.eof
 	end 'endsBranch'
 
 	function describeAt(at Count) returns String
@@ -304,12 +314,12 @@ type DirectiveWalker
 		let next = table.successor(pos)
 		if next >= raw.count() then return false
 		let kind = self.kindAt(next)
-		return kind == TokenKind.hashElse or kind == TokenKind.hashEndif or (recovers and self.atRefusedDirective(next))
+		return continuesOrCloses(kind) or (recovers and self.atRefusedDirective(next))
 	end 'endsBranchLines'
 
 	// atRefusedDirective is whether the line that the token at at refused may be a conditional's, which leaves the
-	// branches of the file unknown: a `#` line that names one of the directives, or any inside an `#if`, as a misspelled
-	// `#endif` is; and a comment that runs to the end of the file, past any `#endif` there was.
+	// branches of the file unknown: a `#` line that begins as a directive does, as `#ifos` does, or any inside an `#if`, as a
+	// misspelled `#endif` is; and a comment that runs to the end of the file, past any `#endif` there was.
 	function atRefusedDirective(at Count) returns bool
 		if self.kindAt(at) != TokenKind.refused then return false
 		let token = try raw.get(at) otherwise panic("raw: index out of range")
@@ -357,11 +367,9 @@ type DirectiveWalker
 		let kind = self.kindAt(pos)
 		if kind == TokenKind.hashIf 'open'
 			try self.open()
-		end 'open' else if kind == TokenKind.hashElse 'alternate'
-			try self.continueOrClose(hashElseText, closes: false)
-		end 'alternate' else if kind == TokenKind.hashEndif 'close'
-			try self.continueOrClose(hashEndifText, closes: true)
-		end 'close' else if kind == TokenKind.dedent and self.endsBranchLines() 'branchEnd'
+		end 'open' else if continuesOrCloses(kind) 'arm'
+			try self.continueOrClose()
+		end 'arm' else if kind == TokenKind.dedent and self.endsBranchLines() 'branchEnd'
 			pos = table.successor(pos)
 		end 'branchEnd' else 'token'
 			let here = pos
@@ -423,42 +431,49 @@ type DirectiveWalker
 		end 'inLine'
 		let parentLive = self.live()
 		pos = table.successor(pos)
-		var holds = false
-		if parentLive and not formatting 'evaluate'
-			let answer = try self.condition()
-			holds = answer.here
-			conditionalOtherwise.merge(answer.differing())
-			if self.kindAt(pos) != TokenKind.newline 'trailing'
-				let here = pos
-				throw self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveTrailingText(), at: here)
-			end 'trailing'
-		end 'evaluate' else 'skip'
-			while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
-				pos = table.successor(pos)
-			end 'line'
-		end 'skip'
+		let holds = try self.armCondition(parentLive)
 		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone()))
 		try self.endLine(at, opens: true)
 	end 'open'
 
-	// continueOrClose reads the `#else` or, with closes, the `#endif` at pos, written text, of the `#if` open last.
-	function continueOrClose(mutates self, text String, closes bool) throws SyntaxError
+	// armCondition reads the condition from pos to the end of the directive line, and is whether it holds. It is read only
+	// where the arm can be taken and the walk is not the formatter's; an unread one does not hold.
+	function armCondition(mutates self, canBeTaken bool) returns bool throws SyntaxError
+		if not canBeTaken or formatting 'unread'
+			while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
+				pos = table.successor(pos)
+			end 'line'
+			return false
+		end 'unread'
+		let answer = try self.condition()
+		conditionalOtherwise.merge(answer.differing())
+		if self.kindAt(pos) != TokenKind.newline 'trailing'
+			let here = pos
+			throw self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveTrailingText(self.textOf(cut.at)), at: here)
+		end 'trailing'
+		return answer.here
+	end 'armCondition'
+
+	// continueOrClose reads the `#elseif`, `#else` or `#endif` at pos of the `#if` open last.
+	function continueOrClose(mutates self) throws SyntaxError
 		let at = pos
+		let kind = self.kindAt(at)
+		let text = self.textOf(at)
 		if frames.count() == 0 'orphan'
 			throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnmatched(text), at: at)
 		end 'orphan'
 		if not self.atLineStart(at) 'inLine'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: text), at: at)
 		end 'inLine'
-		if closes 'close'
-			_ = frames.pop()
-		end 'close' else 'alternate'
-			let top = frames.count() - 1
-			let branchLive = frames.get(top).parentLive and not frames.get(top).taken
-			frames.get(top).live = branchLive
-			frames.get(top).taken = frames.get(top).taken or branchLive
-		end 'alternate'
 		pos = table.successor(pos)
+		var frame = frames.pop()
+		let closes = kind == TokenKind.hashEndif
+		if not closes 'alternate'
+			frame.live = frame.parentLive and not frame.taken
+			if takesCondition(kind) then frame.live = try self.armCondition(frame.live)
+			frame.taken = frame.taken or frame.live
+			frames.push(frame)
+		end 'alternate'
 		try self.endLine(at, opens: not closes)
 	end 'continueOrClose'
 
@@ -495,7 +510,7 @@ type DirectiveWalker
 
 	function malformed(mutates self) returns SyntaxError
 		let here = pos
-		return self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveMalformedCondition(), at: here)
+		return self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveMalformedCondition(self.textOf(cut.at)), at: here)
 	end 'malformed'
 
 	// answerOn is the answer of a predicate of the target, which test judges: on the target compiled for, and on each known one.

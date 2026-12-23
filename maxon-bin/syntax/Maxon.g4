@@ -840,6 +840,9 @@ HashIf : '#if' ;
 HashElse : '#else' ;
 
 /** a directive */
+HashElseif : '#elseif' ;
+
+/** a directive */
 HashEndif : '#endif' ;
 
 /** the end of the line */

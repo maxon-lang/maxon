@@ -2167,12 +2167,14 @@
   its own compiler is here the gate's step `lint <tree>` of each first-party tree it compiles (`tools/gate/suites/trees.maxon`; "Tests" in COMPILER.md). `scale-test`: `gate scale` is its counterpart, a command
   of the gate and not of the compiler, with no MCP tool: it builds a ladder of generated programs and holds the growth of the
   allocations made to linear (see "Tests" in COMPILER.md), and `gate selftime` times the build of `maxon-bin/`.
-- **A directive stands at the indent of the code around it, and every branch parses.** maxon writes `#if`, `#else` and
-  `#endif` at the first column whatever the depth of the code they stand among, and reads nothing of a branch the target
-  leaves out; here a directive starts its line and a branch is indented ("Conditional compilation, tests and annotations"), and
-  `fmt` lays out every branch and a branch that does not parse (a call it leaves open) is refused by `fmt`, and by the
-  conversion, which lays a program out through it. The conversion writes maxon's directives at the indent of the code they
-  stand among.
+- **`#elseif` adds an arm to an `#if`.** maxon has `#if`, `#else` and `#endif` alone; here `#elseif condition` stands between
+  an `#if` and its `#else` or `#endif`, and the arm compiled is the first whose condition holds ("Conditional compilation,
+  tests and annotations" in SUBSET.md).
+- **A directive stands at the indent of the code around it, and every branch parses.** maxon writes a directive at the
+  first column whatever the depth of the code it stands among, and reads nothing of a branch the target leaves out; here a
+  directive starts its line and a branch is indented ("Conditional compilation, tests and annotations"), and `fmt` lays out
+  every branch and a branch that does not parse (a call it leaves open) is refused by `fmt`, and by the conversion, which
+  lays a program out through it. The conversion writes maxon's directives at the indent of the code they stand among.
 - **A single-quoted string ends at its line.** maxon reads a `'...'` literal across a line break and keeps the newline in
   its text; here a string of either quote that its line ends is `E1002` (see "Source text" in SUBSET.md), and a newline in a string is
   written `\n`.

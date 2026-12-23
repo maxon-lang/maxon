@@ -1,14 +1,14 @@
 ---
 feature: compiler-directives-positions
 status: stable
-keywords: directive, if, else, endif, conditional, preprocessor, position
+keywords: directive, if, elseif, else, endif, conditional, preprocessor, position
 category: language
 ---
 # Compiler directive positions
 
 ## Documentation
 
-`specs/compiler-directives.md` declares that `#if` / `#else` / `#endif` are valid at top level,
+`specs/compiler-directives.md` declares that `#if` / `#elseif` / `#else` / `#endif` are valid at top level,
 inside a `type`, `enum`, `union`, `interface` or `extension` body, and inside a function body — but
 its five cases are **all statement-position**. This file covers every other position, plus the condition grammar's precedence and the two failure modes the compiler refuses.
 
@@ -344,6 +344,98 @@ end 'main'
 36
 ```
 
+<!-- test: directives.elseif-takes-the-first-true-arm -->
+The first arm whose condition holds is the one compiled. A later arm whose condition holds too, and the
+`#else`, are left out: each of them calls a function that does not exist.
+```maxon
+#if os(Plan9)
+	function pick() returns ExitCode
+		return no_such_function_a()
+	end 'pick'
+#elseif testing(false)
+	function pick() returns ExitCode
+		return 37
+	end 'pick'
+#elseif testing(false)
+	function pick() returns ExitCode
+		return no_such_function_b()
+	end 'pick'
+#else
+	function pick() returns ExitCode
+		return no_such_function_c()
+	end 'pick'
+#endif
+
+function main() returns ExitCode
+	return pick()
+end 'main'
+```
+```exitcode
+37
+```
+
+<!-- test: directives.elseif-with-no-else -->
+A chain needs no `#else`: where no condition holds it leaves nothing, and the code around it stands.
+```maxon
+function main() returns ExitCode
+	print("before\n")
+	#if os(Plan9)
+		print("first\n")
+	#elseif testing(true)
+		print("second\n")
+	#endif
+	print("after\n")
+	return 38
+end 'main'
+```
+```stdout
+before
+after
+```
+```exitcode
+38
+```
+
+<!-- test: directives.elseif-condition-after-a-taken-arm-is-unread -->
+An `#elseif` after the arm that was taken cannot take effect, so its condition is not read, as that of an
+`#if` in a dead region is not.
+```maxon
+function main() returns ExitCode
+	#if testing(false)
+		return 39
+	#elseif wibble(nonsense) and and
+		return 99
+	#endif
+end 'main'
+```
+```exitcode
+39
+```
+
+<!-- test: directives.elseif-inside-dead-branch-stays-dead -->
+An `#elseif` nested inside a dead outer branch does not go live, though no arm of its `#if` was taken and
+its condition holds.
+```maxon
+#if testing(true)
+	#if testing(true)
+		function ghostA() returns ExitCode
+			return no_such_function_a()
+		end 'ghostA'
+	#elseif testing(false)
+		function ghostB() returns ExitCode
+			return no_such_function_b()
+		end 'ghostB'
+	#endif
+#endif
+
+function main() returns ExitCode
+	return 40
+end 'main'
+```
+```exitcode
+40
+```
+
 <!-- test: directives.unknown-os-argument-is-false -->
 `os(Plan9)` — an unknown ARGUMENT to a KNOWN predicate is silently FALSE, not an error. That is what
 lets portable source name a platform this compiler does not target. Contrast
@@ -449,6 +541,20 @@ end 'main'
 error E2063: specs/compiler-directives-positions/error.orphan-else.maxon:4:1: '#else' has no matching '#if'
 ```
 
+<!-- test: error.orphan-elseif -->
+An `#elseif` with no `#if` is refused as a stray `#else` is, naming itself.
+```maxon
+function main() returns ExitCode
+	return 42
+#elseif testing(false)
+	return 43
+#endif
+end 'main'
+```
+```maxoncstderr
+error E2063: specs/compiler-directives-positions/error.orphan-elseif.maxon:4:1: '#elseif' has no matching '#if'
+```
+
 <!-- test: error.trailing-condition-tokens -->
 ⭐⭐ **TEXT AFTER A CONDITION IS REFUSED, AND THE REASON IS THAT ACCEPTING IT WAS TARGET-DEPENDENT.**
 The condition grammar stops at the first token no production wants, and the filter resumes its walk
@@ -488,6 +594,39 @@ end 'main'
 ```
 ```maxoncstderr
 error E2065: specs/compiler-directives-positions/error.malformed-condition.maxon:6:15: Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses
+```
+
+<!-- test: error.directive-word-runs-on -->
+A `#` word is a directive only where the whole word is one: a condition written against `#if` makes another word,
+which is no directive.
+```maxon
+function main() returns ExitCode
+	#ifos(Windows)
+		return 1
+	#endif
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E1009: specs/compiler-directives-positions/error.directive-word-runs-on.maxon:3:2: Unknown compiler directive '#ifos'
+```
+
+<!-- test: error.elseif-malformed-condition -->
+The condition of an `#elseif` that could take effect is read as an `#if`'s is, and its line is a directive
+line: the bracket it leaves open does not join it to the next, though a later line closes it.
+```maxon
+function main() returns ExitCode
+	#if testing(true)
+		return 1
+	#elseif os(Windows
+		)
+		return 2
+	#endif
+	return 3
+end 'main'
+```
+```maxoncstderr
+error E2065: specs/compiler-directives-positions/error.elseif-malformed-condition.maxon:5:20: Malformed '#elseif' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses
 ```
 
 <!-- test: error.dead-branch-lexically-invalid -->

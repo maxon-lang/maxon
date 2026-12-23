@@ -147,12 +147,14 @@ A `doc_comment` is the first thing on its line; a `///` after code on the same l
 
 ```
 hash_if       = '#if'
+hash_elseif   = '#elseif'
 hash_else     = '#else'
 hash_endif    = '#endif'
 
 conditional_block
               = '#if' condition NEWLINE
                 { <tokens> }
+                { '#elseif' condition NEWLINE { <tokens> } }
                 [ '#else' NEWLINE { <tokens> } ]
                 '#endif' NEWLINE
 
@@ -170,7 +172,7 @@ atom          = 'os' '(' IDENTIFIER ')'
               | '(' condition ')'
 ```
 
-Conditional compilation directives are evaluated at parse time. Conditions support boolean operators `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Supported `os` values: `Windows`, `Linux`, `Macos`, `Wasi`. Supported `arch` values: `x64`, `arm64`, `wasm32`. `os(Wasi)` and `arch(wasm32)` are true in a build for `wasm32-wasi` and false in every other. An unrecognized `os` or `arch` argument is false rather than an error. `testing`, `rcSanitize` and `leakReport` name build flags the compiler does not have, so each is satisfied only by `false`; `debugstream` is true in a `--debugstream` build, and `bootstrap` in a build by a seed, given `--bootstrap`. Any other predicate is E2064. Nested `#if` blocks are supported.
+A directive is the whole of its `#` word: a letter, a digit or `_` after it makes another word, as `#ifos` is, which is E1009. Conditional compilation directives are evaluated at parse time. The arm compiled is the first whose condition holds, or the `#else` arm where none does; the condition of an `#elseif` that follows the arm taken is not read. An `#elseif` after the `#else` is accepted and never compiled, as a second `#else` is. Conditions support boolean operators `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Supported `os` values: `Windows`, `Linux`, `Macos`, `Wasi`. Supported `arch` values: `x64`, `arm64`, `wasm32`. `os(Wasi)` and `arch(wasm32)` are true in a build for `wasm32-wasi` and false in every other. An unrecognized `os` or `arch` argument is false rather than an error. `testing`, `rcSanitize` and `leakReport` name build flags the compiler does not have, so each is satisfied only by `false`; `debugstream` is true in a `--debugstream` build, and `bootstrap` in a build by a seed, given `--bootstrap`. Any other predicate is E2064. Nested `#if` blocks are supported.
 
 ### 1.9 Shebang Line
 
@@ -194,7 +196,7 @@ be spread over several lines. Two exceptions keep their line breaks:
   `LABEL` ends the line there, and gives the lines after it the `INDENT` and `DEDENT` tokens of any block, one
   tab deeper than the code line the statement starts on; the closing `'end'` stands at that line's indentation and the
   bracket goes on after it;
-- the brackets of a `#if` `condition` keep the `NEWLINE` that ends the directive.
+- the brackets of a `#if` or `#elseif` `condition` keep the `NEWLINE` that ends the directive.
 
 ---
 
@@ -1145,6 +1147,7 @@ function main()  ...  end 'main'
 | `Newline`          | `\n`                                             |
 | `DocComment`       | `/// ...`                                        |
 | `HashIf`           | `#if`                                            |
+| `HashElseif`       | `#elseif`                                        |
 | `HashElse`         | `#else`                                          |
 | `HashEndif`        | `#endif`                                         |
 | `Eof`              | end of input                                     |

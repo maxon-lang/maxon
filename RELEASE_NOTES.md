@@ -15,6 +15,10 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A `#` word is a directive only where the whole word is one: `#ifos(Windows)`, which 0.6.0 read as `#if os(Windows)`, is
+  refused as the unknown directive `#ifos`, `E1009`, as is every other word that runs on past `#if`, `#else` or `#endif`,
+  in a branch that the target leaves out too.
+  Fix: put a space after the directive: `#if os(Windows)`.
 - A closure with neither `returns` nor an expected function type widens a bare number to the unnamed type of its family,
   including inside tuples, arrays and maps. After `let f = function() gives 0.5`, passing `f()` to a parameter of
   type `Ratio` or `f` to one of type `function() returns Ratio` is `E3005`. A result such as `1 if c else 2` also
