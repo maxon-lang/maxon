@@ -3954,13 +3954,15 @@ maxon's surface, on the records of the service table, behaviours and green threa
   another one at a parameter the payload mentions (`check.messageInstance`). A place that holds an open message at a parameter the payload mentions expects no instance. The parts
   of a literal (an array's elements, a map's keys and values), the branches of a conditional, the arms of a `match`, a
   `try`'s result and its `otherwise` value, and the arguments one type parameter is inferred from are joined whatever their
-  order and depth, inside arrays, tuples, maps and the arguments of any generic: an instance that one part names types the
-  open parts of the others, their payloads included (`[[Box.Message.put(Tag.make())], [BoolBox.Message.tick]]` is of
-  `BoolBox`'s instance, in either order). Parts that name two instances are refused, naming both (`E3005`; `E2028` at a
-  conditional expression, `E3059` at a `try`). A variable already made open is not changed: a variable, a field or a
-  collection that holds open messages takes none of an instance, `E3005`. A case whose payload mentions none is of any
-  instance, after a typealias as after the bare name. Written after the bare name where the place expects none, a case is,
-  inside the service, of the union at its own parameters; anywhere else the payload values that have a type of their own fix
+  order and depth, inside arrays, tuples, maps, function types and the arguments of any generic: an instance that one
+  part names types the open parts of the others, their payloads included (`[[Box.Message.put(Tag.make())],
+  [BoolBox.Message.tick]]` is of `BoolBox`'s instance, in either order). Parts that name two instances are refused,
+  naming both (`E3005`; `E2028` at a conditional expression, `E3059` at a `try`). A variable already made open is not
+  changed: a variable, a field or a collection that holds open messages takes none of an instance, `E3005`. A closure
+  written among the parts is typed by the result they join at, where its parameters join theirs; a variable that holds
+  one keeps the type it has. A case whose payload mentions none is of any instance, after a typealias as after the bare
+  name. Written after the bare name where the place expects none, a case is, inside the service, of the union at its own
+  parameters; anywhere else the payload values that have a type of their own fix
   it, and a parameter that none names stays open: it is erased (`Builtins.erasedTy`, "Limits"), after a typealias of an
   instance as after the bare name, so `Refuse.admit(arrival, message: Box.Message.told("x"))` asks a policy with no service
   there, and every such message is one type, which a diagnostic writes `Box.Message with erased`. A

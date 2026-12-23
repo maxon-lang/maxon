@@ -1,0 +1,314 @@
+// A closure written in place whose result is a message that nothing types takes the instance of the closure it joins, in
+// either order, and its body is typed by the result that instance states.
+//> flat own 24 own 24 | own 24 own 24 | own 24
+//> map values own 24 own 24 | own 24 own 24
+//> if own 24 own 24 | own 24 own 24
+//> match own 24 own 24 | own 24 own 24
+//> otherwise own 24 own 24
+//> inferred own 24 own 24 | own 24 own 24
+//> payloads own 24 own 24 | own 24 own 24
+//> nested own 24 own 24 | own 24 own 24
+//> tuples own 24 own 24 | own 24 own 24
+//> outer closure own 24 own 24 | own 24 own 24
+//> parameters own 24 3 own 24 2 | own 24 4 own 24 5
+//> returns own 24 own 24 | own 24 own 24
+//> in the body own 24 tick own 24 | own 24 tick own 24
+//> named own 24 own 24 | own 24 own 24
+//> held own 24 own 24 | own 24 own 24
+//> wider own 24 own 24
+
+typealias Size = int(0 to u64.max)
+
+typealias Tally = int(0 to 1024)
+
+typealias Few = int(0 to 7)
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+end 'Sized'
+
+type Triple
+	var a as Tally
+	var b as Tally
+	var c as Tally
+end 'Triple'
+
+type Two uses M
+	var first as M
+	var second as M
+
+	static function make(consumes first M, consumes second M) returns Self
+		return Self{first: first, second: second}
+	end 'make'
+end 'Two'
+
+union Hold uses M
+	two(a M, b M)
+end 'Hold'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 2
+	end 'own'
+end 'Box'
+
+typealias TripleBox = Box with Triple
+
+typealias Maker = function() returns TripleBox.Message
+
+function shown(m TripleBox.Message) returns String
+	match m 'kind'
+		own(x) then return "own {x.n}"
+		tick then return "tick"
+	end 'kind'
+end 'shown'
+
+function made(make Maker) returns String
+	return shown(make())
+end 'made'
+
+function flat()
+	let instanceFirst = [function() gives TripleBox.Message.own(Sized.make()), function() gives Box.Message.own(Sized.make())]
+	let openFirst = [function() gives Box.Message.own(Sized.make()), function() gives TripleBox.Message.own(Sized.make())]
+	let last = [function() gives Box.Message.own(Sized.make()), function() gives Box.Message.own(Sized.make()), function() gives TripleBox.Message.own(Sized.make())]
+	let lastOpen = try last.get(1) otherwise panic("flat: no second closure")
+	print("flat")
+	for make in instanceFirst 'a'
+		print(" {made(make)}")
+	end 'a'
+	print(" |")
+	for make in openFirst 'b'
+		print(" {made(make)}")
+	end 'b'
+	print(" | {made(lastOpen)}\n")
+end 'flat'
+
+function mapValues()
+	let instanceFirst = ["a": function() gives TripleBox.Message.own(Sized.make()), "b": function() gives Box.Message.own(Sized.make())]
+	let openFirst = ["a": function() gives Box.Message.own(Sized.make()), "b": function() gives TripleBox.Message.own(Sized.make())]
+	print("map values")
+	for (_, make) in instanceFirst 'a'
+		print(" {shown(make())}")
+	end 'a'
+	print(" |")
+	for (_, make) in openFirst 'b'
+		print(" {shown(make())}")
+	end 'b'
+	print("\n")
+end 'mapValues'
+
+function ternary(flag bool) returns String
+	let instanceFirst = (function() gives TripleBox.Message.own(Sized.make())) if flag else (function() gives Box.Message.own(Sized.make()))
+	let openFirst = (function() gives Box.Message.own(Sized.make())) if flag else (function() gives TripleBox.Message.own(Sized.make()))
+	return "{shown(instanceFirst())} {shown(openFirst())}"
+end 'ternary'
+
+function matched(flag bool) returns String
+	let instanceFirst = match flag 'a'
+		true gives function() gives TripleBox.Message.own(Sized.make())
+		false gives function() gives Box.Message.own(Sized.make())
+	end 'a'
+	let openFirst = match flag 'b'
+		true gives function() gives Box.Message.own(Sized.make())
+		false gives function() gives TripleBox.Message.own(Sized.make())
+	end 'b'
+	return "{shown(instanceFirst())} {shown(openFirst())}"
+end 'matched'
+
+function fallsBack() returns String
+	let all = [function() gives TripleBox.Message.own(Sized.make())]
+	let held = try all.get(0) otherwise function() gives Box.Message.own(Sized.make())
+	let other = try all.get(1) otherwise function() gives Box.Message.own(Sized.make())
+	return "{shown(held())} {shown(other())}"
+end 'fallsBack'
+
+function inferred()
+	let instanceFirst = Two.make(function() gives TripleBox.Message.own(Sized.make()), second: function() gives Box.Message.own(Sized.make()))
+	let openFirst = Two.make(function() gives Box.Message.own(Sized.make()), second: function() gives TripleBox.Message.own(Sized.make()))
+	print("inferred {shown(instanceFirst.first())} {shown(instanceFirst.second())} | ")
+	print("{shown(openFirst.first())} {shown(openFirst.second())}\n")
+end 'inferred'
+
+function payloads()
+	let instanceFirst = Hold.two(function() gives TripleBox.Message.own(Sized.make()), b: function() gives Box.Message.own(Sized.make()))
+	let openFirst = Hold.two(function() gives Box.Message.own(Sized.make()), b: function() gives TripleBox.Message.own(Sized.make()))
+	print("payloads")
+	match instanceFirst 'a'
+		two(a, b) then print(" {made(a)} {made(b)}")
+	end 'a'
+	print(" |")
+	match openFirst 'b'
+		two(a, b) then print(" {made(a)} {made(b)}")
+	end 'b'
+	print("\n")
+end 'payloads'
+
+function nested()
+	let instanceFirst = [[function() gives TripleBox.Message.own(Sized.make())], [function() gives Box.Message.own(Sized.make())]]
+	let openFirst = [[function() gives Box.Message.own(Sized.make())], [function() gives TripleBox.Message.own(Sized.make())]]
+	print("nested")
+	for row in instanceFirst 'a'
+		for make in row 'first'
+			print(" {made(make)}")
+		end 'first'
+	end 'a'
+	print(" |")
+	for row in openFirst 'b'
+		for make in row 'second'
+			print(" {made(make)}")
+		end 'second'
+	end 'b'
+	print("\n")
+end 'nested'
+
+function tuples()
+	let instanceFirst = [(function() gives TripleBox.Message.own(Sized.make()), 1), (function() gives Box.Message.own(Sized.make()), 2)]
+	let openFirst = [(function() gives Box.Message.own(Sized.make()), 1), (function() gives TripleBox.Message.own(Sized.make()), 2)]
+	print("tuples")
+	for (make, _) in instanceFirst 'a'
+		print(" {shown(make())}")
+	end 'a'
+	print(" |")
+	for (make, _) in openFirst 'b'
+		print(" {shown(make())}")
+	end 'b'
+	print("\n")
+end 'tuples'
+
+function outerClosure()
+	let instanceFirst = function() gives [function() gives TripleBox.Message.own(Sized.make()), function() gives Box.Message.own(Sized.make())]
+	let openFirst = function() gives [function() gives Box.Message.own(Sized.make()), function() gives TripleBox.Message.own(Sized.make())]
+	let first = instanceFirst()
+	let second = openFirst()
+	print("outer closure")
+	for make in first 'a'
+		print(" {made(make)}")
+	end 'a'
+	print(" |")
+	for make in second 'b'
+		print(" {made(make)}")
+	end 'b'
+	print("\n")
+end 'outerClosure'
+
+function parameters()
+	let base = 1
+	let openFirst = [function(n Tally) gives (Box.Message.own(Sized.make()), (try n + base otherwise 0)), function(n Tally) gives (TripleBox.Message.own(Sized.make()), n)]
+	let instanceFirst = [function(n Tally) gives (TripleBox.Message.own(Sized.make()), n), function(n) gives (Box.Message.own(Sized.make()), (try n + base otherwise 0))]
+	print("parameters")
+	for make in openFirst 'a'
+		let (m, n) = make(2)
+		print(" {shown(m)} {n}")
+	end 'a'
+	print(" |")
+	for make in instanceFirst 'b'
+		let (m, n) = make(4)
+		print(" {shown(m)} {n}")
+	end 'b'
+	print("\n")
+end 'parameters'
+
+function returnsWritten()
+	let instanceFirst = [function() returns TripleBox.Message gives Box.Message.own(Sized.make()), function() gives Box.Message.own(Sized.make())]
+	let openFirst = [function() gives Box.Message.own(Sized.make()), function() returns TripleBox.Message gives Box.Message.own(Sized.make())]
+	print("returns")
+	for make in instanceFirst 'a'
+		print(" {made(make)}")
+	end 'a'
+	print(" |")
+	for make in openFirst 'b'
+		print(" {made(make)}")
+	end 'b'
+	print("\n")
+end 'returnsWritten'
+
+function inTheBody()
+	let instanceFirst = [function() gives [TripleBox.Message.own(Sized.make()), Box.Message.tick], function() gives [Box.Message.own(Sized.make())]]
+	let openFirst = [function() gives [Box.Message.own(Sized.make()), Box.Message.tick], function() gives [TripleBox.Message.own(Sized.make())]]
+	print("in the body")
+	for make in instanceFirst 'a'
+		for m in make() 'each'
+			print(" {shown(m)}")
+		end 'each'
+	end 'a'
+	print(" |")
+	for make in openFirst 'b'
+		for m in make() 'each'
+			print(" {shown(m)}")
+		end 'each'
+	end 'b'
+	print("\n")
+end 'inTheBody'
+
+function instanceNamed() returns TripleBox.Message
+	return TripleBox.Message.own(Sized.make())
+end 'instanceNamed'
+
+function named()
+	let instanceFirst = [instanceNamed, function() gives Box.Message.own(Sized.make())]
+	let openFirst = [function() gives Box.Message.own(Sized.make()), instanceNamed]
+	print("named")
+	for make in instanceFirst 'a'
+		print(" {made(make)}")
+	end 'a'
+	print(" |")
+	for make in openFirst 'b'
+		print(" {made(make)}")
+	end 'b'
+	print("\n")
+end 'named'
+
+function heldInstance()
+	let held = function() gives TripleBox.Message.own(Sized.make())
+	let instanceFirst = [held, function() gives Box.Message.own(Sized.make())]
+	let openFirst = [function() gives Box.Message.own(Sized.make()), held]
+	print("held")
+	for make in instanceFirst 'a'
+		print(" {made(make)}")
+	end 'a'
+	print(" |")
+	for make in openFirst 'b'
+		print(" {made(make)}")
+	end 'b'
+	print("\n")
+end 'heldInstance'
+
+function wider()
+	print("wider")
+	for make in [function(_ Few) gives TripleBox.Message.own(Sized.make()), function(_ Tally) gives Box.Message.own(Sized.make())] 'each'
+		print(" {shown(make(1))}")
+	end 'each'
+	print("\n")
+end 'wider'
+
+function main() returns ExitCode
+	flat()
+	mapValues()
+	print("if {ternary(true)} | {ternary(false)}\n")
+	print("match {matched(true)} | {matched(false)}\n")
+	print("otherwise {fallsBack()}\n")
+	inferred()
+	payloads()
+	nested()
+	tuples()
+	outerClosure()
+	parameters()
+	returnsWritten()
+	inTheBody()
+	named()
+	heldInstance()
+	wider()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

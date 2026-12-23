@@ -2013,12 +2013,12 @@ function. Name the instance with a typealias that gives the parameter a type arg
 
 A message left open takes the instance of a message it is joined with. The parts of a literal, the branches of a
 conditional, the arms of a `match`, a `try`'s result and its `otherwise` value, and the arguments of one type parameter
-are joined whatever their order and depth, inside arrays, tuples, maps and the arguments of any generic: an instance that
-one part names types the open parts of the others, their payloads included
+are joined whatever their order and depth, inside arrays, tuples, maps, function types and the arguments of any generic: an
+instance that one part names types the open parts of the others, their payloads included
 (`[BoolBox.Message.tick, Box.Message.put(Tag.make())]` is an array of `BoolBox`'s messages, in either order). Parts that
 name two instances are refused, naming both (**E3005**; **E2028** at a conditional expression, **E3059** at a `try`). A
 variable, field or collection that already holds open messages is not changed, and takes no message of an instance
-(**E3005**).
+(**E3005**). A closure written among the parts is typed by the result they join at; a variable that holds one is not.
 
 ### Where Clauses
 

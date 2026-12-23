@@ -11,12 +11,12 @@ function isMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns boo
 	return isGenericMessages(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
 end 'isMessages'
 
-// holdsMessages is whether t is such an instance or names one in an argument, at any depth. What a function takes and gives is
-// no part of its value, so a function type holds none.
+// holdsMessages is whether t is such an instance or names one in an argument, at any depth, what a function type takes and
+// gives among them.
 function holdsMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 or isFunction(p, ms: ms, t: t) then return false
+	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
 	if isMessages(p, ms: ms, t: t) then return true
-	for part in ast.partsOf(ms.types, reads: p.types, t: t, into: function(each ast.TypeID) gives not isFunction(p, ms: ms, t: each)) 'parts'
+	for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
 		if isMessages(p, ms: ms, t: part) then return true
 	end 'parts'
 	return false
@@ -41,7 +41,8 @@ typealias JoinedPairs = Array with Joined
 
 // joinOpen is the type that a and b join at where they are of one shape and differ only in the type arguments that a message
 // union in one of them leaves open, each taken from the other, or noType. It walks both argument by argument to any depth, so
-// that what several types join at does not depend on their order.
+// that what several types join at does not depend on their order. Two function types are of one shape where their values are
+// called alike (joinedCalls), and their arguments are their parameters' types and their result's.
 function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
 	if a == b then return a
 	if not holdsMessages(p, ms: ms, t: a) or not holdsMessages(p, ms: ms, t: b) then return ast.noType
@@ -57,7 +58,8 @@ function joinShapes(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b a
 	for pair in met 'met'
 		if pair.a == a and pair.b == b then return pair.at
 	end 'met'
-	let origin = ast.originOf(ms.types, reads: p.types, t: a)
+	let shaped = joinedCalls(p, ms: ms, a: a, b: b) if isFunction(p, ms: ms, t: a) else a
+	let origin = ast.originOf(ms.types, reads: p.types, t: shaped)
 	let opens = isMessages(p, ms: ms, t: a)
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
@@ -82,11 +84,13 @@ function joinShapes(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b a
 	return at
 end 'joinShapes'
 
-// isOneShape is whether a and b are instances of one generic declaration that join argument by argument.
+// isOneShape is whether a and b are instances of one generic declaration, or function types that are called alike, which join
+// argument by argument.
 function isOneShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
-	if a == ast.noType or b == ast.noType or isFunction(p, ms: ms, t: a) then return false
+	if a == ast.noType or b == ast.noType then return false
 	let count = ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count()
 	if count == 0 or count != ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() then return false
+	if isFunction(p, ms: ms, t: a) then return isFunction(p, ms: ms, t: b) and joinedCalls(p, ms: ms, a: a, b: b) != ast.noType
 	return ast.originOf(ms.types, reads: p.types, t: a) == ast.originOf(ms.types, reads: p.types, t: b)
 end 'isOneShape'
 
@@ -184,7 +188,7 @@ end 'marksBefore'
 
 // hasOneType is whether an expression of the kind gives messages of no type but the one that its first reading finds, or none.
 function hasOneType(kind ast.NodeKind) returns bool
-	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.closureExpr or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr
+	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr
 end 'hasOneType'
 
 // notePart adds the value node to parts, whose first reading, begun at marks, just gave it the type t, where t holds messages.
@@ -432,6 +436,12 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'each'
 	return rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
 end 'closeArguments'
+
+// keepsOwnType is whether a value of type t, read with the hint that a sibling gave its place, keeps its own: where the hint
+// holds messages and the two join, which the join of the siblings judges, or t is no value of the hint.
+function keepsOwnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, hint ast.TypeID) returns bool
+	return holdsMessages(p, ms: ms, t: hint) and (joinOpen(p, ms: ms, a: t, b: hint) != ast.noType or not assignable(p, ms: ms, src: t, dst: hint, targetReads: c.reads))
+end 'keepsOwnType'
 
 // hintBeside is what a value is hinted that joins values which joined at joined so far, in a place that is hinted outer, or
 // noType: the join of the two where they have one.

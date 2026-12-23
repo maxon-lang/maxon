@@ -1875,11 +1875,7 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'missing'
 	if ret == ast.noType 'inferred'
 		markResultLiterals(c, p: p, ms: ms, value: value)
-		let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
-		if given != ast.noType 'typed'
-			let result = arithmeticAlias(c, p: p, ms: ms, e: value, t: given)
-			inferResult(c, p: p, ms: ms, value: value, t: result, errs: errs)
-		end 'typed'
+		inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
 		return
 	end 'inferred'
 	// A closure's return has the closure as c.fn, which returns no borrowed place.
@@ -1905,6 +1901,22 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'contents'
 	_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, wrong: Mismatch.returned, errs: errs, brand: retBrand)
 end 'checkReturn'
+
+// inferReturned types value, which the return s of a closure that names no result gives, and with it the result. A value that
+// goes where the closure's hint says, and joins nothing there, is converted to it as to a stated result.
+function inferReturned(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
+	var hint = ast.noType
+	if c.closureFrames.count() > 0 then hint = c.closureFrameAt(c.closureFrames.count() - 1).resultHint
+	let given = checkExpecting(c, p: p, ms: ms, e: value, want: hint, errs: errs, isHint: true)
+	if given == ast.noType then return
+	if hint != ast.noType and not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'hinted'
+		ms.funcs.openEntry(c.fn).retTy = hint
+		_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned, errs: errs)
+		return
+	end 'hinted'
+	let result = arithmeticAlias(c, p: p, ms: ms, e: value, t: given)
+	inferResult(c, p: p, ms: ms, value: value, t: result, errs: errs)
+end 'inferReturned'
 
 // checkThrow types a throw, which fails with a case of an error enum or a value of an error union.
 function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)

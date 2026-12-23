@@ -54,11 +54,37 @@ end 'signatureType'
 // dst's, a result that fits dst's, no writes to what it captured unless dst allows them, and, as in maxon, not one brand
 // where another is needed.
 function funcFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
-	if ast.funcIsBrand(ms.types, reads: p.types, t: src) and ast.funcIsBrand(ms.types, reads: p.types, t: dst) and ast.originOf(ms.types, reads: p.types, t: src) != ast.originOf(ms.types, reads: p.types, t: dst) 'brands'
-		return false
-	end 'brands'
+	if brandsApart(p, ms: ms, a: src, b: dst) then return false
 	return shapeFits(p, ms: ms, src: src, dst: dst, targetReads: targetReads)
 end 'funcFits'
+
+function brandsApart(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	return ast.funcIsBrand(ms.types, reads: p.types, t: a) and ast.funcIsBrand(ms.types, reads: p.types, t: b) and ast.originOf(ms.types, reads: p.types, t: a) != ast.originOf(ms.types, reads: p.types, t: b)
+end 'brandsApart'
+
+// callsAlike is whether a value of the function type src is called as one of dst is: as many parameters, of the same
+// conventions, and no writes to what it captured unless dst allows them.
+function callsAlike(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+	if ast.funcMutatesCaptures(ms.types, reads: p.types, t: src) and not ast.funcMutatesCaptures(ms.types, reads: p.types, t: dst) 'captures'
+		return false
+	end 'captures'
+	let n = ast.funcParamCount(ms.types, reads: p.types, t: src)
+	if n != ast.funcParamCount(ms.types, reads: p.types, t: dst) then return false
+	for i in 0 upto n 'params'
+		if ast.funcParamConv(ms.types, reads: p.types, t: src, index: i) != ast.funcParamConv(ms.types, reads: p.types, t: dst, index: i) then return false
+	end 'params'
+	return true
+end 'callsAlike'
+
+// joinedCalls is the one of the function types a and b that values of both are called as, whatever their parameters' types and
+// results, or noType: the brand where one has it, as joinFunctions gives it.
+function joinedCalls(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
+	if brandsApart(p, ms: ms, a: a, b: b) then return ast.noType
+	if callsAlike(p, ms: ms, src: b, dst: a) and (ast.funcIsBrand(ms.types, reads: p.types, t: a) or not callsAlike(p, ms: ms, src: a, dst: b)) 'first'
+		return a
+	end 'first'
+	return b if callsAlike(p, ms: ms, src: a, dst: b) else ast.noType
+end 'joinedCalls'
 
 // sameShape is whether two function types differ at most by their own brands.
 function sameShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns bool
@@ -77,14 +103,9 @@ end 'joinFunctions'
 
 // shapeFits is funcFits without the brands, which a cast changes and a return changes implicitly.
 function shapeFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
-	if ast.funcMutatesCaptures(ms.types, reads: p.types, t: src) and not ast.funcMutatesCaptures(ms.types, reads: p.types, t: dst) 'captures'
-		return false
-	end 'captures'
-	let n = ast.funcParamCount(ms.types, reads: p.types, t: src)
-	if n != ast.funcParamCount(ms.types, reads: p.types, t: dst) then return false
-	for i in 0 upto n 'params'
+	if not callsAlike(p, ms: ms, src: src, dst: dst) then return false
+	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: src) 'params'
 		let conv = ast.funcParamConv(ms.types, reads: p.types, t: src, index: i)
-		if conv != ast.funcParamConv(ms.types, reads: p.types, t: dst, index: i) then return false
 		let have = ast.funcParamType(ms.types, reads: p.types, t: src, index: i)
 		let need = ast.funcParamType(ms.types, reads: p.types, t: dst, index: i)
 		if ast.isByAddress(conv) 'exact'
@@ -124,8 +145,10 @@ function refuseUnofferedParam(mutates c Checker, p ast.Project, ms ast.ModuleSta
 end 'refuseUnofferedParam'
 
 // checkClosure types a closure. A parameter written without a type takes the type of the function type the closure is
-// written for, and so does the result when the closure does not say it; otherwise the result is what the body gives.
+// written for, and so does the result when the closure does not say it; otherwise the result is what the body gives. Where
+// that function type is a sibling's (Checker.expectIsHint), a result of its that holds messages is only the body's hint.
 function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let hinted = c.expectIsHint
 	var shape = ast.noType
 	if typeHasKind(p, ms: ms, t: c.expect, kind: ast.TypeKind.funcTy) then shape = c.expect
 	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
@@ -157,15 +180,18 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		convs.push(spec.conv)
 	end 'params'
 	var result = ast.noType
+	var resultHint = ast.noType
 	let returnsRef = ast.closureExprReturns(ms.tree(), id: e)
 	if returnsRef != 0 'declared'
 		result = resolvePlaceType(c, p: p, ms: ms, tr: returnsRef, selfTy: owner, place: "the result of a closure", errs: errs)
 		if result == ast.noType then return ast.noType
 	end 'declared' else if shape != ast.noType 'expected'
 		result = ast.funcResult(ms.types, reads: p.types, t: shape)
+		// A closure that takes other parameters than the sibling's joins it nowhere, so only a stated result types its body.
+		if hinted and holdsMessages(p, ms: ms, t: result) and joinsParams(p, ms: ms, shape: shape, types: types, convs: convs) then resultHint = exchange(result, value: ast.noType)
 	end 'expected'
 	let mutating = shape != ast.noType and ast.funcMutatesCaptures(ms.types, reads: p.types, t: shape)
-	let made = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, mutating: mutating, errs: errs)
+	let made = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs)
 	if made == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
@@ -181,6 +207,15 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	c.typing.closures.insert(e as Count, value: info)
 	return t
 end 'checkClosure'
+
+// joinsParams is whether parameters of types and convs, as many as shape takes, are those of a closure whose type joins it.
+function joinsParams(p ast.Project, mutates ms ast.ModuleState, shape ast.TypeID, types ast.TypeIDList, convs ast.ConventionList) returns bool
+	for i in 0 upto types.count() 'params'
+		if ast.funcParamConv(ms.types, reads: p.types, t: shape, index: i) != try convs.get(i) otherwise panic("convs: index out of range") then return false
+		if joinOpen(p, ms: ms, a: types.get(i), b: ast.funcParamType(ms.types, reads: p.types, t: shape, index: i)) == ast.noType then return false
+	end 'params'
+	return true
+end 'joinsParams'
 
 // ownsTypeParam is whether a closure of generic code moves in a value whose type mentions a type parameter, which each instance
 // is then judged for (ir.requireNoPromiseOwned).
@@ -206,7 +241,7 @@ function checkUnofferedClosure(mutates c Checker, p ast.Project, mutates ms ast.
 		types.push(spec.ty)
 		convs.push(spec.conv)
 	end 'params'
-	_ = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, mutating: false, errs: errs)
+	_ = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, resultHint: ast.noType, mutating: false, errs: errs)
 end 'checkUnofferedClosure'
 
 // closureParam is the parameter param, at index of its closure, written for the function type shape or for none. One
@@ -237,8 +272,8 @@ end 'paramOfType'
 
 // checkClosureBody checks the body of the closure e as a function of its own and gives it, or none where a parameter could
 // not be bound, which leaves the body unchecked.
-function checkClosureBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
-	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, mutating: mutating, errs: errs)
+function checkClosureBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, resultHint ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
+	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs)
 	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
 	let made = leaveClosure(c, p: p, e: e)
 	if fid == ast.noFunc then return ast.noFunc
@@ -248,7 +283,7 @@ end 'checkClosureBody'
 // enterClosure starts checking the body of a closure as a function of its own, which takes the closure first and then its
 // parameters. A mutating closure, one written for a type that mutates its captures, borrows the mutable variables it
 // captures to change them. It gives none when a parameter cannot be bound, after reporting why.
-function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
+function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, resultHint ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
 	let read = try c.closuresRead.get(e as Count) otherwise ast.noFunc
 	let named = ast.closureName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade) if read == ast.noFunc else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: read).name.clone()
 	var entry = ast.FuncEntry.make(named, visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: e)
@@ -259,6 +294,7 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let fid = closureFunction(c, p: p, ms: ms, e: e, read: read, entry: entry, types: types, convs: convs)
 	let frame = enterNested(c, fid: fid)
 	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).mutatesCaptures = mutating
+	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).resultHint = resultHint
 	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
 	var failedParam = false
 	for i in 0 upto types.count() 'params'
