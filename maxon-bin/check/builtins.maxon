@@ -433,19 +433,56 @@ function firstWordOf(ms ast.ModuleState, node ast.NodeID) returns String
 	return ms.tree().text.sliceBytes(start, endPos: past).clone()
 end 'firstWordOf'
 
-// checkElementsHashAsStorageArgs holds __Builtins.elementsHashAsStorage() to the one type parameter of the enclosing type or
-// extension that a bound holds to Hashable or an interface that extends it (ast.hashableParams), which the instance being
-// lowered answers for, refusing a function that has none or several, in maxon's words.
-function checkElementsHashAsStorageArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+// asksElement keeps the type parameter that a call of an instance constant (ast.isInstanceConstant) asks about as its one type
+// argument, and judges the call as a `sizeof` of that parameter (noteLayoutAsked). It is false after it refused code that has no
+// one parameter to ask about.
+function asksElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates info ast.CallInfo, mutates errs diag.ErrorList) returns bool
+	let asked = hashedElement(c, p: p, ms: ms, call: call, errs: errs) if info.intrinsic == ast.Intrinsic.intrElementsHashAsStorage else heldElement(c, p: p, ms: ms, call: call, errs: errs)
+	if not asked.isSome() then return false
+	let element = asked.unwrap()
+	info.typeArgs = ast.TypeIDList.create(0)
+	info.typeArgs.push(element)
+	noteLayoutAsked(c, p: p, ms: ms, node: call, t: element)
+	return true
+end 'asksElement'
+
+// noteLayoutAsked notes that the code at node asks how a value of the type t is laid out, as a `sizeof` and an instance
+// constant do: a static let that asks of a type parameter is one for each instance of its type, and each instance of code
+// that asks of one has to be given it (ir.requireAtInstance).
+function noteLayoutAsked(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID)
+	noteConstantType(c, p: p, ms: ms, t: t)
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam and c.hasUses then recordUse(c, call: node)
+end 'noteLayoutAsked'
+
+// hashedElement is what __Builtins.elementsHashAsStorage() asks about: the one type parameter of the enclosing type or extension
+// that a bound holds to Hashable or an interface that extends it (ast.hashableParams). It is none after it refused a function
+// that has none or several, in maxon's words.
+function hashedElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
 	var bounded = c.boundedFn
 	if bounded == ast.noFunc then bounded = c.fn
-	let params = ast.hashableParams(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: bounded)
+	let params = ast.hashableParams(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, owner: c.owner, f: bounded)
+	if params.count() == 1 then return Option.some(params.get(0))
 	if params.count() == 0 'none'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsHashAsStorage' reads the witness table of the enclosing type's `where … is Hashable` constraint, and the function calling it carries none — call it from an instance method of a type or extension constrained to a Hashable element", errs: errs)
-	end 'none' else if params.count() > 1 'several'
+	end 'none' else 'several'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsHashAsStorage' takes no type parameter, so it reads the one `where … is Hashable` constraint the enclosing type or extension carries, and the function calling it carries several — call it from a type or extension constrained to exactly one Hashable type parameter", errs: errs)
 	end 'several'
-end 'checkElementsHashAsStorageArgs'
+	return Option.none
+end 'hashedElement'
+
+// heldElement is what __Builtins.elementsAreBoxed() asks about: the one type parameter of the enclosing type or of the type that the
+// enclosing extension extends, which needs no bound, as its type alone says how an array holds an element. It is none after it
+// refused code in a type of none or several, in an extension of an interface, or in no type.
+function heldElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	var params = ast.TypeIDList.create(0)
+	if c.owner != ast.noType then params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: c.owner)).typeParams)
+	if params.count() == 1 then return Option.some(params.get(0))
+	var has = "has none" if params.count() == 0 else "has several"
+	// The code of an interface's extension is written over the type that implements it, a parameter of no type parameters.
+	if c.rootFn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).extendedIface != ast.noType then has = "is in an extension of an interface, whose `uses` names associated types and no type parameter"
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsAreBoxed' takes no type parameter, so it reads the one type parameter of the enclosing type or of the type an extension extends, and the code calling it {has} — call it from a method of a type or extension of exactly one type parameter", errs: errs)
+	return Option.none
+end 'heldElement'
 
 // checkHashArrayStorageArgs refuses an operand of __Builtins.hashArrayStorage that is not an array, in maxon's words: the
 // parameter takes an array of any element (ast.ParamFlag.anyArray).

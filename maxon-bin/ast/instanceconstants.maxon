@@ -1,0 +1,34 @@
+// An instance constant is a call of a library built-in that answers for a type parameter of the code around it, so that each
+// instance of that code knows the answer before it runs (ir.instanceAnswer). An `if` on one runs the same arm on every pass, and
+// an instance is found and lowered with that arm alone (ir.takenArm), while the check reads both.
+
+// isInstanceConstant is whether the built-in op is an instance constant. The check keeps the type parameter it asks about as the
+// one type argument of the call and judges the call as it judges a `sizeof` of that parameter (check.asksElement), so that the
+// instances of the code around it differ there and each has to be given the parameter.
+export function isInstanceConstant(op Intrinsic) returns bool
+	return op == Intrinsic.intrElementsHashAsStorage or op == Intrinsic.intrElementsAreBoxed
+end 'isInstanceConstant'
+
+// InstanceCondition is a condition that an instance constant decides: the call of it, and whether the condition holds where the
+// constant does not.
+export type InstanceCondition
+	export let call as NodeID
+	export let negated as bool
+
+	static function make(call NodeID, negated bool) returns Self
+		return Self{call: call, negated: negated}
+	end 'make'
+end 'InstanceCondition'
+
+// instanceCondition is what decides the condition cond of an `if`, where that is an instance constant, or `not` of one.
+export function instanceCondition(t Tree, typing Typing, cond NodeID) returns Option with InstanceCondition
+	var call = cond
+	var negated = false
+	while t.kindOf(call) == NodeKind.unaryExpr and unaryExprOp(t, id: call) == "not" 'negations'
+		call = unaryExprE(t, id: call)
+		negated = not negated
+	end 'negations'
+	var slot as Count
+	if not typing.calls.find(call as Count, slot: slot) or not isInstanceConstant(typing.calls.valueAt(slot).intrinsic) then return Option.none
+	return Option.some(InstanceCondition.make(call, negated: negated))
+end 'instanceCondition'

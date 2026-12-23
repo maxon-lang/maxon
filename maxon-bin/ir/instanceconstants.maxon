@@ -1,0 +1,93 @@
+// The library's instance constants (ast.isInstanceConstant) at the types of an instance, and the arm that an `if` on one takes there.
+// The search for instances and the lowering both ask takenArm, so an instance is lowered with the code that its instances were found
+// for. The walks of the check judge a function once, at its own type parameters, and read both arms.
+
+// instanceAnswer is what the instance constant that info calls answers where the type parameters of the code around it are bound: for
+// elementsHashAsStorage, whether an array of the element hashes as its storage; for elementsAreBoxed, whether it holds the element as
+// one pointer to a box. No target answers either otherwise: what it changes of an element is a byte or a word (ast.packsByte).
+function instanceAnswer(p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns bool
+	let asked = try info.typeArgs.get(0) otherwise panic("ir: an instance constant asks about no type parameter")
+	let elem = ast.substituteType(ms.types, reads: p.types, t: asked, params: bindParams, args: bindArgs)
+	if info.intrinsic == ast.Intrinsic.intrElementsHashAsStorage then return ast.storageHashes(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, elem: elem)
+	if info.intrinsic != ast.Intrinsic.intrElementsAreBoxed then panic("ir: {info.intrinsic.name} is no instance constant")
+	return match elementHolding(ms.types, reads: p.types, b: p.builtins, t: elem) 'way'
+		heldBox gives true
+		heldWord or
+		heldString or
+		heldPacked or
+		heldTagged gives false
+		heldInline(_) gives false
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'instanceAnswer'
+
+function lowerInstanceConstant(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let holds = instanceAnswer(p, ms: ms, info: callInfoAt(p, module: l.module, node: c.node), bindParams: l.bindParams, bindArgs: l.bindArgs)
+	return konst(l, value: 1 as Word if holds else 0 as Word)
+end 'lowerInstanceConstant'
+
+// IfArm is an arm of an `if`: the block that runs where its condition holds, or the one that runs where it does not, which the
+// `if` may not write.
+enum IfArm
+	holds
+	fails
+end 'IfArm'
+
+// otherArm is the arm of an `if` that does not run where arm does.
+function otherArm(arm IfArm) returns IfArm
+	return match arm 'arm'
+		holds gives IfArm.fails
+		fails gives IfArm.holds
+	end 'arm'
+end 'otherArm'
+
+// armBlock is the list of the statements of an arm of the `if` s, an empty one for an else that is not written.
+function armBlock(t ast.Tree, s ast.NodeID, arm IfArm) returns diag.U32
+	return match arm 'arm'
+		holds gives ast.ifStmtThenRef(t, id: s)
+		fails gives ast.ifStmtElseRef(t, id: s)
+	end 'arm'
+end 'armBlock'
+
+// takenArm is the one arm that the `if` s of module runs where the type parameters of the code around it are bound, where an
+// instance constant is its condition or `not` of it, and none for any other.
+function takenArm(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, s ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns Option with IfArm
+	let mi = ast.modIndex(module)
+	let decided = ast.instanceCondition(p.moduleAt(mi).tree, typing: p.typingAt(mi), cond: ast.ifStmtCond(p.moduleAt(mi).tree, id: s))
+	if not decided.isSome() then return Option.none
+	let condition = decided.unwrap()
+	let answer = instanceAnswer(p, ms: ms, info: callInfoAt(p, module: module, node: condition.call), bindParams: bindParams, bindArgs: bindArgs)
+	return Option.some(IfArm.holds if answer != condition.negated else IfArm.fails)
+end 'takenArm'
+
+// leavesStatements is whether an `if` s of module that runs the arm taken leaves statements of the other one out.
+function leavesStatements(t ast.Tree, s ast.NodeID, taken IfArm) returns bool
+	let other = otherArm(taken)
+	return (other == IfArm.holds or ast.ifStmtHasElse(t, id: s)) and t.listLen(armBlock(t, s: s, arm: other)) > 0
+end 'leavesStatements'
+
+// sitesRun are those of recorded, the uses of code of module, that the code runs where its type parameters are bound: each but
+// those in an arm that its `if` does not take (takenArm), which needs no instance.
+function sitesRun(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, consumes recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.NodeIDList
+	let mi = ast.modIndex(module)
+	var untaken = ast.CodeNodes.new()
+	var decides = false
+	for site in recorded 'ifs'
+		if p.moduleAt(mi).tree.kindOf(site) != ast.NodeKind.ifStmt then continue 'ifs'
+		decides = true
+		let taken = takenArm(p, ms: ms, module: module, s: site, bindParams: bindParams, bindArgs: bindArgs)
+		if not taken.isSome() then panic("ir: an 'if' that no instance constant decides is recorded as a use")
+		let ref = armBlock(p.moduleAt(mi).tree, s: site, arm: otherArm(taken.unwrap()))
+		for i in 0 upto p.moduleAt(mi).tree.listLen(ref) 'statements'
+			untaken.add(p.moduleAt(mi).tree, root: p.moduleAt(mi).tree.listAt(ref, index: i) as ast.NodeID)
+		end 'statements'
+	end 'ifs'
+	if not decides then return recorded
+	// The tree that is lowered is the only one here.
+	untaken.close(p.typingAt(mi), t: p.moduleAt(mi).tree, written: p.moduleAt(mi).tree)
+	var run = ast.NodeIDList.create(0)
+	for site in recorded 'sites'
+		if p.moduleAt(mi).tree.kindOf(site) != ast.NodeKind.ifStmt and not untaken.has(site) then run.push(site)
+	end 'sites'
+	return run
+end 'sitesRun'

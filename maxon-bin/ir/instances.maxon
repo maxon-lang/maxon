@@ -622,9 +622,10 @@ function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 end 'visitUses'
 
 // visitSites finds what the uses recorded at the sites of a module ask for, those of the stored code each site runs among them
-// (visitStored), in the order of the text where the search tells what is refused.
+// (visitStored), in the order of the text where the search tells what is refused. A use in an arm that its `if` does not take at the
+// bindings (sitesRun) asks for nothing.
 function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, consumes recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
-	var sites = recorded
+	var sites = sitesRun(p, ms: ms, module: module, recorded: recorded, bindParams: bindParams, bindArgs: bindArgs)
 	if found.refusals.tells then sites.sortBy(function(a ast.NodeID, b ast.NodeID) gives textOrder(p.moduleAt(ast.modIndex(module)).tree, a: a, b: b))
 	for site in sites 'each'
 		if found.refusals.stops() then return
@@ -698,6 +699,11 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		requireSizedElement(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found)
 		return
 	end 'sized'
+	// An instance constant answers by the layout of the parameter it asks about (instanceAnswer).
+	if ast.isInstanceConstant(info.intrinsic) 'constant'
+		_ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.layout, written: info.typeArgAt(0), bindParams: bindParams, bindArgs: bindArgs, found: found)
+		return
+	end 'constant'
 	if not runsFunction(info.kind) then return
 	if witnessInterface(p, ms: ms, module: module, receiver: ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: site, kind: info.kind), info: info, bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
 		return

@@ -407,19 +407,20 @@ end 'CalledAt'
 
 export typealias CalledAts = Array with CalledAt
 
-// NumberRegs are the registers of a function its lowering made, by the function's declaration and name, that hold a number,
-// which holds no address of memory.
-export type NumberRegs
+// LoweredFunction is what the lowering made of a function, by the function's declaration and name: the registers that hold a
+// number, which holds no address of memory, and whether it left statements of an `if` out of it (Lowerer.leftArm).
+export type LoweredFunction
 	export var decl as ast.FuncID
 	export var name as String
-	export var regs as RegList
+	export var numbers as RegList
+	export var leftArm as bool
 
-	export static function make(decl ast.FuncID, consumes name String, consumes regs RegList) returns NumberRegs
-		return NumberRegs{decl: decl, name: name, regs: regs}
+	export static function make(decl ast.FuncID, consumes name String, consumes numbers RegList, leftArm bool) returns LoweredFunction
+		return LoweredFunction{decl: decl, name: name, numbers: numbers, leftArm: leftArm}
 	end 'make'
-end 'NumberRegs'
+end 'LoweredFunction'
 
-typealias NumberRegsList = Array with NumberRegs
+typealias LoweredFunctionList = Array with LoweredFunction
 
 // RegMarks are a yes or no for each register of a function, by its index, as long as the highest one marked needs.
 typealias RegMarks = Array with bool
@@ -476,46 +477,62 @@ end 'sharedRegs'
 // CallRecord is what the lowering of a module made of its calls, in a compile that checks the lint tier: the record of each
 // call of a built-in (recordedIntrinsic) and of each statement that takes none of a call's result (recordsStatement), the
 // function each call of a declared one called (noteCalled), the closures' bodies' among them, the calls made through an
-// interface value's table (witnessed, noteWitnessed), and the registers of each function that hold a number (noteNumber).
+// interface value's table (witnessed, noteWitnessed), and what it made of each function (LoweredFunction).
 export type CallRecord
 	export var builtins as LoweredOpsList
 	export var statements as LoweredOpsList
 	export var called as CalledAts
 	export var witnessed as ast.NodeIDList
-	var numbers as NumberRegsList
-	// numbered are the places among numbers of each function declaration's entries, by its FuncID, which a module of tens of
-	// thousands of functions asks for one at a time.
-	var numbered as table.IntMap with table.Places
+	var functions as LoweredFunctionList
+	// functionPlaces are the places among functions of each function declaration's entries, by its FuncID, which a module of
+	// tens of thousands of functions asks for one at a time.
+	var functionPlaces as table.IntMap with table.Places
 
 	export static function new() returns CallRecord
-		return CallRecord{builtins: LoweredOpsList.create(0), statements: LoweredOpsList.create(0), called: CalledAts.create(0), witnessed: ast.NodeIDList.create(0), numbers: NumberRegsList.create(0), numbered: table.IntMap.new()}
+		return CallRecord{builtins: LoweredOpsList.create(0), statements: LoweredOpsList.create(0), called: CalledAts.create(0), witnessed: ast.NodeIDList.create(0), functions: LoweredFunctionList.create(0), functionPlaces: table.IntMap.new()}
 	end 'new'
 
-	// addNumbers adds entry to numbers.
-	export function addNumbers(mutates self, consumes entry NumberRegs)
-		table.pushPlace(numbered, key: entry.decl as Count, place: numbers.count())
-		numbers.push(entry)
-	end 'addNumbers'
+	// addFunction adds entry to functions.
+	export function addFunction(mutates self, consumes entry LoweredFunction)
+		table.pushPlace(functionPlaces, key: entry.decl as Count, place: functions.count())
+		functions.push(entry)
+	end 'addFunction'
 
 	// numbersOf are the registers of f that hold a number: those that every lowering of a function of f's declaration and name
 	// recorded, as two bodies may share both, and none where no lowering recorded f.
 	export function numbersOf(f IrFunction) returns RegList
 		var found = RegList.create(0)
 		var seen = false
-		let places = numbered.copied(f.decl as Count)
-		if not places.isSome() then return found
-		for at in places.unwrap() 'entries'
-			let entry = try numbers.get(at) otherwise panic("ir: a number's entry past the entries")
-			if entry.name != f.name then continue 'entries'
+		for at in entriesOf(f) 'entries'
+			let entry = try functions.get(at) otherwise panic("ir: a function's entry past the entries")
 			if seen 'again'
-				found = sharedRegs(found, b: entry.regs)
+				found = sharedRegs(found, b: entry.numbers)
 			end 'again' else 'first'
-				found = entry.regs.clone()
+				found = entry.numbers.clone()
 				seen = true
 			end 'first'
 		end 'entries'
 		return found
 	end 'numbersOf'
+
+	// leftArmOf is whether a lowering of a function of f's declaration and name left statements of an `if` out of it.
+	export function leftArmOf(f IrFunction) returns bool
+		for at in entriesOf(f) 'entries'
+			if (try functions.get(at) otherwise panic("ir: a function's entry past the entries")).leftArm then return true
+		end 'entries'
+		return false
+	end 'leftArmOf'
+
+	// entriesOf are the places among functions of those of f's declaration and name.
+	function entriesOf(f IrFunction) returns table.Places
+		var found = table.Places.create(0)
+		let places = functionPlaces.copied(f.decl as Count)
+		if not places.isSome() then return found
+		for at in places.unwrap() 'entries'
+			if (try functions.get(at) otherwise panic("ir: a function's entry past the entries")).name == f.name then found.push(at)
+		end 'entries'
+		return found
+	end 'entriesOf'
 end 'CallRecord'
 
 // recordsOwn is whether the lowering records what it emits at a node (CallRecord): where the module's lowering records its
@@ -545,11 +562,11 @@ function noteNumber(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.
 	if holdsNumber(ast.typeKind(ms.types, reads: p.types, t: t)) then l.numbers.note(v)
 end 'noteNumber'
 
-// recordNumbers records in instances, where the module's lowering records its calls, numbers, the registers of f that its
-// lowering noted hold a number.
-function recordNumbers(mutates instances InstanceSet, consumes numbers RegList, f IrFunction)
-	if instances.recordsCalls then instances.calls.addNumbers(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
-end 'recordNumbers'
+// recordFunction records in instances, where the module's lowering records its calls, what that lowering made of f: numbers,
+// the registers that it noted hold a number, and leftArm, whether it left statements of an `if` out.
+function recordFunction(mutates instances InstanceSet, consumes numbers RegList, leftArm bool, f IrFunction)
+	if instances.recordsCalls then instances.calls.addFunction(LoweredFunction.make(f.decl, name: f.name.clone(), numbers: numbers, leftArm: leftArm))
+end 'recordFunction'
 
 // holdsNumber is whether a value of a type of the kind k is a number, a truth value or a case of an enum: words that are no
 // address of memory.

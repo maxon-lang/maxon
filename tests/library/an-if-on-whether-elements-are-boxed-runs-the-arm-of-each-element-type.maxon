@@ -1,0 +1,115 @@
+// __Builtins.elementsAreBoxed() answers for the element of the array that the enclosing extension extends, by how an array holds it: a
+// record too large to be held in place is one pointer to a box, and a number, a String and a small record are not. An `if` on it or
+// on `not` of it runs the arm of each element type, in a loop and inside the arm of another too, and code whose untaken
+// arm nests its own type argument without end compiles, since no instance is made for that arm.
+typealias Small = int(0 to 1000)
+
+typealias SmallArray = Array with Small
+
+type Pair
+	export let x as Small
+	export let y as Small
+
+	static function of(x Small, y Small) returns Self
+		return Self{x: x, y: y}
+	end 'of'
+end 'Pair'
+
+type Person
+	export let name as String
+	export let ages as SmallArray
+	export let first as Small
+	export let second as Small
+	export let third as Small
+	export let fourth as Small
+	export let fifth as Small
+	export let sixth as Small
+
+	static function of(name String) returns Self
+		return Self{name: name.clone(), ages: [1, 2], first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6}
+	end 'of'
+end 'Person'
+
+typealias PersonArray = Array with Person
+
+extension Array
+	function told() returns String
+		return "boxed" if __Builtins.elementsAreBoxed() else "held"
+	end 'told'
+
+	function firstCopied() returns String where Element implements Copyable
+		if self.count() == 0 then return "nothing"
+		if __Builtins.elementsAreBoxed() 'boxed'
+			let copied = self.get(0).clone()
+			let (count, label) = (self.count(), named("a box"))
+			return "{label} of {count}, copied {[copied].told()}"
+		end 'boxed' else 'held'
+			let copies = [self.get(0).clone(), self.get(0).clone()]
+			return "in place, copied {copies.count()}"
+		end 'held'
+	end 'firstCopied'
+
+	function counted() returns String
+		var taken = 0 as Small
+		for _ in 0 upto self.count() 'each'
+			if not __Builtins.elementsAreBoxed() 'held'
+				if __Builtins.elementsAreBoxed() then panic("both")
+				taken = try taken + 1 otherwise panic("too many")
+			end 'held'
+		end 'each'
+		return "{taken}"
+	end 'counted'
+
+	function later() returns String
+		let tell = function() gives "boxed later" if __Builtins.elementsAreBoxed() else "held later"
+		return tell()
+	end 'later'
+
+	static function kind() returns String
+		if __Builtins.elementsAreBoxed() then return "boxed kind"
+		return "held kind"
+	end 'kind'
+
+	// Only a boxed element would nest, and an array of arrays of this one is what each step would need.
+	function nested(depth Small) returns Small where Element implements Copyable
+		if __Builtins.elementsAreBoxed() 'boxed'
+			return depth
+		end 'boxed' else 'held'
+			return [self.clone()].nested(try depth + 1 otherwise panic("deep"))
+		end 'held'
+	end 'nested'
+end 'Array'
+
+extension Array where Element implements Comparable
+	function ordered() returns String
+		if __Builtins.elementsAreBoxed() then return "boxed order"
+		return "held order"
+	end 'ordered'
+end 'Array'
+
+function named(label String) returns String
+	return label.clone()
+end 'named'
+
+function main() returns ExitCode
+	let numbers = SmallArray from [1, 2, 3]
+	let people = PersonArray from [Person.of("a"), Person.of("b")]
+	let bytes = ByteArray from [1]
+	let pairs = [Pair.of(1, y: 2)]
+	print("{numbers.told()} {people.told()} {bytes.told()} {pairs.told()} {["a"].told()} {[numbers.clone()].told()}\n")
+	print("{numbers.firstCopied()}; {people.firstCopied()}\n")
+	print("{numbers.counted()} {people.counted()}\n")
+	print("{numbers.later()} {people.later()}\n")
+	print("{SmallArray.kind()} {PersonArray.kind()}\n")
+	print("{numbers.nested(0)} {people.nested(0)}\n")
+	print("{numbers.ordered()} {["a"].ordered()}\n")
+	return 0
+end 'main'
+
+//> held boxed held held held boxed
+//> in place, copied 2; a box of 2, copied boxed
+//> 3 0
+//> held later boxed later
+//> held kind boxed kind
+//> 1 0
+//> held order held order

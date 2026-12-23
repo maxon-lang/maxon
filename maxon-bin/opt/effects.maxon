@@ -65,7 +65,8 @@ export typealias ParamIndexes = Array with Count
 // its own, which no call decides (OpEffect.effect, a write of what came from outside it, or no way to return); fails whether
 // an instruction of it may stop the program; writes what it writes through; returned what the values it returns reach at
 // each depth below them (ReachDepths rows), which says what a write to the record a call of it returns, or to one below it,
-// may reach (EffectJoin); called the parameters it calls as closures;
+// may reach (EffectJoin); called the parameters it calls as closures; leftArm is whether its lowering left statements of
+// an 'if' out, whose effects these facts do not hold;
 // calls its calls by name, in the order of its instructions, which a row's results count; drops the types of what it
 // drops whose drop may do more than give memory back (ast.releasesOnDrop), each an effect; bodies the facts of the closures
 // it holds, by their index among its bodies.
@@ -79,11 +80,12 @@ export type FunctionEffects
 	export var calls as EffectCalls
 	export var drops as TypeRefs
 	export var bodies as FunctionEffectsList
+	export var leftArm as bool
 
 	// of is the facts of the function or body of decl, of params parameters, that says nothing yet.
 	export static function of(decl Count, params Count) returns FunctionEffects
 		let paramWords = maskWords(params)
-		return FunctionEffects{decl: decl, effect: false, fails: false, writes: ReachRows.of(1, paramWords: paramWords), returned: ReachRows.of(ReachDepths, paramWords: paramWords), called: ParamIndexes.create(0), calls: EffectCalls.create(0), drops: TypeRefs.create(0), bodies: FunctionEffectsList.create(0)}
+		return FunctionEffects{decl: decl, effect: false, fails: false, writes: ReachRows.of(1, paramWords: paramWords), returned: ReachRows.of(ReachDepths, paramWords: paramWords), called: ParamIndexes.create(0), calls: EffectCalls.create(0), drops: TypeRefs.create(0), bodies: FunctionEffectsList.create(0), leftArm: false}
 	end 'of'
 end 'FunctionEffects'
 
@@ -116,7 +118,8 @@ export typealias LoweredEffectsList = Array with LoweredEffects
 // body that holds the call. witnessed is whether a lowering of it called through an interface value's table (ir.noteWitnessed),
 // which is an effect. Where no lowering of the module called at it, a call in a body the module does not lower, it is the
 // function the check resolved, whose facts judge it if it has any. start, the lines, alone and acts are its site's
-// (ast.DiscardSite), and ops the record of each lowering of the statement the module made.
+// (ast.DiscardSite), and ops the record of each lowering of the statement the module made. atTypeParams is whether the call
+// is made at types that name a type parameter of the code around it.
 export type DiscardFact
 	export var statement as ast.NodeID
 	export var call as ast.NodeID
@@ -131,8 +134,9 @@ export type DiscardFact
 	export var alone as bool
 	export var ops as LoweredEffectsList
 	export var acts as bool
+	export var atTypeParams as bool
 
-	static function of(site ast.DiscardSite, calls ir.CallRecord, places RecordPlaces, consumes ops LoweredEffectsList, mutates refs EffectRefs) returns DiscardFact
+	static function of(site ast.DiscardSite, calls ir.CallRecord, places RecordPlaces, consumes ops LoweredEffectsList, atTypeParams bool, mutates refs EffectRefs) returns DiscardFact
 		let named = site.door != ast.DiscardDoor.boundValue
 		var callees = FuncRefs.create(0)
 		var slot as Count
@@ -144,7 +148,7 @@ export type DiscardFact
 		end 'called'
 		let witnessed = named and places.witnessed.has(site.call as Count)
 		if named and callees.isEmpty() and not witnessed then callees.push(refs.funcRef(site.callee))
-		return DiscardFact{statement: site.statement, call: site.call, callees: callees, witnessed: witnessed, door: site.door, offset: site.offset, subject: site.subject.clone(), start: site.start, linesBegin: site.linesBegin, linesUntil: site.linesUntil, alone: site.alone, ops: ops, acts: site.acts}
+		return DiscardFact{statement: site.statement, call: site.call, callees: callees, witnessed: witnessed, door: site.door, offset: site.offset, subject: site.subject.clone(), start: site.start, linesBegin: site.linesBegin, linesUntil: site.linesUntil, alone: site.alone, ops: ops, acts: site.acts, atTypeParams: atTypeParams}
 	end 'of'
 end 'DiscardFact'
 
@@ -269,7 +273,7 @@ export function moduleEffects(p ast.Project, mutates ms ast.ModuleState, fns ir.
 				ops.push(LoweredEffects.of(p, ms: ms, call: table.itemAt(calls.statements, at: at), refs: refs))
 			end 'records'
 		end 'statements'
-		discardFacts.push(DiscardFact.of(site, calls: calls, places: places, ops: ops, refs: refs))
+		discardFacts.push(DiscardFact.of(site, calls: calls, places: places, ops: ops, atTypeParams: madeAtTypeParams(p, ms: ms, call: site.call), refs: refs))
 	end 'discards'
 	var funcNames = ast.StringList.create(0)
 	for fid in refs.funcs 'funcNames'
@@ -281,6 +285,17 @@ export function moduleEffects(p ast.Project, mutates ms ast.ModuleState, fns ir.
 	end 'typeNames'
 	return ModuleEffects.make(ms.module, funcNames: funcNames, typeNames: typeNames, functions: functions, builtins: builtinFacts, discards: discardFacts)
 end 'moduleEffects'
+
+// madeAtTypeParams is whether the call at node of the module is made at types that name a type parameter of the code around
+// it.
+function madeAtTypeParams(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	var slot as Count
+	if not p.typingAt(ast.modIndex(ms.module)).calls.find(call as Count, slot: slot) then return false
+	for t in p.typingAt(ast.modIndex(ms.module)).calls.valueAt(slot).typeArgs 'typeArgs'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return true
+	end 'typeArgs'
+	return false
+end 'madeAtTypeParams'
 
 // RecordPlaces are the places of the records of a module's lowering (ir.CallRecord) by the node each records: of the
 // statements that take none of a call's result and of the calls of declared functions, and the calls made through an
@@ -1118,6 +1133,7 @@ end 'rootOf'
 // functionEffects are the facts of f and of the bodies of the closures it holds, which name what they call and drop in refs.
 function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, calls ir.CallRecord, mutates refs EffectRefs) returns FunctionEffects
 	var facts = FunctionEffects.of(refs.funcRef(f.decl), params: f.paramCount)
+	facts.leftArm = calls.leftArmOf(f)
 	let defs = definitions(f)
 	var reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: f.resultArea(), numbers: calls.numbersOf(f))
 	var ends = false

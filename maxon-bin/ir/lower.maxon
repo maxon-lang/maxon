@@ -685,6 +685,16 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'visitLetStmt'
 
 function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let taken = takenArm(p, ms: ms, module: l.module, s: s, bindParams: l.bindParams, bindArgs: l.bindArgs)
+	if taken.isSome() 'decided'
+		let arm = taken.unwrap()
+		if leavesStatements(p.moduleAt(l.mi).tree, s: s, taken: arm) then l.leftArm = true
+		lowerArm(l, p: p, ms: ms, s: s, arm: arm)
+		// Where the arm leaves the function, nothing reaches the block of the code after the 'if'.
+		let after = l.b.newBlock()
+		goTo(l, target: after)
+		return
+	end 'decided'
 	let thenBlock = l.b.newBlock()
 	let join = l.b.newBlock()
 	var els = join
@@ -694,17 +704,25 @@ function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	if hasElse or elsePoint != ast.noPoint then els = l.b.newBlock()
 	let cond = condition(l, p: p, ms: ms, e: ast.ifStmtCond(p.moduleAt(l.mi).tree, id: s))
 	branch(l, cond: cond, ifTrue: thenBlock, ifFalse: els, next: thenBlock)
-	countPoint(l, p: p, at: p.moduleAt(l.mi).points.thenAt(s))
-	lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtThenRef(p.moduleAt(l.mi).tree, id: s))
+	lowerArm(l, p: p, ms: ms, s: s, arm: IfArm.holds)
 	goTo(l, target: join)
 	if els != join 'else2'
 		l.cur = els
-		countPoint(l, p: p, at: elsePoint)
-		if hasElse then lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtElseRef(p.moduleAt(l.mi).tree, id: s))
+		lowerArm(l, p: p, ms: ms, s: s, arm: IfArm.fails)
 		goTo(l, target: join)
 	end 'else2'
 	l.cur = join
 end 'visitIfStmt'
+
+// lowerArm lowers an arm of the `if` s, counting its coverage point: the implicit else of a counted `if` is the point alone.
+function lowerArm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, arm IfArm)
+	let point = match arm 'point'
+		holds gives p.moduleAt(l.mi).points.thenAt(s)
+		fails gives p.moduleAt(l.mi).points.elseAt(s)
+	end 'point'
+	countPoint(l, p: p, at: point)
+	if arm == IfArm.holds or ast.ifStmtHasElse(p.moduleAt(l.mi).tree, id: s) then lowerBlock(l, p: p, ms: ms, ref: armBlock(p.moduleAt(l.mi).tree, s: s, arm: arm))
+end 'lowerArm'
 
 function visitWhileStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let top = l.b.newBlock()
@@ -1595,7 +1613,7 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	f.level = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).facts.level
 	if inRuntime then callOwnEntries(p, ms: ms, module: ast.runtimeSourceModule(p), f: f)
 	let numbers = l.numbers.taken()
-	recordNumbers(l.instances, numbers: numbers, f: f)
+	recordFunction(l.instances, numbers: numbers, leftArm: l.leftArm, f: f)
 	ms.targetReads.merge(l.instances.reads)
 	instances = exchange(l.instances, value: InstanceSet.new())
 	return f

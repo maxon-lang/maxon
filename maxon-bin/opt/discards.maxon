@@ -9,6 +9,10 @@ let FailsBit = 2 as Word64
 
 let UnknownBit = 4 as Word64
 
+// Whether it, or a function it calls, is code of which the lowering left an arm out (FunctionEffects.leftArm), which runs at
+// other types (restedOn).
+let ArmBit = 8 as Word64
+
 // SummaryTable is what the join knows of each function or body of a closure, by node (a place in these arrays): its flags;
 // the parameters it calls as closures (called, a mask of as many words as a row's parameters take, for each node); what of
 // its parameters it writes through (written, a row), and
@@ -94,6 +98,14 @@ type SummaryTable
 		return grew
 	end 'raise'
 end 'SummaryTable'
+
+// restedOn are the bits that the verdict on the discard at site may rest on, of those of the calls its lowerings made. A call
+// made at the type parameters of the code around it also runs at types that this compile may make no instance of, where an arm
+// that was left out is taken, and no facts give what that does.
+function restedOn(site DiscardFact, bits Word64) returns Word64
+	if site.atTypeParams and (bits and ArmBit) != 0 as Word64 then return bits or UnknownBit
+	return bits
+end 'restedOn'
 
 // summaryFree is whether a call with bits (SummaryTable.bitsAt) has no effect whatever its caller binds its parameters to.
 function summaryFree(bits Word64) returns bool
@@ -300,7 +312,7 @@ type EffectJoin
 	// siteBits are the bits of the call at site: those of each function its lowerings called (calledBits), with an effect where
 	// one called through an interface value's table.
 	function siteBits(module Count, site DiscardFact) returns Word64
-		var bits = self.calledBits(module, callees: site.callees)
+		var bits = restedOn(site, bits: self.calledBits(module, callees: site.callees))
 		if site.witnessed then bits = bits or EffectBit
 		return bits
 	end 'siteBits'
@@ -325,7 +337,7 @@ type EffectJoin
 		if site.ops.isEmpty() then return false
 		for ops in site.ops 'lowerings'
 			if ops.effect or ops.fails or not ops.drops.isEmpty() then return false
-			let called = self.calledBits(module, callees: ops.callees)
+			let called = restedOn(site, bits: self.calledBits(module, callees: ops.callees))
 			if not summaryFree(called) or summaryFails(called) then return false
 		end 'lowerings'
 		return true
@@ -339,6 +351,7 @@ type EffectJoin
 		var flags = 0 as Word64
 		if f.effect or not f.drops.isEmpty() then flags = flags or EffectBit
 		if f.fails then flags = flags or FailsBit
+		if f.leftArm then flags = flags or ArmBit
 		summaries.push(flags)
 		for param in f.called 'called'
 			summaries.markCalled(at, param: param)

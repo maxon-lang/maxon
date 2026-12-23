@@ -1,0 +1,34 @@
+// The instances that the arms of an `if` on an instance constant of the library make (ir.takenArm): those of the arm that the
+// element's type takes, and none of the other's.
+
+let armsSource = "typealias Small = int(0 to 9)\n\ntypealias SmallArray = Array with Small\n\ntypealias Nested = Array with SmallArray\n\nfunction whereBoxed(x T) uses T returns Small\n\treturn 1\nend 'whereBoxed'\n\nfunction whereHeld(x T) uses T returns Small\n\treturn 2\nend 'whereHeld'\n\nfunction whereSpread(x (T, Small)) uses T returns (Small, Small)\n\treturn (1, x.1)\nend 'whereSpread'\n\nfunction always(x T) uses T returns Small\n\treturn 3\nend 'always'\n\nextension Array\n\tfunction told() returns Small where Element implements Copyable\n\t\tif not __Builtins.elementsAreBoxed() 'held'\n\t\t\tfor x in self.clone() 'each'\n\t\t\t\tlet (a, b) = whereSpread((x.clone(), 1 as Small))\n\t\t\t\tif a > b then return a\n\t\t\tend 'each'\n\t\t\treturn whereHeld(self)\n\t\tend 'held' else 'boxed'\n\t\t\tif self.count() > 0 then return whereBoxed(self)\n\t\tend 'boxed'\n\t\treturn always(self)\n\tend 'told'\nend 'Array'\n\nfunction main() returns ExitCode\n"
+
+// armsMade are the functions of armsSource that a program of it with the statement call in main lowers, in the order of the names asked.
+function armsMade(call String) returns String
+	let home = project.findHome()
+	var process = TestProcess.start()
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: home.clone(), target: ast.Target.host())
+	// A program of the library's tests alone may name a built-in of the library.
+	let tests = home.tests.clone().unwrap()
+	project.loadSourceInto(p, path: FilePath.joinedSpelling(tests, name: "{project.libraryTestsDirName}/instance-arms.maxon"), text: "{armsSource}\t{call}\n\treturn 0\nend 'main'\n", errs: errs)
+	let generated = lowerForInterpreter(p, options: process.options(home.clone(), cache: TestCache.cold), errs: errs)
+	process.ended()
+	if errs.count() > 0 then panic("instancearms: the program does not compile: {joinErrors(errs)}")
+	let compiled = CompiledProgram.make(p, generated: generated)
+	let ms = ast.ModuleState.ofProject()
+	var made = StringArray.create(0)
+	for name in ["always", "whereBoxed", "whereHeld", "whereSpread"] 'names'
+		for i in 0 upto compiled.generated.modules.count() 'modules'
+			for f in compiled.generated.modules.get(i) 'functions'
+				if ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: f.decl).name == name then made.push(name.clone())
+			end 'functions'
+		end 'modules'
+	end 'names'
+	return made.joined(separator: " ")
+end 'armsMade'
+
+test 'an arm that an instance constant does not take at an element type makes no instance'
+	table.assertEqStr(armsMade("_ = SmallArray.create(0).told()"), expected: "always whereHeld whereSpread", label: "a number, held in the array")
+	table.assertEqStr(armsMade("_ = Nested.create(0).told()"), expected: "always whereBoxed", label: "an array, held as its box")
+end 'an arm that an instance constant does not take at an element type makes no instance'

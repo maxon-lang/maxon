@@ -424,7 +424,7 @@ function forgetReadings(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		_ = c.refusedCasts.remove(key)
 		_ = c.metConstants.remove(key)
 		forgetUseBrands(ms, node: node)
-		if isRewritten(ms.tree(), written: written, node: node) then restoreNode(ms, written: written, node: node)
+		if ast.isRewritten(ms.tree(), written: written, node: node) then restoreNode(ms, written: written, node: node)
 		var slot as Count
 		if c.deferredTargets.find(key, slot: slot) then nameDeferredTarget(c, ms: ms, target: node, local: c.deferredTargets.valueAt(slot))
 	end 'nodes'
@@ -480,67 +480,16 @@ function runsOf(readings Readings, left Left) returns LeftRuns
 	return runs
 end 'runsOf'
 
-// ReadNodes are the nodes that readings read, each once.
-type ReadNodes
-	var list as ast.NodeIDList
-	var held as BoolIntMap
-
-	static function new() returns Self
-		return Self{list: ast.NodeIDList.create(0), held: BoolIntMap.new()}
-	end 'new'
-
-	function has(node ast.NodeID) returns bool
-		return held.has(node as Count)
-	end 'has'
-
-	function add(mutates self, t ast.Tree, root ast.NodeID)
-		var under = ast.NodeIDList.create(0)
-		ast.subtreeNodes(t, root: root, out: under)
-		for node in under 'under'
-			if has(node) then continue 'under'
-			held.insert(node as Count, value: true)
-			list.push(node)
-		end 'under'
-	end 'add'
-
-	// close adds the statements that the check made of a destructuring among the nodes, and what a node of written, the tree
-	// before the check wrote t, holds there where the check made another of it.
-	function close(mutates self, typing ast.Typing, t ast.Tree, written ast.Tree)
-		var next = 0 as Count
-		while next < list.count() 'nodes'
-			let node = list.get(next)
-			var slot as Count
-			if typing.expansions.find(node as Count, slot: slot) 'expanded'
-				for step in typing.expansions.valueAt(slot).clone() 'steps'
-					self.add(t, root: step)
-				end 'steps'
-			end 'expanded'
-			if isRewritten(t, written: written, node: node) then self.add(written, root: node)
-			next = next + 1
-		end 'nodes'
-	end 'close'
-end 'ReadNodes'
-
 // nodesRead are the nodes that the readings of the expressions roots read.
-function nodesRead(c Checker, p ast.Project, ms ast.ModuleState, roots ast.NodeIDList) returns ReadNodes
+function nodesRead(c Checker, p ast.Project, ms ast.ModuleState, roots ast.NodeIDList) returns ast.CodeNodes
 	let written = share(p.moduleAt(c.modIdx).tree)
-	var read = ReadNodes.new()
+	var read = ast.CodeNodes.new()
 	for root in roots 'roots'
 		read.add(ms.tree(), root: root)
 	end 'roots'
 	read.close(c.typing, t: ms.tree(), written: written)
 	return read
 end 'nodesRead'
-
-// isRewritten is whether node of t is another node than it is in written, the tree that the check's was copied from. A node
-// that the check made is none of written's.
-function isRewritten(t ast.Tree, written ast.Tree, node ast.NodeID) returns bool
-	if node as Count >= written.records.count() then return false
-	let now = t.recordAt(node as Count)
-	let was = written.recordAt(node as Count)
-	if now.kind != was.kind or now.flags != was.flags or now.aux != was.aux or now.start != was.start or now.a != was.a or now.b != was.b then return true
-	return was.kind == ast.NodeKind.forStmt and (ast.forStmtFrom(t, id: node) != ast.forStmtFrom(written, id: node) or ast.forStmtBodyRef(t, id: node) != ast.forStmtBodyRef(written, id: node))
-end 'isRewritten'
 
 // restoreNode makes node what it is in written. A for alone keeps words that the check writes outside its record: what it
 // walks, and its body.
@@ -553,7 +502,7 @@ end 'restoreNode'
 
 // forgetLocals leaves nothing of the locals that readings declared: those of the function being checked, and those of the
 // closures among the nodes read. Their handles stay taken, as others were made after them.
-function forgetLocals(mutates c Checker, readings Readings, read ReadNodes)
+function forgetLocals(mutates c Checker, readings Readings, read ast.CodeNodes)
 	var gone = ast.LocalIDList.create(0)
 	for run in runsOf(readings, left: Left.fnLocals) 'own'
 		for at in run.from upto run.until 'locals'
@@ -573,7 +522,7 @@ end 'forgetLocals'
 typealias ClosuresRead = table.IntMap with ast.FuncID
 
 // keepClosures notes the function of each closure among the nodes read, which its next reading takes (enterClosure).
-function keepClosures(mutates c Checker, read ReadNodes)
+function keepClosures(mutates c Checker, read ast.CodeNodes)
 	for node in read.list 'nodes'
 		var slot as Count
 		if c.typing.closures.find(node as Count, slot: slot) 'closure'
@@ -584,7 +533,7 @@ end 'keepClosures'
 
 // forgetClosedMarks drops the marks of the literals that give the results of the closures read (markResultLiterals), which
 // a closure read with a stated result does not make. A mark outside them was made for a closure that the expression is in.
-function forgetClosedMarks(mutates c Checker, t ast.Tree, readings Readings, read ReadNodes)
+function forgetClosedMarks(mutates c Checker, t ast.Tree, readings Readings, read ast.CodeNodes)
 	if c.resultLiterals.isEmpty() then return
 	var open = ast.NodeIDList.create(0)
 	for reading in readings 'readings'
@@ -601,7 +550,7 @@ end 'forgetClosedMarks'
 
 // forgetLoopReads drops what the parallel loops around hold of the nodes read: the variables judged there, the values that
 // cross there, and an error refused there, each of which a loop is asked once.
-function forgetLoopReads(mutates c Checker, read ReadNodes)
+function forgetLoopReads(mutates c Checker, read ast.CodeNodes)
 	for i in 0 upto c.blocks.count() 'blocks'
 		if not c.blockAt(i).isParallel then continue 'blocks'
 		let loop = c.blockAt(i).node as Count

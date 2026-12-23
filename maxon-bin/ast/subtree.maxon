@@ -3,6 +3,58 @@ export function subtreeNodes(t Tree, root NodeID, mutates out NodeIDList)
 	nodesUnder(t, root: root, entersClosures: true, out: out)
 end 'subtreeNodes'
 
+// CodeNodes are the nodes that some code is made of, each once.
+export type CodeNodes
+	export var list as NodeIDList
+	var held as NodeBoolMap
+
+	export static function new() returns Self
+		return Self{list: NodeIDList.create(0), held: NodeBoolMap.new()}
+	end 'new'
+
+	export function has(node NodeID) returns bool
+		return held.has(node as Count)
+	end 'has'
+
+	// add adds root with every node under it.
+	export function add(mutates self, t Tree, root NodeID)
+		var under = NodeIDList.create(0)
+		subtreeNodes(t, root: root, out: under)
+		for node in under 'under'
+			if has(node) then continue 'under'
+			held.insert(node as Count, value: true)
+			list.push(node)
+		end 'under'
+	end 'add'
+
+	// close adds the statements that the check made of a destructuring among the nodes, and what a node of written holds there
+	// where the check made another of it. written is the tree before the check wrote t, or t where that is not asked.
+	export function close(mutates self, typing Typing, t Tree, written Tree)
+		var next = 0 as Count
+		while next < list.count() 'nodes'
+			let node = list.get(next)
+			var slot as Count
+			if typing.expansions.find(node as Count, slot: slot) 'expanded'
+				for step in typing.expansions.valueAt(slot).clone() 'steps'
+					self.add(t, root: step)
+				end 'steps'
+			end 'expanded'
+			if isRewritten(t, written: written, node: node) then self.add(written, root: node)
+			next = next + 1
+		end 'nodes'
+	end 'close'
+end 'CodeNodes'
+
+// isRewritten is whether node of t is another node than it is in written, the tree that the check's was copied from. A node
+// that the check made is none of written's.
+export function isRewritten(t Tree, written Tree, node NodeID) returns bool
+	if node as Count >= written.records.count() then return false
+	let now = t.recordAt(node as Count)
+	let was = written.recordAt(node as Count)
+	if now.kind != was.kind or now.flags != was.flags or now.aux != was.aux or now.start != was.start or now.a != was.a or now.b != was.b then return true
+	return was.kind == NodeKind.forStmt and (forStmtFrom(t, id: node) != forStmtFrom(written, id: node) or forStmtBodyRef(t, id: node) != forStmtBodyRef(written, id: node))
+end 'isRewritten'
+
 // nodesOutsideClosures is subtreeNodes without the nodes that a closure holds: the closure itself is among those it appends.
 export function nodesOutsideClosures(t Tree, root NodeID, mutates out NodeIDList)
 	nodesUnder(t, root: root, entersClosures: false, out: out)
