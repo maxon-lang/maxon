@@ -651,7 +651,7 @@ it, so its first build with this release reports none of the changes below. `max
 - On every system, `SampledProcess` holds and reads a thread instead of copying its stack. Removed: `capture`,
   `SampleCapture`, `SampledStack`, `StackWindow`, `StackWindowOffset`, `StackReservation`, `trackSavedFrames`,
   `SavedFrame`, `SavedFrameLocation`, `signalTrampoline`, `SignalTrampoline`, `LinkRegister.isWithin`,
-  `cyclesAreNanoseconds()`, `SampleTimer.ready()`, and `SamplerError.signalTrampolineUnavailable` and `callingThread`.
+  `cyclesAreNanoseconds()`, and `SamplerError.signalTrampolineUnavailable` and `callingThread`.
   `cycles` answers a `SampleReading` of CPU nanoseconds (`settled` or `running`), and a thread of the caller's own process
   cannot be sampled (`ownProcess`).
   Fix: call `hold`, `read` from the held `registers`, then `resume`, or use `maxon profile run`; take nanoseconds with
@@ -792,8 +792,8 @@ it, so its first build with this release reports none of the changes below. `max
   stacks); against 0.5.0, `--target-env=` is spelled `--env=` and `--timeout=` is in milliseconds. `maxon build --heap-profile`
   and `maxon heap run|report` report which stacks allocated the heap, in place of 0.5.0's `--census-by-tag` and
   `--allocations-by-tag`.
-- **The sanitizer** is back: `maxon build --sanitize` or `execute --sanitize` checks each proven access, read of freed memory,
-  free and leak as the program runs, and exits 66 with a `sanitizer:` report.
+- **The sanitizer** is back: `maxon build --sanitize`, or `maxon --sanitize execute <file>`, checks each proven access, read of
+  freed memory, free and leak as the program runs, and exits 66 with a `sanitizer:` report.
 - **Up-to-date builds with locks.** A build whose inputs are unchanged compiles nothing, `--rebuild` compiles anyway, two builds
   of one output take turns, and a build can replace a program that is running.
 - **The report of breaking changes.** A project's build and tests list the breaking changes since the release that last built
@@ -936,8 +936,8 @@ it, so its first build with this release reports none of the changes below. `max
   the function, could free the field's value twice.
 - A closure that captured a `let` bound to a literal built the literal again: a call in it ran a second time, a `var` in it was read
   as it was by then, and a name moved since ended the program with a nil pointer access.
-- On x64 a valid function could stop the compiler with `virtual register N is read but never defined`, for one a `panic` with several
-  interpolations of a module constant.
+- On x64 a valid function could stop the compiler with `virtual register N is read but never defined`, for example a `panic`
+  with several interpolations of a module constant.
 - The time to check or build a program grew with the square of the width of a declaration (a record, enum or interface of thousands
   of members).
 - `HeapStats` counts only the program's own allocations. In 0.6.0 a call such as `File.exists` counted the runtime's scratch memory,
@@ -989,7 +989,8 @@ it, so its first build with this release reports none of the changes below. `max
   and a service's message and send-error unions have `unionCases`.
 - A handle converted to an interface handle whose requirement only an extension of the service meets crashed the compiler;
   it is `E3136`.
-- An `async` call that passes more than eight words of arguments crashed the compiler.
+- An `async` call passes any number of arguments: 0.6.0 refused more than eight (`E2015`), and crashed on eight or fewer that
+  take more than eight words, such as five `String`s.
 - `Json.parse` of a string whose `\u` escape holds a byte that is not a hex digit, or whose text ends inside the escape,
   throws `JsonError.invalidEscape` or `unexpectedEof`, where it ended the program with `panic: out of range`.
 - A DER length whose octets run out throws `DerError`, an X.509 name with a malformed hex digit throws
