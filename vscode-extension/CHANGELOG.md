@@ -2,7 +2,7 @@
 
 Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independent of the compiler's.
 
-## Unreleased
+## 2026.12.0
 
 This version needs the Maxon compiler of the release it ships with: it starts `maxon lsp` and
 `maxon dap`, which release 0.6.0 and before do not have.

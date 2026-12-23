@@ -6351,6 +6351,11 @@ Output: `total=7`.
   `service`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
   at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
+- **Every service has a message union**, `Calc.Message`, with a case for each of its messages: code writes its cases
+  (`Calc.Message.bump(3)`) and reads a case's `name`, and a `@policy` function takes the messages
+  as values of it. A generic service's is `Box.Message with Small`, or `SmallBox.Message` through a typealias of an instance,
+  from any module. The one service without it declares a member `Message` of its own and has no message that names a
+  policy.
 - **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
 - **The compiler declares the types `T.handle` and `T.owner` for every service `T`.** A `static let`, `static function`
   or nested `typealias` named `handle` or `owner` in the service or an extension of it is a duplicate declaration

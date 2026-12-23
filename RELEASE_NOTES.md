@@ -13,6 +13,201 @@ release's version as its heading when the release is cut.
 
 ## Unreleased
 
+### Breaking changes
+
+#### Syntax
+
+- Every line of an `#if` branch is indented deeper than its `#if`, and `#else` and `#endif` are no deeper than it
+  (`E2010`). 0.6.0 compiled some programs that broke this, such as one whose taken branch held the `end` of its function
+  at the margin.
+  Fix: indent the branch a tab deeper than its `#if`, put the directives at the depth of the `#if`, and move an `end` that
+  closes a block opened before the `#if` below the `#endif`.
+
+#### Arithmetic and types
+
+- A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
+  (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
+  Fix: remove the `try` and its handler, or run `maxon fix`.
+- A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
+  `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
+  of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound
+  by destructuring a call's result, by a `for` over `enumerated()`, a cursor or tuples, and by `if try`; a payload of
+  `T.request`, or of the error of a send that gives its arguments back, and a case of one made of another brand; what a
+  `match` expression gives, or a `try` from its fallback; and a typealias of a generic service's body (`IntPool.Idx`) that
+  comes through its handle, so handles and owners of a service that declares one, spawned through two typealiases of one
+  instance, no longer meet in a variable, a conditional or a `match`. A `var`, a collection or a `Promise with Ys` written
+  as a type takes no promise of an `Xs`, a cast to a written tuple or promise type has that type's brands, and a message
+  that defers its reply meets an interface's requirement only with the requirement's brands (`E3016`).
+  Fix: re-brand the value with `as` (`(await reply) as Ys`, `reply as Promise with Ys`, `h as Pool.handle with Count`),
+  which `maxon fix` writes for most of these, or declare the place with the type the value has.
+- A value seen through an instance keeps the instance's brand, so a value of one typealias of a generic instance is `E3005`
+  where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`). Through
+  `typealias XsBox = Box with Xs` that is what `Box uses T` declares as a `T`: a field, a parameter, a result, a tuple's item,
+  a loop's element and a payload, so also what `Slots with Xs` and `Map with (String, Xs)` give and take, the values of a map
+  literal, and a case of a generic union, of `XsBox.request` or of `XsBox.Message` made of another brand or passed where
+  `OtherBox` is wanted. It is also: the items of a tuple over a typealias of the type's body (`(Idx, Count)` is
+  `(IntPool.Idx, Count)` through `IntPool`); an error that is itself an instance, which `throw` no longer takes into a function
+  that `throws` another brand, nor a `try` pass on (`E3059`), nor one `try` block name two of (`E3991`), nor a method throw for
+  an interface's requirement of another (`E3016`); the parts of a tuple or promise typealias that a type's body declares; and
+  what a `let` bound to a function gives. What a requirement gives and takes through a typealias of a generic interface is
+  seen through it too. Handles of a generic service spawned through two typealiases that write different brands no longer
+  merge (`E2028`, `E3005`).
+  Fix: re-brand the value with `as` (`box.held as Ys`, `throw e as OtherFail`, `h as Pool.handle with Ys`), which `maxon fix`
+  writes for most of these, or declare the place with the type the value has. Where a `try` passed the error on, give it a
+  handler that throws it re-branded, `otherwise (e) 'why'` with `throw e as OtherFail` in it.
+- The head of a literal names its brand wherever the literal stands, so a literal with a head of another brand than the
+  place is `E3005`: an element of another literal (`Rows from [B from [1]]` where `Rows` holds `A`, a map's key or value,
+  elements nested deeper, the elements of a type that is `InitableFromArrayLiteral`) and a parameter's default
+  (`a A = B from [1]`). A default is judged as an argument written there, so one that is a call or a value of another brand
+  is `E3005` too.
+  Fix: drop the head, or write the place's (`Rows from [[1]]`, `Rows from [A from [1]]`); `maxon fix` writes the place's.
+  A default of another brand that has no head is re-branded with `as`.
+- A module-level `let` and a `static let` carry the brand of their value, as a local does, so `ys(g)` after
+  `let g = Xs from [1]` is `E3005`. The elements of a literal passed to an array parameter written `Array with Xs`, through
+  a typealias of the type's body, or as `Array with Element` of an instance are held to that brand.
+  Fix: re-brand the value with `as` (`ys(g as Ys)`), or give the constant or the element the brand of the place.
+
+#### Enums and unions
+
+- A `match` or a conditional expression whose arms give one constant is held to what it runs, alone or inside an operator,
+  a `try` or a copy. An operator, a `try` or a `.clone()` around one gave the constant and never made the calls, so a throw
+  there was lost (`1 + match ...`, `-(1 if f() else 1)`). Alone, an arm that threw with nothing to catch it went on with a
+  zero, and what its subject changed was still taken as proven, so an index past an array ran unchecked. Now the calls run,
+  a throwing call needs a `try` (`E3057`), a throwing arm needs a `try` or a function that `throws` (`E3059`), and what
+  they change is no longer proven afterwards. A constant that casts one with a panicking arm, `((1 if ok else panic("x"))
+  as Count, 2)`, panics where it is read. A `try` over constants that nothing can fail, `try 1 otherwise 1` or
+  `try width + 2 otherwise panic("x")`, is `E3944`.
+  Fix: cover the expression with `try ... otherwise`, or declare the function `throws`; remove a needless `try`, or run
+  `maxon fix`.
+- A module-level or `static let`, or the raw value of a case, that is one number given by a branch that panics
+  (`let x = 1 if limit > 5 else panic("x")`, alone, inside an operator such as `1 + (...)`, or through a constant that
+  names it) panics where it is read, as does a case counted up from such a case. 0.6.0 gave the number and never ran the
+  branch.
+  Fix: write the number the program means, or a condition that holds.
+
+#### Ownership and borrowing
+
+- In a method of a union, or of an extension of `String` or of an interface, a `mutates self` method may replace what `self`
+  holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
+  arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
+  Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`; make the closure after the change.
+- A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
+  changed a copy, and the element kept its value.
+  Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
+
+#### Loops, iterators and views
+
+- What a value lent is not read past a `break` or other way out that leaves a call for a failure, where the value had moved into
+  an earlier argument of that call and the failure drops it (`E3186`).
+  Fix: bind a `.clone()` of what was lent before the call.
+- No part of a literal holds what another part lent (`E3186`): in `let (rows, at) = (table.rows, walk(first))`, where `first`
+  is lent from `table.rows` and `walk` gives an iterator over it, the iterator read freed memory once `rows` had ended.
+  Fix: make the borrowing value after the literal, from the variable the other part went to, or give it a `.clone()`.
+- What a value moved into a temporary lent is not read after the branch of a conditional or the right operand of an `and` or
+  an `or` that made the temporary (`E3186`): `both((words, 5).1 if long else 0, b: size(first))`, where `first` is lent from
+  `words`. 0.6.0 compiled it, and it read freed memory. Outside an argument, a field that moves into a temporary ends what
+  it lent at once, as a variable does: `(keep.spot if new else other).name == lent.name` is refused too.
+  Fix: compute the later value into a variable before the statement, or bind a `.clone()` of what was lent.
+- A closure in a branch of a conditional, or cast to an alias, holds what it borrows against the other arguments of its call,
+  as one written as the argument does (`E3186`): `replace(rows, by: (function() gives rows.count()) if long else other)`,
+  where `replace` takes `mutates rows`. 0.6.0 compiled it, and the closure read freed memory.
+  Fix: pass a copy made before the call, or capture one.
+- The keys of a map literal are computed before its values, so a value that names what a later key moves is `E3102`:
+  `["a": size(name), name: 3]`. 0.6.0 compiled it, and the value read `name` after its move.
+  Fix: write `name.clone()` as the key, or compute the value into a variable first.
+- A `break` that would leave a match expression (`let w = match k 'which'`, whose arms `gives` a value) is `E2001`, bare or
+  naming the match's label: the match had no value then, and the program read one that was never written.
+  Fix: give a value in its place (`otherwise words("none")`), name the loop to leave (`break 'each'`), or write the match as
+  a statement that assigns a `var`.
+- A function that returns a value and ends with a `match` whose arms all return or panic, where a `break` in the handler
+  of a `try` leaves that `match` (`default then return f(try g() otherwise break 'which')`), is `E3013`. So is one that ends
+  with a call of a function whose own last statement is such a `match` with arms that panic. 0.6.0 compiled both: taking the
+  `break` reached the end of the function, which gave zero or died on an illegal instruction.
+  Fix: write a `return` or a `panic` after the `match`, or after the call, for when the `break` is taken; or stop in the
+  handler (`otherwise panic("why")`) where it never is.
+- A loop that needs more registers than the target has, at a point before a call where a value is read for the last time,
+  is `E5001`. It compiled, with a store and a load on each pass for a value held across the call, which the call keeps a
+  register for. A loop on x64 that carries ten floats across a call of seven float arguments is one.
+  Fix: hold values that the loop carries in an array that the loop indexes, as the message says.
+
+#### Generics and bounds
+
+- A user-declared generic union's `fromName` call is `E3179` when nothing supplies its type arguments. A `Droppable` bound on
+  `T` leaves `T` unknown even when `Choice.fromName("empty")` selects a case without a payload.
+  Fix: declare `typealias StringChoice = Choice with String` and call `StringChoice.fromName("empty")`, or give
+  the result its type with `as Choice with String` before `otherwise`.
+- A message of a generic service that reaches a method of its own type parameter through two or more nested conditional
+  conformances (`extension Wrap implements Tap where T implements Tap`), whose method the check cannot see, is refused as one that
+  waits on another party or sends a kind with no policy (`E3221`, `E3957`).
+  Fix: call the type parameter's method outside the message, or bound it by an interface that `requires service`.
+
+#### Services
+
+- A `static let`, `static function` or nested `typealias` named `handle` or `owner` in a service or an extension of it
+  conflicts with the type the compiler declares (`E3006`). Fields, instance methods and messages can keep either name.
+  Fix: rename the static member or typealias and update its uses.
+- `@policy self.field` needs a `var` field for a policy that sheds (`PerClientFair`, or a `SheddingPolicy` of your own): a `let`
+  one is `E2013`, because `shed` takes its policy as `mutates self`. 0.6.0 and 0.7.0 accept the `let`, and there a policy that
+  keeps state, such as a count of what it shed, changes that `let` field while the service runs. A policy that only admits or
+  refuses messages may stay in a `let` field.
+  Fix: declare the field `var`, as `var sampler as KeepEveryThird`; `maxon fix` does it.
+
+#### Promises, cancellation and parallel loops
+
+- A value that waits for its call while the handler of a later argument runs is dropped where the handler leaves, after
+  what the handler evaluates, where 0.6.0 dropped it first. A program sees it where the value holds a promise or a
+  `Reply`: in `take(Job.start(), n: try count() otherwise return fallback())` the job's coroutine runs while `fallback()`
+  waits and is cancelled then, and a `Reply` fails its sender's `await` only then; the operand of a `throw` is evaluated
+  first in the same way. `otherwise panic` drops nothing: the panic cuts such a coroutine off, where 0.6.0 cancelled it and
+  waited for it to end.
+  Fix: compute what can fail before the call, `let n = try count() otherwise return fallback()` and then
+  `take(Job.start(), n: n)`; `await` a coroutine that must end before a panic.
+- A failure that drops a value while a coroutine still reads what the value lent is `E3186`: a `try` block around
+  `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
+  0.6.0 compiled it, and the coroutine read freed memory.
+  Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
+
+#### Processes and subprocesses
+
+- After the line of a panic, a fault or a fatal error a program writes `stack trace, build <id>` and, for each
+  thread, its calls as offsets in the code, where 0.7.0 wrote the line alone, or, in a program with
+  the scheduler, each green thread's stack as addresses.
+  `maxon debug --symbolize <exe> "<the text>"` names them.
+  Fix: compare the panic's first line only.
+- On Windows, `Wsl.maxonRun` takes the launcher's path, `launcher:`, and the launcher is a program of its own: a program
+  built for x64 Linux whose code calls `Wsl.serveLaunch()`. A Maxon program that does not call it and is started as a
+  launcher exits 127 with a message that names the reserved argument.
+  Fix: build `function main() returns ExitCode`, `Wsl.serveLaunch()`, `return 127` with `maxon build --target=x64-linux`
+  and pass its path as `launcher:`, or call `Wsl.serveLaunch()` in the program's `main` and pass its own path there.
+- On Linux and macOS, a first argument that begins with the byte 0x01 then `maxon-` is reserved: a program started with one
+  that it does not serve exits 127 before `main`, with a message that names it.
+  Fix: pass such a value as a later argument.
+
+### Added
+
+- A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
+  and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
+
+### Changed
+
+- `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.
+- With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
+  27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
+
+### Fixed
+
+- A key checked in a call's own argument, `t.get(try t.check(k) otherwise panic("no"))`, was `E3057` where the same key bound by
+  a `let` before the call compiled. What a conditional expression written as an argument has proven by its arms
+  (`xs.get(a if a > b else b)`) is known too.
+- A `break` in the handler of a `try` that left a `match` whose arms all return or panic
+  (`default then return f(try g() otherwise break 'which')`) skipped the statements after the `match`, and a function that
+  returns a value returned zero without running them.
+- A call written in a parallel loop's `@workers` setting (`@workers cap()`) was `E3004`, "call to undefined function".
+- On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output or
+  error gets the failure (`EPIPE`), where it died of `SIGPIPE`.
+
+## 0.7.0 — 2026-12-23
+
 This release brings back what 0.6.0 left out: the language server and the VS Code features that need it, the debug adapter and
 the MCP server, the debugger on Linux and macOS, WebAssembly output, the sanitizer, coverage, profiling and `maxon lint`.
 
@@ -27,11 +222,6 @@ it, so its first build with this release reports none of the changes below. `max
 - A directive is the whole of its `#` word: `#ifos(Windows)`, which 0.6.0 could read as `#if os(Windows)`, is the unknown
   directive `#ifos` (`E1009`), as is any word that runs on past `#if`, `#else` or `#endif`.
   Fix: write a space after the directive, `#if os(Windows)`.
-- Every line of an `#if` branch is indented deeper than its `#if`, and `#else` and `#endif` are no deeper than it
-  (`E2010`). 0.6.0 compiled some programs that broke this, such as one whose taken branch held the `end` of its function
-  at the margin.
-  Fix: indent the branch a tab deeper than its `#if`, put the directives at the depth of the `#if`, and move an `end` that
-  closes a block opened before the `#if` below the `#endif`.
 - A raw newline inside a byte string `b"..."` is `E1002` (unterminated), as in a string.
   Fix: write `\n`, and keep the literal on one line.
 - `extension` takes a type's name or `int` alone: `extension Array with Integer`, whose arguments 0.6.0 ignored, is `E2010`,
@@ -87,8 +277,7 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: use a type that holds the number, subtract the base meant (`c - 'a'`), or guard with `if` or `try ... otherwise`.
 - A `try` around something that cannot fail is `E3944` in more places: in a constant, `static let` or raw value
   (`(try 5 mod 3 otherwise 8) as Tag`), around a cast of a float constant its alias holds (`try 0.5 as Ratio`, which 0.6.0
-  refused without `try`), around arithmetic on a `try ... otherwise panic(...)`, whose result 0.6.0 widened to include 0, and
-  around a `get` or `set` at a conditional expression whose arms are both proven inside (`try xs.get(a if a > b else b)`).
+  refused without `try`), and around arithmetic on a `try ... otherwise panic(...)`, whose result 0.6.0 widened to include 0.
   Fix: remove the `try` and its handler, or run `maxon fix`.
 - A `try` whose expression can fail with two error types, such as `try parse(s) as Byte otherwise panic("out of range")`,
   is `E3991`: its one handler answered both.
@@ -122,45 +311,6 @@ it, so its first build with this release reports none of the changes below. `max
   of different ranges, only a literal, or a `let` bound to one, is built as the joined array; a variable, a clone, a tuple
   element or a call's result of another range is `E2028`, `E3005` or `E3059`.
   Fix: give every value one written element type, as `Nums from [300]` beside a variable made as `Nums from [1, 2]`.
-- A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
-  `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
-  of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound
-  by destructuring a call's result, by a `for` over `enumerated()`, a cursor or tuples, and by `if try`; a payload of
-  `T.request`, or of the error of a send that gives its arguments back, and a case of one made of another brand; what a
-  `match` expression gives, or a `try` from its fallback; and a typealias of a generic service's body (`IntPool.Idx`) that
-  comes through its handle, so handles and owners of a service that declares one, spawned through two typealiases of one
-  instance, no longer meet in a variable, a conditional or a `match`. A `var`, a collection or a `Promise with Ys` written
-  as a type takes no promise of an `Xs`, a cast to a written tuple or promise type has that type's brands, and a message
-  that defers its reply meets an interface's requirement only with the requirement's brands (`E3016`).
-  Fix: re-brand the value with `as` (`(await reply) as Ys`, `reply as Promise with Ys`, `h as Pool.handle with Count`),
-  which `maxon fix` writes for most of these, or declare the place with the type the value has.
-
-- A value seen through an instance keeps the instance's brand, so a value of one typealias of a generic instance is `E3005`
-  where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`). Through
-  `typealias XsBox = Box with Xs` that is what `Box uses T` declares as a `T`: a field, a parameter, a result, a tuple's item,
-  a loop's element and a payload, so also what `Slots with Xs` and `Map with (String, Xs)` give and take, the values of a map
-  literal, and a case of a generic union, of `XsBox.request` or of `XsBox.Message` made of another brand or passed where
-  `OtherBox` is wanted. It is also: the items of a tuple over a typealias of the type's body (`(Idx, Count)` is
-  `(IntPool.Idx, Count)` through `IntPool`); an error that is itself an instance, which `throw` no longer takes into a function
-  that `throws` another brand, nor a `try` pass on (`E3059`), nor one `try` block name two of (`E3991`), nor a method throw for
-  an interface's requirement of another (`E3016`); the parts of a tuple or promise typealias that a type's body declares; and
-  what a `let` bound to a function gives. What a requirement gives and takes through a typealias of a generic interface is
-  seen through it too. Handles of a generic service spawned through two typealiases that write different brands no longer
-  merge (`E2028`, `E3005`).
-  Fix: re-brand the value with `as` (`box.held as Ys`, `throw e as OtherFail`, `h as Pool.handle with Ys`), which `maxon fix`
-  writes for most of these, or declare the place with the type the value has. Where a `try` passed the error on, give it a
-  handler that throws it re-branded, `otherwise (e) 'why'` with `throw e as OtherFail` in it.
-- The head of a literal names its brand wherever the literal stands, so a literal with a head of another brand than the
-  place is `E3005`: an element of another literal (`Rows from [B from [1]]` where `Rows` holds `A`, a map's key or value,
-  elements nested deeper, the elements of a type that is `InitableFromArrayLiteral`) and a parameter's default
-  (`a A = B from [1]`). A default is judged as an argument written there, so one that is a call or a value of another brand
-  is `E3005` too.
-  Fix: drop the head, or write the place's (`Rows from [[1]]`, `Rows from [A from [1]]`); `maxon fix` writes the place's.
-  A default of another brand that has no head is re-branded with `as`.
-- A module-level `let` and a `static let` carry the brand of their value, as a local does, so `ys(g)` after
-  `let g = Xs from [1]` is `E3005`. The elements of a literal passed to an array parameter written `Array with Xs`, through
-  a typealias of the type's body, or as `Array with Element` of an instance are held to that brand.
-  Fix: re-brand the value with `as` (`ys(g as Ys)`), or give the constant or the element the brand of the place.
 
 #### Enums and unions
 
@@ -177,22 +327,6 @@ it, so its first build with this release reports none of the changes below. `max
   number is wanted now gives the case's raw value: `show(try colorOf(x) otherwise panic("no"))` prints `20` for
   `green = 20`, where 0.6.0 printed the case's position, `1`.
   Fix: where the position was relied on, write `.ordinal` on the value.
-
-- A `match` or a conditional expression whose arms give one constant is held to what it runs, alone or inside an operator,
-  a `try` or a copy. An operator, a `try` or a `.clone()` around one gave the constant and never made the calls, so a throw
-  there was lost (`1 + match ...`, `-(1 if f() else 1)`). Alone, an arm that threw with nothing to catch it went on with a
-  zero, and what its subject changed was still taken as proven, so an index past an array ran unchecked. Now the calls run,
-  a throwing call needs a `try` (`E3057`), a throwing arm needs a `try` or a function that `throws` (`E3059`), and what
-  they change is no longer proven afterwards. A constant that casts one with a panicking arm, `((1 if ok else panic("x"))
-  as Count, 2)`, panics where it is read. A `try` over constants that nothing can fail, `try 1 otherwise 1` or
-  `try width + 2 otherwise panic("x")`, is `E3944`.
-  Fix: cover the expression with `try ... otherwise`, or declare the function `throws`; remove a needless `try`, or run
-  `maxon fix`.
-- A module-level or `static let`, or the raw value of a case, that is one number given by a branch that panics
-  (`let x = 1 if limit > 5 else panic("x")`, alone, inside an operator such as `1 + (...)`, or through a constant that
-  names it) panics where it is read, as does a case counted up from such a case. 0.6.0 gave the number and never ran the
-  branch.
-  Fix: write the number the program means, or a condition that holds.
 
 #### Ownership and borrowing
 
@@ -231,13 +365,6 @@ it, so its first build with this release reports none of the changes below. `max
 - While a mutating closure that changes `self` lives, nothing else uses `self` written out, whole or a part of it (`E3186`),
   as it was for a bare field and for a `mutates` parameter: `show(function() gives self.renew(), p: self.port)`.
   Fix: read what the call needs into a `let` before the closure is made (`self.port.clone()`), or end the closure first.
-- In a method of a union, or of an extension of `String` or of an interface, a `mutates self` method may replace what `self`
-  holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
-  arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
-  Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`; make the closure after the change.
-- A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
-  changed a copy, and the element kept its value.
-  Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
 - Views, temporaries and the parts of a literal are held as places are. A place lent through a view argument
   (`firstOf(names.slice(..))`) holds the array, so changing it while the result is used is `E3186`; so is a later argument
   that changes what an earlier view or `self.firstName()` holds (`show(names.slice(..), w: wipe(names))`), and a later part
@@ -285,35 +412,9 @@ it, so its first build with this release reports none of the changes below. `max
 - A `let` or `var` bound to what a value lends is not read after a loop or a move has changed the value (`E3186`): in the
   next pass, the first statement of the body, another iteration of a parallel loop or after the loop. A `for` changes what
   it walks where its `createIterator()`, `current()` or `advance()` takes `mutates self`, and over `drain()`; `for mutates`
-  and `parallel` change it where the body changes the variable. A `match consumes` arm that reads what the moved field lent
-  is refused too, as is a read of what was lent by a value moved into an argument that a failure then drops: in the handler
-  of the `try` that had moved it, or past a `break` or other way out that leaves the call.
+  and `parallel` change it where the body changes the variable. A `match consumes` arm that reads what the moved field lent,
+  and a failure handler that reads what was lent by a value already moved into an earlier argument, are refused too.
   Fix: bind it again after the change (first in the body), or bind a `.clone()` before the loop, `match` or call.
-- No part of a literal holds what another part lent (`E3186`): in `let (rows, at) = (table.rows, walk(first))`, where `first`
-  is lent from `table.rows` and `walk` gives an iterator over it, the iterator read freed memory once `rows` had ended.
-  Fix: make the borrowing value after the literal, from the variable the other part went to, or give it a `.clone()`.
-- What a value moved into a temporary lent is not read after the branch of a conditional or the right operand of an `and` or
-  an `or` that made the temporary (`E3186`): `both((words, 5).1 if long else 0, b: size(first))`, where `first` is lent from
-  `words`. 0.6.0 compiled it, and it read freed memory. Outside an argument, a field that moves into a temporary ends what
-  it lent at once, as a variable does: `(keep.spot if new else other).name == lent.name` is refused too.
-  Fix: compute the later value into a variable before the statement, or bind a `.clone()` of what was lent.
-- A closure in a branch of a conditional, or cast to an alias, holds what it borrows against the other arguments of its call,
-  as one written as the argument does (`E3186`): `replace(rows, by: (function() gives rows.count()) if long else other)`,
-  where `replace` takes `mutates rows`. 0.6.0 compiled it, and the closure read freed memory.
-  Fix: pass a copy made before the call, or capture one.
-- The keys of a map literal are computed before its values, so a value that names what a later key moves is `E3102`:
-  `["a": size(name), name: 3]`. 0.6.0 compiled it, and the value read `name` after its move.
-  Fix: write `name.clone()` as the key, or compute the value into a variable first.
-- A `break` that would leave a match expression (`let w = match k 'which'`, whose arms `gives` a value) is `E2001`, bare or
-  naming the match's label: the match had no value then, and the program read one that was never written.
-  Fix: give a value in its place (`otherwise words("none")`), name the loop to leave (`break 'each'`), or write the match as
-  a statement that assigns a `var`.
-- A function that returns a value and ends with a `match` whose arms all return or panic, where a `break` in the handler
-  of a `try` leaves that `match` (`default then return f(try g() otherwise break 'which')`), is `E3013`. So is one that ends
-  with a call of a function whose own last statement is such a `match` with arms that panic. 0.6.0 compiled both: taking the
-  `break` reached the end of the function, which gave zero or died on an illegal instruction.
-  Fix: write a `return` or a `panic` after the `match`, or after the call, for when the `break` is taken; or stop in the
-  handler (`otherwise panic("why")`) where it never is.
 - A `for` is held to what the written calls of `createIterator()`, `current()` and `advance()` are. A `createIterator()`
   that takes `mutates self` needs a changeable collection, so a `let`, a `let` parameter or a field of one is `E2013`
   (through an interface too); so does a bound whose `createIterator()` returns a borrowed cursor without taking
@@ -328,10 +429,10 @@ it, so its first build with this release reports none of the changes below. `max
   a change through it is `E3943` or `E3102`. While a closure that reads the variable lives, replacing the element is `E3186`.
   Fix: read what the call needs into a `let` before the loop or pass a `.clone()`; change the element after the last use of
   the `let`, or before the closure is made; await the coroutine first.
-- A loop that needs more registers than the target has, at a point before a call where a value is read for the last time,
-  is `E5001`. It compiled, with a store and a load on each pass for a value held across the call, which the call keeps a
-  register for. A loop on x64 that carries ten floats across a call of seven float arguments is one.
-  Fix: hold values that the loop carries in an array that the loop indexes, as the message says.
+- A loop that is not unrolled and gives two variables lent tuples of twelve interface values each, each tuple made from
+  the other variable's values (`t = turn(u.0, ...)`, then `u = turn(t.0, ...)`), is `E5001` on x64: it needs 15 registers
+  of 14. 0.6.0 compiled it.
+  Fix: hold at most eleven interface values in each such tuple, or give only one of the two variables a new tuple in a pass.
 
 #### Tables and keys
 
@@ -417,10 +518,6 @@ it, so its first build with this release reports none of the changes below. `max
 
 #### Generics and bounds
 
-- A user-declared generic union's `fromName` call is `E3179` when nothing supplies its type arguments. A `Droppable` bound on
-  `T` leaves `T` unknown even when `Choice.fromName("empty")` selects a case without a payload.
-  Fix: declare `typealias StringChoice = Choice with String` and call `StringChoice.fromName("empty")`, or give
-  the result its type with `as Choice with String` before `otherwise`.
 - Every instance is held to every bound, where it is written and in generic code whether it is called or not (`E3017`): a
   typealias over a bound declared later or naming a typealias, a bound handed up by `extends`, a conditional conformance's
   condition that the generic's own `where` does not give, and `Copyable` or `Droppable` that an interface extends but the
@@ -428,11 +525,8 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: give a type argument that meets the bound, add the bound to the generic's `where`, or declare the conformance in the
   module of the call.
 - Generic code is judged at each set of type arguments, not only at the first: a message that calls through a bound a method
-  that waits on another party is `E3221`, and a handler that reaches that way a send of a kind with no policy is `E3957`. So is
-  a message of a generic service that reaches a method of its own type parameter through two or more nested conditional
-  conformances (`extension Wrap implements Tap where T implements Tap`), whose method the check cannot see.
-  Fix: take the reply in another message, name a `@policy` on the kind sent, or leave the wait or send out of that method;
-  call the type parameter's method outside the message, or bound it by an interface that `requires service`.
+  that waits on another party is `E3221`, and a handler that reaches that way a send of a kind with no policy is `E3957`.
+  Fix: take the reply in another message, name a `@policy` on the kind sent, or leave the wait or send out of that method.
 - A type parameter's value bounded by one interface is not converted to another interface's value, even a parent's (`E3005`);
   0.6.0 could run the wrong method.
   Fix: pass the value as its own type, or bound the parameter by the interface it is put in.
@@ -487,9 +581,6 @@ it, so its first build with this release reports none of the changes below. `max
 
 #### Services
 
-- A `static let`, `static function` or nested `typealias` named `handle` or `owner` in a service or an extension of it
-  conflicts with the type the compiler declares (`E3006`). Fields, instance methods and messages can keep either name.
-  Fix: rename the static member or typealias and update its uses.
 - A function whose result can hold a `Reply` through a type declared after the function, or in another file of its module,
   is `E3222`, as one whose type is declared before it is.
   Fix: keep the `Reply` in the service's state, a container or a message argument, and answer it where it is held.
@@ -546,11 +637,6 @@ it, so its first build with this release reports none of the changes below. `max
   argument, and `PerClientFair.Key` is gone.
   Fix: declare `type ByClient implements ClientKey with Api.Message` with a `clientOf(message Api.Message) returns Count`,
   then write `PerClientFair with (Api.Message, ByClient)` and `PerClientFair.create(ByClient.make())`.
-- `@policy self.field` needs a `var` field for a policy that sheds (`PerClientFair`, or a `SheddingPolicy` of your own): a `let`
-  one is `E2013`, because `shed` takes its policy as `mutates self`. 0.6.0 and 0.7.0 accept the `let`, and there a policy that
-  keeps state, such as a count of what it shed, changes that `let` field while the service runs. A policy that only admits or
-  refuses messages may stay in a `let` field.
-  Fix: declare the field `var`, as `var sampler as KeepEveryThird`; `maxon fix` does it.
 - A program built with `--count-allocations`, as every `maxon test` program is, now waits as `main` returns for green
   threads that are in a blocking call (a read of standard input, a file operation, a file lock), where it exited with 99.
   A call that never returns keeps the program running.
@@ -571,18 +657,6 @@ it, so its first build with this release reports none of the changes below. `max
 - Dropping a value now cancels every promise it holds, at any depth, before it waits for any, so a coroutine that had not
   started never runs. In 0.6.0 some of those nested in records, union payloads or cleared elements ran.
   Fix: `await` a promise whose coroutine must run before what holds it is dropped.
-- A value that waits for its call while the handler of a later argument runs is dropped where the handler leaves, after
-  what the handler evaluates, where 0.6.0 dropped it first. A program sees it where the value holds a promise or a
-  `Reply`: in `take(Job.start(), n: try count() otherwise return fallback())` the job's coroutine runs while `fallback()`
-  waits and is cancelled then, and a `Reply` fails its sender's `await` only then; the operand of a `throw` is evaluated
-  first in the same way. `otherwise panic` drops nothing: the panic cuts such a coroutine off, where 0.6.0 cancelled it and
-  waited for it to end.
-  Fix: compute what can fail before the call, `let n = try count() otherwise return fallback()` and then
-  `take(Job.start(), n: n)`; `await` a coroutine that must end before a panic.
-- A failure that drops a value while a coroutine still reads what the value lent is `E3186`: a `try` block around
-  `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
-  0.6.0 compiled it, and the coroutine read freed memory.
-  Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
 - A promise whose result or error cannot be dropped (it has a destructor, holds one, or owns a service) is not cancelled
   (`E3017`), dropped with what holds it or discarded (`E3919`), and `async` takes no service owner (`E2015`).
   Fix: `await` it and end the value; empty a collection of such promises and call `dropEmpty()`; pass `.handle`.
@@ -719,28 +793,16 @@ it, so its first build with this release reports none of the changes below. `max
   constant is `E3005`, and a value not proven to fit is `E3057`.
   Fix: write `try code as ExitCode otherwise panic("...")`, or run `maxon fix`.
 - On every system, a program that panics, faults or meets a fatal error of the runtime exits with 2, where it exited with
-  1 (panic, fault), 70, 92, 116 or 123, and lists the calls of its threads. A deadlock writes `fatal error: all green
+  1 (panic, fault), 70, 92, 116 or 123, and lists every green thread's stack. A deadlock writes `fatal error: all green
   threads are asleep - deadlock!`. A SIGILL, SIGTRAP, SIGABRT or SIGSYS (and SIGQUIT, SIGSTKFLT, SIGEMT) on Linux and
   macOS, and an unhandled exception on Windows, end the same way with a `fatal error:` line, even where the program was
   started ignoring the signal; only an ignored SIGHUP or SIGINT stays ignored. On Windows a fault outside the program's
   own code is left to the code that handles it.
   Fix: check for exit code 2 and the line on standard error; watch `quit` (`InterruptWatch`) to live through a SIGQUIT.
-- After the line of a panic, a fault or a fatal error a program writes `stack trace, build <id>` and, for each
-  thread, its calls as offsets in the code, where 0.6.0 wrote the line alone.
-  `maxon debug --symbolize <exe> "<the text>"` names them.
-  Fix: compare the panic's first line only.
 - On every system, a child and every process it starts end when the program that started it ends, however it ends; only
   the program's own `runDetached()` outlives it. On Windows a program that runs a child needs Windows 10 or later, or a
   Wine that implements `NtCreateWaitCompletionPacket` and its two sibling calls.
   Fix: start a child that must outlive the program with `runDetached()`.
-- On Windows, `Wsl.maxonRun` takes the launcher's path, `launcher:`, and the launcher is a program of its own: a program
-  built for x64 Linux whose code calls `Wsl.serveLaunch()`. A Maxon program that does not call it and is started as a
-  launcher exits 127 with a message that names the reserved argument.
-  Fix: build `function main() returns ExitCode`, `Wsl.serveLaunch()`, `return 127` with `maxon build --target=x64-linux`
-  and pass its path as `launcher:`, or call `Wsl.serveLaunch()` in the program's `main` and pass its own path there.
-- On Linux and macOS, a first argument that begins with the byte 0x01 then `maxon-` is reserved: a program started with one
-  that it does not serve exits 127 before `main`, with a message that names it.
-  Fix: pass such a value as a later argument.
 - On Linux, a deadline and `StreamingSubprocess.endTree()` end every process of the run's tree, one whose parent has ended
   and one a member started with `runDetached()` included. To hold the tree, the child's parent is a process of the runtime
   named `maxon-reaper`, so its `getppid` and its `parent` in `Process.list()` are no longer the program's id, and a start
@@ -936,7 +998,7 @@ it, so its first build with this release reports none of the changes below. `max
   Linux, where it threw `spawnFailed`.
 - **More debugger commands**: `until`, `pause`, `detach`, `threads` and the green-thread commands (`gt`, `gt-backtrace`, `gt-park`,
   `gt-resume`), `frame`, `trace`, conditional breakpoints (`break <target> if i == 3`), `--env=`, `--cwd=`, command completion
-  (`--complete=`) and commands read from standard input (`--commands=-`). `--symbolize` takes a quoted stack trace, and it and
+  (`--complete=`) and commands read from standard input (`--commands=-`). `--symbolize` takes a quoted runtime dump, and it and
   `--dump-info` take a `.mxdbg` file.
 - **The VS Code extension works with the compiler again**, with debugging, **Debug Test** and a Test Explorer that lists tests
   through the compiler. Its own changelog lists the changes.
@@ -970,9 +1032,8 @@ it, so its first build with this release reports none of the changes below. `max
   with its exit code. A call of what the target lacks is refused with `E3104`, at the call: files and directories, standard input,
   processes and `Subprocess`, sockets, shared memory, green threads, `async`, `parallel` loops, `spawn` and services. `os(Wasi)` and
   `arch(wasm32)` hold in such a build. A build for it takes no build cache and writes no debug information, and refuses `--coverage`,
-  `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption`. With `--target=wasm32-wasi`, `corpus` and `spec-test`
-  use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime 27.0.0 or later on `PATH`.
-  `test` and `selftest` require `--compile-only` for this target.
+  `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption`. `maxon test --target=wasm32-wasi` runs the tests where a
+  wasmtime is in `vendor/wasmtime/` in or above the compiler's directory.
 - **Float patterns in `match`.** A float value or range is an arm's pattern (`0.0 upto 0.5 then ...`, `0.5 then ...`).
 - **`if let _ = try f()`** runs its block when the call succeeds and drops the result.
 - **Cases written as their raw value.** An enum or union case may be a string or character literal alone (`"North"`,
@@ -1005,11 +1066,12 @@ it, so its first build with this release reports none of the changes below. `max
 - **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`. The promise
   of a call that takes one at a `let` parameter stays in the scope that starts it (`E3212`).
 - **An `async` call gives a value that holds a borrow**, such as a view or an iterator. What the `await` gives borrows what
-  the result of a direct call would.
+  the result of a direct call would, and the promise stays in the scope that starts it (`E3212`).
 - **Values that cannot be dropped cross interface handles.** A `File` or another such value is sent through `I.handle`, and
   a failed send gives it back.
 - **The types a service makes can be named**, such as `Worker.work.awaitError` and, for a generic service,
-  `Box.request with Small`.
+  `Box.request with Small`. Every service's message union, `Api.Message`, is named from any module, and a generic
+  service's through a typealias of an instance, `SmallBox.Message`.
 - **Two testing variables of the runtime**: `MAXON_AFFINITY=I` runs a program on one logical processor (Windows and Linux),
   and `MAXON_ASYNC_TRACE=held` makes the order of an `--async-trace` run on one processor repeatable.
 - **HTTP admission and TLS security.** `HttpHandler.admit` refuses a request from its head, before the body is read, with
@@ -1053,8 +1115,6 @@ it, so its first build with this release reports none of the changes below. `max
 - **`SharedSegment.withdraw`** removes the name that a publisher which ended without its drop left behind.
 - **Debugger interfaces on macOS.** `MachTask` drives a debuggee through its Mach task (memory, threads, registers,
   exceptions).
-- A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
-  and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
 
 ### Changed
 
@@ -1083,30 +1143,24 @@ it, so its first build with this release reports none of the changes below. `max
 
 ### Fixed
 
-- A key checked in a call's own argument, `t.get(try t.check(k) otherwise panic("no"))`, was `E3057` where the same key bound by
-  a `let` before the call compiled. What a conditional expression written as an argument has proven by its arms
-  (`xs.get(a if a > b else b)`) is known too.
 - A slice or other view read from a field of a temporary (`labelled(tags).seen`) read freed memory where a conditional, a `match`
   or the fallback of a `try` gave it.
 - A value computed in an expression before a `try` was freed while still in use where that `try` caught the `throw` of a handler
   inside it: the array of `take(words(), n: try f(try g() otherwise throw E.failed) otherwise 0)` where `g` failed. The program
   read freed memory or crashed. An argument that is consumed, a record, a tuple, a union, a list, an `async` call and a message
-  to a service all met it. 0.6.0 has the fault too.
-- A `break` in the handler of a `try` that left a `match` whose arms all return or panic
-  (`default then return f(try g() otherwise break 'which')`) skipped the statements after the `match`, and a function that
-  returns a value returned zero without running them. 0.6.0 has the fault too.
-- A call written in a parallel loop's `@workers` setting (`@workers cap()`) was `E3004`, "call to undefined function".
-  0.6.0 has the fault too.
+  to a service all met it.
 - At a stop in optimized code, the debugger's `locals` and `print` now read the locals of an inlined function, and show an array's
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a
   function from panicking: the executable then died on an illegal instruction.
-- A build from the build cache could keep another module's old copy of a declaration's stored code after an edit of it, and then
-  compute with an old value or name an old line: a value on a later line of a header whose default holds a `match` or a block,
-  the line (`__line__`, a panic's) in a block of a constant's, a static `let`'s or a default's closure, and the line in the raw
-  value of an enum's or a union's case. 0.6.0 has the fault too.
+- A build from the build cache could keep the old line that another module's stored code names (`__line__`, a panic's) after an
+  edit above it, and so give another answer than a build without the cache: in a block of a constant's, a static `let`'s or a
+  default's closure, and in the raw value of an enum's or a union's case.
 - A build from the build cache could keep a sender's old code when an edit made a message of another module start or stop
-  deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` threw `ReplyStopped`.
+  deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` gave an empty value.
+- In a loop, a `let` or `var` bound to an interface value that a function lent back (`returns borrowed`), alone or in a
+  tuple, could read what a later run of that call lent: after `let a = pick(z)` and then `z = pick(other)`, `a` showed
+  `other`.
 - The diagnostics of `maxon test` name your files, where they named copies of them under `.maxon/test/staged/`.
 - `maxon check` of a `.maxproj` or `.maxtasks` file reported `E3001: No 'main' function found`.
 - `maxon check --tests` and `maxon fix` of a project of tests that has no `main` reported `E3001`.
@@ -1128,8 +1182,14 @@ it, so its first build with this release reports none of the changes below. `max
   `threadFrees()`, `threadBytes()` and `thread()` read the system thread's heap, counting what other green threads did on it.
 - A union case payload with no type (`a(x)`) is a syntax error, `E2010`; it crashed the compiler.
 - A `mutates self` method in an extension of `String` compiles; it crashed the compiler.
-- Parameter defaults that need each other are `E2012`, and so is a raw value whose closure reads what holds it; both crashed
-  the compiler.
+- Parameter defaults that need each other are `E2012`, and so are a raw value whose closure reads what holds it and a
+  constant that holds itself through a field's default; each crashed the compiler.
+- A static called through a generic type's bare name compiles where its code needs nothing of the type argument left open;
+  it was `E3162`.
+- A generic service's message made where nothing names its instance is `E3162` where the code that makes its payload needs
+  the type argument (`sizeof`, a call through a bound, an interpolation); it crashed the compiler.
+- `maxon interp` reported a memory-model violation in a correct program that drops a record holding a view of an array, or
+  that clones an interface value of a record held in place in another, or of one that a loop variable or a binding borrows.
 - A comparison whose `equals` or `compare` returns a borrowed value (`returns borrowed bool`) reads the value; it tested the
   address of the place, so `a == b` was true whatever the method said.
 - A comparison whose `equals` or `compare` throws, and a `Type from` literal whose `init` throws, need a `try` (`E3057`), and an
@@ -1195,8 +1255,6 @@ it, so its first build with this release reports none of the changes below. `max
   success.
 - `Process.environmentVariable` of a name with a NUL, or on Linux and macOS with an `=`, finds no variable, where it could
   give another variable's value or read past one.
-- On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output or
-  error gets the failure (`EPIPE`), where it died of `SIGPIPE`.
 
 ### Removed
 
