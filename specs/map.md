@@ -104,7 +104,8 @@ m.getCapacity()    // 8
 ## Automatic Growth
 
 A table doubles when its entries pass its load limit, seven slots in eight, and its entries move to the larger
-table. A table at its largest size splits in two.
+table. A table of 1024 slots splits in two instead, unless its keys' hashes are too alike to part, when it grows
+in place.
 
 ## Tests
 
@@ -1344,7 +1345,7 @@ inserted into and removed from in turn spends its empty slots one at a time — 
 tombstone lies before it on the probe path, and a removal never gives one back — until a lookup for an
 absent key probes every slot in the table. The live count never moves, so a load factor that counts only
 `count` never grows or rehashes, and the table's cost per operation ends up its CAPACITY rather than a
-constant. `ensureCapacity` therefore counts tombstones as occupancy and rehashes to clear them.
+constant. A table therefore counts its tombstones as occupancy and is rebuilt to clear them.
 
 The case is a COST case and it reads as one: 2,000 live keys and 2,000 rounds of one insert and one
 removal each is 8,000,000 operations, which finish in well under a second at constant cost and take
@@ -1877,4 +1878,325 @@ end 'main'
 ```
 ```stdout
 equal
+```
+
+## Keys whose hashes are alike
+
+A map tells keys apart by `equals`, and `hash()` only says where to look, so keys that share a hash, or a few hashes,
+are stored and found like any others. No split of a table parts keys of one hash, so their table grows in place and the
+map's memory stays linear in its entries. Lookups among such keys compare with each one.
+
+<!-- test: keys-of-one-hash-are-found-and-walked-once-each -->
+Each map holds more keys than one table of 1024 slots takes, under one, two and five hash values.
+```maxon
+typealias Id = int(0 to 100000)
+
+typealias Classes = int(1 to 8)
+
+typealias Clashes = Map with (Clash, Id)
+
+typealias Seen = Array with bool
+
+type Clash implements Hashable, Equatable
+	export let id as Id
+	let classes as Classes
+
+	static function create(id Id, classes Classes) returns Self
+		return Self{id: id, classes: classes}
+	end 'create'
+
+	function hash() returns HashValue
+		return (self.id mod self.classes as Id) as HashValue
+	end 'hash'
+
+	function equals(other Clash) returns bool
+		return self.id == other.id
+	end 'equals'
+end 'Clash'
+
+function fillAndCheck(size Id, classes Classes)
+	var m = Clashes.create()
+	for id in 0 upto size 'fill'
+		m.upsert(Clash.create(id, classes: classes), value: id)
+	end 'fill'
+	var found = 0 as Count
+	for id in 0 upto size 'find'
+		if (try m.get(Clash.create(id, classes: classes)) otherwise size) == id then found = found + 1
+	end 'find'
+	var seen = Seen.filled(size as ElementIndex, value: false)
+	var walked = 0 as Count
+	for (key, value) in m 'walk'
+		if value == key.id and not (try seen.get(value as ElementIndex) otherwise panic("a value is an id")) 'new'
+			try seen.set(value as ElementIndex, value: true) otherwise panic("a value is an id")
+			walked = try walked + 1 otherwise panic("more entries than a walk can have")
+		end 'new'
+	end 'walk'
+	let stray = m.contains(Clash.create(size, classes: classes))
+	print("{classes} hash(es), {m.count()} keys: {found} found, {walked} walked, stray {stray}, ")
+	if classes == 1 'one'
+		print("capacity {m.getCapacity()}\n")
+	end 'one' else 'several'
+		print("at most 8 slots a key {m.getCapacity() as Count / 8 <= m.count() as Count}\n")
+	end 'several'
+end 'fillAndCheck'
+
+function main() returns ExitCode
+	fillAndCheck(897, classes: 1)
+	fillAndCheck(1000, classes: 1)
+	fillAndCheck(5000, classes: 1)
+	fillAndCheck(5000, classes: 2)
+	fillAndCheck(5000, classes: 5)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 hash(es), 897 keys: 897 found, 897 walked, stray false, capacity 2048
+1 hash(es), 1000 keys: 1000 found, 1000 walked, stray false, capacity 2048
+1 hash(es), 5000 keys: 5000 found, 5000 walked, stray false, capacity 8192
+2 hash(es), 5000 keys: 5000 found, 5000 walked, stray false, at most 8 slots a key true
+5 hash(es), 5000 keys: 5000 found, 5000 walked, stray false, at most 8 slots a key true
+```
+
+<!-- test: keys-of-one-hash-survive-removal-reinsertion-and-a-clone -->
+Removal and reinsertion of keys of one hash leave the table its size, a clone is a map of its own, and a table whose
+free slots removals took is rebuilt at the size it has.
+```maxon
+typealias Id = int(0 to 100000)
+
+typealias Wide = int(0 to u64.max)
+
+typealias Keys = Map with (Key, Id)
+
+// A clashing key's hash is one for all of them; every other key's is its own.
+type Key implements Hashable, Equatable
+	let id as Id
+	let clashes as bool
+
+	static function create(id Id, clashes bool) returns Self
+		return Self{id: id, clashes: clashes}
+	end 'create'
+
+	function hash() returns HashValue
+		if self.clashes then return 7
+		return ((self.id as Wide * 2654435761) mod 4294967296) as HashValue
+	end 'hash'
+
+	function equals(other Key) returns bool
+		return self.id == other.id and self.clashes == other.clashes
+	end 'equals'
+end 'Key'
+
+function store(mutates m Keys, from Id, past Id, step Id, clashes bool)
+	var id = from
+	while id < past 'each'
+		m.upsert(Key.create(id, clashes: clashes), value: id)
+		id = try id + step otherwise panic("an id past the ids")
+	end 'each'
+end 'store'
+
+function discard(mutates m Keys, from Id, past Id, step Id, clashes bool)
+	var id = from
+	while id < past 'each'
+		_ = m.remove(Key.create(id, clashes: clashes))
+		id = try id + step otherwise panic("an id past the ids")
+	end 'each'
+end 'discard'
+
+function held(m Keys, from Id, past Id, step Id, clashes bool) returns Count
+	var found = 0 as Count
+	var id = from
+	while id < past 'each'
+		if (try m.get(Key.create(id, clashes: clashes)) otherwise past) == id then found = try found + 1 otherwise panic("more keys than ids")
+		id = try id + step otherwise panic("an id past the ids")
+	end 'each'
+	return found
+end 'held'
+
+// Half of the keys go, a clone of what is left is filled again, the map it was taken from gets the same keys back, and then
+// every key is removed and stored three times over.
+function removeAndReinsert()
+	var m = Keys.create()
+	store(m, from: 0, past: 2000, step: 1, clashes: true)
+	let capacity = m.getCapacity()
+	discard(m, from: 0, past: 2000, step: 2, clashes: true)
+	print("half removed: {m.count()} keys, {held(m, from: 0, past: 2000, step: 2, clashes: true)} even, {held(m, from: 1, past: 2000, step: 2, clashes: true)} odd\n")
+	var copy = m.clone()
+	store(copy, from: 0, past: 2000, step: 2, clashes: true)
+	print("clone filled again: {copy.count()} keys, {held(copy, from: 0, past: 2000, step: 1, clashes: true)} found\n")
+	print("its source: {m.count()} keys, {held(m, from: 0, past: 2000, step: 2, clashes: true)} even\n")
+	store(m, from: 0, past: 2000, step: 2, clashes: true)
+	print("reinserted: {m.count()} keys, {held(m, from: 0, past: 2000, step: 1, clashes: true)} found, capacity kept {m.getCapacity() == capacity}\n")
+	for _ in 0 upto 3 'round'
+		for id in 0 upto 2000 'each'
+			let at = id as Id
+			discard(m, from: at, past: at + 1, step: 1, clashes: true)
+			store(m, from: at, past: at + 1, step: 1, clashes: true)
+		end 'each'
+	end 'round'
+	print("churned: {m.count()} keys, {held(m, from: 0, past: 2000, step: 1, clashes: true)} found, capacity kept {m.getCapacity() == capacity}\n")
+end 'removeAndReinsert'
+
+// The keys that stay are the last of their hash's to go in, so every slot the removals free lies on a probe to one of them.
+// The keys that follow run the empty slots out while entries take under half of the table's load.
+function refillAroundRemovals()
+	var m = Keys.create()
+	store(m, from: 0, past: 1700, step: 1, clashes: true)
+	let capacity = m.getCapacity()
+	discard(m, from: 0, past: 1600, step: 1, clashes: true)
+	store(m, from: 0, past: 750, step: 1, clashes: false)
+	print("refilled: {m.count()} keys, {held(m, from: 1600, past: 1700, step: 1, clashes: true)} clashing, {held(m, from: 0, past: 750, step: 1, clashes: false)} others, capacity {capacity} then {m.getCapacity()}\n")
+end 'refillAroundRemovals'
+
+function main() returns ExitCode
+	removeAndReinsert()
+	refillAroundRemovals()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+half removed: 1000 keys, 0 even, 1000 odd
+clone filled again: 2000 keys, 2000 found
+its source: 1000 keys, 0 even
+reinserted: 2000 keys, 2000 found, capacity kept true
+churned: 2000 keys, 2000 found, capacity kept true
+refilled: 850 keys, 100 clashing, 750 others, capacity 2048 then 2048
+```
+
+<!-- test: a-window-of-mostly-one-hash-slides-without-outgrowing-its-entries -->
+A window of 2000 live keys, three in four of one hash, slides over 20000.
+```maxon
+typealias Id = int(0 to 200000)
+
+typealias Wide = int(0 to u64.max)
+
+typealias Keys = Map with (Key, Id)
+
+let windowKeys = 2000
+
+let storedKeys = 20000
+
+// Three keys in four share one hash.
+type Key implements Hashable, Equatable
+	let id as Id
+
+	static function create(id Id) returns Self
+		return Self{id: id}
+	end 'create'
+
+	function hash() returns HashValue
+		if self.id mod 4 != 0 then return 7
+		return ((self.id as Wide * 2654435761) mod 4294967296) as HashValue
+	end 'hash'
+
+	function equals(other Key) returns bool
+		return self.id == other.id
+	end 'equals'
+end 'Key'
+
+function main() returns ExitCode
+	var m = Keys.create()
+	var outgrown = 0 as Count
+	for id in 0 upto storedKeys 'slide'
+		let at = id as Id
+		m.upsert(Key.create(at), value: at)
+		if at >= windowKeys then _ = m.remove(Key.create((at - windowKeys) as Id))
+		if m.getCapacity() > 8 * windowKeys then outgrown = outgrown + 1
+	end 'slide'
+	var kept = 0 as Count
+	var stale = 0 as Count
+	for id in 0 upto storedKeys 'check'
+		let at = id as Id
+		if (try m.get(Key.create(at)) otherwise storedKeys) == at 'held'
+			if at >= storedKeys - windowKeys 'live'
+				kept = kept + 1
+			end 'live' else 'gone'
+				stale = stale + 1
+			end 'gone'
+		end 'held'
+	end 'check'
+	print("{m.count()} keys, {kept} of the window found, {stale} of those removed, {outgrown} steps past 8 slots a key\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2000 keys, 2000 of the window found, 0 of those removed, 0 steps past 8 slots a key
+```
+
+<!-- test: keys-of-one-hash-among-others-leave-the-map-its-size -->
+Keys of one hash, put in before and after many keys of their own hashes.
+```maxon
+typealias Id = int(0 to 200000)
+
+typealias Wide = int(0 to u64.max)
+
+typealias Keys = Map with (Key, Id)
+
+let ordinaryKeys = 40000
+
+type Key implements Hashable, Equatable
+	let id as Id
+	let clashes as bool
+
+	static function create(id Id, clashes bool) returns Self
+		return Self{id: id, clashes: clashes}
+	end 'create'
+
+	function hash() returns HashValue
+		if self.clashes then return 7
+		return ((self.id as Wide * 2654435761) mod 4294967296) as HashValue
+	end 'hash'
+
+	function equals(other Key) returns bool
+		return self.id == other.id and self.clashes == other.clashes
+	end 'equals'
+end 'Key'
+
+function store(mutates m Keys, count Id, clashes bool)
+	for id in 0 upto count 'each'
+		m.upsert(Key.create(id as Id, clashes: clashes), value: id as Id)
+	end 'each'
+end 'store'
+
+function held(m Keys, count Id, clashes bool) returns Count
+	var found = 0 as Count
+	for id in 0 upto count 'each'
+		if (try m.get(Key.create(id as Id, clashes: clashes)) otherwise count) == id then found = found + 1
+	end 'each'
+	return found
+end 'held'
+
+function mix(clashing Id, clashingFirst bool)
+	var m = Keys.create()
+	if clashingFirst then store(m, count: clashing, clashes: true)
+	store(m, count: ordinaryKeys, clashes: false)
+	if not clashingFirst then store(m, count: clashing, clashes: true)
+	let order = "first" if clashingFirst else "last"
+	print("{clashing} of one hash put in {order}: {m.count()} keys, {held(m, count: clashing, clashes: true)} clashing and {held(m, count: ordinaryKeys, clashes: false)} others found, at most 8 slots a key {m.getCapacity() as Count / 8 <= m.count() as Count}\n")
+end 'mix'
+
+function main() returns ExitCode
+	mix(1000, clashingFirst: true)
+	mix(1000, clashingFirst: false)
+	mix(5000, clashingFirst: true)
+	mix(5000, clashingFirst: false)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1000 of one hash put in first: 41000 keys, 1000 clashing and 40000 others found, at most 8 slots a key true
+1000 of one hash put in last: 41000 keys, 1000 clashing and 40000 others found, at most 8 slots a key true
+5000 of one hash put in first: 45000 keys, 5000 clashing and 40000 others found, at most 8 slots a key true
+5000 of one hash put in last: 45000 keys, 5000 clashing and 40000 others found, at most 8 slots a key true
 ```

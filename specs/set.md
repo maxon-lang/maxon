@@ -10,8 +10,8 @@ category: collections
 ## Documentation
 
 A `Set` is a collection of unique elements backed by an open-addressing hash table. It provides `insert`, `contains`,
-`remove`, `count`, and automatic growth (double and rehash) at a 75% load factor. The element's `hash()` and `equals()`
-come from its `Hashable` and `Equatable` conformances, so one set implementation serves every key type.
+`remove`, `count`, and automatic growth, as the `Map` it is made of grows: at a load of seven slots in eight. The
+element's `hash()` and `equals()` come from its `Hashable` and `Equatable` conformances, so one set implementation serves every key type.
 
 A set is constructed with `Set from [1, 2, 3]`, an array literal whose element type is inferred from its first member,
 or with `IntSet.create()` for an empty typed set. `Set from` takes the literal itself: an `Array` value after `from`
@@ -824,4 +824,156 @@ end 'main'
 ```
 ```stdout
 equal
+```
+
+## Elements whose hashes are alike
+
+A set is its map's keys, so elements that share a hash are members like any others, in a table that grows in place.
+
+<!-- test: members-of-one-hash-are-found-and-walked-once-each -->
+Each set holds more elements than one table of 1024 slots takes, under one, two and five hash values.
+```maxon
+typealias Id = int(0 to 100000)
+
+typealias Classes = int(1 to 8)
+
+typealias Members = Set with Clash
+
+typealias Seen = Array with bool
+
+type Clash implements Hashable, Equatable
+	export let id as Id
+	let classes as Classes
+
+	static function create(id Id, classes Classes) returns Self
+		return Self{id: id, classes: classes}
+	end 'create'
+
+	function hash() returns HashValue
+		return (self.id mod self.classes as Id) as HashValue
+	end 'hash'
+
+	function equals(other Clash) returns bool
+		return self.id == other.id
+	end 'equals'
+end 'Clash'
+
+function fillAndCheck(size Id, classes Classes)
+	var s = Members.create()
+	for id in 0 upto size 'fill'
+		s.insert(Clash.create(id, classes: classes))
+	end 'fill'
+	var found = 0 as Count
+	for id in 0 upto size 'find'
+		if s.contains(Clash.create(id, classes: classes)) then found = found + 1
+	end 'find'
+	var seen = Seen.filled(size as ElementIndex, value: false)
+	var walked = 0 as Count
+	for member in s 'walk'
+		if not (try seen.get(member.id as ElementIndex) otherwise panic("a member's id is below the size")) 'new'
+			try seen.set(member.id as ElementIndex, value: true) otherwise panic("a member's id is below the size")
+			walked = try walked + 1 otherwise panic("more entries than a walk can have")
+		end 'new'
+	end 'walk'
+	let stray = s.contains(Clash.create(size, classes: classes))
+	print("{classes} hash(es), {s.count()} members: {found} found, {walked} walked, stray {stray}, ")
+	if classes == 1 'one'
+		print("capacity {s.getCapacity()}\n")
+	end 'one' else 'several'
+		print("at most 8 slots a member {s.getCapacity() as Count / 8 <= s.count() as Count}\n")
+	end 'several'
+end 'fillAndCheck'
+
+function main() returns ExitCode
+	fillAndCheck(897, classes: 1)
+	fillAndCheck(1000, classes: 1)
+	fillAndCheck(5000, classes: 1)
+	fillAndCheck(5000, classes: 2)
+	fillAndCheck(5000, classes: 5)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 hash(es), 897 members: 897 found, 897 walked, stray false, capacity 2048
+1 hash(es), 1000 members: 1000 found, 1000 walked, stray false, capacity 2048
+1 hash(es), 5000 members: 5000 found, 5000 walked, stray false, capacity 8192
+2 hash(es), 5000 members: 5000 found, 5000 walked, stray false, at most 8 slots a member true
+5 hash(es), 5000 members: 5000 found, 5000 walked, stray false, at most 8 slots a member true
+```
+
+<!-- test: members-of-one-hash-survive-removal-reinsertion-and-a-clone -->
+Removal and reinsertion of elements of one hash leave the table its size, and a clone is a set of its own.
+```maxon
+typealias Id = int(0 to 100000)
+
+typealias Members = Set with Clash
+
+type Clash implements Hashable, Equatable
+	let id as Id
+
+	static function create(id Id) returns Self
+		return Self{id: id}
+	end 'create'
+
+	function hash() returns HashValue
+		return 7
+	end 'hash'
+
+	function equals(other Clash) returns bool
+		return self.id == other.id
+	end 'equals'
+end 'Clash'
+
+function store(mutates s Members, from Id, step Id)
+	var id = from
+	while id < 2000 'each'
+		s.insert(Clash.create(id))
+		id = try id + step otherwise panic("an id past the ids")
+	end 'each'
+end 'store'
+
+function held(s Members, from Id, step Id) returns Count
+	var found = 0 as Count
+	var id = from
+	while id < 2000 'each'
+		if s.contains(Clash.create(id)) then found = try found + 1 otherwise panic("more keys than ids")
+		id = try id + step otherwise panic("an id past the ids")
+	end 'each'
+	return found
+end 'held'
+
+function main() returns ExitCode
+	var s = Members.create()
+	store(s, from: 0, step: 1)
+	let capacity = s.getCapacity()
+	for id in 0 upto 1000 'half'
+		_ = s.remove(Clash.create((id * 2) as Id))
+	end 'half'
+	print("half removed: {s.count()} members, {held(s, from: 0, step: 2)} even, {held(s, from: 1, step: 2)} odd\n")
+	var copy = s.clone()
+	store(copy, from: 0, step: 2)
+	print("clone filled again: {copy.count()} members, {held(copy, from: 0, step: 1)} found\n")
+	print("its source: {s.count()} members, {held(s, from: 0, step: 2)} even\n")
+	store(s, from: 0, step: 2)
+	for _ in 0 upto 3 'round'
+		for id in 0 upto 2000 'each'
+			_ = s.remove(Clash.create(id as Id))
+			s.insert(Clash.create(id as Id))
+		end 'each'
+	end 'round'
+	print("churned: {s.count()} members, {held(s, from: 0, step: 1)} found, capacity kept {s.getCapacity() == capacity}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+half removed: 1000 members, 0 even, 1000 odd
+clone filled again: 2000 members, 2000 found
+its source: 1000 members, 0 even
+churned: 2000 members, 2000 found, capacity kept true
 ```

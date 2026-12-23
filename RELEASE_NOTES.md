@@ -297,6 +297,9 @@ release's version as its heading when the release is cut.
   or a later argument that threw, `try joined(n: given(3)) otherwise 0` with the first argument left out.
 - A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module makes
   (`let one = (Rec.of(1), 2)`), leaked the tuple, and in a loop read one that was freed.
+- A `Map` or `Set` holding about 900 or more keys that all gave one `hash()` value, or a handful of values, took memory
+  without bound until the program ended with `out of memory`, and keys whose hashes were much alike left empty tables
+  behind. Such keys now share a table that grows in place. A program needs no change.
 
 ## 0.7.0 — 2026-12-23
 

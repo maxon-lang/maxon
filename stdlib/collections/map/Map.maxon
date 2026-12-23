@@ -1,6 +1,8 @@
 /// Hash map on the design of Go's (`internal/runtime/maps`): slots in groups of eight, each group with a control word that
 /// tells which of its slots hold a key, the keys and their values side by side, and tables found through a directory by
-/// the top bits of the hash, so the map grows one table at a time and never rehashes the whole of it.
+/// the top bits of the hash, so the map grows one table at a time. A table splits only where that parts its entries, so
+/// keys whose hashes are too alike to part share a table that grows as large as they need, and a map's memory is linear in
+/// its entries whatever `hash()` returns.
 /// @category Collections
 // A map literal makes a Map by its static `init`, which the compiler finds by name (BuiltinDictionaryLiteral).
 
@@ -15,21 +17,21 @@ public typealias EntryCount = int(0 to 9223372036854775808) implements Count
 
 // MapHash is a key's hash spread over 64 bits under the map's seed: its top bits choose a table, the bits from the eighth
 // up choose the group a probe starts at, and the low seven tell the keys of a group apart.
-typealias MapHash = bits(64)
+export typealias MapHash = bits(64)
 
 // ControlWord is a group's control word, a byte for each of its slots from the low byte up: the low seven bits of the
 // hash of the key the slot holds, whose top bit is clear, or the mark of an empty or a deleted slot, whose top bit is set.
 typealias ControlWord = bits(64)
 
-// A table has at most maxTableCapacity slots, so these index its groups (maxTableCapacity / groupSlots of them), the slots
-// of a group and its slots, and count its slots.
-typealias GroupIndex = int(0 to 127) implements Count
+// These index a table's groups, the slots of a group and a table's slots, and count its slots. A table that may not split
+// grows past maxTableCapacity, as far as TableCount reaches, and a map panics rather than grow one further.
+typealias GroupIndex = int(0 to 536870911) implements Count
 
 typealias SlotInGroup = int(0 to 7) implements Count
 
-typealias TableSlot = int(0 to 1023) implements Count
+typealias TableSlot = int(0 to 4294967295) implements Count
 
-typealias TableCount = int(0 to 1024) implements Count
+typealias TableCount = int(0 to 4294967296) implements Count
 
 // Depth is how many top bits of a hash a directory reads (the map's global depth) or a table is chosen by (its local
 // depth).
@@ -39,7 +41,12 @@ let groupSlots = 8
 
 let slotInGroupMask = 7
 
+// The size that tables double up to and split at; one that may not split grows past it.
 let maxTableCapacity = 1024
+
+// The directory doubles only where the doubled one has this many of the map's entries for each of its names, a quarter of
+// a full table's load: hashes of which each split parts only a few entries would else double it at every bit.
+let leastEntriesPerName = 224
 
 // A table grows when the slots its entries and tombstones take pass maxGroupLoad of every groupSlots.
 let maxGroupLoad = 7
@@ -86,7 +93,7 @@ let hashMultiplier = 0x9E3779B97F4A7C15 as MapHash
 
 let hashFoldShift = 32
 
-function spread(hash core.HashValue, seed MapHash) returns MapHash
+export function spread(hash core.HashValue, seed MapHash) returns MapHash
 	let mixed = ((hash as MapHash) xor seed) * hashMultiplier
 	return mixed xor (mixed shr hashFoldShift)
 end 'spread'
@@ -303,6 +310,32 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 		end 'tombstone'
 	end 'erase'
 
+	// splitBit is the bit of a hash that a split of the table parts its entries by: the one below the top localDepth bits,
+	// which all of them share.
+	function splitBit() returns MapHash
+		if localDepth >= hashBits then panic("Map: a table split past the hash's bits")
+		return 1 as MapHash shl (hashBits - 1 - localDepth)
+	end 'splitBit'
+
+	// splitParts is whether the table holds entries on both sides of splitBit, so that neither half of a split would take
+	// them all. It stops once it has met both, within a few entries where hashes differ.
+	function splitParts(seed MapHash) returns bool
+		let bit = splitBit()
+		var from = 0 as TableCount
+		var low = false
+		var high = false
+		while not (low and high) 'entries'
+			let slot = try fullFrom(from) otherwise return false
+			if (spread(groups.first(slot).hash(), seed: seed) and bit) == 0 'side'
+				low = true
+			end 'side' else 'other'
+				high = true
+			end 'other'
+			from = slot + 1
+		end 'entries'
+		return true
+	end 'splitParts'
+
 	// drain moves every entry, in the order of its slots, into the table of into its hash's bit names, hashing each key once
 	// under the map's seed. It takes each pair and leaves the controls and counts as they were, so the caller drops the
 	// table next: as in Go's map, a table is never read again once it has been grown out of. The drained table is the
@@ -403,14 +436,14 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 	end 'fullAfter'
 end 'MapTable'
 
-// MovingTable is what a drain fills: the fresh table of a grow, or the two of a split, each entry going to the one its
+// MovingTable is what a drain fills: the fresh table of a rebuild, or the two of a split, each entry going to the one its
 // hash's bit names. A fresh table has no tombstone and room for every entry the drain can move into it, so an entry takes
 // the first free slot of its probe with no test of the slot and no count, as Go's uncheckedPutSlot does; nothing else can
 // change it, and finished counts what each table holds once.
 type MovingTable uses Key, Value where Key implements core.Hashable and core.Equatable
 	typealias Table = MapTable with Key, Value
 	var left as Table
-	// right takes a split's entries whose hash has the split bit. A grow, whose split is 0, sends it none, so it is one
+	// right takes a split's entries whose hash has the split bit. A rebuild, whose split is 0, sends it none, so it is one
 	// group that finished drops: a payload of an Option is a let, which putFresh cannot be given to fill.
 	var right as Table
 	var split as MapHash
@@ -437,7 +470,7 @@ type MovingTable uses Key, Value where Key implements core.Hashable and core.Equ
 		into.groups.put(slotAt(group, index: at), first: key, second: value)
 	end 'putFresh'
 
-	// finished is the drain's tables, left then right, each with the count of what it holds; a grow's has no right.
+	// finished is the drain's tables, left then right, each with the count of what it holds; a rebuild's has no right.
 	function finished(consumes self) returns (Table, core.Option with Table) where Key implements Droppable, Value implements Droppable
 		let first = counted(left)
 		if split == 0 then return (first, core.Option.none)
@@ -553,7 +586,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 	end 'put'
 
 	// putAbsent moves in an entry whose key the map does not hold. A table with no growth left first prunes its
-	// tombstones, and grows or splits where that frees too few, after which the key's table is looked up again.
+	// tombstones, and is rebuilt or split where that frees too few, after which the key's table is looked up again.
 	function putAbsent(mutates self, consumes key Key, consumes value Value, hash MapHash) where Key implements Droppable, Value implements Droppable
 		while true 'room'
 			let t = tableOf(hash)
@@ -579,36 +612,48 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 
 	// growToTable moves the entries of a map's one group into a table of two groups, the first table of its directory.
 	function growToTable(mutates self) where Key implements Droppable, Value implements Droppable
-		grow(0, capacity: groupSlots * 2)
+		rebuild(0, capacity: groupSlots * 2)
 		tableDirectory.push(0)
 		globalDepth = 0
 	end 'growToTable'
 
-	// rehash makes room in a table with no growth left: twice its slots up to maxTableCapacity, and past that two tables
-	// that each take the half of it that the next bit of the hash names.
+	// rehash makes room in a table with no growth left. One of maxTableCapacity slots splits where it may. A table that stays
+	// whole doubles, but from maxTableCapacity slots up it is rebuilt at its size while its entries take at most half of its
+	// load, tombstones having taken the rest, so that churn does not grow it.
 	function rehash(mutates self, t Count) where Key implements Droppable, Value implements Droppable
 		let capacity = (try tables.get(t) otherwise panic("tables: index out of range")).capacity()
-		if capacity * 2 <= maxTableCapacity 'grow'
-			grow(t, capacity: try (capacity * 2) as TableCount otherwise panic("Map: a table past its largest"))
+		if capacity == maxTableCapacity and maySplit(t) 'split'
+			split(t)
 			return
-		end 'grow'
-		split(t)
+		end 'split'
+		let used = (try tables.get(t) otherwise panic("tables: index out of range")).used
+		let doubles = capacity < maxTableCapacity or used * 2 > Table.maxGrowth(capacity)
+		let next = capacity * 2 if doubles else capacity
+		rebuild(t, capacity: try next as TableCount otherwise panic("Map: a table past its largest"))
 	end 'rehash'
 
-	// grow replaces a table by one of capacity slots that holds its entries and keeps its place in the directory.
-	function grow(mutates self, t Count, capacity TableCount) where Key implements Droppable, Value implements Droppable
+	// maySplit is whether a full table of maxTableCapacity slots splits: its entries part at its next bit, and the directory
+	// need not double for it or may. Go's map asks neither, since no program writes a key's hash there, as `hash()` does here.
+	function maySplit(t Count) returns bool
+		let table = try tables.get(t) otherwise panic("tables: index out of range")
+		if table.localDepth == globalDepth and tableDirectory.count() > storedCount / (leastEntriesPerName * 2) then return false
+		return table.splitParts(seed)
+	end 'maySplit'
+
+	// rebuild replaces a table by one of capacity slots that holds its entries and keeps its place in the directory.
+	function rebuild(mutates self, t Count, capacity TableCount) where Key implements Droppable, Value implements Droppable
 		let source = try tables.get(t) otherwise panic("tables: index out of range")
 		var moving = Moving.create(capacity, localDepth: source.localDepth, firstEntry: source.firstEntry, split: 0, moving: source.used)
 		(try tables.get(t) otherwise panic("tables: index out of range")).drain(moving, seed: seed)
 		(let table, _) = moving.finished()
 		_ = exchange(try tables.get(t) otherwise panic("tables: index out of range"), value: table)
-	end 'grow'
+	end 'rebuild'
 
 	// split replaces a table by the two its keys divide into by the hash's bit below its local depth, as extendible
 	// hashing does: where the table is at the directory's depth, the directory doubles first, each entry twice over.
 	function split(mutates self, t Count) where Key implements Droppable, Value implements Droppable
+		let bit = (try tables.get(t) otherwise panic("tables: index out of range")).splitBit()
 		let depth = try ((try tables.get(t) otherwise panic("tables: index out of range")).localDepth + 1) as Depth otherwise panic("Map: a table split past the hash's bits")
-		let bit = 1 as MapHash shl (hashBits - depth)
 		var halves = Moving.create(maxTableCapacity, localDepth: depth, firstEntry: 0, split: bit, moving: (try tables.get(t) otherwise panic("tables: index out of range")).used)
 		(try tables.get(t) otherwise panic("tables: index out of range")).drain(halves, seed: seed)
 		(var left, let second) = halves.finished()

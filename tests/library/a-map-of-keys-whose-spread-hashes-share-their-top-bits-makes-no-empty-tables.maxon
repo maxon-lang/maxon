@@ -1,0 +1,59 @@
+// A map splits a table only where the split parts its entries, so keys whose spread hashes share their top bits, which no
+// split at those bits parts, stay in one table that grows. One key more that parts at each of those bits lets every split
+// part something, and there the bound on the directory stops them. Which keys those are depends on the process's seed, so
+// the program picks them by the map's own spread. It is staged in a module of the library, whose tests lint counts as uses of
+// what the library exports.
+// tier: stdlib/core
+typealias Candidate = int(0 to 4294967295)
+
+typealias Wide = int(0 to u64.max)
+
+typealias Keys = Map with (Key, Candidate)
+
+let keyCount = 1000 as Count
+
+let sharedBits = 8
+
+let hashWidth = 64
+
+type Key implements Hashable, Equatable
+	let id as Candidate
+
+	static function create(id Candidate) returns Self
+		return Self{id: id}
+	end 'create'
+
+	function hash() returns HashValue
+		return ((self.id as Wide * 2654435761) mod 4294967296) as HashValue
+	end 'hash'
+
+	function equals(other Key) returns bool
+		return self.id == other.id
+	end 'equals'
+end 'Key'
+
+function main() returns ExitCode
+	let seed = __Builtins.hashSeed() as MapHash
+	var m = Keys.create()
+	var candidate = 0 as Candidate
+	for bit in 0 upto sharedBits 'part'
+		while m.count() <= bit 'pick'
+			let key = Key.create(candidate)
+			if (spread(key.hash(), seed: seed) shr (hashWidth - 1 - bit)) == 1 then m.upsert(key, value: candidate)
+			candidate = try candidate + 1 otherwise panic("too few candidates part at a top bit")
+		end 'pick'
+	end 'part'
+	while m.count() < keyCount 'fill'
+		let key = Key.create(candidate)
+		if (spread(key.hash(), seed: seed) shr (hashWidth - sharedBits)) == 0 then m.upsert(key, value: candidate)
+		candidate = try candidate + 1 otherwise panic("too few candidates share their top bits")
+	end 'fill'
+	var found = 0 as Count
+	for (key, value) in m 'walk'
+		if (try m.get(key) otherwise candidate) == value and key.id == value then found = try found + 1 otherwise panic("more entries than keys")
+	end 'walk'
+	print("{m.count()} keys, {found} walked and found, at most 8 slots a key {m.getCapacity() as Count / 8 <= m.count() as Count}\n")
+	return 0
+end 'main'
+
+//> 1000 keys, 1000 walked and found, at most 8 slots a key true

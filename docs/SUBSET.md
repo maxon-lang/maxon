@@ -2651,12 +2651,16 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `MapError.keyNotFound`), `contains`, `remove`, `count()`, `getCapacity()` and `createIterator()`. A key's 32-bit `hash()` is
   spread to 64 bits under the map's seed (`__Builtins.hashSeed()`, which `MAXON_HASH_SEED` pins in a program built with
   `--hash-env`). A map of at most eight entries is
-  one group; past that it is tables of at most 1024 slots, each a `__GroupMemory with (K, V)` (see the table above) of groups of a
+  one group; past that it is tables, each a `__GroupMemory with (K, V)` (see the table above) of groups of a
   control word and eight pairs of a key and its value, and the directory names, for the hash's top bits, the table that holds
   the key. A lookup reads one control word, matches the low seven bits of the hash against its eight bytes at once by word
   arithmetic, and compares the key of each match; a probe goes on through the groups in triangular order until a group with
   an empty slot. A table grows by doubling when its entries and tombstones pass 7/8 of its slots, and one of 1024 slots
-  splits into two by the next bit of the hash, the directory doubling where it must, so no insert rehashes more than a table.
+  splits into two by the next bit of the hash, the directory doubling where it must, so where hashes differ no insert rehashes
+  more than 1024 slots. It splits only where that leaves each half short of all its entries and, where the directory would
+  double, the doubled one has 224 entries of the map for each of its names. A table that does not split, as one whose keys
+  share a hash, grows past 1024 slots and never splits after: it is rebuilt at its size while its entries take at most half
+  of its load, and at twice its size otherwise, so a map's memory is linear in its entries for any `hash()`.
   A removal leaves a tombstone only in a full group, and an insert into a table with no growth left first empties the
   tombstones that no probe passes, as Go's does. Its methods carry the bounds their bodies need: storing, growing,
   replacing and removing only move an entry or drop one, so `insert`, `upsert`, `remove` and a literal take `K` and `V`

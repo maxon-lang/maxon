@@ -210,8 +210,10 @@ Output: `2 3` and `1 2`.
 with `create()` or a dictionary literal `["a": 1, "b": 2]`, and iterate as `(key, value)` tuples in table
 order, which is unspecified and, for keys that hash through the process seed, differs from run to run.
 The seed's resistance to keys chosen to collide covers `String`, `Character` and `Array` keys and keys
-whose `hash()` is built with [`Hasher`](/docs/stdlib/data/#hasher); integer and float keys hash without it. The table
-resizes when it is three-quarters full.
+whose `hash()` is built with [`Hasher`](/docs/stdlib/data/#hasher); integer and float keys hash without it. A table
+resizes when its entries and removals fill seven eighths of it. Keys whose hashes are equal, or too alike
+to tell tables apart by, share a table that grows in place, so the map's memory stays linear in its
+entries; a lookup among keys of one hash compares with each of them.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -222,7 +224,7 @@ resizes when it is three-quarters full.
 | `contains(key Key)` | `bool` | Key test. |
 | `remove(key Key)` | `bool` | Remove the entry; true when the key was present. |
 | `count()` | `EntryCount` | Number of entries. |
-| `getCapacity()` | table capacity | Total slots in the table: `0` for a map from `create()` until its first insert, `16` after that for a small map. A table is rebuilt, at its capacity or twice it, once its entries plus the removals since its last rebuild reach 3/4 of the slots, so the capacity after a run of inserts and removes follows that sequence. |
+| `getCapacity()` | table capacity | Total slots in the table: `0` for a map from `create()` until its first insert, `8` after that for a map of at most eight entries. A table is rebuilt or split once its entries plus the removals since its last rebuild reach 7/8 of its slots, so the capacity after a run of inserts and removes follows that sequence. |
 | `clone()` | `Map` | The built-in independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
 | `createIterator()` | `MapIterator` | Throws `IterationError.exhausted` when empty. |
 
@@ -284,7 +286,9 @@ Output: `ann is already present`, `32 true true 1`, `ann: 32`.
 one by inserting each element. Iteration order is unspecified and, for
 elements that hash through the process seed, differs from run to run. The seed's resistance to elements
 chosen to collide covers `String`, `Character` and `Array` elements and elements whose `hash()` is built
-with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash without it.
+with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash without it. Elements whose hashes are equal, or
+too alike to tell tables apart by, share a table that grows in place, so the set's memory stays linear in
+its members; a lookup among elements of one hash compares with each of them.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -293,7 +297,7 @@ with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash with
 | `contains(element Element)` | `bool` | Membership test. |
 | `remove(element Element)` | `bool` | Remove; true when the element was present. |
 | `count()` | `MemberCount` | Number of elements. |
-| `getCapacity()` | table capacity | Total slots in the table. A table is rebuilt, at its capacity or twice it, once its members plus the removals since its last rebuild reach 3/4 of the slots, so the capacity after a run of inserts and removes follows that sequence. |
+| `getCapacity()` | table capacity | Total slots in the table. A table is rebuilt or split once its members plus the removals since its last rebuild reach 7/8 of its slots, so the capacity after a run of inserts and removes follows that sequence. |
 | `clone()` | `Set` | The built-in independent copy of every element; changing either set leaves the other unchanged. |
 | `createIterator()` | `SetIterator` | Throws `IterationError.exhausted` when empty. |
 
