@@ -35,6 +35,25 @@ let landingStage = "3"
 // mailMarker is the file by which git marks the apply back end's directory as one of `git am` and not of a rebase.
 let mailMarker = "rebase-apply/applying"
 
+enum GateChange
+	unchanged
+	testEdits
+	sources
+end 'GateChange'
+
+// Even a directory of tests alone participates in module discovery. Only a modification in place leaves that
+// discovery intact. Git quotes unusual names, which fail the path check.
+function gateTestEdit(line String) returns bool
+	let fields = line.split("\t")
+	if fields.count() != 2 then return false
+	let path = fields.get(1)
+	if not path.startsWith("{programs.gateSource}/") or not path.endsWith(".maxtest") then return false
+	let raw = fields.get(0).splitOn()
+	if raw.count() != 5 or raw.get(4) != "M" then return false
+	let mode = raw.get(1)
+	return (mode == "100644" or mode == "100755") and raw.get(0) == ":{mode}"
+end 'gateTestEdit'
+
 // Unsettled is what a checkout's git is in the middle of. A landing and a rebase leave such a checkout as it is: its branch may
 // hold a part of its commits.
 enum Unsettled
@@ -499,13 +518,25 @@ type Repo
 		_ = try self.out(args)
 	end 'addTrailer'
 
-	// gateSource names what the gate is built from at the revision: the trees of tools/gate/ and of the seed's pin, which names its
-	// library.
+	function gateListing(consumes command StringArray) returns String throws sys.Failure
+		var args = command
+		args.append(["--", programs.gateSource.clone(), compilers.seedPinFile.clone()])
+		return try self.outRaw(args)
+	end 'gateListing'
+
+	// The follow compares the whole gate tree and the pin of the seed that supplies its library.
 	export function gateSource(revision String) returns String throws sys.Failure
-		var args = StringArray.create(0)
-		args.append(["ls-tree", revision.clone(), "--", programs.gateSource.clone(), compilers.seedPinFile.clone()])
-		return try self.out(args)
+		return (try self.gateListing(words("ls-tree", then: revision))).trim().clone()
 	end 'gateSource'
+
+	export function gateChange(built String) returns GateChange throws sys.Failure
+		let changed = try self.gateListing("diff --raw --no-renames --ignore-submodules=none {built} {head}".splitOn())
+		if changed == "" then return GateChange.unchanged
+		for line in changed.lines() 'changes'
+			if not gateTestEdit(line) then return GateChange.sources
+		end 'changes'
+		return GateChange.testEdits
+	end 'gateChange'
 
 	// commitSelfTimes commits the table of the self compile times, which differs from the tip, as a commit of its own with the message.
 	export function commitSelfTimes(message String) throws sys.Failure

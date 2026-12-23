@@ -94,8 +94,14 @@ A change reaches `main` with `gate land`, run in the worktree of its branch with
 ./tools/gate.sh land         # .\tools\gate.ps1 land on Windows
 ```
 
-It runs the focused gate on the branch, compares the self compile time, rebases onto `origin/main`, and repeats as much of the gate as what `main` gained calls for.
-Then it pushes fast-forward only. Origin refuses the push when `main` moved, which is what makes agents on several machines land one at a time,
+It rebases the branch onto `origin/main` if needed, runs the focused gate and compares the self compile time.
+Each round rebases again if `main` moved and repeats the checks those changes call for.
+
+If a rebase changes the seed pin or `tools/gate/`, the landing stops with the branch rebased. Run `gate land` again
+without `--gated` to rebuild the gate and check the branch. Edits confined to the contents of existing regular `.maxtest`
+files under `tools/gate/` that leave the gate's build inputs unchanged allow the landing to continue with the usual checks.
+
+The push is fast-forward only. Origin refuses the push when `main` moved, which is what makes agents on several machines land one at a time,
 and the next round rebases over the new `main` and repeats what that calls for, for at most `--rounds` rounds (default 5).
 Nothing pushes to `main` around it. There is no landing workflow and no bootstrap chain: a tree that the pinned seed cannot build waits for a
 renewed seed. Continuous integration runs the full gate on every push to `main`, on Linux, macOS and Windows, and natively on arm64

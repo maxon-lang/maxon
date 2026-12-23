@@ -17,6 +17,8 @@ function tableWith(builds String, growth String) returns String
 	return "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|\n{firstRow}{builds}{watchTables}\n## Growth with the size of a program\n\n{scale.growthHeader}\n{scale.growthRule}\n{growth}"
 end 'tableWith'
 
+let gateTestPath = "tools/gate/a.maxtest"
+
 // Repos are the three repositories of a test, in a directory of their own.
 type Repos
 	var dir as String
@@ -38,6 +40,7 @@ type Repos
 		git(w, args: ["remote", "add", "origin", origin.clone()])
 		// The pin of a seed, whose release a figure of the self compile time is recorded under, goes into the first commit.
 		writeFile(w, path: compilers.seedPinFile, text: "seed-of-a-test\n")
+		writeFile(w, path: gateTestPath, text: "let a = 1\n")
 		commitFile(w, path: ".gitignore", text: "/bin/\n", message: "the ignored")
 		commitFile(w, path: selftime.tablePath, text: tableWith("", growth: ""), message: "the table")
 		commitFile(w, path: "a.txt", text: "a\n", message: "a file")
@@ -484,6 +487,33 @@ test 'a rebase onto a main that moved the gate\'s sources stops the landing befo
 	expectGateMoved(recorded, l: gatedOne, ran: "")
 	recorded.remove()
 end 'a rebase onto a main that moved the gate\'s sources stops the landing before any step, with the branch rebased'
+
+test 'a gate test edit on main before the landing leaves the one focused gate on the rebased tip'
+	let r = behindMain(gateTestPath, text: "let a = 2\n")
+	var l = landing(r, gated: false, failing: "")
+	expectLands(r, l: l, ran: "focused")
+	r.remove()
+end 'a gate test edit on main before the landing leaves the one focused gate on the rebased tip'
+
+test 'a gate test edit on main before the push calls for the ordinary recheck'
+	let r = branch()
+	r.moveMainAtPush(gateTestPath, text: "let b = 2\n", every: false)
+	var l = landing(r, gated: false, failing: "")
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	r.expectMainMoved(1)
+	r.remove()
+end 'a gate test edit on main before the push calls for the ordinary recheck'
+
+test 'a gate test edit on main calls for the ordinary recheck under --gated'
+	expectLandsOverMain(gateTestPath, text: "let a = 2\n", ran: "rebased (disjoint)", tier: Tier.rebased)
+end 'a gate test edit on main calls for the ordinary recheck under --gated'
+
+test 'a new gate test directory on main stops the landing before any step'
+	let r = behindMain("tools/gate/new/a.maxtest", text: "let a = 1\n")
+	var l = landing(r, gated: false, failing: "")
+	expectGateMoved(r, l: l, ran: "")
+	r.remove()
+end 'a new gate test directory on main stops the landing before any step'
 
 test 'a gated landing with no passing focused gate recorded for its tip is refused, and nothing is pushed'
 	let r = branch()

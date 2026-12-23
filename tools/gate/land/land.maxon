@@ -143,7 +143,7 @@ type Landing
 	var checks as Checks
 	var branch as String
 	var push as MainPush
-	// built is what the running gate was built from (Repo.gateSource), read before the landing moves the branch.
+	// Every round compares against the tree that built the running gate, even when earlier rounds rebased the branch.
 	var built as String
 	// tier is the highest tier of any round.
 	var tier as Tier
@@ -177,7 +177,7 @@ type Landing
 			none then break
 		end 'found'
 		try self.requireClean("the checkout")
-		built = try repo.gateSource(head)
+		built = try repo.headTree()
 		branch = try repo.currentBranch()
 		if branch == "" then branch = "detached"
 		try push.fetch()
@@ -498,9 +498,18 @@ type Landing
 		// The rebase drops the commits whose changes main holds under other names.
 		try self.requireAhead()
 		// The running gate would hold the tree to rules that are not the tree's own.
-		if (try repo.gateSource(head)) != built then throw sys.fail("landing stopped: the gate's sources moved at {try repo.abbreviated(fetchedMain)}, which the branch is rebased onto: land again, without {gatedFlag}, so that the gate built from them gates the rebased tip")
+		match try repo.gateChange(built) 'gate'
+			unchanged then break
+			testEdits then self.sayGateTestEdits()
+			sources then throw sys.fail("landing stopped: the gate's sources moved at {try repo.abbreviated(fetchedMain)}, which the branch is rebased onto: land again, without {gatedFlag}, so that the gate built from them gates the rebased tip")
+		end 'gate'
 		return check.rebasedPaths(repo.dir, own: gain.own, over: gain.over, resolved: resolved)
 	end 'rebaseOnto'
+
+	function sayGateTestEdits()
+		let next = "keeping the prior pass for the ordinary recheck" if gated.isSome() else "running the focused gate on the rebased tip"
+		print("Only test contents changed under {programs.gateSource}. The running gate is unchanged, {next}.\n")
+	end 'sayGateTestEdits'
 
 	// regenerateFor writes the generated files again where the rebase calls for it, and puts them into the tip.
 	function regenerateFor(mutates self, rebased check.Rebased, over GateOver) throws sys.Failure

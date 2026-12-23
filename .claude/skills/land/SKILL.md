@@ -115,11 +115,11 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    land again`, followed by ` with --gated` exactly when the tip's pass is recorded (so the next landing runs no gate but what its
    rounds call for). Land again, with `--rounds` raised if main is busy.
 
-**A rebase that moves what the gate is built from** (`tools/gate/` or the seed pin), the one before the gate or a round's, stops the
-landing right after it, before any step: the running gate was built from the sources before it. The branch is left rebased, nothing
-is pushed, and the message says to land again without `--gated`, so that the gate built from the new sources gates the rebased tip.
-A branch cut before a change of `tools/gate/` is therefore landed plainly: the first landing stops seconds after its rebase, and
-the second lands it.
+**If either rebase changes the seed pin or `tools/gate/`**, the landing stops with the branch rebased, before regeneration,
+checks or a push. Run `gate land` again without `--gated` to rebuild the gate and check the rebased tip.
+The landing continues when the only changes under `tools/gate/` are edits to the contents of existing regular `.maxtest`
+files that leave the gate's build inputs unchanged and the seed pin stays the same. A round still rechecks a test file
+both sides edited.
 
 Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t>; <pushed | dry run | main moved before the push, another
 round | stopped>`, where `<x>` is `none`, `rebased (disjoint)` or `rebased (overlap: <paths>)` (`a generator change: <paths>` after the

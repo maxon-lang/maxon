@@ -862,12 +862,12 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   the recheck wrote again (a generator's file, the rows its spec cases recorded) is put into the tip's commit the same way (amended,
   and the files are printed), and any other tracked file the checks left changed stops the landing, so nothing is pushed after a
   failing step. The report gives the highest tier a landing ran, `none` or `rebased`.
-- **A rebase that moves the gate's sources**, the one of (a) or of a round, stops the landing right after it, before any step, any
-  regeneration and any push, when what the gate is built from (`tools/gate/` and the seed pin, `Repo.gateSource`) differs at the
-  rebased tip from what it was when the landing began: the running gate was built from the earlier sources. The branch is left
-  rebased, and the message says to land again without `--gated`, so that the gate built from the new sources gates the rebased
-  tip. A branch cut before a change of `tools/gate/` is landed without `--gated`: the first landing stops after its rebase and the
-  second lands it.
+- **When a rebase moves the gate's sources**, either before the first check or in a round, the landing leaves the branch
+  rebased and stops before regeneration, checks or a push. Run `gate land` again without `--gated` to build the gate from the
+  rebased tip and check it. The landing compares the seed pin and `tools/gate/` at that tip with their state when it started.
+  It allows edits confined to the contents of existing regular `.maxtest` files that leave the gate's build inputs unchanged.
+  Adding, removing or renaming a test file still stops the landing. The usual path selection applies to edits that pass this
+  check, so a round rechecks a test file that both sides edited.
 - **The files that are written again** (`resolutionOf`, `regeneratedFile` in `tools/gate/land/tier.maxon`) are the ones a landing amends into its tip, and a rebase's conflict in them
   is resolved by tool instead of ending the landing. They are, by what the gate's own steps write: a file with `_gen.` in its name (`sys.isGeneratedFile`, the rule of the check of
   the generators, of `generatorChange` and of the landing: `gate generate` writes them), and `specs/passed.txt`. A spec file is written by hand, as any test is, and merged as one. A conflict in a `_gen.` file takes main's copy for the regeneration to overwrite,
