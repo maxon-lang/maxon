@@ -1,0 +1,354 @@
+// The cases of the ownership generator (ownership.maxon) on a payload that a match arm lends to change, 'port(mutates p)'. An
+// arm is one statement, so what conflicts with the lend and what uses the payload after it are arguments or parts of that
+// statement, evaluated in order. The unions are the library's (ownership.txt), one for each way a union with a payload is
+// held, and each case reads its subject back against the value the arm should have left there.
+
+// LentUnion is a union of the library and the case of it whose payload a match lends.
+enum LentUnion
+	stringed = "a union held as its String"
+	nulled = "a union held as its record's address"
+	taggedPair = "a record of a union held as a tagged word"
+	taggedTexts = "an array of a union held as a tagged word"
+	boxedPair = "one of two records of a union in a box"
+	boxedText = "a String of a union in a box"
+end 'LentUnion'
+
+// PayloadKind is the type of a lent payload: a String, a record of two or an array of one.
+enum PayloadKind
+	text
+	pair
+	texts
+end 'PayloadKind'
+
+// PayloadValue names one of the values a case gives a payload, each unlike the others.
+enum PayloadValue
+	held
+	written
+	later
+	spare
+end 'PayloadValue'
+
+// SubjectAt is where the union a case matches lies.
+enum SubjectAt
+	local = "in a local"
+	field = "in a field"
+	element = "in an element"
+end 'SubjectAt'
+
+// MovedShape is how an arm moves its payload out: into a call that gives another for it, into a call, or into a variable.
+enum MovedShape
+	givenBack = "given to a function that gives another for it"
+	taken = "given to a function"
+	keptOutside = "moved to a variable"
+end 'MovedShape'
+
+// KeptShape is what holds a borrow of the payload while a call of the same statement writes it.
+enum KeptShape
+	argument = "an argument"
+	part = "a part of a string"
+end 'KeptShape'
+
+// siblingPayload is the value of the payload, or the scalar, that a boxed union's case holds beside the one lent.
+let siblingPayload = 5 as Count
+
+// slicedFrom and slicedTo bound the view of a lent String that a case borrows.
+let slicedFrom = 1 as Count
+
+let slicedTo = 4 as Count
+
+function unionName(u LentUnion) returns String
+	return match u 'u'
+		stringed gives "Stringed"
+		nulled gives "Nulled"
+		taggedPair or
+		taggedTexts gives "Tagged"
+		boxedPair or
+		boxedText gives "Boxed"
+	end 'u'
+end 'unionName'
+
+function payloadKind(u LentUnion) returns PayloadKind
+	return match u 'u'
+		stringed or
+		boxedText gives PayloadKind.text
+		nulled or
+		taggedPair or
+		boxedPair gives PayloadKind.pair
+		taggedTexts gives PayloadKind.texts
+	end 'u'
+end 'payloadKind'
+
+function payloadExpression(u LentUnion, value PayloadValue) returns String
+	let number = match value 'number'
+		held gives "pick"
+		written gives "700"
+		later gives "800"
+		spare gives "900"
+	end 'number'
+	return match payloadKind(u) 'kind'
+		text gives made(value.name, from: number)
+		pair gives "Pair.make({number})"
+		texts gives "([{made(value.name, from: number)}] {kwAs} Texts)"
+	end 'kind'
+end 'payloadExpression'
+
+// unionValue is the value of u whose lent case holds the payload, and unionOf the one holding value.
+function unionValue(u LentUnion, payload String) returns String
+	return match u 'u'
+		stringed gives "Stringed.some({payload})"
+		nulled gives "Nulled.some({payload})"
+		taggedPair gives "Tagged.pair({payload})"
+		taggedTexts gives "Tagged.texts({payload})"
+		boxedPair gives "Boxed.pair({payload}, b: Pair.make({siblingPayload}))"
+		boxedText gives "Boxed.text({payload}, n: {siblingPayload})"
+	end 'u'
+end 'unionValue'
+
+function unionOf(u LentUnion, value PayloadValue) returns String
+	return unionValue(u, payload: payloadExpression(u, value: value))
+end 'unionOf'
+
+// otherPatterns are the patterns of the cases of u that are not the lent one, each of which a match names, as a match of a
+// union takes no other 'default' than one that leaves.
+function otherPatterns(u LentUnion) returns StringList
+	return match u 'u'
+		stringed or
+		nulled gives ["empty"]
+		taggedPair gives ["texts(_)", "empty"]
+		taggedTexts gives ["pair(_)", "empty"]
+		boxedPair gives ["text(_, _)", "empty"]
+		boxedText gives ["pair(_, _)", "empty"]
+	end 'u'
+end 'otherPatterns'
+
+// lentPattern is the pattern of u's lent case, binding its payload as binding says.
+function lentPattern(u LentUnion, binding String) returns String
+	return match u 'u'
+		stringed or
+		nulled gives "some({binding})"
+		taggedPair gives "pair({binding})"
+		taggedTexts gives "texts({binding})"
+		boxedPair gives "pair({binding}, _)"
+		boxedText gives "text({binding}, _)"
+	end 'u'
+end 'lentPattern'
+
+function shownUnion(u LentUnion, e String) returns String
+	return "shown{unionName(u)}({e})"
+end 'shownUnion'
+
+// payloadDigest is a digest of what the payload at e holds.
+function payloadDigest(u LentUnion, e String) returns String
+	return match payloadKind(u) 'kind'
+		text gives "digestText({e})"
+		pair gives "digestText({e}.left)"
+		texts gives "digestText({cellOf(e, index: 0)})"
+	end 'kind'
+end 'payloadDigest'
+
+// payloadBorrow is a String borrowed from the payload at e: a String itself or a view of it, a field of a record or an
+// element of an array.
+function payloadBorrow(u LentUnion, e String, sliced bool) returns String
+	return match payloadKind(u) 'kind'
+		text gives "{e}.sliceBytes({slicedFrom}, endPos: {slicedTo})" if sliced else e.clone()
+		pair gives "{e}.left"
+		texts gives cellOf(e, index: 0)
+	end 'kind'
+end 'payloadBorrow'
+
+// mustReadUnion ends the program where the union at e, a union of u, is not the one built as value.
+function mustReadUnion(u LentUnion, e String, value String) returns String
+	return "mustRead({shownUnion(u, e: e)}, want: {shownUnion(u, e: value)})"
+end 'mustReadUnion'
+
+// MarkedSubject is the union a case lends a payload of: which union, where it lies, the statements that declare it, the
+// place a match names and the root that holds that place.
+type MarkedSubject
+	var u as LentUnion
+	var at as SubjectAt
+	var declared as String
+	var place as String
+	var root as String
+
+	// draw is a subject that holds the value of its union, or a Held of that value where nested.
+	static function draw(mutates rng Rand, nested bool) returns MarkedSubject
+		let u = chosen(rng, from: LentUnion.allCases)
+		let at = chosen(rng, from: SubjectAt.allCases)
+		var value = unionOf(u, value: PayloadValue.held)
+		if nested then value = "Held.full({value}, n: pick)"
+		return match at 'at'
+			local gives MarkedSubject{u: u, at: at, declared: "{kwVar} h = {value}", place: "h", root: "h"}
+			field gives MarkedSubject{u: u, at: at, declared: "{kwVar} rig = Box.make({value})", place: "rig.item", root: "rig"}
+			element gives MarkedSubject{u: u, at: at, declared: "{kwVar} hs = [{value}]", place: cellOf("hs", index: 0), root: "hs"}
+		end 'at'
+	end 'draw'
+
+	// spareDeclared declares spare, another union like the subject's.
+	function spareDeclared() returns String
+		return "{kwVar} spare = {unionOf(u, value: PayloadValue.spare)}"
+	end 'spareDeclared'
+
+	// lending is a match of the subject whose lent case takes action, its pattern binding the payload to p.
+	function lending(label String, action String) returns StringList
+		return matching(u, place: place, label: label, pattern: lentPattern(u, binding: "{kwMutates} p"), action: action)
+	end 'lending'
+
+	// mustHold ends the program where the subject does not hold value.
+	function mustHold(value PayloadValue) returns String
+		return mustReadUnion(u, e: place, value: unionOf(u, value: value))
+	end 'mustHold'
+end 'MarkedSubject'
+
+// matching is a match of place, a union of u, whose lent case takes action.
+function matching(u LentUnion, place String, label String, pattern String, action String) returns StringList
+	var arms = ["{pattern} {kwThen} {action}"]
+	for other in otherPatterns(u) 'others'
+		arms.push("{other} {kwThen} {printedText("other")}")
+	end 'others'
+	return labelled("{kwMatch} {place}", label: label, body: arms)
+end 'matching'
+
+function printedCall(call String) returns String
+	return "{printCall}{call}{printClose}"
+end 'printedCall'
+
+// markedSubjectCase writes a payload from a value that the arm's statement computes after a call replaces or moves the
+// subject, or what holds it, and after a read of the payload: E3186, which reads what the call dropped. The twin's call is
+// given another union, and calmed, the call comes after the match.
+function markedSubjectCase(d CaseDraw, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let subject = MarkedSubject.draw(rng, nested: false)
+	let u = subject.u
+	let parent = rng.chance(halfTheTime) and subject.at != SubjectAt.local
+	// An element is not moved out of its array, nor a field out of its record, so only a whole variable is moved.
+	let moves = not d.replaces and (parent or subject.at == SubjectAt.local)
+	var target = subject.place.clone()
+	if parent then target = subject.root.clone()
+	if not d.same then target = "spare"
+	let conflict = heldCall(moves, on: target, result: quoted("s"))
+	let later = calm and d.same
+	let before = quoted("s") if later else conflict.clone()
+	let action = "p = nextAfter({before}, seen: {payloadDigest(u, e: "p")}, value: {payloadExpression(u, value: PayloadValue.written)})"
+	var body = [subject.declared.clone()]
+	if not d.same then body.push(subject.spareDeclared())
+	body.append(subject.lending("held", action: action))
+	if later or not d.same then body.push(subject.mustHold(PayloadValue.written))
+	if later then body.push(printedCall(conflict))
+	var targetText = "of what holds it" if parent else "of the subject"
+	if not d.same then targetText = "of another union"
+	var out = CaseText.make(body, facts: "{u.rawValue} {subject.at.rawValue}, the arm {"moves" if moves else "replaces"} {targetText}")
+	out.judged(d.same, broken: d.same, code: diag.errExclusivity, shown: staleKinds())
+	return out
+end 'markedSubjectCase'
+
+// markedMovedCase moves a lent payload out of its arm: E3900, which drops it while the union still holds it. The twin
+// exchanges it for another, and calmed, the arm moves a copy. A second arm then writes the payload.
+function markedMovedCase(d CaseDraw, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let subject = MarkedSubject.draw(rng, nested: false)
+	let u = subject.u
+	let shape = chosen(rng, from: MovedShape.allCases)
+	let written = payloadExpression(u, value: PayloadValue.written)
+	var moved = "p"
+	if calm and d.same then moved = "p.clone()"
+	if not d.same then moved = "exchange(p, value: {written})"
+	let action = match shape 'action'
+		givenBack gives "p = eaten({moved}, value: {written})"
+		taken gives "_ = eaten({moved}, value: {written})"
+		keptOutside gives "kept = {moved}"
+	end 'action'
+	let left = match shape 'left'
+		givenBack gives PayloadValue.written
+		taken or
+		keptOutside gives PayloadValue.held if d.same else PayloadValue.written
+	end 'left'
+	var body = [subject.declared.clone()]
+	if shape == MovedShape.keptOutside then body.push("{kwVar} kept = {payloadExpression(u, value: PayloadValue.spare)}")
+	body.append(subject.lending("held", action: action))
+	if calm or not d.same 'legal'
+		body.push(subject.mustHold(left))
+		if shape == MovedShape.keptOutside then body.push(mustReadUnion(u, e: unionValue(u, payload: "kept.clone()"), value: unionOf(u, value: PayloadValue.held)))
+	end 'legal'
+	body.append(subject.lending("again", action: "p = {payloadExpression(u, value: PayloadValue.later)}"))
+	body.push(subject.mustHold(PayloadValue.later))
+	let how = "" if d.same else ", by an exchange"
+	var out = CaseText.make(body, facts: "{u.rawValue} {subject.at.rawValue}, {shape.rawValue}{how}")
+	out.judged(d.same, broken: d.same, code: diag.errMoveOutOfBorrow, shown: movedOutKinds())
+	return out
+end 'markedMovedCase'
+
+// markedKeptCase borrows from a lent payload, as an argument or a part of a string, and has a call of the same statement
+// write the payload before the borrow is read: E3186, which reads what the write dropped. The twin borrows from another
+// value, or from the other payload that the case lends, and calmed, the borrow is a copy.
+function markedKeptCase(d CaseDraw, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let subject = MarkedSubject.draw(rng, nested: false)
+	let u = subject.u
+	let shape = chosen(rng, from: KeptShape.allCases)
+	let sliced = rng.chance(halfTheTime) and payloadKind(u) == PayloadKind.text
+	let beside = rng.chance(halfTheTime) and u == LentUnion.boxedPair and not d.same
+	let from = "p" if d.same else "q"
+	let borrowed = copiedIf(payloadBorrow(u, e: from, sliced: sliced), calm: calm and d.same)
+	let written = payloadExpression(u, value: PayloadValue.written)
+	let action = match shape 'action'
+		argument gives "besideBorrow({borrowed}, place: p, value: {written})"
+		part gives printedText("{braced(borrowed)} {braced("writtenOver(p, value: {written})")}")
+	end 'action'
+	var body = [subject.declared.clone()]
+	if not d.same and not beside then body.push("{kwVar} q = {payloadExpression(u, value: PayloadValue.spare)}")
+	if beside 'pair'
+		body.append(matching(u, place: subject.place, label: "held", pattern: "pair({kwMutates} p, {kwMutates} q)", action: action))
+	end 'pair' else 'one'
+		body.append(subject.lending("held", action: action))
+	end 'one'
+	if calm or not d.same then body.push(subject.mustHold(PayloadValue.written))
+	var source = "of the payload"
+	if not d.same then source = "of the other payload of its case" if beside else "of another value"
+	let what = "a view {source}" if sliced else "a borrow {source}"
+	var out = CaseText.make(body, facts: "{u.rawValue} {subject.at.rawValue}, {what} in {shape.rawValue}")
+	// A call given the payload beside a borrow of it reaches one place through two names, and a part read from it is stale.
+	var shown = overlapKinds()
+	shown.append(staleKinds())
+	out.judged(d.same, broken: d.same, code: diag.errExclusivity, shown: shown)
+	return out
+end 'markedKeptCase'
+
+// markedNestedCase matches a lent payload that is itself a union, lending its payload, and reads that after a call writes
+// the outer payload over with the case that has none: E3186, which reads what the write dropped. The twin's call writes
+// another union, and calmed, the call writes through the inner binding. A second arm then empties the inner union, which
+// leaves the outer one its case.
+function markedNestedCase(d CaseDraw, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let subject = MarkedSubject.draw(rng, nested: true)
+	let u = subject.u
+	let empty = "{unionName(u)}.empty"
+	var call = "writtenOver({"p" if d.same else "spare"}, value: {empty})"
+	if calm and d.same then call = "writtenOver(s, value: {payloadExpression(u, value: PayloadValue.written)})"
+	var body = [subject.declared.clone()]
+	if not d.same then body.push(subject.spareDeclared())
+	var inner = ["{lentPattern(u, binding: "{kwMutates} s")} {kwGives} {quoted("{braced(call)} {braced(payloadDigest(u, e: "s"))}\\n")}"]
+	for other in otherPatterns(u) 'others'
+		inner.push("{other} {kwGives} {quoted("other\\n")}")
+	end 'others'
+	var arm = ["full({kwMutates} p, _) {kwThen} {printCall}{kwMatch} p 'in'"]
+	arm.append(indented(inner))
+	arm.push("{kwEnd} 'in'{printClose}")
+	arm.push("empty {kwThen} {printedText("other")}")
+	body.append(labelled("{kwMatch} {subject.place}", label: "held", body: arm))
+	let left = PayloadValue.written if d.same else PayloadValue.held
+	if calm or not d.same then body.append(readsInner(u, place: subject.place, binding: "seen", value: unionOf(u, value: left)))
+	body.append(labelled("{kwMatch} {subject.place}", label: "again", body: ["full({kwMutates} p, _) {kwThen} p = {empty}", "empty {kwThen} {printedText("other")}"]))
+	body.append(readsInner(u, place: subject.place, binding: "emptied", value: empty))
+	let written = "the inner match's subject" if d.same else "another union"
+	var out = CaseText.make(body, facts: "{u.rawValue} in a lent payload {subject.at.rawValue}, {written} written")
+	out.judged(d.same, broken: d.same, code: diag.errExclusivity, shown: staleKinds())
+	return out
+end 'markedNestedCase'
+
+// readsInner reads the union that the Held at place holds, which the outer case must still be, and ends the program where it
+// is not the one built as value.
+function readsInner(u LentUnion, place String, binding String, value String) returns StringList
+	var lines = labelled("{kwLet} {binding} = {kwMatch} {place}", label: binding, body: ["full(t, _) {kwGives} {shownUnion(u, e: "t")}", "empty {kwGives} {quoted("none")}"])
+	lines.push("mustRead({binding}, want: {shownUnion(u, e: value)})")
+	return lines
+end 'readsInner'

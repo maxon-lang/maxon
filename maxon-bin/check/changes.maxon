@@ -1,6 +1,7 @@
 // What a change of an expression changes. An expression that names a place changes that place; one that a call lends, or that
-// is a part of what a call lends, changes a part of the call's receiver, which is known only where lentPartOf says so; and the
-// variable of a loop that lends its elements to change is an element of the collection the loop walks. A view of a value is
+// is a part of what a call lends, changes a part of the call's receiver, which is known only where lentPartOf says so; the
+// variable of a loop that lends its elements to change is an element of the collection the loop walks, and a payload that a
+// match arm binds with 'mutates' is a part of the subject (ast.lentToChange). A view of a value is
 // the value itself (viewedValue). The walk of a body and
 // the scan of a loop's body both ask changedParts, and the inference of a function's flags, which runs before the bodies are
 // typed, asks lentPartOf, so none of them takes a change through a lend for no change.
@@ -56,8 +57,8 @@ end 'ChangedPart'
 
 typealias ChangedParts = Array with ChangedPart
 
-// changedParts are the places that a change of the expression e reaches: its own, and that of the element each loop's variable
-// at its root is. effect is the change's effect on the count of what e names, and keepsTables whether it only grows the tables
+// changedParts are the places that a change of the expression e reaches: its own, and that of the place each variable at its
+// root is lent from. effect is the change's effect on the count of what e names, and keepsTables whether it only grows the tables
 // there, as a row's effect on a table does.
 function changedParts(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool) returns ChangedParts
 	var out = ChangedParts.create(0)
@@ -71,7 +72,7 @@ function changedParts(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 	var root = own.at.root
 	out.push(own)
 	while true 'walked'
-		part = walkedPart(r, p: p, ms: ms, local: localAt(r, slot: root))
+		part = lenderPart(r, p: p, ms: ms, local: localAt(r, slot: root))
 		if not part.isSome() then return out
 		var source = part.unwrap()
 		source.held = held.clone()
@@ -179,22 +180,27 @@ function partAround(consumes holder Option with ChangedPart) returns Option with
 	return Option.some(part)
 end 'partAround'
 
-// walkedPart is the element that the local is of the collection a loop walks to change its elements, or none for any other local.
-function walkedPart(r Ranges, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns Option with ChangedPart
-	let source = walkedToChange(r, ms: ms, local: local)
+// lenderPart is the part of what lends the local a place to change that the local is: an element of the collection a loop
+// walks, or a payload somewhere in a match's subject; none for any other local.
+function lenderPart(r Ranges, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns Option with ChangedPart
+	let source = lentToChangeFrom(r, ms: ms, local: local)
 	if source == 0 then return Option.none
-	return partWithin(changedPart(r, p: p, ms: ms, e: source), step: unknownIndex, indexed: true, ty: r.typing.localType(local))
-end 'walkedPart'
+	let holder = changedPart(r, p: p, ms: ms, e: source)
+	if ast.isMutatesBinding(ms.tree(), v: r.typing.localAt(local as Count)) then return partAround(holder)
+	return partWithin(holder, step: unknownIndex, indexed: true, ty: r.typing.localType(local))
+end 'lenderPart'
 
-// walkedToChange is the collection whose elements a loop lends to the local to be changed, or 0 for any other local.
-function walkedToChange(r Ranges, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
+// lentToChangeFrom is what the local is lent a place to change from: the collection whose elements a loop lends it, or the
+// subject whose payload a match arm binds it to with 'mutates'; 0 for any other local.
+function lentToChangeFrom(r Ranges, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
 	let at = r.typing.localAt(local as Count).definedAt
 	let t = ms.tree()
+	if ast.isMutatesBinding(t, v: r.typing.localAt(local as Count)) then return r.typing.lentSubjects.getOr(at as Count, fallback: 0 as ast.NodeID)
 	if at == 0 or t.kindOf(at) != ast.NodeKind.forStmt or ast.forStmtTo(t, id: at) != 0 or not ast.lendsElementWritably(t, st: at) then return 0 as ast.NodeID
 	let element = nodeLocalOf(r, node: at)
 	if not element.isSome() or element.unwrap() != local then return 0 as ast.NodeID
 	return ast.forStmtFrom(t, id: at)
-end 'walkedToChange'
+end 'lentToChangeFrom'
 
 // rangeForget forgets what a change of the expression e may change, by its effect on the count of what e names, keeping what the
 // growth of a table cannot falsify where keepsTables says the change only grows them.

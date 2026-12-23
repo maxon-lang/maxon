@@ -714,11 +714,16 @@ function wasmStoreField(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 end 'wasmStoreField'
 
 function wasmFieldAddr(mutates e WasmFn, x ir.Instr)
-	e.get(ir.fieldAddrObj(x))
-	e.body.i64Const(wasmOffsetOf(ir.fieldAddrOffset(x)))
-	e.body.i64Add()
+	wasmPushAddress(e, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x))
 	e.set(x.dst)
 end 'wasmFieldAddr'
+
+// wasmPushAddress pushes the address offset bytes into the box that the register obj holds.
+function wasmPushAddress(mutates e WasmFn, obj ir.Reg, offset Count)
+	e.get(obj)
+	e.body.i64Const(wasmOffsetOf(offset))
+	e.body.i64Add()
+end 'wasmPushAddress'
 
 function wasmLoadAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.loadAtAddr(x))
@@ -1459,15 +1464,18 @@ function wasmEntryIndex(mutates e WasmFn, iface ir.Reg, entry Count)
 	e.wrap()
 end 'wasmEntryIndex'
 
-// wasmCallWitness calls the entry of a method in the table of an interface value with the value the box holds first and the
-// other arguments, and then the word of a String the box holds; a method that consumes the value has its box freed once it has
-// returned.
+// wasmCallWitness calls the entry of a method in the table of an interface value with what witnessCall passes; a method that
+// consumes the value has its box freed once it has returned.
 function wasmCallWitness(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	let start = ir.callWitnessArgsStart(x)
 	let iface = f.argAt(start)
 	e.loadFrom(iface, disp: fullOf(ifaceValueOffset), access: WasmMemOp.i64Load)
 	var words = wasmPushArgs(e, f: f, start: start, count: ir.callWitnessArgsCount(x), from: 1)
-	e.loadFrom(iface, disp: fullOf(ifaceWordOffset), access: WasmMemOp.i64Load)
+	match ir.callWitnessRecv(x) 'recv'
+		receiverLent or
+		receiverMoved then e.loadFrom(iface, disp: fullOf(ifaceWordOffset), access: WasmMemOp.i64Load)
+		receiverPlace then wasmPushAddress(e, obj: iface, offset: ifaceValueOffset)
+	end 'recv'
 	words = target.sum(words, b: 2)
 	wasmEntryIndex(e, iface: iface, entry: target.sum(tableFirstMethod, b: ir.callWitnessSlot(x)))
 	e.callIndirect(WasmSignature.make(words, throwing: ir.callWitnessHasErrReg(x)))

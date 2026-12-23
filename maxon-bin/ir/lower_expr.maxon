@@ -714,8 +714,8 @@ function localRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let loc = localEntry(p, module: l.fnModule, id: id)
 	if not loc.isParam then return ownedRead(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: e)
 	if loc.isLazy then return lazyRead(l, p: p, ms: ms, loc: loc)
-	if loc.isCapture and not isByRef(loc) then return captureRead(l, p: p, ms: ms, loc: loc)
-	if not isByRef(loc) 'byValue'
+	if loc.isCapture and not isByRef(l, local: loc) then return captureRead(l, p: p, ms: ms, loc: loc)
+	if not isByRef(l, local: loc) 'byValue'
 		let owner = ownerOf(l, id: id, isSelf: loc.isSelf)
 		if owner != noSlot then return ownedRead(l, p: p, ms: ms, slot: slotIndex(owner), e: e)
 		return paramReg(l, index: loc.paramIndex, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
@@ -846,9 +846,9 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		let name = nameInfoAt(p, module: l.module, node: e)
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let loc = localEntry(p, module: l.fnModule, id: name.local)
-			if isByRef(loc) then return refAddress(l, p: p, ms: ms, loc: loc)
-			let element = parallelElementPlace(l, p: p, ms: ms, local: name.local, slot: slotOf(l, e: loc))
-			if element != noReg then return element
+			if isByRef(l, local: loc) then return refAddress(l, p: p, ms: ms, loc: loc)
+			let lent = lentAddress(l, p: p, ms: ms, local: name.local)
+			if lent != noReg then return lent
 			placeSlot(l, slot: slotOf(l, e: loc))
 			let d = newReg(l, kind: IrKind.kindScalar)
 			emit(l, i: newSlotAddr(d, slot: slotOf(l, e: loc)))
@@ -880,9 +880,7 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	if k == ast.NodeKind.callExpr and lendsByAddressAt(l, p: p, ms: ms, node: e) 'lent'
 		let lent = lowerCall(l, p: p, ms: ms, c: callSite(l, p: p, node: e))
 		let lentTy = exprType(p, module: l.module, node: e)
-		if lentInByte(l, p: p, ms: ms, t: lentTy) 'byte'
-			return lentBytePlace(l, site: siteOf(l, p: p, node: e), t: lentTy, at: lent)
-		end 'byte'
+		if lentInByte(l, p: p, ms: ms, t: lentTy) then return lentBytePlace(l, at: lent)
 		return match held(l, p: p, ms: ms, t: lentTy) 'holding'
 			heldAddress(_) gives heldPlace(l, words: lent)
 			heldWord gives lent
@@ -908,15 +906,22 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	// change of it, and a 'self' of a type it knows to be held otherwise than in place (check.requireLentToChange). An
 	// instance of a generic type is judged here.
 	if k == ast.NodeKind.selfExpr 'receiver'
-		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).name.clone()
-		let declared = selfType(l, p: p, ms: ms)
-		let applied = applyType(l, p: p, ms: ms, t: declared)
-		let typeName = ast.typeName(ms.types, reads: p.types, t: applied)
-		refuse(l, site: siteOf(l, p: p, node: e), code: diag.errUnsupported, message: diag.selfLentToChange(name, typeName: typeName))
+		if l.selfByAddress then return refAddress(l, p: p, ms: ms, loc: localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin)))
+		refuseSelfLent(l, p: p, ms: ms, e: e)
 		return selfReg(l, p: p, ms: ms)
 	end 'receiver'
 	panic("lower: no address for this expression")
 end 'address'
+
+// refuseSelfLent refuses, at e, the method being lowered where it lends its 'self' to be changed and 'self' is not held in
+// place, which the checker could not tell of an instance of a generic type.
+function refuseSelfLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).name.clone()
+	let declared = selfType(l, p: p, ms: ms)
+	let applied = applyType(l, p: p, ms: ms, t: declared)
+	let typeName = ast.typeName(ms.types, reads: p.types, t: applied)
+	refuse(l, site: siteOf(l, p: p, node: e), code: diag.errUnsupported, message: diag.selfLentToChange(name, typeName: typeName))
+end 'refuseSelfLent'
 
 // CallSite is a call being lowered: its node, which is where a refusal is reported, and what the checker found out about
 // it. receiver is the object it is made on, found once, and ordered are the arguments in the order of the parameters.
@@ -960,9 +965,20 @@ function lowerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'intrinsic'
 	let places = l.writeBacks.count()
 	var recv = noReg
-	if c.receiver != 0 then recv = lowerRead(l, p: p, ms: ms, e: c.receiver)
+	if c.receiver != 0 then recv = receiverOf(l, p: p, ms: ms, c: c)
 	return callOn(l, p: p, ms: ms, c: c, recv: recv, mark: mark, places: places)
 end 'lowerCall'
+
+// receiverOf is what the method call c passes as its receiver: the value, or the receiver's place where the method takes
+// it by address (takesSelfByAddress). A call through a table is given the interface value, whose box is that place.
+function receiverOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
+	if c.info.selfConv != ast.Convention.convMutates then return lowerRead(l, p: p, ms: ms, e: c.receiver)
+	let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
+	if iface != ast.noType then return lowerRead(l, p: p, ms: ms, e: c.receiver)
+	let target = callee(l, p: p, ms: ms, node: c.node, info: c.info, receiver: c.receiver)
+	if not takesSelfByAddress(p, ms: ms, f: target) then return lowerRead(l, p: p, ms: ms, e: c.receiver)
+	return address(l, p: p, ms: ms, e: c.receiver)
+end 'receiverOf'
 
 // lowerOperatorCall lowers a comparison that the check made a call of 'equals' or 'compare' on the left operand, lowered to
 // left: an ordering tests the case of the Ordering that 'compare' returns.
@@ -1082,6 +1098,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		errTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).errTy
 	end 'target'
 	let err = errorRegOf(l, p: p, ms: ms, errTy: errTy)
+	fillPlaces(l, mark: places)
 	emitCallOf(l, p: p, ms: ms, c: c, iface: iface, dst: dst, target: target, args: argsSince(l, base: base), err: err)
 	defineSetArguments(l, p: p, c: c)
 	popArgs(l, n: base)
@@ -1222,6 +1239,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		pushResultArea(l, p: p, ms: ms, args: args, t: result)
 		let sig = valueSignature(p, ms: ms, t: fnTy, wide: l.b.f.wideArgs)
 		let owns = valueOwnership(p, ms: ms, t: fnTy, wide: l.b.f.wideArgs)
+		fillPlaces(l, mark: places)
 		let instr = l.b.callValueInstr(dst, target: closure, args: args, sig: sig, owns: owns)
 		emit(l, i: instr)
 		defineSetArguments(l, p: p, c: c)
@@ -2114,11 +2132,19 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 		return TextPart.literal(partsRef, index: index, length: p.moduleAt(l.mi).tree.strPartText(partsRef, index: index).byteLength())
 	end 'text'
 	let e = p.moduleAt(l.mi).tree.strPartExpr(partsRef, index: index)
-	let v = lowerRead(l, p: p, ms: ms, e: e)
 	let t = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: e), params: l.bindParams, args: l.bindArgs)
+	let hooked = p.typingAt(l.mi).hooks.has(e as Count)
+	// A toString() that takes its receiver by address is given the place, so the part is not read before the call.
+	var byAddress = false
+	if hooked 'hooked'
+		let info = hookInfoAt(p, module: l.module, node: e).clone()
+		byAddress = protocolByAddress(l, p: p, ms: ms, s: e, info: info)
+	end 'hooked'
+	let places = l.writeBacks.count()
+	let v = address(l, p: p, ms: ms, e: e) if byAddress else lowerRead(l, p: p, ms: ms, e: e)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	let spec = ast.partFormatSpec(p.moduleAt(l.mi).tree, partsRef: partsRef, index: index)
-	if p.typingAt(l.mi).hooks.has(e as Count) and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
+	if hooked and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, places: places, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
 	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: spec) 'borrowed'
 		if isImmortal(l, p: p, e: e) then return TextPart.make(v, owner: TextOwner.textImmortal)
 		return TextPart.make(v, owner: TextOwner.textBorrowed)
@@ -2165,13 +2191,14 @@ function hookIsLibrarys(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return entry.extendedIface == ast.noType and ast.isLibraryModule(p, modID: entry.module)
 end 'hookIsLibrarys'
 
-// hookText is the text that the toString of the interpolated value v of e gives, called with the specifier format where it takes one.
-function hookText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, consumes format String) returns TextPart
+// hookText is the text that the toString of the interpolated value of e gives, called on v, its value or its place, with the
+// specifier format where it takes one. places is as protocolCall takes it.
+function hookText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, places Count, consumes format String) returns TextPart
 	let info = hookInfoAt(p, module: l.module, node: e).clone()
 	let given = newReg(l, kind: IrKind.kindString)
 	var specifier = noReg
 	if hookTakesText(p, ms: ms, info: info) then specifier = strReg(l, value: format)
-	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, text: specifier, dst: given, resultTy: p.builtins.stringTy, exit: l.cur.clone())
+	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, places: places, text: specifier, dst: given, resultTy: p.builtins.stringTy, exit: l.cur.clone())
 	// What toString() lends the text from outlives the join: the ownership pass holds a place (check.textPartOwn), and a value
 	// made in the part is dropped as the statement ends.
 	return TextPart.make(text, owner: TextOwner.textBorrowed if info.result == ast.ResultConv.resultBorrowed else TextOwner.textFresh)

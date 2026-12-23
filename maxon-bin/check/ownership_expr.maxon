@@ -758,8 +758,9 @@ function isComparisonMethod(f ast.FuncEntry) returns bool
 	return not f.isStatic and not f.isClosure and f.ownerTy != ast.noType and f.params.count() == 1 and (f.name == equalsMethod or f.name == compareMethod)
 end 'isComparisonMethod'
 
-// requireMutable refuses a change to a place that is not mutable, and says whether it is. A part of the variable of a for
-// is a part of the element it borrows, so it is as mutable as that part of the collection, and no part of a frozen value's
+// requireMutable refuses a change to a place that is not mutable, and says whether it is. A part of a variable that is lent
+// a place to change (ast.lentToChange) is a part of that place, so it is as mutable as that part of what lends it, as a part
+// of any variable of a for is of the element it borrows; and no part of a frozen value's
 // contents is, whatever names it. A call of a value whose type
 // call mutates its captures changes the value, so it is refused where a change is, saying so.
 function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
@@ -778,12 +779,14 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		return false
 	end 'view'
 	let forVariable = isForVariable(ms.tree(), l: root)
-	let writable = isLentElement(ms.tree(), l: root)
+	let writable = ast.lentToChange(ms.tree(), v: root)
 	if writable or (root.projected and not forVariable and path.steps.count() > 0) 'lent'
 		match consumes lenderOf(o, local: path.root) 'lender'
-			some(lender) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.collection, path: path), call: call, change: change)
+			some(lender) then return requireMutable(o, p: p, ms: ms, site: site, path: lender.through(path), call: call, change: change)
 			none then break
 		end 'lender'
+		// A payload lent from a subject that is no place, which was refused at the 'mutates', is refused no more.
+		if writable and not forVariable then return false
 	end 'lent'
 	if (forVariable or root.projected) and rebindsVariable(change, path: path) 'rebound'
 		var fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
@@ -798,7 +801,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 			// The marker needs an array the function may write: where the array is not one, that is refused first, with its own
 			// fix (a let declared var), after which the marker is offered.
 			let lender = lenderOf(o, local: path.root)
-			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.unwrap().collection, path: path), call: call, change: change) then return false
+			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: lender.unwrap().through(path), call: call, change: change) then return false
 		end 'noMarker'
 		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
 	end 'plainFor'
@@ -887,10 +890,18 @@ function rootKindOf(t ast.Tree, root ast.LocalEntry) returns RootKind
 end 'rootKindOf'
 
 // refuseLocal reports the refusal of a change of the place at path by the local at its root (refusalText), and is false, the
-// answer of requireMutable.
+// answer of requireMutable. A binding of a match whose arm could take 'mutates' is offered it (matchMutatesFix).
 function refuseLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.TypeID, root ast.LocalEntry, path AccessPath, change ChangeKind, consumes fix diag.Fix) returns bool
-	let shown = refusalText(o, p: p, ms: ms, root: root, path: path, change: change, fix: fix)
-	mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: fix, code: diag.errAssignToImmutable, msg: shown)
+	var offered = fix
+	var shown = ""
+	let marker = matchMutatesFix(o, p: p, ms: ms, path: path, change: change, site: site) if not o.probing else diag.Fix.none()
+	if marker.isSome() 'marked'
+		offered = marker
+		shown = "'{pathText(o, p: p, ms: ms, path: path)}' cannot be changed because '{root.name}' is bound without 'mutates', which only reads the payload; write 'mutates {root.name}' in the pattern to change the payload in place"
+	end 'marked' else 'plain'
+		shown = refusalText(o, p: p, ms: ms, root: root, path: path, change: change, fix: offered)
+	end 'plain'
+	mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: offered, code: diag.errAssignToImmutable, msg: shown)
 	return false
 end 'refuseLocal'
 
@@ -905,7 +916,7 @@ function refusalText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		plainBinding gives "'{text}' cannot be changed because '{root.name}' is a read-only binding; bind it to a var first: 'var x = {root.name}'"
 		rangeVariable gives "'{text}' cannot be changed because '{root.name}' is the count of a loop over a range; bind it to a var first: 'var x = {root.name}'"
 		mutatesForVariable gives "'{text}' cannot be changed because '{root.name}' is the variable of a loop over something that is no place, which nothing would see changed; bind the collection to a 'var' first"
-		plainForVariable gives plainForText(text, root: root, whole: path.steps.count() == 0, marked: fix.isSome())
+		plainForVariable gives plainForText(text, root: root, whole: text == root.name, marked: fix.isSome())
 		borrowedBinding gives advisedMessage(o, p: p, ms: ms, lead: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed", t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it", fix: fix)
 	end 'k'
 end 'refusalText'
@@ -942,16 +953,6 @@ function lenderOf(o Ownership, local ast.LocalID) returns Option with OwnLender
 	end 'each'
 	return Option.none
 end 'lenderOf'
-
-// throughElement is a part of the variable of a for as the same part of the element it borrows from the collection.
-function throughElement(collection AccessPath, path AccessPath) returns AccessPath
-	var out = collection.clone()
-	out.steps.push(PathStep.element())
-	for i in 0 upto path.steps.count() 'each'
-		out.steps.push(path.steps.get(i).clone())
-	end 'each'
-	return out
-end 'throughElement'
 
 // lenderName says what a local that borrows lends from: the variable of a for borrows an element of its collection, a let
 // what the call it is bound to lends, and any other is a binding of a match.
@@ -1009,11 +1010,6 @@ function isForVariable(tree ast.Tree, l ast.LocalEntry) returns bool
 	return l.definedAt != 0 and tree.kindOf(l.definedAt) == ast.NodeKind.forStmt
 end 'isForVariable'
 
-// isLentElement is whether a local is the variable of a loop that lends it each element to change.
-function isLentElement(tree ast.Tree, l ast.LocalEntry) returns bool
-	return isForVariable(tree, l: l) and ast.lendsElementWritably(tree, st: l.definedAt)
-end 'isLentElement'
-
 // requireNotProjected refuses a change or a move of a place while a binding of an enclosing match, or a place that an
 // enclosing expression holds, still borrows part of it. A let bound to a borrowed result holds what it is lent from only
 // until its last use: the change makes it stale (lentChanged), unless something still holds the let itself.
@@ -1037,7 +1033,8 @@ function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms as
 	o.changesMet = table.successor(o.changesMet)
 end 'requireNotProjectedBy'
 
-// refusedByAnyHeld is refusedByHeld for path and for each element that a for lends it from, and is whether it refused one.
+// refusedByAnyHeld is refusedByHeld for path and for each place that a variable it lies in is lent from, and is whether it
+// refused one.
 function refusedByAnyHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool) returns bool
 	if refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return true
 	var place = path.clone()
@@ -1047,7 +1044,7 @@ function refusedByAnyHeld(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		let found = lenderOf(o, local: place.root)
 		if not found.isSome() then return false
 		let lender = found.unwrap()
-		place = throughElement(lender.collection, path: place)
+		place = lender.through(place)
 		if refusedByHeld(o, p: p, ms: ms, path: place, since: lender.since, site: site, byChange: byChange, ofPart: ofPart) then return true
 	end 'lenders'
 	return false
@@ -1065,7 +1062,7 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site, moves: not byChange) then return true
 			continue 'each'
 		end 'lent'
-		if byChange and keepsItsPlace(o, pr: pr) then continue 'each'
+		if byChange and keepsItsPlace(o, p: p, ms: ms, pr: pr) then continue 'each'
 		if not o.probing then projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
 		return true
 	end 'each'
@@ -1074,14 +1071,18 @@ end 'refusedByHeld'
 
 // keepsItsPlace is whether what the projection pr holds stays where it is through a change of what it overlaps, which a call
 // nested in the rest makes before the holder uses it: the receiver 'self', whole, held as an argument, or a field of it held
-// as the target of an assignment. No call replaces self (it is assigned nowhere and passed to no 'mutates' parameter:
-// requireNotReceiver), so its box, and the slot of its field in the box, stay put, and a change only writes what they hold,
-// which the call that holds self reads, and the store that holds the field overwrites, after it: maxon's order, where a read
-// that runs after the write sees the new value. A move is no change: what a move takes out is gone, so it is refused still.
-// A place lent from self, or from its field, is none of these: it lies in what the change replaces.
-function keepsItsPlace(o Ownership, pr OwnProjection) returns bool
+// as the target of an assignment. No method replaces a self that stays where it is (methodsReplaceSelf), so its box, and the
+// slot of its field in the box, stay put, and a change only writes what they hold, which the call that holds self reads, and
+// the store that holds the field overwrites, after it: maxon's order, where a read that runs after the write sees the new
+// value. A self that a method may replace is held in place only by its address, as a method that mutates it takes it. A move
+// is no change: what a move takes out is gone, so it is refused still. A place lent from self, or from its field, is none of
+// these: it lies in what the change replaces.
+function keepsItsPlace(o Ownership, p ast.Project, ms ast.ModuleState, pr OwnProjection) returns bool
 	if pr.lentFrom or not pr.subject.isPlace() or not o.c.typing.localAt(pr.subject.root as Count).isSelf then return false
-	if pr.kind == OwnProjectionKind.projectArgument or pr.kind == OwnProjectionKind.projectLiteral then return pr.subject.steps.count() == 0
+	if pr.kind == OwnProjectionKind.projectArgument or pr.kind == OwnProjectionKind.projectLiteral 'whole'
+		if pr.subject.steps.count() > 0 then return false
+		return pr.byAddress or not methodsReplaceSelf(p, ms: ms, t: o.c.typing.localAt(pr.subject.root as Count).ty)
+	end 'whole'
 	if pr.kind != OwnProjectionKind.projectTarget or pr.subject.steps.count() != 1 then return false
 	return pr.subject.steps.get(0).kind == StepKind.stepField
 end 'keepsItsPlace'
@@ -1155,6 +1156,7 @@ function heldText(kind OwnProjectionKind, name String, holder String) returns St
 		projectBorrow gives "'{name}' is borrowed by {holder}, which lives until its scope ends"
 		projectLent gives "'{name}' is lent on here"
 		projectDrain gives "'{name}' is drained by an enclosing loop"
+		projectMatchLend gives "'{name}' is lent to a 'mutates' binding of an enclosing match"
 	end 'k'
 end 'heldText'
 
@@ -1299,7 +1301,8 @@ function projectionWords(k OwnProjectionKind, text String, held String) returns 
 		projectMutableCapture or
 		projectBorrow or
 		projectLent or
-		projectDrain gives Option.none
+		projectDrain or
+		projectMatchLend gives Option.none
 	end 'kind'
 end 'projectionWords'
 
@@ -1353,31 +1356,65 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed to be changed by {pr.holder}, a mutating closure that lives until its scope ends, so it cannot be changed here; change it after that, or through the closure")
 		return
 	end 'mutableCapture'
-	if k == OwnProjectionKind.projectDrain 'drain'
-		drainConflict(o, p: p, ms: ms, text: text, held: held, site: site)
+	if k == OwnProjectionKind.projectDrain or k == OwnProjectionKind.projectMatchLend 'closed'
+		closedConflict(o, p: p, ms: ms, kind: k, text: text, held: held, site: site)
 		return
-	end 'drain'
+	end 'closed'
 	panic("ownership: unknown projection kind {k.name}")
 end 'projectionConflict'
 
-// requireUndrained refuses a use of a place that overlaps an array a drain walks, whose slots up to the walk's variable are
-// empty: a read as well as a change or a move. The object of a member is a part of that place, which is the
-// use, so only the place as a whole is looked at.
-function requireUndrained(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
-	let whole = o.drainPart == e
-	o.drainPart = placeObject(ms.tree(), e: e)
+// requireReadable refuses a use of a place that overlaps one that is closed to every use, a read as well as a change or a
+// move: an array a drain walks, whose slots up to the walk's variable are empty, and the subject of a match while an arm
+// that lends one of its payloads to change runs, whether the use names it or a let bound before the arm to what it lends.
+// The object of a member that names a place is a part of that place, which is the use, so only the place as a whole is
+// looked at.
+function requireReadable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let whole = o.closedPart == e
+	o.closedPart = placeObject(ms.tree(), e: e)
 	if whole then return
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if not path.isPlace() then return
+	if not path.isPlace() 'computed'
+		// A member that names no place, such as the name of a union's case, reads its object.
+		o.closedPart = 0 as ast.NodeID
+		return
+	end 'computed'
+	let named = closedOver(o, path: path, drains: true)
+	if named.isSome() 'closed'
+		refuseClosed(o, p: p, ms: ms, at: named.unwrap(), used: path, e: e)
+		return
+	end 'closed'
+	// A drain's walk leaves a let bound to a borrowed result stale where it starts (drainOwn), and an arm only where it
+	// changes what is lent.
+	for i in 0 upto o.projections.count() 'lets'
+		if o.projectionAt(i).lender != path.root then continue 'lets'
+		let lent = closedOver(o, path: o.projectionAt(i).subject, drains: false)
+		if not lent.isSome() then continue 'lets'
+		refuseClosed(o, p: p, ms: ms, at: lent.unwrap(), used: path, e: e)
+		return
+	end 'lets'
+end 'requireReadable'
+
+// closes is whether a hold of the place subject closes path: path names it, or names the place that lends a variable the
+// subject is spelled by (lentPlace).
+function closes(o Ownership, subject AccessPath, path AccessPath) returns bool
+	return subject.overlaps(path) or lentPlace(o, path: subject).overlaps(path)
+end 'closes'
+
+// closedOver is the index of the hold that closes a place that path overlaps, an arm's, or where drains a drain's, or none.
+function closedOver(o Ownership, path AccessPath, drains bool) returns Option with Count
 	for i in 0 upto o.projections.count() 'each'
-		if o.projectionAt(i).kind == OwnProjectionKind.projectDrain and o.projectionAt(i).subject.overlaps(path) 'drained'
-			let text = pathText(o, p: p, ms: ms, path: path)
-			let held = pathText(o, p: p, ms: ms, path: o.projectionAt(i).subject)
-			drainConflict(o, p: p, ms: ms, text: text, held: held, site: offsetOfOwn(o, p: p, ms: ms, node: e))
-			return
-		end 'drained'
+		let kind = o.projectionAt(i).kind
+		if (kind == OwnProjectionKind.projectMatchLend or (drains and kind == OwnProjectionKind.projectDrain)) and closes(o, subject: o.projectionAt(i).subject, path: path) then return Option.some(i)
 	end 'each'
-end 'requireUndrained'
+	return Option.none
+end 'closedOver'
+
+// refuseClosed refuses the use e of the place used, which the hold at the index at closes.
+function refuseClosed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at Count, used AccessPath, e ast.NodeID)
+	let text = pathText(o, p: p, ms: ms, path: used)
+	let held = pathText(o, p: p, ms: ms, path: o.projectionAt(at).subject)
+	closedConflict(o, p: p, ms: ms, kind: o.projectionAt(at).kind, text: text, held: held, site: offsetOfOwn(o, p: p, ms: ms, node: e))
+end 'refuseClosed'
 
 // placeObject is the place a member names a part of, or 0 for any other expression.
 function placeObject(tree ast.Tree, e ast.NodeID) returns ast.NodeID
@@ -1386,9 +1423,12 @@ function placeObject(tree ast.Tree, e ast.NodeID) returns ast.NodeID
 	return 0 as ast.NodeID
 end 'placeObject'
 
-function drainConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, text String, held String, site diag.U32)
-	fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is drained by the enclosing loop over '{held}.drain()', which moves its elements out while the body runs, so '{text}' cannot be used here; use it after the loop")
-end 'drainConflict'
+// closedConflict is the refusal of a use of the place text, which the hold of the kind closes as it holds the place held.
+function closedConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, kind OwnProjectionKind, text String, held String, site diag.U32)
+	var msg = "'{held}' is drained by the enclosing loop over '{held}.drain()', which moves its elements out while the body runs, so '{text}' cannot be used here; use it after the loop"
+	if kind == OwnProjectionKind.projectMatchLend then msg = "'{held}' is lent to a 'mutates' binding of the enclosing match, which may change its payload in place while the arm runs, so '{text}' cannot be used here; reach the payload through the binding, or use '{text}' after the match"
+	fail(o, p: p, site: site, code: diag.errExclusivity, msg: msg)
+end 'closedConflict'
 
 // expr is an expression whose value is only read: a fresh value is a temporary that is dropped when the statement ends.
 function expr(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
@@ -1416,7 +1456,7 @@ end 'eval'
 function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let k = ms.tree().kindOf(e)
 	let isPlace = k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr or k == ast.NodeKind.memberExpr
-	if o.draining > 0 and isPlace then requireUndrained(o, p: p, ms: ms, e: e)
+	if o.closed > 0 and isPlace then requireReadable(o, p: p, ms: ms, e: e)
 	if s.emptied.count() > 0 and isPlace 'used'
 		let path = pathOf(o, p: p, ms: ms, e: e)
 		return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: unemptied(s, path: path))
@@ -1983,7 +2023,9 @@ function hold(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pl
 		holdLent(o, lent: lent, at: place, kind: kind, ty: t)
 		return
 	end 'lent'
-	o.projections.push(OwnProjection.make(AccessPath.none(), place: place, kind: kind, ty: t))
+	var held = OwnProjection.make(AccessPath.none(), place: place, kind: kind, ty: t)
+	held.byAddress = byAddress
+	o.projections.push(held)
 end 'hold'
 
 // holdLent is hold for the places lent that the expression at was lent what it gives from, or that the value it made borrows.

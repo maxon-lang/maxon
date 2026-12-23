@@ -398,7 +398,13 @@ copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone
 
 A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is
 `mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
-[Ownership and Borrowing](/docs/language/ownership-and-borrowing/)).
+[Ownership and Borrowing](/docs/language/ownership-and-borrowing/)). A write to its copy of a scalar that a `mutates` match binding or a
+`for mutates` lends is **E2013** too, since the place it is lent from would never see it.
+
+While a closure lives, what it borrows is not replaced: a `mutates` parameter, a `mutates` match binding, the variable of a
+`for mutates`, or the `self` of a union, which a method of the union may replace, is not assigned, passed `mutates` or
+changed by a method of its own (**E3186**). Its fields may change, and so may the parts of a record's or an array's `self`,
+since the closure reads them when it is called. What a `mutates captures` closure changes is not used at all while it lives.
 
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or

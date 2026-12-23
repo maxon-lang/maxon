@@ -9,7 +9,7 @@ category: type-system
 
 ## Documentation
 
-A match binding of a payload is a `let`, a read-only place whatever the scrutinee is: a `var` or `let` local, a union-typed parameter, a union constructed at the `match` or the result of a call. Assigning to it is `E2013` (`'value' is a let and cannot be reassigned`), and so is writing a field of a payload record through it, calling a `mutates self` method on it, or passing it to a `mutates` parameter: the binding borrows part of the match subject and cannot be changed. A new payload is a new case assigned to the union.
+A match binding of a payload that lacks `mutates` is a read-only place whatever the scrutinee is: a `var` or `let` local, a union-typed parameter, a union constructed at the `match` or the result of a call. Assigning to it is `E2013`, and so is writing a field of a payload record through it, calling a `mutates self` method on it, or passing it to a `mutates` parameter. Where the subject is a place the function may change, `mutates` before the name lends the payload to be changed in place (the spec of `match-mutates`).
 
 ## Tests
 
@@ -393,7 +393,7 @@ end 'main'
 ```
 
 <!-- test: error.a-var-union-from-a-call-has-no-writable-payload-binding -->
-A `var` holding a call's result gives no writable payload binding either: calling a `mutates self` method on the binding is refused (E2013), the same as for a union constructed in place.
+A `var` holding a call's result gives no writable payload binding without `mutates` either: calling a `mutates self` method on the binding is refused (E2013), the same as for a union constructed in place.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -433,7 +433,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:29:19: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/mutable-enums/error.a-var-union-from-a-call-has-no-writable-payload-binding.maxon:29:19: 'c' cannot be changed because 'c' is bound without 'mutates', which only reads the payload; write 'mutates c' in the pattern to change the payload in place
 ```
 
 <!-- test: error.a-let-union-from-a-call-has-no-writable-payload-binding -->

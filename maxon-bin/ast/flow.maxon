@@ -43,6 +43,59 @@ export function lendsElementWritably(t Tree, st NodeID) returns bool
 	return forStmtIsParallel(t, id: st) or forStmtIsMutates(t, id: st)
 end 'lendsElementWritably'
 
+// lentToChange is whether the variable v is lent a place to change, so that a write through it is a write of that place: the
+// variable of a loop that lends it each element (lendsElementWritably), or a payload that a match arm binds with 'mutates'.
+export function lentToChange(t Tree, v LocalEntry) returns bool
+	if isMutatesBinding(t, v: v) then return true
+	return t.kindOf(v.definedAt) == NodeKind.forStmt and lendsElementWritably(t, st: v.definedAt)
+end 'lentToChange'
+
+// isMutatesBinding is whether the variable v is a payload that a match arm binds with 'mutates'.
+export function isMutatesBinding(t Tree, v LocalEntry) returns bool
+	return t.kindOf(v.definedAt) == NodeKind.patternBinding and patternBindingIsMutates(t, id: v.definedAt)
+end 'isMutatesBinding'
+
+// lendsName is whether the arm binds name to a payload with 'mutates'.
+export function lendsName(t Tree, arm NodeID, name String) returns bool
+	for binding in mutatesBindings(t, arm: arm) 'bindings'
+		if patternBindingName(t, id: binding) == name then return true
+	end 'bindings'
+	return false
+end 'lendsName'
+
+// casePatterns are the patterns of the arm that name a case, the ones that bind payloads.
+export function casePatterns(t Tree, arm NodeID) returns NodeIDList
+	var out = NodeIDList.create(0)
+	let patterns = matchArmPatternsRef(t, id: arm)
+	for i in 0 upto t.listLen(patterns) 'patterns'
+		let pattern = t.listAt(patterns, index: i) as NodeID
+		if patternForm(t, id: pattern) == PatternKind.patCase then out.push(pattern)
+	end 'patterns'
+	return out
+end 'casePatterns'
+
+// mutatesBindings are the bindings that the patterns of the arm write 'mutates' before.
+export function mutatesBindings(t Tree, arm NodeID) returns NodeIDList
+	var out = NodeIDList.create(0)
+	for pattern in casePatterns(t, arm: arm) 'patterns'
+		let bindings = patternBindingsRef(t, id: pattern)
+		for j in 0 upto t.listLen(bindings) 'bindings'
+			let binding = t.listAt(bindings, index: j) as NodeID
+			if patternBindingIsMutates(t, id: binding) then out.push(binding)
+		end 'bindings'
+	end 'patterns'
+	return out
+end 'mutatesBindings'
+
+// lendsAnyPayload is whether an arm of the match whose core is core binds a payload with 'mutates'.
+export function lendsAnyPayload(t Tree, core NodeID) returns bool
+	let arms = matchCoreArmsRef(t, id: core)
+	for i in 0 upto t.listLen(arms) 'arms'
+		if mutatesBindings(t, arm: t.listAt(arms, index: i) as NodeID).count() > 0 then return true
+	end 'arms'
+	return false
+end 'lendsAnyPayload'
+
 // memberCallee is the callee of the call, where it is a member expression, `owner.name(...)`; none for any other node.
 export function memberCallee(t Tree, call NodeID) returns Option with NodeID
 	if t.kindOf(call) != NodeKind.callExpr then return Option.none

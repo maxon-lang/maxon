@@ -122,21 +122,31 @@ function roundVerdict(options FuzzOptions, seed Count, library String, calmed pr
 	return errorVerdict(unitsRun(options, source: program.source, runs: false), units: asWritten)
 end 'roundVerdict'
 
-// ownershipRefusals is what the check made of the cases of a program: in one check, or in two where some case is refused late
-// and another at once, the latter's error keeping the check from reporting the former's.
+// RoundCalms are, by check of a program, the numbers of the cases calmed in it.
+typealias RoundCalms = Array with project.CountList
+
+// ownershipRefusals is what the check made of the cases of a program: in one check for each stage that a case is refused at
+// (fuzz.RefusalStage), the cases refused at the others calmed, since an error of one keeps a later one from reporting.
 function ownershipRefusals(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, mutates tally UnitTally) returns UnitVerdict
-	var late = project.CountList.create(0)
-	var atOnce = project.CountList.create(0)
-	for unit in program.cases 'cases'
-		if unit.refusedLate() 'late'
-			late.push(unit.unitNumber())
-		end 'late' else if unit.refused() 'now'
-			atOnce.push(unit.unitNumber())
-		end 'now'
-	end 'cases'
-	if late.count() == 0 or atOnce.count() == 0 then return checkedVerdict(options, source: program.source, units: program.cases, tally: tally)
-	var verdict = roundVerdict(options, seed: seed, library: library, calmed: late)
-	verdict.join(roundVerdict(options, seed: seed, library: library, calmed: atOnce))
+	var rounds = RoundCalms.create(0)
+	for stage in fuzz.RefusalStage.allCases 'stages'
+		var others = project.CountList.create(0)
+		var present = false
+		for unit in program.cases 'cases'
+			if not unit.refused() then continue 'cases'
+			if unit.refusalStage() == stage 'own'
+				present = true
+			end 'own' else 'other'
+				others.push(unit.unitNumber())
+			end 'other'
+		end 'cases'
+		if present then rounds.push(others)
+	end 'stages'
+	if rounds.count() <= 1 then return checkedVerdict(options, source: program.source, units: program.cases, tally: tally)
+	var verdict = UnitVerdict.explainedBy(project.CountList.create(0))
+	for calmed in rounds 'rounds'
+		verdict.join(roundVerdict(options, seed: seed, library: library, calmed: calmed))
+	end 'rounds'
 	return truthVerdict(verdict, units: program.cases, tally: tally)
 end 'ownershipRefusals'
 

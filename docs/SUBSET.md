@@ -80,7 +80,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   and `a upto b` (see "Iteration"), `as` casts, error enums, `throw`, `throws E`, `try e`,
   `try e otherwise ...` and `try` blocks (see "Errors of the program"), calls with Maxon's
   positional-then-labelled arguments (a label may be a keyword: `File.rename(from, to: dest)`), parameter conventions (`mutates`, `consumes`, `sets`), `x.clone()`,
-  `.name`/`.ordinal`/`.rawValue`, `match consumes x`. There is no subscript: an element is read with `get` and written with
+  `.name`/`.ordinal`/`.rawValue`, `match consumes x`, payload bindings `case(mutates p)`. There is no subscript: an element is read with `get` and written with
   `set`, as in Maxon, and `a[i]` is a syntax error.
 - A keyword may be a name where Maxon takes one as a declared name and nothing else can stand: the name of a function, a
   method or an interface's requirement, a parameter's name (a closure's too), an argument's label and a member after `.`, so
@@ -756,10 +756,17 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   of a temporary, which is dropped when its statement ends, are not moved out either (`E3901`); `clone()` is the fix for
   all of them. A read of an element, `get`, `first`, `last` and a cursor's `peek`, lends it where it is,
   since the collection still owns it: a copy is explicit, `.clone()`, and a value that owns nothing is read as a value
-  (`total + try a.get(i)`), so the element needs no `Copyable`. A match binding also cannot
-  be assigned, and the subject cannot be assigned, moved or passed `mutates` while the arm runs (`E3186`). There are no
+  (`total + try a.get(i)`), so the element needs no `Copyable`. A match binding with no `mutates`
+  also cannot be assigned, and the subject cannot be assigned, moved or passed `mutates` while the arm runs (`E3186`). There are no
   local projection bindings (`mutates r = a.f`): borrows exist only as parameters, match bindings, call arguments, the
   results of functions that return a borrowed place, and a `let` bound to one (below).
+- **A match arm can lend a payload to change.** `port(mutates p)` binds the payload where it lies in the subject, so
+  `p.wait()` changes it there and `p = v` writes it, a scalar payload too. The subject is a place the function may change
+  (`E2013`) and is not used in that arm, read or written (`E3186`), though a field beside it is, assigned as well as read
+  (`self.k = p.waits` in a match on `self.link`); `p` is not moved out, though `exchange` swaps it.
+  `self` may be the subject in a `mutates self` method, and the change reaches the caller's value whichever way the union
+  is held, through an interface value too: a `mutates self` method of a union held as one value, or of a String, takes
+  `self` by address.
 - **A function can return a borrowed place.** `typeEntry(tt TypeSlot, reads TypeTable, t TypeID) returns borrowed
   TypeEntry` gives a place of type `TypeEntry` that it borrows from its arguments, where `returns TypeEntry` gives a
   value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.
@@ -952,7 +959,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
 - **Exclusivity.** A place is a local or parameter followed by field selections and element selections (what `a.get(i)`
   lends, see "Primitives"), and two places overlap when one is a prefix of the other (`a` and `a.f`; `a.f` and `a.g` do
   not; two elements of `a` do, for every index; the variable of a `for mutates` is an element of the array it walks,
-  see "Iteration"). An argument passed `mutates`, `consumes` or `sets`
+  see "Iteration"; a `mutates` match binding is a payload of its subject, apart from the others of its case). An argument passed `mutates`, `consumes` or `sets`
   must not overlap any other argument of the call, receiver included (`E3186`). The rule applies to every
   argument that names a place, scalars too, except that a value a `consumes` parameter copies (a scalar or a frozen
   value) is read there as a `let` argument is, so `m.upsert(i, value: i)` is fine, and a value that owns nothing (a
@@ -968,10 +975,13 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   changes an overlapping place is refused too (`E3186`), except for two holds that a change leaves where they are:
   `self` whole held as an argument (`self.captureOf(try self.stop())`), never a place lent from it, which the change may
   replace (`self.show(self.firstName(), n: self.stop())` is refused), and a field `self.f` held as the target of an
-  assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No call replaces `self` (it is never assigned, and is
-  passed `mutates` only as a receiver), so its box and its field's slot stay put, and the read or the store after the call sees
-  what the call left, as maxon's order has it; a move out of either is still refused (`check.keepsItsPlace`, and the
-  interpreter's windows leave out the receiver of the frame that runs). An operand is evaluated to a value before a later operand's
+  assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No method replaces a record or an `Array` that is
+  `self` (it is never assigned, and is passed `mutates` only as a receiver), so its box and its field's slot stay put, and the
+  read or the store after the call sees what the call left, as maxon's order has it; a move out of either is still refused
+  (`check.keepsItsPlace`, and the interpreter's windows leave out the receiver of the frame that runs). A method may replace
+  what a union's `self` holds, through a payload its match binds with `mutates`, and a String's is taken as one it may, so the
+  first hold leaves such a `self` alone only as the receiver of a `mutates self` method, and an `extension` of an interface,
+  whose `self` may be a union, is held to the same (`check.methodsReplaceSelf`). An operand is evaluated to a value before a later operand's
   `mutates` access begins, left to right, so an operand that only reads the place first, `sum(s.byteLength(), b: put(s))`
   or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned
@@ -1187,7 +1197,11 @@ never copies what it captures on its own:
 | a borrow: a `let`, `mutates` or `sets` parameter, `self` in a method, a match binding, the variable of a loop over a collection, or what an enclosing closure captured | **borrowed** by the closure, which holds the borrowed reference and neither copies nor drops it, so the closure sees every later change to the value's parts |
 | in a mutating closure (one written for a type that `mutates captures`), a variable that can be changed: a `var`, a `mutates` parameter, `mutates self` | **borrowed to be changed**: the closure holds the variable's address and its writes are the variable's |
 
-In a mutating closure, what the closure owns (a scalar it copied, a local that moved in) is its own state: the body
+A scalar that is lent to be changed (a `mutates` match binding, the variable of a `for mutates` or a parallel loop) is copied
+too, and a mutating closure only reads the copy, whose change would never reach the place: changing it is `E2013`, as for a
+binding that is a record.
+
+In a mutating closure, what the closure owns (any other scalar it copied, a local that moved in) is its own state: the body
 changes it in place, as a `mutates` parameter, the value lives in the closure, and each call sees the writes of the one
 before, so a function may return a counter (`let count = 0 as Count` and `function() gives increment(count)`). Replacing
 it drops the value it held. Such a closure borrows nothing because of that state and may escape; one that also borrows to
@@ -1217,11 +1231,15 @@ is to declare it `consumes`, which `maxon fix` writes: a `consumes` parameter re
 hold, which may be stored and shared.
 
 While a function value that borrows lives (the scope of the local it is bound to, or the rest of the call it is an
-argument of), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced as
-a whole, which only a `mutates` or `sets` parameter could be, though its parts may change, and a variable that a mutating
-closure changes may not be read, changed, moved or captured again by anything else. Within one call, a closure argument
-that borrows a place may not be passed beside an earlier argument that passes that place `mutates`, `consumes` or `sets`,
-and one that changes it beside any earlier argument that names it.
+argument of), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced
+as a whole, or changed by a method or a `mutates` argument that takes the whole, though its parts may change, and a
+variable that a mutating closure changes may not be read, changed, moved or captured again by anything else, `self`
+among them, named or by a field. What can be replaced is a `mutates` or `sets` parameter, a variable lent a place to
+change (a `mutates` match binding, the variable of a `for mutates` or a parallel loop), and the `self` of a union, a
+String or an `extension` of an interface (`check.mayBeReplaced`); the `self` of a record or an `Array` stays where it
+is, so its methods may be called. Within one call, a closure argument that borrows a place may not be passed beside an
+earlier argument that passes that place `mutates`, `consumes` or `sets`, and one that changes it beside any earlier
+argument that names it.
 
 **Ownership of a function value.** A closure of a type without `mutates captures` is immutable, so its value is never
 moved: binding it, storing it, passing it to `consumes` and returning it give another value that shares the closure (the
@@ -1733,7 +1751,7 @@ end 'main'
   has ended, unless the tuple holds an interface value, which may be the box of a variable of the caller's: then it is copied
   too. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a match's payload, are read where
   they lie, and the variable of a `for mutates` or of a
-  `parallel` loop is the element itself, which a write through it changes. A tuple in a lent tuple, which another call lends (`return (turned(p), n)`), has an area of its own inside the
+  `parallel` loop is the element itself, as a `mutates` match binding is the payload, which a write through it changes. A tuple in a lent tuple, which another call lends (`return (turned(p), n)`), has an area of its own inside the
   caller's (`maxon-bin/ir/lenttuples.maxon`), which the function fills too, at every depth. A record literal of lent places is
   not lent: a borrowed record is one a parameter holds.
 
@@ -1836,7 +1854,8 @@ names the type and the function. Every copy decision goes through it:
   `E3919` there says (the spec conversion does the first for a socket's arms, `tools/convert/sockets.maxon`). A function whose locals all have
   `Droppable` does no more than one length check per scope and per join.
 - `match consumes x` moves an owned `x` into the match and each arm owns the payload it binds, where a plain `match`
-  borrows the payload from `x`. Lowering moves each payload out of the box with `moveat` and drops the box alone.
+  borrows the payload from `x`, or lends it to be changed with `case(mutates p)`, a marker that a consuming match refuses
+  since its arm owns the payload. Lowering moves each payload out of the box with `moveat` and drops the box alone.
 - `exchange(place, value: v)` moves `v` into a place (`mutates`) and gives back what was there, so a place that holds
   a value that cannot be dropped can still be replaced.
 - **Closures.** A closure drops what it owns with its last copy, so a value it owns must be `Droppable` (`E3919`); what it
@@ -3171,7 +3190,8 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
   value, or the `current()` or `advance()` of one that is its own cursor, is `E3197` where that method takes its receiver
   as anything but `let`, and a change through the variable of any loop over it, or
   through what a method lends from it, is `E3197` where it changes it. So is a change of frozen contents selected from,
-  or lent out of, a place that a call lends, and a `mutates self` method returns none of them (`E3926`). The type system tells a frozen value from its contents by the type `frozen with T`: a value
+  or lent out of, a place that a call lends, and a `mutates self` method returns none of them (`E3926`). A `mutates` match binding over the contents is
+  `E3197`. The type system tells a frozen value from its contents by the type `frozen with T`: a value
   where `frozen with T` is wanted, or the reverse, is `E3005`, whose `fix` writes `freeze(...)`, or `thaw(...)` when the
   contents can be copied. A
   place's path gains a step into the contents (`maxon-bin/check/paths.maxon`), and every rule about places, borrows and exclusivity applies

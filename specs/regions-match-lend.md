@@ -398,9 +398,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:21:16: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:29:22: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
-error E2013: <fragment>:29:29: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-an-arm-binding-is-refused.maxon:21:16: 'x.n' cannot be changed because 'x' is bound without 'mutates', which only reads the payload; write 'mutates x' in the pattern to change the payload in place
+error E3186: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-an-arm-binding-is-refused.maxon:29:22: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-an-arm-binding-is-refused.maxon:29:29: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-refused -->
@@ -439,9 +439,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:20:17: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:29:17: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
-error E2013: <fragment>:29:25: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-refused.maxon:20:17: 'x.n' cannot be changed because 'x' is bound without 'mutates', which only reads the payload; write 'mutates x' in the pattern to change the payload in place
+error E3186: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-refused.maxon:29:17: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-refused.maxon:29:25: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-beside-an-arm-binding-that-is-the-receiver-is-refused -->
@@ -480,9 +480,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:15:17: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E2013: <fragment>:29:17: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:29:27: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-an-arm-binding-that-is-the-receiver-is-refused.maxon:15:17: 'x.n' cannot be changed because 'x' is bound without 'mutates', which only reads the payload; write 'mutates x' in the pattern to change the payload in place
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-an-arm-binding-that-is-the-receiver-is-refused.maxon:29:17: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-an-arm-binding-that-is-the-receiver-is-refused.maxon:29:27: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-by-reference-pass-of-the-matched-variable-to-a-function-value-in-a-binding-arm-is-refused -->
@@ -524,8 +524,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:20:16: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:32:19: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-by-reference-pass-of-the-matched-variable-to-a-function-value-in-a-binding-arm-is-refused.maxon:20:16: 'x.n' cannot be changed because 'x' is bound without 'mutates', which only reads the payload; write 'mutates x' in the pattern to change the payload in place
+error E3186: specs/regions-match-lend/a-by-reference-pass-of-the-matched-variable-to-a-function-value-in-a-binding-arm-is-refused.maxon:32:19: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-read-only-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-accepted -->
@@ -672,8 +672,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:31:17: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:41:24: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-by-reference-pass-of-the-matched-variable-to-an-interface-method-in-a-binding-arm-is-refused.maxon:31:17: 'x.n' cannot be changed because 'x' is bound without 'mutates', which only reads the payload; write 'mutates x' in the pattern to change the payload in place
+error E3186: specs/regions-match-lend/a-by-reference-pass-of-the-matched-variable-to-an-interface-method-in-a-binding-arm-is-refused.maxon:41:24: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-read-only-lend-of-the-matched-variable-to-an-interface-method-beside-an-arm-binding-is-accepted -->
@@ -1490,8 +1490,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:20:16: 't' borrows part of the match subject and cannot be changed; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:28:22: 's' is borrowed by a binding of an enclosing match on 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-a-binding-path-is-refused.maxon:20:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
+error E3186: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-a-binding-path-is-refused.maxon:28:22: 's' is borrowed by a binding of an enclosing match on 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-match-over-a-plain-union-leaves-the-variable-readable-in-an-arm -->
@@ -1749,8 +1749,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:20:16: 't' borrows part of the match subject and cannot be changed; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3186: <fragment>:29:22: 's' is borrowed by a binding of an enclosing match on 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
+error E2013: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-a-binding-in-a-gives-arm-is-refused.maxon:20:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
+error E3186: specs/regions-match-lend/a-writing-lend-of-the-matched-variable-beside-a-binding-in-a-gives-arm-is-refused.maxon:29:22: 's' is borrowed by a binding of an enclosing match on 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-consumed-isolated-union-from-a-co-owned-holder-releases-its-payloads-once -->

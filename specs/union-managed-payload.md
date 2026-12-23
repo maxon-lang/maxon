@@ -560,7 +560,7 @@ end 'main'
 <!-- test: discard-managed-field -->
 A `_` discard of a managed field binds nothing and does not consume: the union is dropped at scope exit and the discarded String is freed with it.
 
-The discard is PARTIAL (`text(_, tag)`), and it has to be: an all-discard list (`text(_)`) is `E3081`, and the bare case name is the only spelling of "ignore every payload" (`match-payload-discard-bindings.md`), which is the case directly above.
+The discard is partial (`text(_, tag)`): the arm binds one payload beside it. The bare case name, which binds none, is the case directly above.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

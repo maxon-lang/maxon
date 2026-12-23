@@ -1132,9 +1132,14 @@ function main() returns ExitCode
 		failure(c, msg) then print("{c}: {msg}\n")
 		pending then print("waiting\n")
 	end 'handle'
-	// A payload binding is a `let`; a new payload is a new case
+	// A payload binding is a `let`; `mutates` lends the payload to change
 	var box = Result.success(10)
-	box = Result.success(42)
+	match box 'bump'
+		success(mutates v) then v = 42
+		failure(c, _) then print("{c}\n")
+		pending then print("waiting\n")
+	end 'bump'
+	box = Result.failure(500, message: "gone") // a new case is assigned whole
 	// Create from name; a case that carries a payload takes it after the name
 	let c = Result.fromName("success", 42)
 	print("{Direction.north.opposite().name}\n")
@@ -1143,6 +1148,8 @@ end 'main'
 ```
 
 Union values cannot be compared with `==` or `!=` (error E3066). Use `match` to inspect them. This prevents bugs when new cases are added.
+
+An arm that writes `case(mutates p)` changes that payload in place: its subject is a place the function may change (E2013), and the arm does not use the subject (E3186).
 
 ### Struct-Backed Unions
 
@@ -1359,7 +1366,7 @@ end 'main'
   reading an element and passing the frozen value to a `let` parameter of the type it holds all work. Assigning through
   it, a `mutates` argument, a `mutates self` or `consumes self` method, or a `consumes` parameter is **E3197**; taking a
   part out of it is E3901. Its elements are its contents: a `for mutates` over it, or a change through a loop's variable
-  or through what `get` lends from it, is **E3197**.
+  or through what `get` lends from it, is **E3197**, as is a `mutates` match binding over it.
 - A frozen value and its contents are different types: a value where `frozen with T` is wanted, or the reverse, is E3005
   (a conditional or match that joins frozen and fresh data is E3005 too).
 - `clone()` of a frozen value is a `share`; `thaw` gives a mutable copy. There is one count per frozen value, so no cycle

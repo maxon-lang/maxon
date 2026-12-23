@@ -144,11 +144,15 @@ function execFieldAddr(mutates vm Vm, x ir.Instr) throws Halt
 	let what = "taking the address of a field"
 	let c = try fieldOf(vm, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x), what: what)
 	try requireAddressed(vm, c: c, what: what)
-	let holder = vm.h.cellHolderAt(c)
-	// An address into a frame area or a frame box is as old as the reference it is taken through.
-	let version = versionOf(vm.num(ir.fieldAddrObj(x))) if vm.h.oStampsAt(holder) != 0 else vm.h.oVersionAt(holder)
-	vm.setAddress(x.dst, c: c, version: version)
+	vm.setAddress(x.dst, c: c, version: addressVersion(vm, c: c, through: vm.num(ir.fieldAddrObj(x))))
 end 'execFieldAddr'
+
+// addressVersion is the version of an address of the cell c taken through a reference whose number is through: an address
+// into a frame area or a frame box is as old as that reference.
+function addressVersion(vm Vm, c Count, through ir.Word) returns Count
+	let holder = vm.h.cellHolderAt(c)
+	return versionOf(through) if vm.h.oStampsAt(holder) != 0 else vm.h.oVersionAt(holder)
+end 'addressVersion'
 
 // addressIsValid is whether the cell an address names is still there: the structure that holds it must be alive and unchanged
 // since the address was taken, and the frame of a slot must not have returned.
@@ -515,6 +519,12 @@ function execCall(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try enterCall(vm, f: f, callee: callee, start: ir.callArgsStart(x), from: 0, count: ir.callArgsCount(x), dst: x.dst as ir.Word, err: err)
 end 'execCall'
 
+// passAddress passes the address of the cell c, a word of a box, as the next argument of the call being made.
+function passAddress(mutates vm Vm, c Count, through ir.Word)
+	vm.argN.push(versionWord(addressVersion(vm, c: c, through: through)))
+	vm.argR.push(addressWord(c))
+end 'passAddress'
+
 // passArguments passes the arguments of the pool from start + from up to start + count after the arguments already passed,
 // each at its index among them, which together must not overlap where the callee changes one.
 function passArguments(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count) throws Halt
@@ -713,7 +723,8 @@ function tableOf(mutates vm Vm, o Count, version ir.Word, what String) returns C
 end 'tableOf'
 
 // execCallWitness calls the method of the table of an interface value: the receiver is the value the box holds, lent
-// or moved out of the box, which is then freed, as the method takes it.
+// or moved out of the box, which is then freed, as the method takes it, or the address of the value's place for a method
+// that takes 'self' by address.
 function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let start = ir.callWitnessArgsStart(x)
 	let count = ir.callWitnessArgsCount(x)
@@ -736,9 +747,14 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	clearArguments(vm)
 	try requirePlaceHeld(vm, c: c, what: what)
 	raceCell(vm, c: c, write: conv == ir.ReceiverConv.receiverMoved)
-	let number = try numberRead(vm, c: c, version: version, what: what)
-	vm.argN.push(number)
-	vm.argR.push(vm.h.cellWords.rAt(c))
+	if vm.prog.fnSelfByAddressAt(callee) 'place'
+		try requireAddressed(vm, c: c, what: what)
+		passAddress(vm, c: c, through: version)
+	end 'place' else 'value'
+		let number = try numberRead(vm, c: c, version: version, what: what)
+		vm.argN.push(number)
+		vm.argR.push(vm.h.cellWords.rAt(c))
+	end 'value'
 	if conv == ir.ReceiverConv.receiverMoved 'moved'
 		if vm.h.refOf(c) != 0 'object'
 			try changed(vm, c: c, o: 0)

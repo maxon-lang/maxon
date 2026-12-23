@@ -314,49 +314,59 @@ type ArrayBox
 	end 'make'
 end 'ArrayBox'
 
-// WriteBack is an element of a byte array that a call takes by address, through a slot that holds it: the slot is written
-// back to the element when the call returns. The element is at index of arr, or, where at is a register, the byte at that
-// address, a place of a byte-sized type that a call lent (lentInByte).
-type WriteBack
-	var box as ArrayBox
-	var arr as Reg
-	var index as Reg
-	var at as Reg
-	var slot as Count
-	// reloads is whether the slot is given the element again instead, the variable of a parallel loop that is lent its element
-	// (parallelElementPlace), whose element the call took by address and may have replaced.
-	var reloads as bool
-
-	static function make(consumes box ArrayBox, arr Reg, index Reg, slot Count) returns WriteBack
-		return WriteBack{box: box, arr: arr, index: index, at: noReg, slot: slot, reloads: false}
-	end 'make'
-
-	static function makeAt(consumes box ArrayBox, at Reg, slot Count) returns WriteBack
-		return WriteBack{box: box, arr: noReg, index: noReg, at: at, slot: slot, reloads: false}
-	end 'makeAt'
-
-	static function makeReload(consumes box ArrayBox, arr Reg, index Reg, slot Count) returns WriteBack
-		return WriteBack{box: box, arr: arr, index: index, at: noReg, slot: slot, reloads: true}
-	end 'makeReload'
+// WriteBack is what a call that took a place by address is owed when it returns, the callee having written the slot it was
+// given or the place itself.
+union WriteBack
+	// The byte at index of arr, an array of bytes, is stored back from the slot.
+	element(box ArrayBox, arr Reg, index Reg, slot Count)
+	// The byte at at, a place of a byte-sized type that a call lent (lentInByte), is stored back from the slot.
+	byteAt(at Reg, slot Count)
+	// The word at address is stored back from the slot.
+	word(address Reg, slot Count)
+	// The tagged word at address, of the case caseIndex, is taken apart into its payload, which the slot holds for the call,
+	// given is the slot's address (fillPlaces), and made of what the slot then holds.
+	retag(address Reg, slot Count, given Reg, caseIndex Count)
+	// The variable at place among the lent places is lent what its place holds again (lend).
+	relend(place Count)
 end 'WriteBack'
 
 typealias WriteBackList = Array with WriteBack
 
-// SlotLoop is a parallel loop over an array whose variable names the slot of each element in turn: the local of the
-// variable, the slots that hold the array and the index, and the array's box, through which an assignment to the variable
-// stores into the element.
-type SlotLoop
-	var local as ast.LocalID
-	var held as Count
-	var index as Count
-	var box as ArrayBox
+// SubjectPlace is where the subject of a match with an arm that lends a payload lies, which the match finds once, before its
+// dispatch: the slot at holds the union's box, or, for a union held in no box of its own, the address of the place that
+// holds its value or its tagged word, whose writes owe writeBacks.
+type SubjectPlace
+	var at as Count
+	var ty as ast.TypeID
+	var writeBacks as WriteBackList
 
-	static function make(local ast.LocalID, held Count, index Count, consumes box ArrayBox) returns SlotLoop
-		return SlotLoop{local: local, held: held, index: index, box: box}
+	static function make(at Count, ty ast.TypeID, consumes writeBacks WriteBackList) returns SubjectPlace
+		return SubjectPlace{at: at, ty: ty, writeBacks: writeBacks}
 	end 'make'
-end 'SlotLoop'
+end 'SubjectPlace'
 
-typealias SlotLoopList = Array with SlotLoop
+// LentSource is where what a variable is lent lies: an element of an array, whose array and index the slots held and index
+// hold, or the payload at index of the case caseIndex of a match's subject.
+union LentSource
+	element(held Count, index Count, box ArrayBox)
+	payload(subject SubjectPlace, caseIndex Count, index Count)
+end 'LentSource'
+
+// LentPlace is a variable that is lent a place to change (ast.lentToChange): the variable of a loop that lends it each
+// element, or a payload that a match arm binds with 'mutates'. Its slot holds what lies there, of the type ty, and a write
+// through the variable is a write of the place.
+type LentPlace
+	var local as ast.LocalID
+	var slot as Count
+	var ty as ast.TypeID
+	var source as LentSource
+
+	static function make(local ast.LocalID, slot Count, ty ast.TypeID, consumes source LentSource) returns LentPlace
+		return LentPlace{local: local, slot: slot, ty: ty, source: source}
+	end 'make'
+end 'LentPlace'
+
+typealias LentPlaceList = Array with LentPlace
 
 // ChunkErrors is what the failures of a parallel loop's body leave for the loop, as failure says: errorDrop and errorBias
 // are, of an error that is taken, the type that drops it (noType for a word), its bias and what the first failure said of
@@ -439,12 +449,14 @@ type Lowerer
 	// chain is lowered with a loop, and each of its operators makes its blocks before the operators nested in its left
 	// operand do.
 	var operators as OperatorFrameList
-	// writeBacks are the elements of byte arrays that the calls being lowered take by address, each through a slot that
-	// holds it until the call returns.
+	// writeBacks are what the places that the calls being lowered take by address are owed when they return.
 	var writeBacks as WriteBackList
-	// parallelSlots are the parallel loops over arrays around the code being lowered, innermost last: an assignment to the
-	// variable of one stores into the element it is lent.
-	var parallelSlots as SlotLoopList
+	// lentPlaces are the variables lent a place to change around the code being lowered, innermost last.
+	var lentPlaces as LentPlaceList
+	// selfByAddress is whether self, or a mutating closure's capture of it, is the address of the caller's place
+	// (takesSelfByAddress); enclosingSelfByAddress is that of the function a closure's body is made in.
+	var selfByAddress as bool
+	var enclosingSelfByAddress as bool
 	// slotWords are, for each slot of a local that holds a value held in place, how many words it takes, and 0 for any other
 	// slot; slotLent what the slot of a local bound to a lent tuple or interface value holds, and a plain word for any other;
 	// slotAreas the first of the frame boxes of each slot of either, or noArea before its first store.
@@ -493,7 +505,7 @@ type Lowerer
 	var copyables as table.IntMap with bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -508,9 +520,9 @@ type Lowerer
 		return try mergeConds.get(at) otherwise panic("Lowerer.mergeConds: an index past the end")
 	end 'mergeCondAt'
 
-	function parallelSlotAt(at Count) returns borrowed SlotLoop
-		return try parallelSlots.get(at) otherwise panic("Lowerer.parallelSlots: an index past the end")
-	end 'parallelSlotAt'
+	function lentPlaceAt(at Count) returns borrowed LentPlace
+		return try lentPlaces.get(at) otherwise panic("Lowerer.lentPlaces: an index past the end")
+	end 'lentPlaceAt'
 
 	function pendingAt(at Count) returns borrowed PendingDrop
 		return try pending.get(at) otherwise panic("Lowerer.pending: an index past the end")

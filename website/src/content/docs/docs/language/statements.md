@@ -350,7 +350,8 @@ end 'cascade'
 // x == 1 gives 30, x == 2 gives 20
 ```
 
-**Union payloads.** `caseName(a, b)` binds a union case's associated values for that arm:
+**Union payloads.** `caseName(a, b)` binds a union case's associated values for that arm, and
+`caseName(mutates a, b)` lends `a` to be [changed in place](/docs/language/enums-unions/#changing-a-payload-in-place):
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -375,7 +376,7 @@ end 'show'
   multi-line `try`) are **E2049** — call a function instead. Every single-line `try` form is allowed.
 - Arms use bare case names; `Level.trace` in an arm is **E3075**.
 - Discard a binding with `_`: `pair(_, second)`. To ignore all of a case's
-  payload, omit the parentheses (`success then …`); `success(_)` with every binding discarded is an error.
+  payload, omit the parentheses (`success then …`).
 - `and fallthrough` cannot follow `return`.
 
 ## Match Expression

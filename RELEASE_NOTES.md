@@ -170,6 +170,13 @@ it, so its first build with this release reports none of the changes below. `max
 - While a mutating closure that changes `self` lives, nothing else uses `self` written out, whole or a part of it (`E3186`),
   as it was for a bare field and for a `mutates` parameter: `show(function() gives self.renew(), p: self.port)`.
   Fix: read what the call needs into a `let` before the closure is made (`self.port.clone()`), or end the closure first.
+- In a method of a union, or of an extension of `String` or of an interface, a `mutates self` method may replace what `self`
+  holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
+  arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
+  Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`; make the closure after the change.
+- A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
+  changed a copy, and the element kept its value.
+  Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
 - Views, temporaries and the parts of a literal are held as places are. A place lent through a view argument
   (`firstOf(names.slice(..))`) holds the array, so changing it while the result is used is `E3186`; so is a later argument
   that changes what an earlier view or `self.firstName()` holds (`show(names.slice(..), w: wipe(names))`), and a later part
@@ -915,6 +922,8 @@ it, so its first build with this release reports none of the changes below. `max
 - **`SharedSegment.withdraw`** removes the name that a publisher which ended without its drop left behind.
 - **Debugger interfaces on macOS.** `MachTask` drives a debuggee through its Mach task (memory, threads, registers,
   exceptions).
+- A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
+  and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
 
 ### Changed
 

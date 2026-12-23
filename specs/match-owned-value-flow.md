@@ -88,11 +88,8 @@ A constructed String-payload union used directly as the scrutinee, matched with 
 that DISCARDS the String slot: the box AND its String payload free once through the
 cascade on whichever `return` runs.
 
-⚠ The discard is PARTIAL (`text(_, code)`), and it has to be: an all-discard list
-(`text(_)`) is `E3081` — the bare case name is the only spelling of "ignore every
-payload" (`match-payload-discard-bindings.md`). A bare name would not test this at all:
-it carries no binding list, so `declarePayloadBindings`'s discard branch — the code
-that leaves a managed payload in the box for the cascade — would never run.
+The discard is partial (`text(_, code)`), so the arm binds one payload and leaves the managed one in the box for the
+cascade. A bare case name would not test this: it carries no binding list.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

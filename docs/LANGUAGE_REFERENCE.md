@@ -232,7 +232,7 @@ else:
 | `test` | at the top level, followed by a quoted name (see [Testing](#testing)) |
 | `spawn` | followed by a service's factory call (see [Services](#services--spawn)) |
 | `bits` | followed by `(` on the right-hand side of a typealias |
-| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](#parameter-passing)) |
+| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](#parameter-passing)); `mutates` also before a [`for` variable](#changing-elements-in-a-loop-for-mutates) or a [match binding](#changing-a-payload-in-place) |
 | `service`, `parallel` | a service declaration and a parallel loop (see [Concurrency](#concurrency)) |
 | `freeze`, `share`, `thaw` | built-in operations on frozen values (see [Frozen Values](#frozen-values)) |
 | `requires` | a precondition of a function, or a `while` invariant |
@@ -3007,14 +3007,12 @@ literal passed for a `float` payload widens to the float: `Reading.celsius(21)` 
 
 ### Payload Declarations
 
-Every payload is a `let`: it is never reassigned for the whole life of the value, like a `let` field, and
-assigning to a match binding of it is **E2013** (`'callee' is a let and cannot be reassigned`). A match
-binding is a read-only place: a field store into it, a `push` on the array it holds, a `mutates self` method
-on it or passing it to a `mutates` parameter is **E2013** too, whose message says the binding borrows part of the match
-subject and cannot be changed. To change what a payload holds, copy it into a
-`var` (`var x = p.clone()`) and assign the union a new case with it; to give a union a new payload, assign the
-union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
-a value type.
+A payload is declared by its name and type. A match binding of it is a `let`: assigning it is **E2013**
+(`'callee' is a let and cannot be reassigned`). The binding is a read-only place: a field store into it, a `push` on the
+array it holds, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013** too, whose message says
+the binding borrows part of the match subject and cannot be changed. To change a payload where it lies, mark the binding
+`mutates` ([Changing a Payload in Place](#changing-a-payload-in-place)); to give a union a new case, assign it one:
+`b = Box.full(42)`. A union whose payloads are all value types is itself a value type.
 
 ```maxon
 typealias Weight = int(0 to 100)
@@ -3040,8 +3038,8 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 - The number of bindings matches the case's payload fields.
 - Discard one binding with `_`: `failure(_, message)`.
-- To ignore the whole payload, omit the parentheses: `success then …`. Writing `success(_)` with every
-  binding discarded is an error.
+- To ignore the whole payload, omit the parentheses: `success then …`.
+- `mutates` before a binding lends that payload to be [changed in place](#changing-a-payload-in-place).
 - An `or`-chain can list payload cases bare; their payloads are not accessible in that arm.
 - An arm that binds a payload covers exactly one case: every case in the arm's `or`-chain must bind the
   slots the arm reads, so a binding beside a payload-less or bare case (`stay or walk(dir)`) is **E3129**.
@@ -3051,10 +3049,80 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 ### Payload Bindings
 
-A match binding names the payload the matched union holds, and it is a `let`, a read-only place whatever the
-scrutinee is: writing a field of a payload record in place (`value.count = value.count + 1`) or handing the
-record to a function that writes it is **E2013**. A plain `match` borrows its subject, so an arm that moves a payload out needs `match consumes` (see
-[Ownership and Borrowing](#ownership-and-borrowing)).
+A match binding names the payload the matched union holds. With no marker it is a `let`, a read-only place whatever
+the scrutinee is: writing a field of a payload record in place (`value.count = value.count + 1`) or handing the record to
+a function that writes it is **E2013**. A plain `match` borrows its subject, so an arm that moves a payload out needs
+`match consumes` (see [Ownership and Borrowing](#ownership-and-borrowing)).
+
+### Changing a Payload in Place
+
+`case(mutates name)` lends a payload to the arm to change, with no copy. `name` stands for the payload where it lies in
+the subject: a `mutates self` method, a `mutates` argument or a store into a field changes it there, and `name = value`
+writes `value` into it and drops what it held. A number or other scalar bound so is written through too, where an
+unmarked binding of one is a copy. The marker stands before each binding that changes.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+type Port
+	export var waits as Count
+
+	static function create() returns Port
+		return Port{waits: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.waits = try self.waits + 1 otherwise 0
+	end 'wait'
+end 'Port'
+
+union Link
+	port(p Port)
+	retries(left Count)
+end 'Link'
+
+function advance(mutates link Link)
+	match link 'step'
+		port(mutates p) then p.wait()
+		retries(mutates left) then left = try left - 1 otherwise 0
+	end 'step'
+end 'advance'
+
+function show(link Link)
+	match link 'each'
+		port(p) then print("waited {p.waits}\n")
+		retries(left) then print("{left} left\n")
+	end 'each'
+end 'show'
+
+function main() returns ExitCode
+	var a = Link.port(Port.create())
+	var b = Link.retries(3)
+	advance(a)
+	advance(b)
+	show(a) // waited 1
+	show(b) // 2 left
+	return 0
+end 'main'
+```
+
+- The subject is a place the function may change: a `var`, a `mutates` parameter, `self` in a `mutates self` method, a
+  `var` field, an element or what a call lends to be changed. The marker on a `let`, a temporary or any other read-only
+  place is **E2013**, and on a frozen value **E3197**.
+- A marked arm does not use its subject: reading it, changing it or matching it again there is **E3186**, also where
+  the marked payload is a scalar. A place disjoint from the subject stays usable, to read and to assign (`self.other` in a
+  match on `self.link`). The payloads of one case are separate places, so two marked ones can be passed `mutates` to one call.
+- The subject's place is found once, before the arm is chosen: an arm of a match on
+  `try links.get(i) otherwise panic("no link")` that assigns `i` still writes the element that was matched.
+- A marked binding is not moved out (**E3900**); `exchange(name, value: v)` puts `v` in the payload's place and gives
+  back what it held.
+- Each write takes effect as it is made, so what an arm wrote stays when a `throw`, a `break` or a `return` leaves it.
+- The arms of a `match consumes` own their payloads, and the marker is refused there.
+- In a `mutates self` method, a change of a payload of `self` reaches the caller's value however the union is held, also
+  where the method is called through an interface value. A union held as one value rather than in a box, such as one with
+  a single payload case beside one without, is replaced by such a change, so a `self` of one that is passed by value is
+  not held across a call that changes it: `self.show(self.renew())` is **E3186** where `show` reads its `self`, and allowed
+  where `show` is `mutates self`, which is given the place.
 
 ### Comparing Union Values
 
@@ -3333,8 +3401,8 @@ What a `let` refuses is any change:
   variable, a `match` or `if let` binding and a tuple element bound by `let`. A `let` field is `'version' is a
   let field and cannot be reassigned`. A store into a field of a `let`, or a call of a `mutates self` method on it, is
   **E2013** too, worded for what it does: `'p.n' cannot be changed because 'p' is a let; declare it with 'var'`. A
-  `match` binding that is changed in place says it borrows part of the match subject, and a plain `for` variable says
-  to write `for mutates`.
+  `match` binding with no `mutates` that is changed in place says it borrows part of the match subject, and a plain `for`
+  variable says to write `for mutates`.
 - Passing it to a `mutates` parameter is **E2013** too, because that parameter changes the caller's variable:
   bind it to a `var`.
 - A number, `bool`, enum or `String` held by a `let` cannot change at all, since changing one is reassigning
@@ -3904,7 +3972,13 @@ copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone
 
 A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is
 `mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
-[Ownership and Borrowing](#ownership-and-borrowing)).
+[Ownership and Borrowing](#ownership-and-borrowing)). A write to its copy of a scalar that a `mutates` match binding or a
+`for mutates` lends is **E2013** too, since the place it is lent from would never see it.
+
+While a closure lives, what it borrows is not replaced: a `mutates` parameter, a `mutates` match binding, the variable of a
+`for mutates`, or the `self` of a union, which a method of the union may replace, is not assigned, passed `mutates` or
+changed by a method of its own (**E3186**). Its fields may change, and so may the parts of a record's or an array's `self`,
+since the closure reads them when it is called. What a `mutates captures` closure changes is not used at all while it lives.
 
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
@@ -4699,7 +4773,8 @@ end 'cascade'
 // x == 1 gives 30, x == 2 gives 20
 ```
 
-**Union payloads.** `caseName(a, b)` binds a union case's associated values for that arm:
+**Union payloads.** `caseName(a, b)` binds a union case's associated values for that arm, and
+`caseName(mutates a, b)` lends `a` to be [changed in place](#changing-a-payload-in-place):
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -4724,7 +4799,7 @@ end 'show'
   multi-line `try`) are **E2049** — call a function instead. Every single-line `try` form is allowed.
 - Arms use bare case names; `Level.trace` in an arm is **E3075**.
 - Discard a binding with `_`: `pair(_, second)`. To ignore all of a case's
-  payload, omit the parentheses (`success then …`); `success(_)` with every binding discarded is an error.
+  payload, omit the parentheses (`success then …`).
 - `and fallthrough` cannot follow `return`.
 
 ### Match Expression
@@ -6688,7 +6763,7 @@ Output: `2 shared, 3 in my copy`.
   that takes `mutates self` or `consumes self` is **E3197**, whose fix calls it on `thaw(...)`; taking a part out of it
   is **E3901**. Its elements lie inside it too: a `for mutates` over it is **E3197** at the collection, and so is a
   change through the variable of any loop over it, or of a loop over one of its elements, and a change of what a method
-  such as `get` lends from it.
+  such as `get` lends from it. A match binding marked `mutates` over its contents is **E3197** too.
 - `frozen with T` and `T` are different types: one where the other is wanted is **E3005**, whose fix writes
   `freeze(...)` or `thaw(...)`.
 - `freeze` of a plain value, which is copied freely, is **E3910**. What a frozen value holds must cross between
@@ -7035,12 +7110,12 @@ A parameter's convention is part of a function type: `function(mutates T)` and `
 
 ### `let` Is a Read-Only Place
 
-A `let` local, a `let` field, a `let` parameter and a match binding are never changed through: a store into a field of
-one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the local `var` to
-change it. A temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the
-temporary to a `var` first. `self` is never replaced, but a field of a mutable `self` may be. A `let` field, and every
-place inside it, is read-only in a place that a method lends as well
-([Returning a Borrowed Place](#returning-a-borrowed-place)).
+A `let` local, a `let` field, a `let` parameter and a match binding with no `mutates` are never changed through: a
+store into a field of one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the
+local `var` to change it, and mark the binding `mutates` ([Changing a Payload in Place](#changing-a-payload-in-place)). A
+temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the temporary to a `var`
+first. `self` is never replaced, but a field of a mutable `self` may be. A `let` field, and every place inside it, is
+read-only in a place that a method lends as well ([Returning a Borrowed Place](#returning-a-borrowed-place)).
 
 ### Borrows Are Second-Class
 
@@ -7215,7 +7290,8 @@ end 'main'
 ### Exclusivity: No Two Names Reach One Place
 
 A place is a local or parameter followed by fields and elements; two places overlap when one is a prefix of the other
-(`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). An argument passed
+(`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). The payloads of one case that
+a `match` arm [binds `mutates`](#changing-a-payload-in-place) are places apart from each other. An argument passed
 `mutates`, `consumes` or `sets` must not overlap any other argument of the call, the receiver included (**E3186**).
 A place that an argument, an operand or the target of an assignment still borrows is not changed while the rest of the
 statement is evaluated (**E3186**), and the same holds for a part of a tuple, of a record literal or of a case's payload
@@ -7267,7 +7343,8 @@ end 'take'
 ```
 
 With a plain `match s`, `keep(name)` is **E3900** (`'name' is borrowed, not owned`). While an arm runs, its subject is not
-assigned, moved or passed `mutates` (**E3186**).
+assigned, moved or passed `mutates` (**E3186**), and an arm that binds a payload `mutates` does not read it either
+([Changing a Payload in Place](#changing-a-payload-in-place)).
 
 ### Closures and Coroutines
 
@@ -7518,7 +7595,7 @@ Maxon's old shared-state forms are not in this compiler and will not return: the
 | **E3005** | a frozen value where its contents are wanted, or the reverse |
 | **E3102** | use of a moved value |
 | **E3171** | a frozen value holds what cannot cross between threads |
-| **E3186** | two arguments reach one place, or a place is changed while it is lent |
+| **E3186** | two arguments reach one place, a place is changed while it is lent, or a `match` subject is used in an arm that binds a payload `mutates` |
 | **E3197** | a change or a consuming call through a frozen value |
 | **E3900** | a borrowed value moved to where it would be owned |
 | **E3901** | a part moved out of a value that stays in use (an element, a frozen value's contents, a temporary) |

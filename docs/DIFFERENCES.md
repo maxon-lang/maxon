@@ -1870,11 +1870,14 @@
   range, a view, a String, a cursor, a table's keys, a drain or a temporary is `E3990`. The loop holds the array, or what
   the call lends from, while the body runs, so a body that changes it is `E3186`, naming the loop's hold. maxon infers the writability; minimaxon writes it,
   as it writes `mutates self`, and the conversion's `fix` adds the marker where a converted loop's body changes its element.
-- **A `let` is a read-only place**: a `let` local, a `let` field, a `let` parameter and a match binding are not changed
-  through, by a store into a field of it, a `mutates` method or a `mutates` argument (`E2013`), where maxon's `let`
-  only forbids rebinding the name and the record it names is written through it. A `let` field, and every place inside
-  it, stays read-only in what a method lends (see "Returning a Borrowed Place" in LANGUAGE_REFERENCE.md). `fix` declares
-  a `let` local `var` where that is enough.
+- **A match arm marks the payload it changes: `port(mutates p)`.** maxon's patterns take no marker. Here `mutates` before
+  a binding lends the payload to change, a scalar too: `p = v` writes into the subject, a place the function may change
+  (`E2013`), which the arm does not use, read or written (`E3186`). `match consumes` refuses the marker.
+- **A `let` is a read-only place**: a `let` local, a `let` field, a `let` parameter and a match binding with no `mutates`
+  are not changed through, by a store into a field of it, a `mutates` method or a `mutates` argument (`E2013`), where
+  maxon's `let` only forbids rebinding the name and the record it names is written through it. A `let` field, and every
+  place inside it, stays read-only in what a method lends (see "Returning a Borrowed Place" in LANGUAGE_REFERENCE.md).
+  `fix` declares a `let` local `var` where that is enough.
 - **A temporary is not changed** by a `mutates self` method or a `mutates` argument (`E2013`), as in Swift and Hylo,
   where maxon changes the temporary and drops it: `X509Reader.over(b).sequenceElements()`. `fix` (kind `bind`) binds it to a
   `var` on the line before its statement (`var x509Reader = X509Reader.over(b)`, then `x509Reader.sequenceElements()`),

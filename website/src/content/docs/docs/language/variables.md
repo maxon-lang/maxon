@@ -103,8 +103,8 @@ What a `let` refuses is any change:
   variable, a `match` or `if let` binding and a tuple element bound by `let`. A `let` field is `'version' is a
   let field and cannot be reassigned`. A store into a field of a `let`, or a call of a `mutates self` method on it, is
   **E2013** too, worded for what it does: `'p.n' cannot be changed because 'p' is a let; declare it with 'var'`. A
-  `match` binding that is changed in place says it borrows part of the match subject, and a plain `for` variable says
-  to write `for mutates`.
+  `match` binding with no `mutates` that is changed in place says it borrows part of the match subject, and a plain `for`
+  variable says to write `for mutates`.
 - Passing it to a `mutates` parameter is **E2013** too, because that parameter changes the caller's variable:
   bind it to a `var`.
 - A number, `bool`, enum or `String` held by a `let` cannot change at all, since changing one is reassigning

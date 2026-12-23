@@ -1,5 +1,5 @@
 // What the ownership pass knows of a place: a local followed by the selections from it. Two fields overlap when they
-// are the same field. Every element overlaps every other element of the same collection, whatever their indexes say,
+// are the same field, and so do two payloads of a union's case, which is what a 'mutates' binding is lent. Every element overlaps every other element of the same collection, whatever their indexes say,
 // because two indexes cannot be told apart before the program runs. The contents of a frozen value are one place, and an
 // immutable one. A place a call lends lies somewhere in its receiver, which the caller does not know: it overlaps every
 // part of the receiver.
@@ -9,6 +9,7 @@ enum StepKind
 	stepElement
 	stepFrozen
 	stepLent
+	stepPayload
 end 'StepKind'
 
 // PathStep is one selection from a value. A field is named by its index in the record it is selected from, which is
@@ -28,6 +29,11 @@ type PathStep
 		return PathStep{kind: StepKind.stepElement, owner: ast.noType, field: 0 as Count, lentBy: 0 as ast.NodeID}
 	end 'element'
 
+	// payload is the payload at the position index of the case that a match arm has found its subject to be.
+	static function payload(index Count) returns PathStep
+		return PathStep{kind: StepKind.stepPayload, owner: ast.noType, field: index, lentBy: 0 as ast.NodeID}
+	end 'payload'
+
 	static function contents() returns PathStep
 		return PathStep{kind: StepKind.stepFrozen, owner: ast.noType, field: 0 as Count, lentBy: 0 as ast.NodeID}
 	end 'contents'
@@ -41,19 +47,15 @@ type PathStep
 	end 'isElement'
 
 	function overlaps(b PathStep) returns bool
-		if kind != b.kind then panic("paths: a field, an element and frozen contents select from the same value")
-		return kind != StepKind.stepField or field == b.field
+		if kind != b.kind then panic("paths: a field, an element, a payload and frozen contents select from the same value")
+		return (kind != StepKind.stepField and kind != StepKind.stepPayload) or field == b.field
 	end 'overlaps'
 
-	// sameField is whether two steps select the same field.
-	function sameField(b PathStep) returns bool
-		return kind == StepKind.stepField and b.kind == StepKind.stepField and field == b.field
-	end 'sameField'
-
-	// sameLend is whether two steps are to what one expression's call lends.
-	function sameLend(b PathStep) returns bool
-		return kind == StepKind.stepLent and b.kind == StepKind.stepLent and lentBy == b.lentBy
-	end 'sameLend'
+	// same is whether two steps select one part: one field, one payload, what one expression's call lends, or an element,
+	// which every other is taken for where the two are of one collection. Frozen contents are no part that two names share.
+	function same(b PathStep) returns bool
+		return kind == b.kind and kind != StepKind.stepFrozen and field == b.field and lentBy == b.lentBy
+	end 'same'
 end 'PathStep'
 
 typealias PathSteps = Array with PathStep
@@ -101,7 +103,7 @@ type AccessPath
 			// What a lend reaches may be any part of what it lends from, so nothing after it tells the two apart, unless both
 			// are what one expression's call lends.
 			let lent = steps.get(i).kind == StepKind.stepLent or q.steps.get(i).kind == StepKind.stepLent
-			if lent and not self.stepAt(i).sameLend(q.stepAt(i)) then return true
+			if lent and not self.stepAt(i).same(q.stepAt(i)) then return true
 			if not steps.get(i).overlaps(q.steps.get(i)) then return false
 		end 'each'
 		return true

@@ -36,6 +36,7 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.handlers = HandlerList.create(0)
 	l.pending = PendingList.create(0)
 	l.writeBacks = WriteBackList.create(0)
+	l.lentPlaces = LentPlaceList.create(0)
 	l.slotWords = Array.create(0)
 	l.slotLent = Array.create(0)
 	l.settledLent = noReg
@@ -54,6 +55,7 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.exitsEmitted = 0 as Count
 	l.mergeConds = Array.create(0)
 	l.selfOwner = noSlot
+	l.selfByAddress = l.enclosingSelfByAddress or takesSelfByAddress(p, ms: ms, f: fn)
 	let locals = functionLocals(l, p: p, ms: ms)
 	declareSlots(l, p: p, ms: ms, ids: locals)
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
@@ -140,8 +142,8 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			try filled.set(slotIndexOf(loc), value: true) otherwise panic("filled: index out of range")
 			try l.b.f.slots.set(slotOf(l, e: loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
-			// tuple or interface value, whose words are no lender's (keepLent). The variable of a loop that lends its element to
-			// change holds the element, which a write through it must reach.
+			// tuple or interface value, whose words are no lender's (keepLent). A variable lent a place to change holds what lies
+			// there, which a write through it must reach.
 			if loc.projected 'borrows'
 				let t = applyType(l, p: p, ms: ms, t: loc.ty)
 				if not bindsToChange(l, p: p, loc: loc) then placeLent(l, slot: slotOf(l, e: loc), content: lentContent(p, ms: ms, t: t))
@@ -160,11 +162,10 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'each'
 end 'declareSlots'
 
-// bindsToChange is whether loc is the variable of a loop that lends it each element to change (ast.lendsElementWritably), the
-// one binding a write goes through: the checker refuses a change through any other local that borrows.
+// bindsToChange is whether loc is a variable that is lent a place to change (ast.lentToChange), the one binding that
+// borrows which a write goes through: the checker refuses a change through any other.
 function bindsToChange(l Lowerer, p ast.Project, loc ast.LocalEntry) returns bool
-	let mi = ast.modIndex(l.fnModule)
-	return loc.definedAt != 0 and p.moduleAt(mi).tree.kindOf(loc.definedAt) == ast.NodeKind.forStmt and ast.lendsElementWritably(p.moduleAt(mi).tree, st: loc.definedAt)
+	return loc.definedAt != 0 and ast.lentToChange(p.moduleAt(ast.modIndex(l.fnModule)).tree, v: loc)
 end 'bindsToChange'
 
 // declareBindings names, for the debug info, each local of the function that a parameter or a slot holds, with its type as
@@ -177,7 +178,7 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let ty = applyType(l, p: p, ms: ms, t: loc.ty)
 		if loc.isParam 'param'
 			let binding = l.b.f.debug.count()
-			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(loc), body: ownBody))
+			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(l, local: loc), body: ownBody))
 			if initialises(loc) then l.b.f.debug.push(DebugEntry.awaited(binding, block: 0, offset: 0))
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
 			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody))
@@ -355,6 +356,7 @@ end 'fieldAddr'
 function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns Reg
 	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
 	let selfLocal = localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin))
+	if isByRef(l, local: selfLocal) then return refRead(l, p: p, ms: ms, loc: selfLocal)
 	return paramReg(l, index: selfLocal.paramIndex, kind: kindOf(l, p: p, ms: ms, t: selfLocal.ty))
 end 'selfReg'
 
@@ -363,7 +365,7 @@ function holderReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if name.local == ast.noLocal then return selfReg(l, p: p, ms: ms)
 	let loc = localEntry(p, module: l.fnModule, id: name.local)
 	if not loc.isCapture then panic("ir: the field '{name.fieldName}' is read through a local that no closure captured")
-	if not isByRef(loc) then return captureRead(l, p: p, ms: ms, loc: loc)
+	if not isByRef(l, local: loc) then return captureRead(l, p: p, ms: ms, loc: loc)
 	return refRead(l, p: p, ms: ms, loc: loc)
 end 'holderReg'
 
@@ -674,6 +676,8 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: l.fn) 'changing'
 		// A place lent to be changed is the address of its word, in 'self' (check.requireLentToChange), or for a value held
 		// in place the address of its words, which is its value.
+		// A 'self' taken by address has a place, which is still not lent: only one held in place is.
+		if l.selfByAddress and p.moduleAt(l.mi).tree.kindOf(ast.throughPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: value)) == ast.NodeKind.selfExpr then refuseSelfLent(l, p: p, ms: ms, e: value)
 		v = match held(l, p: p, ms: ms, t: exprType(p, module: l.module, node: value)) 'holding'
 			heldAddress(_) gives lowerExpr(l, p: p, ms: ms, e: value)
 			heldWord gives wordPlace(l, p: p, ms: ms, e: value)
@@ -806,18 +810,18 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let loc = localEntry(p, module: l.fnModule, id: name.local)
 			let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: value) if loc.isView() else lowerExpr(l, p: p, ms: ms, e: value)
-			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
+			if assignLent(l, p: p, ms: ms, local: name.local, v: v) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
 				settleLent(l, v: noReg)
 				emit(l, i: newStoreSlot(slotOf(l, e: loc), src: v, borrow: owning(regKind(l, v: v))))
 				return
 			end 'view'
-			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'
+			if isByRef(l, local: loc) and isVectorKind(regKind(l, v: v)) 'vector'
 				let addr = refAddress(l, p: p, ms: ms, loc: loc)
 				emit(l, i: newVecStore(addr, src: v))
 				defineParam(l, loc: loc, addr: addr)
-			end 'vector' else if isByRef(loc) 'byRef'
+			end 'vector' else if isByRef(l, local: loc) 'byRef'
 				let addr = refAddress(l, p: p, ms: ms, loc: loc)
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
 					heldAddress(words) then copyToPlace(l, addr: addr, v: v, words: words)
@@ -1092,12 +1096,12 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		ownLocal(l, p: p, ms: ms, slot: slotOf(l, e: sym), t: element)
 	end 'pass'
 	// `for mutates` lends the variable its element to change as a parallel loop's iteration is lent it: an assignment to it
-	// stores into the element, and a call that takes it by address is given the element's place (assignParallelElement,
-	// parallelElementPlace). The checker allows it only over an array.
+	// stores into the element, and a call that takes it by address is given the element's place (LentPlace). The checker
+	// allows it only over an array.
 	let writable = ast.forStmtIsMutates(p.moduleAt(l.mi).tree, id: s)
-	if writable then l.parallelSlots.push(SlotLoop.make(sym.id, held: held, index: index, box: box.clone()))
+	if writable then lendElementTo(l, p: p, ms: ms, local: sym.id, held: held, index: index, box: box.clone())
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: drains)
-	if writable then _ = try l.parallelSlots.pop() otherwise panic("lower: a for mutates ended that was never begun")
+	if writable then _ = try l.lentPlaces.pop() otherwise panic("lower: a for mutates ended that was never begun")
 	stepSlot(l, slot: index)
 	goTo(l, target: top)
 	l.cur = exit
@@ -1120,34 +1124,6 @@ function giveEnumeratedIndex(mutates l Lowerer, p ast.Project, s ast.NodeID, ind
 	let position = load(l, slot: index)
 	emit(l, i: newStoreSlot(slotOf(l, e: localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
 end 'giveEnumeratedIndex'
-
-function lendElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, held Count, index Count, slot Count)
-	let arr = load(l, slot: held)
-	let at = load(l, slot: index)
-	let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
-	settleLent(l, v: elem)
-	emit(l, i: newStoreSlot(slot, src: elem, borrow: owning(regKind(l, v: elem))))
-end 'lendElement'
-
-// assignParallelElement lowers an assignment of v to the variable of a parallel loop over an array, which is lent its
-// element to change as a whole: v replaces the element, which is dropped, and the variable is lent the new one. It is
-// false for any other variable.
-function assignParallelElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, v Reg, loc ast.LocalEntry) returns bool
-	for k in 0 upto l.parallelSlots.count() 'loops'
-		if l.parallelSlotAt(k).local == local 'loop'
-			let box = l.parallelSlotAt(k).box.clone()
-			let held = l.parallelSlotAt(k).held
-			let index = l.parallelSlotAt(k).index
-			let stored = arrayHeld(l, p: p, ms: ms, v: v, t: loc.ty, holder: box.ty)
-			let arr = load(l, slot: held)
-			let at = load(l, slot: index)
-			arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: at, v: stored, checked: false)
-			lendElement(l, p: p, ms: ms, box: box, held: held, index: index, slot: slotOf(l, e: loc))
-			return true
-		end 'loop'
-	end 'loops'
-	return false
-end 'assignParallelElement'
 
 // visitForClusters lowers a for over the grapheme clusters of a String to a loop over byte positions. The String is read
 // once, and the ownership pass keeps the body from changing it. Each cluster is lent to the variable as a view of the
@@ -1243,14 +1219,42 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		end 'holding'
 	end 'factory'
 	let placed = words > 0
-	let kind = cursorKind(l, p: p, ms: ms, s: s, info: info)
+	let currentByAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info.current)
+	let advanceByAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info.advance)
+	// A cursor that is no value of the loop's own and is replaced as it moves on is walked where it lies, the slot holding
+	// its place. A temporary that is replaced so is the slot's own, which drops what the last pass left there.
+	let replaced = not info.hasFactory and (currentByAddress or advanceByAddress)
+	let atPlace = replaced and ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: source)
+	let ownsItself = replaced and not atPlace
+	let cursorTy = cursorType(l, p: p, ms: ms, s: s, info: info)
+	// The cursor's kind is that of any variable of its type: one held in place is a scalar that holds the address of its
+	// words, and a slot declared managed would be taken for an object's owner or borrow.
+	let kind = IrKind.kindScalar if atPlace else kindOf(l, p: p, ms: ms, t: cursorTy)
 	let cursor = l.b.f.newSlot(kind)
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
 	let mark = l.pending.count()
 	let lent = ast.isLentCursorCall(p.moduleAt(l.mi).tree, call: source)
-	var collection = lentCursor(l, p: p, ms: ms, s: s, call: source, exit: exit) if lent else lowerRead(l, p: p, ms: ms, e: source)
+	var walked = WriteBackList.create(0)
+	var collection as Reg
+	if lent 'lent'
+		collection = lentCursor(l, p: p, ms: ms, s: s, call: source, exit: exit, asPlace: atPlace)
+	end 'lent' else if atPlace or (info.hasFactory and protocolByAddress(l, p: p, ms: ms, s: s, info: info.factory)) 'place'
+		let copies = l.writeBacks.count()
+		collection = address(l, p: p, ms: ms, e: source)
+		for i in copies upto l.writeBacks.count() 'owed'
+			walked.push(l.writeBackAt(i).clone())
+		end 'owed'
+		l.writeBacks.truncate(copies)
+	end 'place' else if ownsItself 'taken'
+		collection = lowerExpr(l, p: p, ms: ms, e: source)
+		// The slot takes the temporary, and a copy of a constant.
+		if not disownTemp(l, v: collection) then collection = settle(l, p: p, ms: ms, e: source, v: collection, ty: cursorTy, consumed: true)
+		popPending(l, n: mark)
+	end 'taken' else 'read'
+		collection = lowerRead(l, p: p, ms: ms, e: source)
+	end 'read'
 	if info.hasFactory 'factory'
 		let iface = dispatchedInterface(p, ms: ms, info: info.factory, bindParams: l.bindParams, bindArgs: l.bindArgs)
 		collection = givenReceiver(l, p: p, ms: ms, recv: collection, e: source, conv: info.factory.selfConv, iface: iface)
@@ -1258,22 +1262,23 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		popPending(l, n: mark)
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
 		if placed then placeLocal(l, slot: cursor, words: words)
-		let made = protocolValue(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, t: info.cursorTy, exit: exit)
+		let made = protocolValue(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, places: l.writeBacks.count(), t: info.cursorTy, exit: exit)
 		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
-		if not placed 'owned'
-			let top = table.predecessor(l.scopes.count())
-			let ty = dropType(l, p: p, ms: ms, t: info.cursorTy)
-			l.scopeAt(top).drops.push(PendingDrop.ofSlot(cursor, ty: ty))
-		end 'owned'
 	end 'factory' else 'itself'
-		emit(l, i: newStoreSlot(cursor, src: collection, borrow: true))
+		emit(l, i: newStoreSlot(cursor, src: collection, borrow: not atPlace and not ownsItself))
 	end 'itself'
+	// A cursor held in place lives in the slot's frame area, and one the loop borrows or walks in place is its owner's.
+	if ((info.hasFactory and not placed) or ownsItself) and owning(kind) 'owned'
+		let top = table.predecessor(l.scopes.count())
+		let ty = dropType(l, p: p, ms: ms, t: cursorTy)
+		l.scopeAt(top).drops.push(PendingDrop.ofSlot(cursor, ty: ty))
+	end 'owned'
 	startCount(l, p: p, s: s)
 	goTo(l, target: body)
 	pushJumps(l, node: s, brk: exit, cont: cont)
 	pushScope(l, block: true)
-	let reading = load(l, slot: cursor)
-	let elem = protocolValue(l, p: p, ms: ms, s: s, info: info.current, recv: reading, t: sym.ty, exit: exit)
+	let reading = cursorReceiver(l, p: p, ms: ms, cursor: cursor, atPlace: atPlace, byAddress: currentByAddress, t: info.cursorTy)
+	let elem = protocolValue(l, p: p, ms: ms, s: s, info: info.current, recv: reading, places: l.writeBacks.count(), t: sym.ty, exit: exit)
 	// An element that current() lends stays the cursor's, which outlives the pass.
 	let borrows = info.current.result == ast.ResultConv.resultBorrowed
 	if borrows 'lent'
@@ -1283,45 +1288,76 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'given'
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: true)
 	countPass(l, p: p, s: s)
-	let moving = load(l, slot: cursor)
-	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, text: noReg, dst: noReg, resultTy: ast.noType, exit: exit)
+	let moving = cursorReceiver(l, p: p, ms: ms, cursor: cursor, atPlace: atPlace, byAddress: advanceByAddress, t: info.cursorTy)
+	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, places: l.writeBacks.count(), text: noReg, dst: noReg, resultTy: ast.noType, exit: exit)
+	for w in walked 'owed'
+		settleWriteBack(l, p: p, ms: ms, w: w.clone())
+	end 'owed'
 	goTo(l, target: body)
 	l.cur = exit
 end 'visitForCursor'
 
 // lentCursor is the cursor that call, the one the checker made for the for s, lends of its collection, or the way to exit
 // where it fails: the address of the cursor's words, or its box, which a cursor that moves on changes where it lies.
-function lentCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, call ast.NodeID, exit BlockID) returns Reg
+function lentCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, call ast.NodeID, exit BlockID, asPlace bool) returns Reg
 	let info = callInfoAt(p, module: l.module, node: call).clone()
 	let t = exprType(p, module: l.module, node: call)
-	let recv = lowerRead(l, p: p, ms: ms, e: ast.callReceiver(p.moduleAt(l.mi).tree, e: call, kind: info.kind))
-	let lent = protocolValue(l, p: p, ms: ms, s: s, info: info, recv: recv, t: t, exit: exit)
+	let receiver = ast.callReceiver(p.moduleAt(l.mi).tree, e: call, kind: info.kind)
+	let byAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info)
+	let places = l.writeBacks.count()
+	let recv = address(l, p: p, ms: ms, e: receiver) if byAddress else lowerRead(l, p: p, ms: ms, e: receiver)
+	if asPlace 'place'
+		let place = newReg(l, kind: IrKind.kindScalar)
+		return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: place, resultTy: ast.noType, exit: exit)
+	end 'place'
+	let lent = protocolValue(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, t: t, exit: exit)
 	return readContents(l, p: p, ms: ms, e: call, v: lent)
 end 'lentCursor'
 
+// protocolByAddress is whether the method that the call info of the iteration protocol runs takes its receiver at its
+// place (takesSelfByAddress). A call through a table is given the interface value, whose box is that place.
+function protocolByAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo) returns bool
+	if info.selfConv != ast.Convention.convMutates then return false
+	if info.kind != ast.CallKind.callBound and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone then return false
+	if dispatchedInterface(p, ms: ms, info: info, bindParams: l.bindParams, bindArgs: l.bindArgs) != ast.noType then return false
+	let target = callee(l, p: p, ms: ms, node: s, info: info, receiver: 0 as ast.NodeID)
+	return takesSelfByAddress(p, ms: ms, f: target)
+end 'protocolByAddress'
+
+// cursorReceiver is what a method of the iteration protocol is called on: the cursor that the slot holds, or, where the
+// method takes it by address, its place. atPlace says that the slot holds the place of the cursor and not its value.
+function cursorReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, cursor Count, atPlace bool, byAddress bool, t ast.TypeID) returns Reg
+	if byAddress and not atPlace 'slot'
+		let addr = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newSlotAddr(addr, slot: cursor))
+		return addr
+	end 'slot'
+	let held = load(l, slot: cursor)
+	if atPlace and not byAddress then return lentValueAt(l, p: p, ms: ms, addr: held, t: t)
+	return held
+end 'cursorReceiver'
+
 // protocolValue is the register of the value of type t that a method of the iteration protocol gives when the for s calls it
 // on recv (protocolCall).
-function protocolValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, t ast.TypeID, exit BlockID) returns Reg
+function protocolValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, t ast.TypeID, exit BlockID) returns Reg
 	let dst = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
-	return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, text: noReg, dst: dst, resultTy: t, exit: exit)
+	return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: dst, resultTy: t, exit: exit)
 end 'protocolValue'
 
-// cursorKind is the kind of the cursor that the for statement s walks with, the one its collection's factory makes, or the
-// collection itself, which has none. It is the kind of any variable of that type (kindOfType): a cursor held in place is a
-// scalar that holds the address of its words, and a slot declared managed would be taken for an object's owner or borrow.
-function cursorKind(l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.IterationInfo) returns IrKind
-	var cursorTy = info.cursorTy
-	if not info.hasFactory then cursorTy = ast.contentType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
-	return kindOf(l, p: p, ms: ms, t: cursorTy)
-end 'cursorKind'
+// cursorType is the type of the cursor that the for statement s walks with, the one its collection's factory makes, or the
+// collection itself, which has none.
+function cursorType(l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.IterationInfo) returns ast.TypeID
+	if info.hasFactory then return info.cursorTy
+	return ast.contentType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+end 'cursorType'
 
 // protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, the
 // register of an operation that a built-in iterator's method lowers to in place, or that of the value loaded from the place
 // that the method lends by address. One that throws goes to exit when it
 // fails: the error is IterationError, which carries nothing to drop. resultTy is the type of the value the method gives.
 // text, where it is a register, is passed after the receiver: the specifier an interpolation hands to a type's own
-// `toString(format)`.
-function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, text Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
+// `toString(format)`. places is how many write-backs there were before recv was lowered: the call settles those its place took.
+function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, text Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
 	var op = ast.Intrinsic.intrNone
 	if info.kind != ast.CallKind.callBound then op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
 	if op != ast.Intrinsic.intrNone 'intrinsic'
@@ -1343,8 +1379,9 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// A protocol call takes the value of what it is lent, which the call may give by address: the table gives it in the form of
 	// the requirement, whatever method it runs (witnessTable), and a direct call in the form of the method.
 	var place = noReg
-	if dst != noReg and lendsAsAddress(p, ms: ms, target: info.method if dispatched else target, t: given) then place = newReg(l, kind: IrKind.kindScalar)
+	if dst != noReg and resultTy != ast.noType and lendsAsAddress(p, ms: ms, target: info.method if dispatched else target, t: given) then place = newReg(l, kind: IrKind.kindScalar)
 	let result = dst if place == noReg else place
+	fillPlaces(l, mark: places)
 	if dispatched 'table'
 		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
 		let lends = info.result == ast.ResultConv.resultBorrowed
@@ -1361,6 +1398,7 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		if text != noReg then args.push(text)
 		emitCall(l, p: p, ms: ms, dst: result, target: target, args: args, err: err)
 	end 'direct'
+	writeBack(l, p: p, ms: ms, mark: places)
 	if fails 'throwing'
 		let ok = l.b.newBlock()
 		continueUnlessFailed(l, err: err, failed: exit, ok: ok)

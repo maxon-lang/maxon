@@ -99,9 +99,9 @@ function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft
 	if ast.funcEntry(ft, funcReads: funcReads, f: fid).hasReceiver 'receiver'
 		// A receiver is never a float to the convention: a call through an interface value passes the value its box holds
 		// as a word, not knowing its type, so every call of a method passes a float receiver as one.
-		// So is a String receiver its words, one that the method changes too.
 		let owner = ast.funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
-		if ast.heldAsString(tt, reads: reads, t: owner) then strings = table.withArg(strings, place: 0, places: places, wide: wide)
+		let byAddress = takesSelfByAddressOf(tt, reads: reads, ft: ft, funcReads: funcReads, f: fid)
+		if not byAddress and ast.heldAsString(tt, reads: reads, t: owner) then strings = table.withArg(strings, place: 0, places: places, wide: wide)
 	end 'receiver'
 	for i in 0 upto ast.funcEntry(ft, funcReads: funcReads, f: fid).params.count() 'params'
 		let conv = ast.funcEntry(ft, funcReads: funcReads, f: fid).paramAt(i).conv
@@ -119,6 +119,22 @@ function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft
 	let address = lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: fid)
 	return FloatSignature.make(args, result: not lends and ast.isFloatType(tt, reads: reads, t: retTy)).withStrings(strings, givesString: not address and ast.heldAsString(tt, reads: reads, t: retTy))
 end 'funcSignatureIn'
+
+// takesSelfByAddress is whether the method f takes its receiver at the address of the caller's place rather than its value:
+// a 'mutates self' method of a union held as its payload's value or as a tagged word, or of a String, whose change through
+// the value alone would not reach the caller. The declaration alone decides, since a call through a table, which knows no
+// method's body, gives the place of the value its box holds for every requirement that is 'mutates'.
+export function takesSelfByAddress(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return takesSelfByAddressOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+end 'takesSelfByAddress'
+
+// takesSelfByAddressOf is takesSelfByAddress through a module's slots of the tables.
+export function takesSelfByAddressOf(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns bool
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
+	if not entry.hasReceiver or entry.selfConv != ast.Convention.convMutates or entry.intrinsic != ast.Intrinsic.intrNone then return false
+	let owner = entry.ownerTy
+	return ast.heldAsPayload(tt, reads: reads, t: owner) or ast.heldAsTagged(tt, reads: reads, t: owner) or ast.heldAsString(tt, reads: reads, t: owner)
+end 'takesSelfByAddressOf'
 
 // lendsByAddressOf is ast.lendsByAddress for code made after every module's check, whose typings are the project's.
 function lendsByAddressOf(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns bool

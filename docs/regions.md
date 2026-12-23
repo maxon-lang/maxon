@@ -149,7 +149,9 @@ Where this document was open, minimaxon does the following. Hylo's rules decide 
 - **Projections.** There are no local projection bindings (`mutates r = a.f`). The borrows are parameters, call
   arguments and the payload bindings of a `match`. A payload that is not a scalar is a `let` projection of the
   subject for the arm: it cannot be assigned or moved, and the subject cannot be assigned, moved or passed
-  `mutates` while the arm runs (the "active projection" rule). A scalar payload is copied into the binding.
+  `mutates` while the arm runs (the "active projection" rule). A scalar payload is copied into the binding. A binding
+  written `mutates p` is a mutable projection, of a scalar too: the arm assigns and changes it in place, and does not
+  use the subject at all. Neither kind of binding is moved out.
 - **Exclusivity at a call.** Every argument that names a place counts, whatever its convention or type: an
   `mutates`, `consumes` or `sets` argument may not overlap another argument or the receiver, and that includes a `let`
   scalar (`f(n, mutates n)` is refused). A computed argument (`a.f.clone()`, a call) names no place and never

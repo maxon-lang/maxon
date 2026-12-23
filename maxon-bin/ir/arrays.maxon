@@ -668,44 +668,35 @@ function bytePlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let slot = l.b.f.newSlot(IrKind.kindScalar)
 	let element = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: SlotRead.slotLent)
 	emit(l, i: newStoreSlot(slot, src: element, borrow: false))
-	l.writeBacks.push(WriteBack.make(box.clone(), arr: arr, index: index, slot: slot))
+	l.writeBacks.push(WriteBack.element(box.clone(), arr: arr, index: index, slot: slot))
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newSlotAddr(d, slot: slot))
 	return d
 end 'bytePlace'
 
+// lentByteAddress is the address of the byte that the write-back at at stores back to (lentBytePlace).
+function lentByteAddress(l Lowerer, at Count) returns Reg
+	return match l.writeBackAt(at) 'owed'
+		byteAt(address, _) gives address
+		element(_, _, _, _) gives panic("lower: a call's byte argument is an element of an array")
+		word(_, _) gives panic("lower: a call's byte argument is a word")
+		retag(_, _, _, _) gives panic("lower: a call's byte argument is a tagged word")
+		relend(_) gives panic("lower: a call's byte argument is a lent variable")
+	end 'owed'
+end 'lentByteAddress'
+
 // lentBytePlace is a slot that holds the byte at at, a place of a byte-sized type that a call lent (lentInByte), until
 // writeBack stores it back, so that a callee that takes the place by address writes a word of its own.
-function lentBytePlace(mutates l Lowerer, site diag.Site, t ast.TypeID, at Reg) returns Reg
+function lentBytePlace(mutates l Lowerer, at Reg) returns Reg
 	let slot = l.b.f.newSlot(IrKind.kindScalar)
 	let element = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLoadByteAt(element, addr: at))
 	emit(l, i: newStoreSlot(slot, src: element, borrow: false))
-	l.writeBacks.push(WriteBack.makeAt(ArrayBox.make(site.clone(), ty: t), at: at, slot: slot))
+	l.writeBacks.push(WriteBack.byteAt(at, slot: slot))
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newSlotAddr(d, slot: slot))
 	return d
 end 'lentBytePlace'
-
-// writeBack stores the slots of the places taken since mark back into their elements, and gives the variable of a parallel
-// for whose element a call took by address the element again.
-function writeBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mark Count)
-	for i in mark upto l.writeBacks.count() 'each'
-		let w = l.writeBackAt(i).clone()
-		if w.reloads 'reload'
-			let elem = arrayLoadProven(l, p: p, ms: ms, box: w.box, arr: w.arr, index: w.index)
-			emit(l, i: newStoreSlot(w.slot, src: elem, borrow: owning(regKind(l, v: elem))))
-			continue 'each'
-		end 'reload'
-		let v = load(l, slot: w.slot)
-		if w.at != noReg 'lent'
-			emit(l, i: newStoreByteAt(w.at, src: v))
-		end 'lent' else 'element'
-			arrayStore(l, p: p, ms: ms, box: w.box, arr: w.arr, index: w.index, v: v)
-		end 'element'
-	end 'each'
-	l.writeBacks.truncate(mark)
-end 'writeBack'
 
 // arrayAppendMove moves every element of other, which it consumes, in after the last element of arr: one copy of their
 // bytes (rt.array.appendMoved), which moves an element whichever way the array holds it, a byte, a word, a String's words or

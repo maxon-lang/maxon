@@ -94,6 +94,10 @@ enum OwnershipDoor
 	interfaceCarried
 	lazyBeside
 	constantChanged
+	markedSubject
+	markedMoved
+	markedKept
+	markedNested
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
@@ -165,6 +169,10 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		interfaceCarried gives "lent interface values carried by variables from pass to pass of a loop"
 		lazyBeside gives "a place read by a lazy argument beside another argument that takes or changes it"
 		constantChanged gives "a constant let that a closure captures and changes or only reads, used again beside that"
+		markedSubject gives "a match subject whose payload is lent to change, replaced or moved in the arm"
+		markedMoved gives "a payload lent to change, moved out of its arm"
+		markedKept gives "a borrow from a payload lent to change, held while the payload is written"
+		markedNested gives "a lent payload matched again, and written while its own payload is lent"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -230,6 +238,10 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		tupleCarried gives "a variable that is given another lent tuple ... copies the borrows to an area of its own ..., and holds them until it is given the next; it may be assigned another borrowed result that lends only from within what it holds (E3927)"
 		lazyBeside gives "no other argument of the same call, nor its receiver, changes or takes a place it reads ..., itself or anywhere nested in it ... (E3983, whose fix binds the value with let before the call). It is so whatever the callee does with the parameter"
 		constantChanged gives "The literal of the let does not hold that change, so a use that would build it again as another type, in that closure or in a closure inside it, is E3005, before the change in the body as well as after it"
+		markedSubject gives "The subject is a place the function may change (E2013) and is not used in that arm, read or written (E3186)"
+		markedMoved gives "p is not moved out, though exchange swaps it"
+		markedKept gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated, and a part of a string until it is joined: a change of an overlapping place meanwhile, the write of a lent payload p among them, is E3186"
+		markedNested gives "The subject ... is not used in that arm, read or written (E3186): a lent payload p that is matched with mutates is such a subject of the inner arm"
 	end 'door'
 end 'ownershipDoorRule'
 
@@ -260,7 +272,11 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		elidedCopy or
 		genericLayout or
 		interfaceCarried or
-		constantTaken gives true
+		constantTaken or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives true
 		tupleCarried or
 		viewOuterPlace or
 		viewInnerBlock or
@@ -303,6 +319,9 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		constantChanged gives false
 	end 'door'
 end 'ownershipDoorSeen'
+
+// doorsStagedByShape are the doors the stage of whose refusals depends on the shape their case draws.
+let doorsStagedByShape = [OwnershipDoor.hookScope, OwnershipDoor.keyHidden]
 
 // takesCondition is whether a door writes a conflict and a read after it that a condition can arrange.
 function takesCondition(door OwnershipDoor) returns bool
@@ -365,7 +384,11 @@ function takesCondition(door OwnershipDoor) returns bool
 		tupleCarried or
 		interfaceCarried or
 		lazyBeside or
-		constantChanged gives false
+		constantChanged or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives false
 	end 'door'
 end 'takesCondition'
 
@@ -581,10 +604,22 @@ end 'CaseDraw'
 
 typealias CaseDraws = Array with CaseDraw
 
+// RefusalStage is where in the check a case's refusal is reported, in the check's order: what a stage refuses is reported only
+// where no earlier one has refused anything of the program.
+export enum RefusalStage
+	// standing is what the typing of bodies, the verify's checks, the range analysis and the ownership pass are certain of,
+	// reported whatever else is refused.
+	standing
+	// drop is what the ownership pass holds as provisional, an implicit drop of what is not Droppable among them: an earlier
+	// error of the module takes it back (diag.dropProvisionalSince), as a halting one of the pass does (diag.dropProvisionalBeside).
+	drop
+	// instance is what is judged of an instance of generic code, which the lower finds only where the check refused nothing.
+	instance
+end 'RefusalStage'
+
 // CaseText is a case's code and its truth: the declarations before its function, the function's body, whether the rule as
-// SUBSET.md states it refuses the case (ruled), whether it breaks at run time (breaks), the codes the checker must give and
-// the interpreter's violations that may show the break. late is a refusal that the check reports only for a program with no
-// error of an earlier stage and none that halts a body.
+// SUBSET.md states it refuses the case (ruled) and at which stage of the check, whether it breaks at run time (breaks), the
+// codes the checker must give and the interpreter's violations that may show the break.
 type CaseText
 	var helpers as Blocks
 	var body as StringList
@@ -593,10 +628,10 @@ type CaseText
 	var breaks as bool
 	var codes as StringList
 	var kinds as project.CountList
-	var late as bool
+	var stage as RefusalStage
 
 	static function make(consumes body StringList, consumes facts String) returns CaseText
-		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0), late: false}
+		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0), stage: RefusalStage.standing}
 	end 'make'
 
 	// judged records the truth: refused by the stated rule or not, and broken at run time as one of shown shows. code is the
@@ -1054,7 +1089,11 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		tupleCarried or
 		interfaceCarried or
 		lazyBeside or
-		constantChanged gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		constantChanged or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -1381,7 +1420,11 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		tupleCarried or
 		interfaceCarried or
 		lazyBeside or
-		constantChanged gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		constantChanged or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -1669,6 +1712,10 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		interfaceCarried gives interfaceCarriedCase(d, helper: helper, number: number)
 		lazyBeside gives lazyBesideCase(d, helper: helper, calm: calm)
 		constantChanged gives constantChangedCase(d, helper: helper, calm: calm)
+		markedSubject gives markedSubjectCase(d, calm: calm)
+		markedMoved gives markedMovedCase(d, calm: calm)
+		markedKept gives markedKeptCase(d, calm: calm)
+		markedNested gives markedNestedCase(d, calm: calm)
 	end 'door'
 end 'caseText'
 
@@ -1686,10 +1733,10 @@ export type OwnershipCase implements TruthUnit
 	var first as Count
 	var last as Count
 	var calming as bool
-	var late as bool
+	var stage as RefusalStage
 
 	static function make(number Count, d CaseDraw, written CaseText, first Count, last Count, calming bool) returns OwnershipCase
-		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, late: written.late}
+		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage}
 	end 'make'
 
 	export function unitNumber() returns Count
@@ -1726,11 +1773,18 @@ export type OwnershipCase implements TruthUnit
 		return ruled
 	end 'refused'
 
-	// refusedLate is whether the refusal of the case is one that the check reports only for a program with no error of an
-	// earlier stage and none that halts a body, so that no other case's refusal may stand beside it.
-	export function refusedLate() returns bool
-		return late
-	end 'refusedLate'
+	// refusalStage is where the check reports the refusal of a case that the rule refuses.
+	export function refusalStage() returns RefusalStage
+		return stage
+	end 'refusalStage'
+
+	// sampleKey is equal for refused cases of which a sample that holds the stated stages to the check needs one alone: those of
+	// one door, stage and code, and for a door staged by shape only where they also say the same of themselves.
+	export function sampleKey() returns String
+		let key = "{ownershipDoorName(door)}, {stage.name}, {codes.joined(separator: " ")}"
+		if doorsStagedByShape.contains(door) then return "{key}, {facts}"
+		return key
+	end 'sampleKey'
 
 	// expectedKinds are the interpreter's violations (ir's numbering) of which one shows the break of a case that breaks.
 	export function expectedKinds() returns project.CountList
@@ -1793,7 +1847,9 @@ type OwnershipGen
 	// firstLine is the line of the source the generator's first line is.
 	var firstLine as Count
 
-	static function new(seed Count, consumes calmed project.CountList, firstLine Count) returns OwnershipGen
+	static function new(seed Count, library String, consumes calmed project.CountList) returns OwnershipGen
+		// A program of an empty body ends in one line break more than the lines before the body.
+		let firstLine = lineBreaks(programText(library, body: ""))
 		return OwnershipGen{rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine}
 	end 'new'
 
@@ -1831,8 +1887,8 @@ type OwnershipGen
 		cases.push(OwnershipCase.make(number, d: d, written: written, first: first, last: last, calming: calm))
 	end 'writeCase'
 
-	// write writes each case, then a main that calls each once, its pick its number.
-	function write(mutates self)
+	// write is the program of library with each case drawn, then a main that calls each once, its pick its number.
+	function write(mutates self, library String) returns OwnershipProgram
 		var calls = StringList.create(0)
 		for (i, d) in draws.clone().enumerated() 'cases'
 			let number = table.successor(i as Count)
@@ -1841,15 +1897,38 @@ type OwnershipGen
 		end 'cases'
 		calls.push("{kwReturn} 0")
 		lines.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
+		return OwnershipProgram.make(programText(library, body: lines.joined(separator: "\n")), cases: cases.clone())
 	end 'write'
 end 'OwnershipGen'
 
 // generateOwnership writes the program of a seed with its cases, those numbered in calmed with the fix their codes name.
 export function generateOwnership(seed Count, library String, calmed project.CountList) returns OwnershipProgram
-	// A program of an empty body ends in one line break more than the lines before the body.
-	let firstLine = lineBreaks(programText(library, body: ""))
-	var g = OwnershipGen.new(seed, calmed: calmed.clone(), firstLine: firstLine)
+	var g = OwnershipGen.new(seed, library: library, calmed: calmed.clone())
 	g.draw()
-	g.write()
-	return OwnershipProgram.make(programText(library, body: g.lines.joined(separator: "\n")), cases: g.cases.clone())
+	return g.write(library)
 end 'generateOwnership'
+
+// OwnershipPick names a case of the program of a seed by its number.
+export type OwnershipPick
+	var seed as Count
+	var number as Count
+
+	export static function make(seed Count, number Count) returns OwnershipPick
+		return OwnershipPick{seed: seed, number: number}
+	end 'make'
+end 'OwnershipPick'
+
+export typealias OwnershipPicks = Array with OwnershipPick
+
+// generateOwnershipOf writes one program of the cases picked, numbered in the order of the picks.
+export function generateOwnershipOf(picks OwnershipPicks, library String) returns OwnershipProgram
+	var all = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0))
+	for pick in picks 'picks'
+		var from = OwnershipGen.new(pick.seed, library: library, calmed: project.CountList.create(0))
+		from.draw()
+		let at = try pick.number - 1 otherwise panic("fuzz: a case numbered 0")
+		let drawn = try from.draws.get(at) otherwise panic("fuzz: seed {pick.seed} draws no case {pick.number}")
+		all.draws.push(drawn.clone())
+	end 'picks'
+	return all.write(library)
+end 'generateOwnershipOf'

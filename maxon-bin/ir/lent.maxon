@@ -1,0 +1,305 @@
+// A variable that is lent a place to change (ast.lentToChange): the variable of a loop that lends it each element of an
+// array, or a payload that a match arm binds with 'mutates'. Its slot holds what lies in the place. An assignment to it
+// stores there, a call that takes it by address is given the place, and after either the slot is given what the place then
+// holds, so that a read of the variable is a read of its slot.
+
+// lentPlace is the place among the lent places that the local is lent, or none for a variable that is lent nothing.
+function lentPlace(l Lowerer, local ast.LocalID) returns Option with Count
+	var i = l.lentPlaces.count()
+	while i > 0 'places'
+		i = i - 1
+		if l.lentPlaceAt(i).local == local then return Option.some(i)
+	end 'places'
+	return Option.none
+end 'lentPlace'
+
+// lendElementTo lends the variable local, of a loop, the element of the array the slot held holds at the index the slot
+// index holds.
+function lendElementTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, held Count, index Count, consumes box ArrayBox)
+	let entry = localEntry(p, module: l.fnModule, id: local)
+	l.lentPlaces.push(LentPlace.make(local, slot: slotOf(l, e: entry), ty: entry.ty, source: LentSource.element(held, index: index, box: box)))
+end 'lendElementTo'
+
+// lend gives the variable of the lent place at at what that place holds.
+function lend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count)
+	let v = lentContents(l, p: p, ms: ms, at: at)
+	// A payload held in place may be the managed word of its box, which the variable borrows as any managed value.
+	settleLent(l, v: v)
+	emit(l, i: newStoreSlot(l.lentPlaceAt(at).slot, src: v, borrow: owning(regKind(l, v: v))))
+end 'lend'
+
+// lentContents is a borrow of what the place at at of the lent places holds.
+function lentContents(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count) returns Reg
+	let place = l.lentPlaceAt(at).clone()
+	return match place.source 'source'
+		element(held, index, box) gives elementContents(l, p: p, ms: ms, box: box, held: held, index: index)
+		payload(subject, caseIndex, index) gives payloadContents(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index, t: place.ty)
+	end 'source'
+end 'lentContents'
+
+function elementContents(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, held Count, index Count) returns Reg
+	let arr = load(l, slot: held)
+	let at = load(l, slot: index)
+	return arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
+end 'elementContents'
+
+function payloadContents(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, caseIndex Count, index Count, t ast.TypeID) returns Reg
+	let value = subjectValue(l, p: p, ms: ms, subject: subject)
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	return unionPayload(l, p: p, ms: ms, t: subject.ty, v: value, caseIndex: caseIndex, index: index, kind: kind)
+end 'payloadContents'
+
+// subjectPlace finds where the subject of a match with an arm that lends a payload lies, the match's one evaluation of it:
+// the box of a union held in one, and the address of the place that holds any other.
+function subjectPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject ast.NodeID, st ast.TypeID) returns SubjectPlace
+	let applied = applyType(l, p: p, ms: ms, t: st)
+	let copies = l.writeBacks.count()
+	let boxed = ast.heldAsBox(ms.types, reads: p.types, t: applied)
+	var v as Reg
+	if boxed 'box'
+		v = lowerRead(l, p: p, ms: ms, e: subject)
+	end 'box' else 'address'
+		v = address(l, p: p, ms: ms, e: subject)
+	end 'address'
+	var owed = WriteBackList.create(0)
+	for i in copies upto l.writeBacks.count() 'owed'
+		owed.push(l.writeBackAt(i).clone())
+	end 'owed'
+	l.writeBacks.truncate(copies)
+	let at = l.b.f.newSlot(IrKind.kindManaged if boxed else IrKind.kindScalar)
+	emit(l, i: newStoreSlot(at, src: v, borrow: boxed))
+	return SubjectPlace.make(at, ty: applied, writeBacks: owed)
+end 'subjectPlace'
+
+// subjectValue is a borrow of the value of the subject at its place.
+function subjectValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace) returns Reg
+	let at = load(l, slot: subject.at)
+	if ast.heldAsBox(ms.types, reads: p.types, t: subject.ty) then return at
+	return lentValueAt(l, p: p, ms: ms, addr: at, t: subject.ty)
+end 'subjectValue'
+
+// lendPayload lends the variable local, which an arm of a match binds with 'mutates', the payload at index of the case
+// caseIndex of the subject.
+function lendPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, subject SubjectPlace, caseIndex Count, index Count)
+	let entry = localEntry(p, module: l.fnModule, id: local)
+	let source = LentSource.payload(subject.clone(), caseIndex: caseIndex, index: index)
+	l.lentPlaces.push(LentPlace.make(local, slot: slotOf(l, e: entry), ty: entry.ty, source: source))
+	lend(l, p: p, ms: ms, at: table.predecessor(l.lentPlaces.count()))
+end 'lendPayload'
+
+// assignLent lowers an assignment of v to a variable that is lent a place: v replaces what the place holds, which is
+// dropped, and the variable is lent the new value. It is false for any other variable.
+function assignLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, v Reg) returns bool
+	let found = lentPlace(l, local: local)
+	if not found.isSome() then return false
+	let at = found.unwrap()
+	let place = l.lentPlaceAt(at).clone()
+	match place.source 'source'
+		element(held, index, box) then storeElementLent(l, p: p, ms: ms, box: box, held: held, index: index, v: v, t: place.ty)
+		payload(subject, caseIndex, index) then storePayload(l, p: p, ms: ms, at: at, subject: subject, caseIndex: caseIndex, index: index, v: v)
+	end 'source'
+	lend(l, p: p, ms: ms, at: at)
+	return true
+end 'assignLent'
+
+function storeElementLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, held Count, index Count, v Reg, t ast.TypeID)
+	let stored = arrayHeld(l, p: p, ms: ms, v: v, t: t, holder: box.ty)
+	let arr = load(l, slot: held)
+	let at = load(l, slot: index)
+	arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: at, v: stored, checked: false)
+end 'storeElementLent'
+
+// storePayload replaces the payload that the lent place at at names with v. A payload held in place keeps the box its
+// words are in, which hold nothing to drop.
+function storePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count, subject SubjectPlace, caseIndex Count, index Count, v Reg)
+	let t = applyType(l, p: p, ms: ms, t: l.lentPlaceAt(at).ty)
+	match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(words) then copyIntoPayload(l, p: p, ms: ms, at: at, v: v, words: words)
+		heldWord or
+		heldString or
+		heldBox or
+		heldTagged then replacePayload(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index, v: v, t: t)
+		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'storePayload'
+
+function copyIntoPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count, v Reg, words Count)
+	let box = lentContents(l, p: p, ms: ms, at: at)
+	copyWords(l, dst: box, src: v, words: words)
+end 'copyIntoPayload'
+
+function replacePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, caseIndex Count, index Count, v Reg, t ast.TypeID)
+	let outer = load(l, slot: subject.at)
+	match ast.unionForm(ms.types, reads: p.types, t: subject.ty) 'form'
+		unionBoxed then replaceField(l, p: p, ms: ms, box: outer, subject: subject, caseIndex: caseIndex, index: index, v: v, t: t)
+		unionNiche or
+		unionNull or
+		unionString then replaceWhole(l, p: p, ms: ms, subject: subject, place: outer, v: v, t: t)
+		unionTagged then replaceTagged(l, p: p, ms: ms, subject: subject, place: outer, payload: v, caseIndex: caseIndex)
+		unionCases panic("ir: a payload of a union whose cases carry none")
+	end 'form'
+end 'replacePayload'
+
+function replaceField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, subject SubjectPlace, caseIndex Count, index Count, v Reg, t ast.TypeID)
+	let offset = payloadOffset(ms.types, reads: p.types, owner: subject.ty, caseIndex: caseIndex, index: index)
+	storeOwnField(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v)
+end 'replaceField'
+
+function replaceTagged(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, place Reg, payload Reg, caseIndex Count)
+	let word = taggedWord(l, payload: payload, key: ast.taggedKeyOf(caseIndex))
+	replaceWhole(l, p: p, ms: ms, subject: subject, place: place, v: word, t: subject.ty)
+end 'replaceTagged'
+
+// replaceWhole stores v, of the type t, as the whole value at the subject's place.
+function replaceWhole(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, place Reg, v Reg, t ast.TypeID)
+	storeAtPlace(l, p: p, ms: ms, addr: place, v: v, t: t)
+	subjectWritten(l, p: p, ms: ms, subject: subject)
+end 'replaceWhole'
+
+// subjectWritten stores back what a write of the subject's place owes, the byte of a byte array it stands for.
+function subjectWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace)
+	for w in subject.writeBacks 'owed'
+		settleWriteBack(l, p: p, ms: ms, w: w.clone())
+	end 'owed'
+end 'subjectWritten'
+
+// lentAddress is the place a call that takes the lent variable local by address is given: what it is lent lies there, or in
+// a slot that holds it until the call returns, and the variable is lent it again after the call (writeBack). It is noReg
+// for any other variable.
+function lentAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns Reg
+	let found = lentPlace(l, local: local)
+	if not found.isSome() then return noReg
+	let at = found.unwrap()
+	let place = l.lentPlaceAt(at).clone()
+	let addr = match place.source 'source'
+		element(held, index, box) gives elementAddress(l, p: p, ms: ms, box: box, held: held, index: index)
+		payload(subject, caseIndex, index) gives payloadAddress(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index)
+	end 'source'
+	l.writeBacks.push(WriteBack.relend(at))
+	return addr
+end 'lentAddress'
+
+function elementAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, held Count, index Count) returns Reg
+	let arr = load(l, slot: held)
+	let at = load(l, slot: index)
+	return arrayPlace(l, p: p, ms: ms, box: box, arr: arr, index: at)
+end 'elementAddress'
+
+// payloadAddress is where a call that takes a payload by address finds it: the field of the subject's box, the subject's own
+// place where the union is held as its payload, and, for a tagged word, which is no place of its payload, a slot that the
+// payload is moved to, the word made of it again once the call returns.
+function payloadAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, caseIndex Count, index Count) returns Reg
+	let outer = load(l, slot: subject.at)
+	return match ast.unionForm(ms.types, reads: p.types, t: subject.ty) 'form'
+		unionBoxed gives payloadFieldAddress(l, p: p, ms: ms, box: outer, t: subject.ty, caseIndex: caseIndex, index: index)
+		unionNiche gives nicheAddress(l, p: p, ms: ms, subject: subject, at: outer)
+		unionNull or
+		unionString gives wholeAddress(l, subject: subject, at: outer)
+		unionTagged gives untaggedAddress(l, subject: subject, at: outer, caseIndex: caseIndex)
+		unionCases gives panic("ir: a payload of a union whose cases carry none")
+	end 'form'
+end 'payloadAddress'
+
+function payloadFieldAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, t ast.TypeID, caseIndex Count, index Count) returns Reg
+	let addr = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFieldAddr(addr, obj: box, offset: payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: index)))
+	return addr
+end 'payloadFieldAddress'
+
+function wholeAddress(mutates l Lowerer, subject SubjectPlace, at Reg) returns Reg
+	for w in subject.writeBacks 'owed'
+		l.writeBacks.push(w.clone())
+	end 'owed'
+	return at
+end 'wholeAddress'
+
+// nicheAddress is a slot that the payload of a union held as a scalar is copied to for the call: the union's place also
+// holds the niche of the case that carries nothing, which a callee given the payload's type does not take.
+function nicheAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, at Reg) returns Reg
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	let value = lentValueAt(l, p: p, ms: ms, addr: at, t: subject.ty)
+	emit(l, i: newStoreSlot(slot, src: value, borrow: false))
+	l.writeBacks.push(WriteBack.word(at, slot: slot))
+	for w in subject.writeBacks 'owed'
+		l.writeBacks.push(w.clone())
+	end 'owed'
+	let addr = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSlotAddr(addr, slot: slot))
+	return addr
+end 'nicheAddress'
+
+// untaggedAddress is the address of a slot that the payload of a tagged word is moved to for the call. Its instruction
+// follows the move (fillPlaces): a slot whose address the call already has is not stored to.
+function untaggedAddress(mutates l Lowerer, subject SubjectPlace, at Reg, caseIndex Count) returns Reg
+	let slot = l.b.f.newSlot(IrKind.kindManaged)
+	let given = newReg(l, kind: IrKind.kindScalar)
+	// The write-backs run in this order: the word is made before what the subject's place owes is stored.
+	l.writeBacks.push(WriteBack.retag(at, slot: slot, given: given, caseIndex: caseIndex))
+	for w in subject.writeBacks 'owed'
+		l.writeBacks.push(w.clone())
+	end 'owed'
+	return given
+end 'untaggedAddress'
+
+// fillPlaces moves out, for the places taken since mark that are given what is in another, what the call changes: just
+// before it, so that a failure of a later argument leaves every place whole.
+function fillPlaces(mutates l Lowerer, mark Count)
+	for i in mark upto l.writeBacks.count() 'each'
+		match l.writeBackAt(i).clone() 'owed'
+			retag(address, slot, given, caseIndex) then untagInto(l, address: address, slot: slot, given: given, caseIndex: caseIndex)
+			element(_, _, _, _) then continue 'each'
+			byteAt(_, _) then continue 'each'
+			word(_, _) then continue 'each'
+			relend(_) then continue 'each'
+		end 'owed'
+	end 'each'
+end 'fillPlaces'
+
+function untagInto(mutates l Lowerer, address Reg, slot Count, given Reg, caseIndex Count)
+	let word = newReg(l, kind: IrKind.kindTagged)
+	emit(l, i: newMoveAt(word, addr: address))
+	let payload = untaggedPayload(l, word: word, caseIndex: caseIndex)
+	emit(l, i: newStoreSlot(slot, src: payload, borrow: false))
+	emit(l, i: newSlotAddr(given, slot: slot))
+end 'untagInto'
+
+// writeBack settles what the places taken since mark are owed.
+function writeBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mark Count)
+	for i in mark upto l.writeBacks.count() 'each'
+		settleWriteBack(l, p: p, ms: ms, w: l.writeBackAt(i).clone())
+	end 'each'
+	l.writeBacks.truncate(mark)
+end 'writeBack'
+
+function settleWriteBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes w WriteBack)
+	match w 'owed'
+		element(box, arr, index, slot) then storeByteElement(l, p: p, ms: ms, box: box, arr: arr, index: index, slot: slot)
+		byteAt(at, slot) then storeLentByte(l, at: at, slot: slot)
+		word(address, slot) then storeLentWord(l, address: address, slot: slot)
+		retag(address, slot, _, caseIndex) then retagWord(l, address: address, slot: slot, caseIndex: caseIndex)
+		relend(place) then lend(l, p: p, ms: ms, at: place)
+	end 'owed'
+end 'settleWriteBack'
+
+function storeByteElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, slot Count)
+	let v = load(l, slot: slot)
+	arrayStore(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
+end 'storeByteElement'
+
+function storeLentByte(mutates l Lowerer, at Reg, slot Count)
+	let v = load(l, slot: slot)
+	emit(l, i: newStoreByteAt(at, src: v))
+end 'storeLentByte'
+
+function storeLentWord(mutates l Lowerer, address Reg, slot Count)
+	let v = load(l, slot: slot)
+	emit(l, i: newStoreAt(address, src: v))
+end 'storeLentWord'
+
+function retagWord(mutates l Lowerer, address Reg, slot Count, caseIndex Count)
+	let payload = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newMoveSlot(payload, slot: slot))
+	let word = taggedWord(l, payload: payload, key: ast.taggedKeyOf(caseIndex))
+	emit(l, i: newStoreAt(address, src: word))
+end 'retagWord'

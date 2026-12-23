@@ -48,7 +48,7 @@ test 'the stated rule refuses every case that breaks, and a seen door on a strai
 			let straight = c.conditionOf() == OwnershipCondition.straight
 			if ownershipDoorSeen(c.doorOf()) and straight and c.refused() != c.breaks() then panic("fuzz: seed {seed}, {c.text()}: a door seen precisely is refused where it does not break, or accepted where it does")
 			if c.seen() != (not c.refused() or c.breaks()) then panic("fuzz: seed {seed}, {c.text()}: seen is not the absence of stated conservatism")
-			if c.refusedLate() and not c.refused() then panic("fuzz: seed {seed}, {c.text()}: refused late and not refused")
+			if c.refusalStage() != RefusalStage.standing and not c.refused() then panic("fuzz: seed {seed}, {c.text()}: it states a stage of a refusal and is not refused")
 			if c.codes.count() != 1 then panic("fuzz: seed {seed}, {c.text()}: it names {c.codes.count()} codes, not the one a refusal of it carries")
 			if c.breaks() != (c.expectedKinds().count() > 0) then panic("fuzz: seed {seed}, {c.text()}: a break no violation shows, or violations where it does not break")
 			for code in c.codes 'codes'
@@ -58,6 +58,21 @@ test 'the stated rule refuses every case that breaks, and a seen door on a strai
 		end 'cases'
 	end 'seeds'
 end 'the stated rule refuses every case that breaks, and a seen door on a straight line exactly those'
+
+typealias DoorStages = table.StringMap with RefusalStage
+
+test 'a door states one stage for its refusals unless its shape stages it'
+	var stated = DoorStages.new()
+	for seed in 1 to ownershipTestSeeds 'seeds'
+		for c in ownershipProgramOf(seed).cases 'cases'
+			if not c.refused() or doorsStagedByShape.contains(c.doorOf()) then continue 'cases'
+			let door = ownershipDoorName(c.doorOf())
+			if not stated.has(door) then stated.insert(door.clone(), value: c.refusalStage())
+			let first = try stated.get(door) otherwise panic("fuzz: {door}: no stage kept")
+			if c.refusalStage() != first then panic("fuzz: seed {seed}, {c.text()}: it states the stage {c.refusalStage().name} where another case of the door states {first.name}")
+		end 'cases'
+	end 'seeds'
+end 'a door states one stage for its refusals unless its shape stages it'
 
 // opensDeclaration is whether line begins a declaration, as the first line of a case does.
 function opensDeclaration(line String) returns bool
@@ -165,7 +180,11 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		hookCompare or
 		hookWalk or
 		hookScope or
-		lazyBeside gives true
+		lazyBeside or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives true
 	end 'door'
 end 'doorCanBreak'
 
@@ -231,7 +250,11 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		tupleCarried or
 		interfaceCarried or
 		lazyBeside or
-		constantChanged gives true
+		constantChanged or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives true
 	end 'door'
 end 'doorHasTwin'
 
@@ -317,7 +340,11 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		hookWalk or
 		hookScope or
 		lazyBeside or
-		constantChanged gives true
+		constantChanged or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives true
 	end 'door'
 end 'doorCanRefuse'
 
@@ -382,7 +409,11 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		tupleCarried or
 		interfaceCarried or
 		lazyBeside or
-		constantChanged gives true
+		constantChanged or
+		markedSubject or
+		markedMoved or
+		markedKept or
+		markedNested gives true
 	end 'door'
 end 'doorCanAccept'
 
@@ -497,6 +528,50 @@ test 'every use of a call whose result holds a borrow is drawn over each result,
 	end 'uses'
 	requireShapes(rng, door: OwnershipDoor.holderAwaited, shapes: shapes)
 end 'every use of a call whose result holds a borrow is drawn over each result, in each form it has'
+
+// crossed is each of lefts joined to each of rights.
+function crossed(lefts StringList, between String, rights StringList) returns StringList
+	var out = StringList.create(0)
+	for left in lefts 'lefts'
+		for right in rights 'rights'
+			out.push("{left}{between}{right}")
+		end 'rights'
+	end 'lefts'
+	return out
+end 'crossed'
+
+test 'every union, place, shape and source of the doors of a lent payload is drawn'
+	var rng = Rand.new(1)
+	var unions = StringList.create(0)
+	for u in LentUnion.allCases 'unions'
+		unions.push(u.rawValue.clone())
+	end 'unions'
+	var places = StringList.create(0)
+	for at in SubjectAt.allCases 'places'
+		places.push(at.rawValue.clone())
+	end 'places'
+	let held = crossed(unions, between: " ", rights: places)
+	var subjects = crossed(["the arm moves", "the arm replaces"], between: " ", rights: ["of the subject", "of what holds it", "of another union"])
+	subjects.append(held.clone())
+	requireShapes(rng, door: OwnershipDoor.markedSubject, shapes: subjects)
+	var moved = held.clone()
+	for shape in MovedShape.allCases 'shapes'
+		moved.push(shape.rawValue.clone())
+		moved.push("{shape.rawValue}, by an exchange")
+	end 'shapes'
+	requireShapes(rng, door: OwnershipDoor.markedMoved, shapes: moved)
+	var holds = StringList.create(0)
+	for shape in KeptShape.allCases 'holds'
+		holds.push(shape.rawValue.clone())
+	end 'holds'
+	var kept = crossed(["a borrow of the payload", "a view of the payload", "a borrow of another value", "a borrow of the other payload of its case"], between: " in ", rights: holds)
+	kept.append(held)
+	requireShapes(rng, door: OwnershipDoor.markedKept, shapes: kept)
+	var nested = crossed(unions, between: " in a lent payload ", rights: places)
+	nested.push("the inner match's subject written")
+	nested.push("another union written")
+	requireShapes(rng, door: OwnershipDoor.markedNested, shapes: nested)
+end 'every union, place, shape and source of the doors of a lent payload is drawn'
 
 // heldDraws is how many cases of each held door are drawn for every shape of it to be written by each of its calls: the door that has
 // the most shapes has seven. Each door is drawn by itself, so that what is seen of it does not rest on the other doors.

@@ -1,0 +1,124 @@
+// The stage that each case of the ownership generator states for its refusal, held to the check: with the cases refused at one
+// stage in one program, beside a declaration refused at each stage, the check reports what is of the earlier of the two alone.
+
+let stageSampleSeeds = 1200 as Count
+
+typealias SampleKeys = table.StringMap with Count
+
+typealias StagePicks = Array with fuzz.OwnershipPicks
+
+typealias Probes = Array with StageProbe
+
+typealias StageProbe = Option with fuzz.RefusalStage
+
+// refusedAtStage is a declaration that the check refuses at stage.
+function refusedAtStage(stage fuzz.RefusalStage) returns String
+	return match stage 'stage'
+		standing gives "function probeStanding() returns Tag\n\treturn \"\"\nend 'probeStanding'\n"
+		drop gives "function probeDrop(pick Tag)\n\t_ = Txn.make(pick)\nend 'probeDrop'\n"
+		instance gives "typealias ProbeKeys = Array with NodeKey\n\ninterface ProbeSlot uses Held\n\tfunction slot(mutates self) returns borrowed Held\nend 'ProbeSlot'\n\ntype ProbeOwner implements ProbeSlot with ProbeKeys\n\tvar nodes as Nodes\n\tvar kids as ProbeKeys\n\n\tstatic function make() returns Self\n\t\treturn Self\{nodes: Nodes.create(), kids: ProbeKeys.create(0)\}\n\tend 'make'\n\n\tfunction slot(mutates self) returns borrowed ProbeKeys\n\t\treturn self.kids\n\tend 'slot'\nend 'ProbeOwner'\n\nfunction probePut(mutates s S, consumes value T) uses S, T where S implements ProbeSlot with T, T implements Droppable\n\t_ = exchange(s.slot(), value: value)\nend 'probePut'\n\nfunction probeInstance()\n\tvar s = ProbeOwner.make()\n\tvar fresh = ProbeKeys.create(0)\n\tfresh.push(4000 as NodeKey)\n\tprobePut(s, value: fresh)\nend 'probeInstance'\n"
+	end 'stage'
+end 'refusedAtStage'
+
+// stagePicks are, by stage, a refused case of the sample's seeds for each sample key (OwnershipCase.sampleKey).
+function stagePicks(library String) returns StagePicks
+	var picks = StagePicks.create(0)
+	for _ in fuzz.RefusalStage.allCases 'stages'
+		picks.push(fuzz.OwnershipPicks.create(0))
+	end 'stages'
+	var seen = SampleKeys.new()
+	for seed in 1 to stageSampleSeeds 'seeds'
+		for unit in fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0)).cases 'cases'
+			if not unit.refused() then continue 'cases'
+			let key = unit.sampleKey()
+			if seen.has(key) then continue 'cases'
+			seen.insert(key, value: seed)
+			(try picks.get(unit.refusalStage().ordinal) otherwise panic("fuzz: a stage past the stages")).push(fuzz.OwnershipPick.make(seed, number: unit.unitNumber()))
+		end 'cases'
+	end 'seeds'
+	return picks
+end 'stagePicks'
+
+// stageFault is why what the check reports of the program of the cases of stage, beside a probe, is not what the stages they
+// and the probe state give, or none. lines are the program's, which the probe's follow.
+function stageFault(checked GeneratedRun, program fuzz.OwnershipProgram, stage fuzz.RefusalStage, probe Option with fuzz.RefusalStage) returns Option with String
+	var lines = 0 as Count
+	for _ in program.source.split("\n") 'lines'
+		lines = table.successor(lines)
+	end 'lines'
+	var ofCases = GeneratedRun.new()
+	ofCases.rejectedText = checked.rejectedText.clone()
+	ofCases.syntaxFail = checked.syntaxFail
+	var probed = false
+	for (i, code) in checked.rejectedCodes.enumerated() 'errors'
+		let line = try checked.rejectedLines.get(i) otherwise panic("fuzz: an error with no line")
+		if line > lines 'past'
+			probed = true
+			continue 'errors'
+		end 'past'
+		ofCases.rejectedCodes.push(code.clone())
+		ofCases.rejectedLines.push(line)
+	end 'errors'
+	let verdict = errorVerdict(ofCases, units: program.cases)
+	if not verdict.explained then return joinedFaults(verdict.faults)
+	let casesReported = match probe 'cases'
+		some(other) gives stage.ordinal <= other.ordinal
+		none gives true
+	end 'cases'
+	let probeReported = match probe 'declaration'
+		some(other) gives other.ordinal <= stage.ordinal
+		none gives false
+	end 'declaration'
+	if probed != probeReported then return Option.some("the declaration beside them is {"reported" if probed else "not reported"}: {checked.rejectedText}")
+	var wrong = project.CountList.create(0)
+	for unit in program.cases 'cases'
+		if verdict.refused.contains(unit.unitNumber()) != casesReported then wrong.push(unit.unitNumber())
+	end 'cases'
+	if wrong.count() == 0 then return Option.none
+	return Option.some("these are {"not reported" if casesReported else "reported"}:{unitsText(program.cases, numbers: wrong)}")
+end 'stageFault'
+
+// holdStage panics where the check of the sampled cases of stage, alone or beside a declaration of any stage, reports other than
+// the stages give.
+function holdStage(stage fuzz.RefusalStage)
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	let library = checkoutLibrary(options)
+	let picks = stagePicks(library)
+	let picked = try picks.get(stage.ordinal) otherwise panic("fuzz: a stage past the stages")
+	if picked.count() == 0 then panic("fuzz: no case of the sample is refused at stage {stage.name}")
+	let program = fuzz.generateOwnershipOf(picked, library: library)
+	var probes = Probes.create(0)
+	probes.push(Option.none)
+	for other in fuzz.RefusalStage.allCases 'stages'
+		probes.push(Option.some(other))
+	end 'stages'
+	var faults = ""
+	for probe in probes 'probes'
+		let source = match probe 'source'
+			some(other) gives "{program.source}\n{refusedAtStage(other)}"
+			none gives program.source.clone()
+		end 'source'
+		let beside = match probe 'beside'
+			some(other) gives "beside a refusal of stage {other.name}"
+			none gives "alone"
+		end 'beside'
+		let fault = stageFault(unitsRun(options, source: source, runs: false), program: program, stage: stage, probe: probe)
+		if fault.isSome() then faults = "{faults}\nthe cases of stage {stage.name}, {beside}: {fault.unwrap()}"
+	end 'probes'
+	if faults != "" then panic("fuzz:{faults}")
+	process.ended()
+end 'holdStage'
+
+test 'the ownership cases of the standing stage are reported alone and beside a refusal of each stage'
+	holdStage(fuzz.RefusalStage.standing)
+end 'the ownership cases of the standing stage are reported alone and beside a refusal of each stage'
+
+test 'the ownership cases of the drop stage are reported only where no standing refusal is beside them'
+	holdStage(fuzz.RefusalStage.drop)
+end 'the ownership cases of the drop stage are reported only where no standing refusal is beside them'
+
+test 'the ownership cases of the instance stage are reported only beside no refusal of an earlier stage'
+	holdStage(fuzz.RefusalStage.instance)
+end 'the ownership cases of the instance stage are reported only beside no refusal of an earlier stage'

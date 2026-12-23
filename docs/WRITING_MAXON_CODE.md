@@ -981,7 +981,9 @@ Block-opening statements (`if`, `while`, `for`, nested `match`, multi-line `try 
 Single-statement `try` is fine: `try call()`, `try call() otherwise panic("...")`, `try call() otherwise ignore`,
 `try call() otherwise return/break/continue/throw ...`.
 
-An arm that moves a payload out (into a destructor or a `consumes` parameter) needs `match consumes x`.
+An arm that moves a payload out (into a destructor or a `consumes` parameter) needs `match consumes x`. An arm that
+changes a payload in place marks the binding, `port(mutates p) then p.wait()`: the subject is a `var` or another place
+the function may change, and the arm does not use it (E3186).
 
 ### match expression
 

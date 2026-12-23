@@ -5186,12 +5186,21 @@ the contents out of the frozen value in place of the receiver, as `rt.frozen.get
 and jumps to `T`'s method; the interpreter reads the contents the same way where a call through the box finds a frozen
 value in it. A frozen value only lent to a `let` parameter is boxed in the frame with its contents and `T`'s own table.
 
+A call of a requirement that is `mutates` passes, last, where another call passes the word of a String the box holds, the
+address of the box's value word: the box is a cell that holds the value, so nothing is allocated for it. A method that
+takes `self` by address (`ir.takesSelfByAddress`: a `mutates self` method of a union held as its payload's value or as a
+tagged word, or of a String) is entered through a routine of its table (`receiver <n> <table>`) that puts that last
+argument in the place of the first and jumps to the method, as the `let` method of a String is entered through one that
+moves the String's word up beside its bytes; every other method ignores it. A widening stub passes such a receiver on as
+the address it is, and the interpreter passes the address of the box's cell to a callee that takes `self` so.
+
 | Instruction | Does |
 |---|---|
 | `%r = box table, %v` | a new interface value of the table and `%v`, in a box on the heap, which owns the value: one that is consumed (a binding, a `consumes` parameter, a field, an element, a `return`) |
 | `%r = framebox table, %v in frame box n` | an interface value whose box is the function's frame box `n`, words of its frame, which owns nothing: `%v` lent to what borrows it (a `let` parameter, a receiver), which its owner keeps, or a copy of a scalar |
 | `%r = framecopy %b in frame box n` | an interface value in the function's frame box `n` with the table and the value of the interface value `%b`; it owns nothing and lends what `%b` lends |
-| `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` or `mutates` is lent the value, as a record's is |
+| `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` is lent the value |
+| `%r = callwitness.place n(%b, %x)` | the same for a receiver that is `mutates`, which is lent the value as a record's is, or given the address of the box's value word where it takes `self` by address |
 | `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
 | `%r = istype %b T` | 1 when `%b` holds a value of the type `T`: the entry that names its type gives the address of the word of data named for `T` (`type` and its link name), which every unit that names it defines and the link keeps once |
 
@@ -5251,6 +5260,34 @@ the end of a scope serves every path to it and no analysis of paths is needed.
 - **A string is owned like any value.** A literal and the name of a case are never freed (its word does not own its bytes, so a drop of one is a
   no-op), but an interpolation makes a new string, and so does `clone()` of a string that is not a
   literal; the copy of a literal is the literal.
+
+### Lent places
+
+A variable that is lent a place to change (`ast.lentToChange`) is the variable of a `for mutates` or a `parallel` loop over
+an array, or a payload that a `match` arm binds with `mutates`. Its slot holds what lies in the place, and lowering keeps
+one record of where that is (`ir.LentPlace`), an array and an index or a payload of a match's
+subject. An assignment to the variable stores into the place, dropping what it held, and a call that takes the variable by
+address is given the place; after either the slot is given what the place then holds, before a failure of the call is taken.
+
+A match with a marked arm finds its subject once, before the dispatch: the box of a union held in one, and otherwise the
+address of the place that holds the union, whose value the dispatch reads there. Where a payload lies follows the union's
+form (`ast.UnionForm`):
+
+| Form | The payload's place |
+|---|---|
+| boxed | the field of the box |
+| the payload's own value (`null`, `String`) | the subject's place |
+| the payload's own value, a scalar with a niche | a slot the payload is copied to for a call, stored back after it: the union's place also holds the niche, which the callee's type does not take |
+| tagged word | a slot the payload is moved to just before a call, the word made of it again after |
+
+A union that is a byte of a byte array is changed in a slot that is stored back. A payload held in place is replaced by
+copying its words into the box it lies in.
+
+`self` is such a subject, so a `mutates self` method of a union held as its value or as a tagged word, or of a String,
+takes `self` at the address of the caller's place (`ir.takesSelfByAddress`), by its declaration alone, and a mutating
+closure in it captures that address (see "Interface values in the IR" for a call through a table). A `for` over a cursor
+that is such a union walks it where it lies; a cursor that is a temporary or a constant is put in a slot of the loop's
+own, which the loop drops.
 
 ### Native freeing
 
@@ -6023,7 +6060,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Other doors, whose cases are composed from drawn parts (`maxon-bin/fuzz/ownedcalls.maxon`), test the calls that
   nobody writes (an interpolation's `toString`, an operator's `equals` or `compare`, a `for`'s iteration protocol, the drop
   at the end of a scope), a copy of a field made before the field is assigned, and the layouts of generic records and unions,
-  every field read back. One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
+  every field read back. The doors of a payload that a match arm lends to change (`maxon-bin/fuzz/marked.maxon`), over a union
+  held in a box, as its record's address, as a tagged word or as its String, replace or move the subject or what holds it in the
+  arm, move the payload out of it, borrow from the payload while the same statement writes it, or match the payload again and
+  write it while the inner payload is lent; each has a twin made legal, which reads back the value written. One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
   generator runs the case as it writes it, and the program panics where a read is not what that run gave. Each seed enables half
   of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
   so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`
@@ -6031,9 +6071,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   maps to the case that owns its line (Go's `// ERROR` expectations of `test/escape*.go`) and fails the run when its code is
   not the case's (a wrong diagnostic names the wrong fix) or when the case breaks nothing and the door is one the check claims to
   judge precisely; a refusal of a case that breaks nothing through a door the stated rule refuses unconditionally, or on a fact
-  the generator decides and the rule does not ask, is counted as the check's stated conservatism. A refusal that the check
-  reports only for a module with no other error (`E3919` of a drop) is checked apart from the others, each half of the
-  program with the other's cases calmed. Every refused case is then
+  the generator decides and the rule does not ask, is counted as the check's stated conservatism. What a stage of the check
+  refuses is reported only where no earlier one refused anything, so each case states the stage of its refusal
+  (`fuzz.RefusalStage`): a drop that the ownership pass holds as provisional (`E3919`) is taken back by an error of the typing
+  or of the range analysis and by a halt, and what is judged of a generic instance (`E3057` of a store) is found only where the
+  check refused nothing. The program is checked once for each stage that a case of it is refused at, the cases of the other
+  stages calmed, and `maxon-bin/driver/fuzzownership.maxtest` holds the stated stages to the check. Every refused case is then
   written with the fix its code names, and the program must be accepted whole and run clean under the interpreter, and with
   `--native` (and `--sanitize`, the sanitized runtime) as an executable with the interpreter's output and exit code and no report
   of the sanitizer. An accepted case that the rule refuses fails the run whether or not it breaks, since each sentence that refuses one does so

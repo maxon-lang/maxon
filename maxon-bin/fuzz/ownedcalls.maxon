@@ -47,27 +47,26 @@ enum FormatConv
 end 'FormatConv'
 
 // HookVerdict is what the rules say of a shape: whether it is refused, with which code, whether the accepted program would
-// break at run time and which violations would show it. late is a refusal that the check reports only for a program with no
-// error of an earlier stage and none that halts a body.
+// break at run time and which violations would show it.
 type HookVerdict
 	var refused as bool
 	var code as String
 	var broken as bool
 	var shown as project.CountList
-	var late as bool
+	var stage as RefusalStage
 
 	static function legal() returns HookVerdict
-		return HookVerdict{refused: false, code: diag.errBorrowEscapes.clone(), broken: false, shown: project.CountList.create(0), late: false}
+		return HookVerdict{refused: false, code: diag.errBorrowEscapes.clone(), broken: false, shown: project.CountList.create(0), stage: RefusalStage.standing}
 	end 'legal'
 
 	// breaking is the refusal of a program that would break as one of shown shows.
 	static function breaking(code String, consumes shown project.CountList) returns HookVerdict
-		return HookVerdict{refused: true, code: code.clone(), broken: true, shown: shown, late: false}
+		return HookVerdict{refused: true, code: code.clone(), broken: true, shown: shown, stage: RefusalStage.standing}
 	end 'breaking'
 
 	// unbroken is the refusal of a program that would run as it reads.
 	static function unbroken(code String) returns HookVerdict
-		return HookVerdict{refused: true, code: code.clone(), broken: false, shown: project.CountList.create(0), late: false}
+		return HookVerdict{refused: true, code: code.clone(), broken: false, shown: project.CountList.create(0), stage: RefusalStage.standing}
 	end 'unbroken'
 end 'HookVerdict'
 
@@ -76,7 +75,7 @@ function hookCase(consumes body StringList, consumes helpers Blocks, consumes fa
 	var out = CaseText.make(body, facts: facts)
 	out.helpers = helpers
 	out.judged(verdict.refused, broken: verdict.broken, code: verdict.code, shown: verdict.shown)
-	out.late = verdict.late
+	out.stage = verdict.stage
 	return out
 end 'hookCase'
 
@@ -1245,9 +1244,9 @@ function scopeEndText(leaves ScopeEnd) returns String
 	end 'leaves'
 end 'scopeEndText'
 
-// refusedAsADrop is whether the refusal is of a drop that the lowering would make, which the check reports only for a module
-// with no other error.
-function refusedAsADrop(leaves ScopeEnd) returns bool
+// scopeStage is where the refusal of the value left so is reported: a drop that the lowering would make is one the check
+// holds as provisional.
+function scopeStage(leaves ScopeEnd) returns RefusalStage
 	return match leaves 'leaves'
 		functionEnd or
 		innerBlock or
@@ -1258,13 +1257,13 @@ function refusedAsADrop(leaves ScopeEnd) returns bool
 		discarded or
 		temporaryValue or
 		fieldOfRecord or
-		genericParameter gives true
+		genericParameter gives RefusalStage.drop
 		onePath or
 		frozenValue or
 		interfaceValue or
-		droppableBound gives false
+		droppableBound gives RefusalStage.standing
 	end 'leaves'
-end 'refusedAsADrop'
+end 'scopeStage'
 
 // leftOnATakenPathOnly is whether the value is left unended on a path the shape draws as running or not.
 function leftOnATakenPathOnly(leaves ScopeEnd) returns bool
@@ -1276,7 +1275,7 @@ function scopeVerdict(s ScopeShape) returns HookVerdict
 	var verdict = HookVerdict.breaking(diag.errNotDroppable, shown: takenKinds())
 	if leftOnATakenPathOnly(s.leaves) and not s.taken then verdict = HookVerdict.unbroken(diag.errNotDroppable)
 	if s.leaves == ScopeEnd.frozenValue or s.leaves == ScopeEnd.droppableBound then verdict.code = diag.errBoundNotMet.clone()
-	verdict.late = refusedAsADrop(s.leaves)
+	verdict.stage = scopeStage(s.leaves)
 	return verdict
 end 'scopeVerdict'
 

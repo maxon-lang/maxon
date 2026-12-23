@@ -5210,7 +5210,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-unions/model-hand-ai-a14-lend-result-after-reassign.maxon:18:9: 'x' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
-error E2013: specs/model-unions/model-hand-ai-a14-lend-result-after-reassign.maxon:30:16: 'z' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-ai-a14-lend-result-after-reassign.maxon:30:16: 'z.n' cannot be changed because 'z' is bound without 'mutates', which only reads the payload; write 'mutates z' in the pattern to change the payload in place
 ```
 
 <!-- test: model-hand-ai-b12-two-recv -->
@@ -6452,7 +6452,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/model-unions/model-hand-an-m1-nb-arm-wild-then-bind.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-an-m1-nb-arm-wild-then-bind.maxon:21:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
 ```
 
 <!-- test: model-hand-an-p1-call-plain-merge-keep -->
@@ -11355,7 +11355,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-unions/model-hand-fa22-n-after-arm.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E2013: specs/model-unions/model-hand-fa22-n-after-arm.maxon:30:16: 't' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-fa22-n-after-arm.maxon:30:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-then-binding-sibling -->
@@ -11397,7 +11397,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-unions/model-hand-fa22-n-nonbinding-then-binding-sibling.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E2013: specs/model-unions/model-hand-fa22-n-nonbinding-then-binding-sibling.maxon:30:16: 't' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-fa22-n-nonbinding-then-binding-sibling.maxon:30:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-moves-root -->
@@ -11625,7 +11625,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/model-unions/model-hand-fa23-p1-plain-local-reassign-sibling.maxon:21:16: 't' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = t.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-fa23-p1-plain-local-reassign-sibling.maxon:21:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
 ```
 
 <!-- test: model-hand-fa23-p1-plain-field-reassign-nb -->
@@ -12207,7 +12207,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/model-unions/model-hand-fa23-p1-unique-local-reassign-sibling.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-fa23-p1-unique-local-reassign-sibling.maxon:21:16: 't.n' cannot be changed because 't' is bound without 'mutates', which only reads the payload; write 'mutates t' in the pattern to change the payload in place
 ```
 
 <!-- test: model-hand-fa23-p1-unique-field-reassign-nb -->
