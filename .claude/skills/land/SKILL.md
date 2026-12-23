@@ -32,7 +32,8 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    the code, never the author's argument, which tries every way a call can reach the changed rule (direct, `async`,
    `await`, `awaitAny`, an iterator's factory, `current` and `advance`, interpolation, operators, interface, generic,
    closure and extension calls, across modules) for a program the compiler accepts and the interpreter's oracles fail.
-   Each program it writes lands as a spec case; a hole it finds is fixed in the change.
+   Each program it writes lands as a spec case; a hole it finds is fixed in the change, **and `fuzz` learns its shape in the
+   same change** ("Tests", the rule on a gap in the oracles), so that the next hole of its kind needs no reviewer.
    **Never run a whole test suite before a landing**, whatever the change: not the whole corpus, not every spec. That is
    CI's. Run the focused tests that show the change does its job: the cases it wrote or touched and, for a rule that
    refuses more or accepts more, the builds of `stdlib/` and `maxon-bin/` and the cases that a search for the feature or for
@@ -307,8 +308,9 @@ Main's last decided CI verdict (the newest commit of main whose status `ci/main-
   meets it fixes it. The run is native, so compute-heavy library code needs no marker for it.
 - **A bug in what a program does is a gap in the oracles too.** For a wrong value, a memory error, a leak, a hang or a
   race that the compiler let through, run the failing program under `maxon interp` with the fix undone. If the
-  interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape where its generator
-  can hold it. If it stays silent, teach it to see the class in the same change, with a test that is red under `interp`
+  interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape, shown by a run of its
+  lane that finds the hole with the fix undone. A shape that no generator can hold is named in the commit message with the
+  reason. If it stays silent, teach it to see the class in the same change, with a test that is red under `interp`
   before the fix. What it cannot see by design (the optimizer's and the backend's work, the machine) goes to `--sanitize`
   or `--verify-ir` the same way. The commit message says in one line which oracle sees the bug now. An oracle's change
   larger than the fix is a finding of its own, filed with the program.
