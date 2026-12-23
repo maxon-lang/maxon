@@ -1,0 +1,39 @@
+function indexedBuild(index FullRangeFloat) returns Record
+	var r = flat(2000)
+	r.instructions = InstructionCount.make(180000000000, index: index, basis: "c0")
+	return r
+end 'indexedBuild'
+
+test 'the first measured instruction index starts comparisons at a fixed half percent'
+	let first = indexedBuild(100.0)
+	let missing = flat(2000)
+	expectCell(watched(first, history: [missing]), cell: "")
+	expectCell(watched(indexedBuild(100.5), history: [first.clone()]), cell: "")
+	var largerTree = indexedBuild(100.51)
+	largerTree.lines = 300000
+	let rise = watched(largerTree, history: [first.clone()])
+	expectCell(rise, cell: "Instructions +0.51%")
+	if not rise.fresh() or not rise.words.contains("instruction index") then panic("no new instruction watch: {rise.text()}")
+	let spread = [first, indexedBuild(100.4), indexedBuild(99.9), indexedBuild(99.6), indexedBuild(100.0)] as Records
+	expectCell(watched(indexedBuild(100.6), history: spread), cell: "Instructions +0.60%")
+end 'the first measured instruction index starts comparisons at a fixed half percent'
+
+test 'an instruction rise survives a missing count and acceptance starts its own base'
+	let records = [indexedBuild(100.0), indexedBuild(101.0), flat(2000)] as Records
+	let text = tableOf(records)
+	let next = judgedIn(text, record: indexedBuild(101.0))
+	expectCell(next, cell: "Instructions +1.00% since c1")
+	if next.fresh() or not next.standing.contains("--figure=Instructions") then panic("no standing rise: {next.text()}")
+	let accepted = acceptedIn(text, commit: "c1", figure: "Instructions")
+	expectCell(judgedIn(accepted, record: indexedBuild(101.0)), cell: "")
+	expectCell(judgedIn(accepted, record: indexedBuild(102.01)), cell: "Instructions +1.00%")
+	expectUnaccepted(text, commit: "c2", figures: ["Instructions"], reason: "why", words: "has no Instructions")
+end 'an instruction rise survives a missing count and acceptance starts its own base'
+
+test 'a control of the instruction index only moves its base past half a percent'
+	let text = tableOf([indexedBuild(100.0), flat(2000)])
+	let within = controlledIn(text, record: named(indexedBuild(100.5), commit: "c0"))
+	expectCell(judgedIn(within, record: indexedBuild(101.0)), cell: "Instructions +1.00%")
+	let moved = controlledIn(text, record: named(indexedBuild(101.0), commit: "c0"))
+	expectCell(judgedIn(moved, record: indexedBuild(101.0)), cell: "")
+end 'a control of the instruction index only moves its base past half a percent'

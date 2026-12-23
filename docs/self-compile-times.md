@@ -57,18 +57,20 @@ build held at once (its peak working set on Windows, its maximum resident set on
 had committed, which only Windows tells: `—` on the other hosts, and on rows before 2026-11-22. The numbers of one host are
 not those of another, even of one target: Host is the machine's name and its target (`eric-pc x64-windows`, `coordinator
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
-set, and the watch compares a row only with rows of its own Host cell. Watch is empty, or says which of C2's time,
-Cached ms, Peak MB and Lint ms rose past its line, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the
+set, and the watch compares a row only with rows of its own Host cell. Watch is empty, or says which figures rose past their lines.
+It compares C2's time, Cached ms, Peak MB and Lint ms per thousand lines compiled (`maxon-bin/` lines and Library lines), and
+Instructions by the index below, against the
 base of that machine: `C2 +x%` for a new rise, `C2 +x% since <commit>` for one that stands since the row of that commit. A rise goes on
 until a row is both within the base's line and more than the line below the level it rose to at that commit; a row more than the line
 above that level is a new rise. Each machine
-has a base for each of the four figures: the median of up to five rows that did not rise past the line, which does not move once it has
+has a base for each figure, the median of up to five rows that did not rise past the line, which does not move once it has
 five. It begins at the machine's first row with every column through Lint spread %, and again at an accepted rise ("Accepted rises"
-below) and at a control that differs from the row of its commit ("Controls"). The line is the wider of the spread of the base's rows
+below) and at a control that differs from the row of its commit ("Controls"). For times and memory the line is the wider of the spread of the base's rows
 (least to most, in percent of their median) and the widest spread of the runs of those rows and of the row's own runs (the C2, Cached,
 Peak and Lint spread % columns, `—` on the rows before them; a lint is one run with no spread, so its figure is read against the base
-rows' spreads alone); a base of fewer than three rows keeps the lines of the one it replaced, and a machine's first base judges
-nothing until it has three. A Watch cell is what the watch said when the row was written: a later acceptance or control rewrites none.
+rows' spreads alone). For these figures a base of fewer than three rows keeps the lines of the one it replaced, and a machine's
+first base judges nothing until it has three. The instruction index has a fixed limit and can compare against one counted row.
+A Watch cell is what the watch said when the row was written. A later acceptance or control rewrites none.
 The commit message of a row says a WATCH that a second measurement confirmed, a standing rise and a figure that fell past the line,
 each with the commit its base starts at and whether that is the machine's first base, an acceptance or a control.
 Rows before 2026-12-13 were marked over a fixed 3%. Once before the series of C2's timed builds, lints and rebuilds, and again before one that is timed again, `gate selftime` waits,
@@ -82,8 +84,18 @@ taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `max
 line is added to a source file of `check`, a module in the middle of the graph (the median of three, five in the rows through 2026-12-21, each after a touch of its own, in a copy
 of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none. Lint ms is the wall time of C2 linting `maxon-bin/` with its tests (`lint maxon-bin --tests`), one run, timed as C2's are, and Lint spread % the spread of the runs of a row that timed several: `—` in a row of one run, which has none; rows before 2026-12-18 have neither cell, and the watch judges a machine only from its first row with them. A lint that exits other than 0 fails the measurement, which writes no row.
 
-| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+Instructions counts user-mode instructions retired in one uncached build of the row's sources by its x64 Linux compiler.
+On x64 Windows, C1 builds this compiler and the gate runs it under WSL with `MAXON_HASH_SEED=1111111111111111`. The count
+includes worker threads and children. When the count is unavailable, the cell reads `—` and Stage gives the reason.
+
+The index starts at 100. To compare compilers on the same input, the gate also builds the last quiet counted row's sources
+with the new compiler. It divides this count by that row's count and multiplies the result by that row's index. The cell
+names the commit whose sources both compilers built. If the new compiler refuses those sources, the cell says
+`per 1000 lines` and the ratio uses each compiler's count per thousand lines of its own build. A control uses its own
+commit as the comparison. A rise over 0.5% in the index against its base prompts a second measurement to confirm the WATCH.
+
+| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % | Instructions |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 2026-11-21 | 750979c | cutover: seed, Go compiler removed | 49378 | 7723 | 7850 | 7355 | — |
 | 2026-11-21 | 8cbb12d | fix command; specs at 2,251 | 50660 | 7972 | 7113 | 7132 | — |
 | 2026-11-21 | c840d38 | formatter selftests | 50743 | 7810 | 7145 | 7422 | — |
@@ -1348,8 +1360,8 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 
 A row here takes a marked rise, or gain, as the machine's new level: the base of each figure named begins again at that commit's row, and the
 rows after it that agree with it fill it. `gate selftime accept --commit=<rev> --host="<machine> <target>" --figure=<name>
-[--figure=<name>...] --reason=<text>` writes the row and prints the subject of the commit that records it (`C2`, `Cached`, `Peak MB` and
-`Lint` are the figures). It takes only figures that the watch marks at the commit's own quiet row, and a commit once: add a figure to
+[--figure=<name>...] --reason=<text>` writes the row and prints the subject of the commit that records it (`C2`, `Cached`, `Peak MB`,
+`Lint` and `Instructions` are the figures). It takes only figures that the watch marks at the commit's own quiet row, and a commit once: add a figure to
 its row by hand.
 
 | Date | Commit | Host | Figures | Reason |
@@ -1366,8 +1378,8 @@ which row on: the rows that follow the commit's own, up to the control, are judg
 the commit and is still past it is the same rise, named by the first of those rows past it, and one no longer past it has ended. An
 acceptance among those rows begins the base at its row. The Watch cells already written stay as they are.
 
-| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % | After |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % | After | Instructions |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|
 | 2026-12-20 10:34:31 | e0a4bb10 | Close remaining old test corpora gaps, delete stale plan, and record final #421 accounting | 301487 | 5438 | 5978 | 5491 | 13611172 | 1239.3 | 1289.5 | eric-pc x64-windows |  | 3177 | 86588 | 3.5 | 1.1 | 2.1 | 12253 | — | 5581628c |
 
 ## Growth with the size of a program

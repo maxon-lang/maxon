@@ -1,0 +1,83 @@
+// Count the Linux compiler in WSL, separately from the native builds whose wall times the watch reads. The gate owns the
+// inputs and the comparison. Only the Linux launcher attaches a counter to the child before its exec.
+let instructionScript = "tools/scripts/selftime-instructions.py"
+
+let instructionDeadline = 90000 as WaitDeadlineMs
+
+let instructionCompiler = "linux-c2"
+
+let instructionTarget = "--target=x64-linux"
+
+let instructionFallback = "per 1000 lines"
+
+// The previous compiler's count of its own build is already in the table. Multiplying the previous index by the ratio on
+// those very inputs keeps source growth out of each link, without having to keep a previous compiler. Only a compiler
+// refusal on the old sources takes the comparison per thousand lines.
+function instructionLink(raw Count, lines Count, previous Row, onPrevious Option with Count) returns InstructionCount throws sys.Failure
+	let before = previous.instructions.clone()
+	if raw == 0 or before.raw == 0 or before.index <= 0.0 then throw sys.fail("no instruction count to compare")
+	match onPrevious 'input'
+		some(count) then return InstructionCount.make(raw, index: before.index * ((count as FullRangeFloat) / (before.raw as FullRangeFloat)), basis: previous.commit)
+		none then break
+	end 'input'
+	let oldLines = compiledLines(previous.lines, library: previous.library)
+	if oldLines == 0 or lines == 0 then throw sys.fail("no compiled lines for the instruction comparison")
+	let ratio = perThousandLines(raw as FullRangeFloat, lines: lines) / perThousandLines(before.raw as FullRangeFloat, lines: oldLines)
+	return InstructionCount.make(raw, index: before.index * ratio, basis: instructionFallback)
+end 'instructionLink'
+
+function linuxPath(path String) returns String throws sys.Failure
+	return try Wsl.path(path) otherwise throw sys.fail("WSL cannot reach {path}")
+end 'linuxPath'
+
+// The count is of a cold build of one committed tree, including its own runtime and library. The same arguments on both
+// inputs leave the version defines at their defaults. A failed launch or counter is never a compiler refusal.
+function countedInput(root String, tree String, work String, revision String, spelling hosts.OutputSpelling) returns Option with Count throws sys.Failure
+	let archive = FilePath.joinedSpelling(work, name: "sources.tar")
+	let commit = try sys.gitOutput(tree, args: ["rev-parse", "--verify", "--end-of-options", "{revision}^\{commit\}"])
+	_ = try sys.gitOutput(tree, args: ["archive", "--format=tar", "--output={archive}", commit.clone(), "--", "maxon-bin", "runtime", "stdlib"])
+	var args = StringArray.create(0)
+	args.append(["-IB", try linuxPath(try sys.absolute(root, path: instructionScript)), try linuxPath(FilePath.joinedSpelling(work, name: instructionCompiler)), try linuxPath(archive)])
+	args.append(["build", "--hash-env", hosts.noDebugInfoFlag.clone(), "maxon-bin"])
+	args.append(hosts.outputArgs(spelling, path: "self"))
+	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: Wsl.executable().displayName(), args: Wsl.distributionProgram("python3", arguments: args), deadline: instructionDeadline)
+	return try instructionReading(out.standardOutput.trim(), succeeded: out.succeeded, refused: out.exitedWith(2), problem: "{out.endText()}: {sys.firstLine(out.output)}")
+end 'countedInput'
+
+// Python itself exits 2 when the launcher is missing. Only the launcher can say that the compiler refused this input.
+function instructionReading(output String, succeeded bool, refused bool, problem String) returns Option with Count throws sys.Failure
+	if refused and output == "build refused" then return Option.none
+	if not succeeded then throw sys.fail("WSL: {problem}")
+	let count = try Count.fromString(output) otherwise throw sys.fail("WSL returned no instruction count")
+	if count == 0 then throw sys.fail("WSL returned a zero instruction count")
+	return Option.some(count)
+end 'instructionReading'
+
+function countInstructions(root String, tree String, work String, options Options, record Record) returns InstructionCount throws sys.Failure
+	if hosts.target() != "x64-windows" then throw sys.fail("the counter runs under WSL on x64 Windows")
+	if record.c2 == 0 then throw sys.fail("no self compile")
+	let c1 = FilePath.joinedSpelling(work, name: "c1{hosts.executableSuffix()}")
+	let linux = FilePath.joinedSpelling(work, name: instructionCompiler)
+	let args = try compilers.Builder.make(tree).selfBuildArgs(c1, path: linux, extra: [instructionTarget])
+	let built = try sys.ranWithin(tree, env: compilers.cacheOffEnvironment(), name: c1, args: args, deadline: instructionDeadline)
+	if not built.succeeded then throw sys.fail("Linux C2: {built.endText()}: {sys.firstLine(built.output)}")
+	let spelling = try hosts.outputSpelling(tree, compiler: c1)
+	let own = try countedInput(root, tree: tree, work: work, revision: record.commit, spelling: spelling)
+	if not own.isSome() then throw sys.fail("the Linux compiler refused its own tree")
+	let raw = own.unwrap()
+	let text = try sys.readText(try sys.absolute(root, path: options.table))
+	let prior = try previousInstructions(text, record: record, control: options.control)
+	if not prior.isSome() then return InstructionCount.make(raw, index: 100.0, basis: "")
+	let previous = prior.unwrap()
+	var compared = Option.some(raw)
+	if not sameCommit(record.commit, b: previous.commit) then compared = try countedInput(root, tree: root, work: work, revision: previous.commit, spelling: spelling)
+	return try instructionLink(raw, lines: compiledLines(record.lines, library: record.library), previous: previous, onPrevious: compared)
+end 'countInstructions'
+
+function noteInstructions(root String, tree String, work String, options Options, mutates record Record)
+	let measured = try countInstructions(root, tree: tree, work: work, options: options, record: record) otherwise (error) 'unavailable'
+		record.instructions = InstructionCount.absent(sys.firstLine(error.text()))
+		return
+	end 'unavailable'
+	record.instructions = measured
+end 'noteInstructions'

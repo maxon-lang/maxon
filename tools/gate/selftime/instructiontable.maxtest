@@ -1,0 +1,58 @@
+test 'the instructions cell keeps a wide count and the index of each basis on builds and controls'
+	for basis in ["", "2a4c9514", "per 1000 lines"] 'bases'
+		var record = flat(1000)
+		record.instructions = InstructionCount.make(183086748487, index: 100.012345, basis: basis)
+		let build = parseRow(record.row()).unwrap()
+		let control = Kind.controls.parse(record.row(after: "3f1eea78")).unwrap()
+		if control.after != "3f1eea78" or not control.text.contains("| 3f1eea78 | 183086748487 (index ") then panic("the control reads {control.text}")
+		for row in [build, control] 'rows'
+			if row.instructions.raw != 183086748487 or row.instructions.index != 100.012345 or row.instructions.basis != basis then panic("lost an instruction measurement in {row.text}")
+		end 'rows'
+	end 'bases'
+end 'the instructions cell keeps a wide count and the index of each basis on builds and controls'
+
+test 'an unavailable instruction count leaves a dash and a single reason within the stage'
+	var record = flat(1000)
+	record.instructions = InstructionCount.absent("no counter | permission\ndenied")
+	let line = record.row()
+	if not line.endsWith(" — |") or line.split("instructions unavailable, no counter / permission denied").count() != 2 then panic("the refusal reads {line}")
+	let read = parseRow(line).unwrap()
+	if read.instructions.raw != 0 or read.instructions.index != 0.0 or read.c2 != 1000.0 or read.host != coordinator then panic("the refusal changes a measurement in {line}")
+end 'an unavailable instruction count leaves a dash and a single reason within the stage'
+
+test 'the build and control tables read rows ending at lint and after'
+	let record = named(flat(2000), commit: "aa112233")
+	let line = try record.row().cutSuffix(" — |").clone() otherwise panic("no instructions cell")
+	let legacy = "{tableHead}{line}\n{tableTail()}".replace(" Instructions |", with: "")
+	let old = legacy.replace("{Kind.controls.header(instructions: false)}\n|---|---|---|", with: "{Kind.controls.header(instructions: false)}\n|---|---|---|\n{line} aa112233 |")
+	let history = historyOf(old)
+	let updated = try insertRow(old, record: indexedBuild(100.0)) otherwise panic("cannot write the old table")
+	if not updated.contains(Kind.builds.header()) then panic("the old table hides the count")
+	if history.builds.count() != 1 or history.controls.count() != 1 then panic("missing table rows in {old}")
+	let build = history.builds.get(0)
+	let control = history.controls.get(0)
+	if not build.fullWidth or build.instructions.raw != 0 or control.instructions.raw != 0 or control.after != "aa112233" then panic("the end of a row changed in {old}")
+end 'the build and control tables read rows ending at lint and after'
+
+function instructionBasis(text String, record Record, control bool) returns Option with Row
+	return try previousInstructions(text, record: record, control: control) otherwise (error) 'failed'
+		panic("no table of counts: {error.text()}")
+	end 'failed'
+end 'instructionBasis'
+
+test 'a count compares with the preceding quiet count on its host and a control with its own commit'
+	var counted = flat(1000)
+	counted.instructions = InstructionCount.make(183086748487, index: 100.0, basis: "")
+	var busy = counted.clone()
+	busy.watch = busyCell.clone()
+	var other = counted.clone()
+	other.host = pc.clone()
+	let history = tableOf([counted.clone(), busy, other, flat(1000), counted.clone(), counted.clone()])
+	let replaced = named(counted, commit: "c4")
+	if instructionBasis(history, record: replaced, control: false).unwrap().commit != "c0" then panic("a replacement skipped its position")
+	if instructionBasis(history, record: replaced, control: true).unwrap().commit != "c4" then panic("a control chose another commit")
+	if instructionBasis(history, record: named(counted, commit: "c3"), control: true).isSome() then panic("a control took a missing count")
+	if instructionBasis(history, record: counted, control: false).unwrap().commit != "c5" then panic("a new count skipped a row of the same time")
+	counted.date = "2026-10-31"
+	if instructionBasis(history, record: counted, control: false).isSome() then panic("a count took a future base")
+end 'a count compares with the preceding quiet count on its host and a control with its own commit'
