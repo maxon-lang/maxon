@@ -182,7 +182,9 @@ end 'requireConformed'
 // checkFromArrayLiteral types a type written from an array literal, which is a call of its `init` with the literal as the
 // array it takes. The type says `implements InitableFromArrayLiteral with Element` and its `init` takes `Array with
 // Element`. A head that is an instance states the element, which each of the literal's elements must fit; the bare name
-// of a generic type takes its type arguments from the literal's elements through `init`'s parameter (instanceOfBareHead).
+// of a generic type takes its type arguments from the literal's elements through `init`'s parameter (instanceOfBareHead). A
+// literal that chose the element is read already, and is not read again to be given what it chose (fitsLiteral), or a `from` in
+// a `from` would be read twice as often at each level.
 function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = nameOfType(p, ms: ms, t: ty)
 	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, name: arrayLiteralInterface, errs: errs)
@@ -195,14 +197,19 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	var made = ty
 	var args = ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: ty))
+	var chosen = Option.none as Option with Reading
 	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
-		if checkExpecting(c, p: p, ms: ms, e: value, want: ast.noType, errs: errs) == ast.noType then return ast.noType
 		args = openArgs(generics.count())
-		let element = growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value), index: 0))
-		match consumes indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0)) 'elementParam'
-			some(i) then try args.set(i, value: element) otherwise panic("args: index out of range")
-			none then break
-		end 'elementParam'
+		// Where the element that the type states is no parameter of it, the literal chooses nothing.
+		let param = indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0))
+		if param.isSome() 'chosen'
+			let from = leftNow(c)
+			let mark = errs.count()
+			let literal = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+			if literal == ast.noType or failedSince(errs, mark: mark) then return ast.noType
+			chosen = Option.some(Reading.since(value, from: from, c: c))
+			try args.set(param.unwrap(), value: growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))) otherwise panic("args: index out of range")
+		end 'chosen'
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
 	end 'bare'
@@ -214,13 +221,45 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 		failLiteralParameter(c, p: p, ms: ms, head: head, taken: (try given.get(0) otherwise panic("given: index out of range")).ty, name: name, want: want, errs: errs)
 		return ast.noType
 	end 'otherElement'
-	if checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) == ast.noType then return ast.noType
+	if not fitsLiteral(c, p: p, ms: ms, value: value, chosen: chosen, want: want, errs: errs) then return ast.noType
 	// The elements the parameter takes, seen through the head's instance.
 	let element = takenElemBrand(p, ms: ms, taken: (try specs.get(0) otherwise panic("specs: index out of range")).clone(), owner: typeNameBrand(p, ms: ms, node: head))
 	_ = refusesColumnBrands(c, p: p, ms: ms, column: ast.collectionLitExprElemsRef(ms.tree(), id: value), label: elementParamName, expected: element, place: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0), errs: errs)
 	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs) then return ast.noType
 	return made
 end 'checkFromArrayLiteral'
+
+// fitsLiteral makes the array literal value one of the type want, and is whether it is one. chosen is the reading of the
+// literal that chose the element of want, none where it is not read yet.
+function fitsLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes chosen Option with Reading, want ast.TypeID, mutates errs diag.ErrorList) returns bool
+	match consumes chosen 'chosen'
+		none then return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) != ast.noType
+		some(reading) then return refitsChosen(c, p: p, ms: ms, reading: reading, want: want, errs: errs)
+	end 'chosen'
+end 'fitsLiteral'
+
+// refitsChosen is fitsLiteral of the literal that reading read. An array of bare numbers takes the wider elements that a
+// collection which can grow holds (growableElement).
+function refitsChosen(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes reading Reading, want ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let value = reading.node
+	if readsAsChosen(c, p: p, ms: ms, value: value, want: want) then return true
+	if joinsBareColumns(p, ms: ms, a: ast.nodeType(c.typing, node: value), b: want) then return numbersFit(c, p: p, ms: ms, node: value, target: want, errs: errs)
+	return readAgain(c, p: p, ms: ms, reading: reading, want: want, errs: errs) != ast.noType
+end 'refitsChosen'
+
+// readsAsChosen is whether another reading of the array literal value where want is expected would give what its reading gave:
+// want is what its elements chose. An element that is an open message among those of an instance is read again as one of the
+// instance's, which types what the message holds.
+function readsAsChosen(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, want ast.TypeID) returns bool
+	if ast.nodeType(c.typing, node: value) != want then return false
+	let element = ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0)
+	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: value)
+	for i in 0 upto ms.tree().listLen(elems) 'elements'
+		let given = ast.nodeType(c.typing, node: ms.tree().listAt(elems, index: i) as ast.NodeID)
+		if given != element and opensInto(p, ms: ms, src: given, dst: element) then return false
+	end 'elements'
+	return true
+end 'readsAsChosen'
 
 // literalBinding is the instance of the literal interface declared that the type made, written at head, implements where this
 // module sees it, or none, with an error: an extension's conformance holds only where its conditions do, and two modules'

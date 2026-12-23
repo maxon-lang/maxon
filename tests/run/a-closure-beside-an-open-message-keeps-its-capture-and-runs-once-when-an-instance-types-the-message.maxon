@@ -1,0 +1,217 @@
+// An open message that an instance types may hold a closure in its payload, or lie beside one in the part that holds it.
+// The closure still captures what it names, gives what it gives and runs as often as the program calls it, in either order.
+//> payload 1 own 24 own 24
+//> payload two own 24 own 24
+//> tried 3 own 24
+//> tuple own 24 left own 24 right
+//> tuple reversed own 24 left own 24 right
+//> tuple put put 1 4 tick 5
+//> tuple put reversed tick 4 put 2 5
+//> nested 6 own 24 own 24 tick
+//> nested reversed 7 own 24 tick own 24
+//> inferred 8 own 24 own 24
+//> inferred reversed 9 own 24 own 24
+//> branch 10 own 24
+//> branch 11 own 24
+//> closure 12 own 24 own 24
+//> closure reversed 13 own 24 own 24
+
+typealias Size = int(0 to u64.max)
+
+typealias Tally = int(0 to 1024)
+
+typealias Note = function() returns String
+
+type Tag uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Tag'
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+
+	static function noted(consumes by Note) returns Self
+		print("{by()} ")
+		return Self{n: sizeof(U) as Size}
+	end 'noted'
+end 'Sized'
+
+type Triple
+	var a as Tally
+	var b as Tally
+	var c as Tally
+end 'Triple'
+
+type Two uses M
+	var first as M
+	var second as M
+
+	static function make(consumes first M, consumes second M) returns Self
+		return Self{first: first, second: second}
+	end 'make'
+end 'Two'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 2
+	end 'own'
+end 'Box'
+
+typealias TripleBox = Box with Triple
+
+typealias Messages = Array with TripleBox.Message
+
+typealias Rows = Array with Messages
+
+function shown(m TripleBox.Message) returns String
+	match m 'kind'
+		own(x) then return "own {x.n}"
+		put(x) then return "put {x.n}"
+		tick then return "tick"
+	end 'kind'
+end 'shown'
+
+function cells(row Messages) returns String
+	var out = ""
+	var gap = ""
+	for m in row 'each'
+		out = "{out}{gap}{shown(m)}"
+		gap = " "
+	end 'each'
+	return out
+end 'cells'
+
+function rows(all Rows) returns String
+	var out = ""
+	var gap = ""
+	for row in all 'each'
+		out = "{out}{gap}{cells(row)}"
+		gap = " "
+	end 'each'
+	return out
+end 'rows'
+
+function ticked(consumes by Note) returns TripleBox.Message
+	print("{by()} ")
+	return TripleBox.Message.tick
+end 'ticked'
+
+function payload(seen Tally, reversed String)
+	let copy = reversed.clone()
+	print("payload ")
+	let instanceFirst = [TripleBox.Message.own(Sized.make()), Box.Message.own(Sized.noted(function() gives "{seen}"))]
+	print("{cells(instanceFirst)}\n")
+	print("payload ")
+	let openFirst = [Box.Message.own(Sized.noted(function() gives "{copy}")), TripleBox.Message.own(Sized.make())]
+	print("{cells(openFirst)}\n")
+end 'payload'
+
+function alone(kept Tally)
+	let all = [TripleBox.Message.own(Sized.make())]
+	print("tried ")
+	let got = try all.get(1) otherwise Box.Message.own(Sized.noted(function() gives "{kept}"))
+	print("{shown(got)}\n")
+end 'alone'
+
+function tupled(left String, right String)
+	let firstLeft = left.clone()
+	let firstRight = right.clone()
+	let secondLeft = left.clone()
+	let secondRight = right.clone()
+	let instanceFirst = [(TripleBox.Message.own(Sized.make()), function() gives "{firstLeft}"), (Box.Message.own(Sized.make()), function() gives "{firstRight}")]
+	print("tuple")
+	for (m, note) in instanceFirst 'a'
+		print(" {shown(m)} {note()}")
+	end 'a'
+	print("\n")
+	let openFirst = [(Box.Message.own(Sized.make()), function() gives "{secondLeft}"), (TripleBox.Message.own(Sized.make()), function() gives "{secondRight}")]
+	print("tuple reversed")
+	for (m, note) in openFirst 'b'
+		print(" {shown(m)} {note()}")
+	end 'b'
+	print("\n")
+end 'tupled'
+
+function tupledPut(left Tally, right Tally)
+	let instanceFirst = [(TripleBox.Message.put(Tag.make(1)), function() gives "{left}"), (Box.Message.tick, function() gives "{right}")]
+	print("tuple put")
+	for (m, note) in instanceFirst 'a'
+		print(" {shown(m)} {note()}")
+	end 'a'
+	print("\n")
+	let openFirst = [(Box.Message.tick, function() gives "{left}"), (TripleBox.Message.put(Tag.make(2)), function() gives "{right}")]
+	print("tuple put reversed")
+	for (m, note) in openFirst 'b'
+		print(" {shown(m)} {note()}")
+	end 'b'
+	print("\n")
+end 'tupledPut'
+
+function nested(deep Tally, low Tally)
+	print("nested ")
+	let instanceFirst = [[TripleBox.Message.own(Sized.make())], [Box.Message.own(Sized.make()), ticked(function() gives "{deep}")]]
+	print("{rows(instanceFirst)}\n")
+	print("nested reversed ")
+	let openFirst = [[Box.Message.own(Sized.make()), ticked(function() gives "{low}")], [TripleBox.Message.own(Sized.make())]]
+	print("{rows(openFirst)}\n")
+end 'nested'
+
+function inferred(near Tally, far Tally)
+	print("inferred ")
+	let instanceFirst = Two.make(TripleBox.Message.own(Sized.make()), second: Box.Message.own(Sized.noted(function() gives "{near}")))
+	print("{shown(instanceFirst.first)} {shown(instanceFirst.second)}\n")
+	print("inferred reversed ")
+	let openFirst = Two.make(Box.Message.own(Sized.noted(function() gives "{far}")), second: TripleBox.Message.own(Sized.make()))
+	print("{shown(openFirst.first)} {shown(openFirst.second)}\n")
+end 'inferred'
+
+function branch(flag bool, up Tally, other Tally)
+	print("branch ")
+	let openTaken = Box.Message.own(Sized.noted(function() gives "{up}")) if flag else TripleBox.Message.own(Sized.make())
+	print("{shown(openTaken)}\n")
+	print("branch ")
+	let openLast = TripleBox.Message.own(Sized.make()) if not flag else Box.Message.own(Sized.noted(function() gives "{other}"))
+	print("{shown(openLast)}\n")
+end 'branch'
+
+function given(inside Tally, outside Tally)
+	let instanceFirst = function() gives [TripleBox.Message.own(Sized.make()), Box.Message.own(Sized.noted(function() gives "{inside}"))]
+	print("closure ")
+	let first = instanceFirst()
+	print("{cells(first)}\n")
+	let openFirst = function() gives [Box.Message.own(Sized.noted(function() gives "{outside}")), TripleBox.Message.own(Sized.make())]
+	print("closure reversed ")
+	let second = openFirst()
+	print("{cells(second)}\n")
+end 'given'
+
+function main() returns ExitCode
+	payload(1, reversed: "two")
+	alone(3)
+	tupled("left", right: "right")
+	tupledPut(4, right: 5)
+	nested(6, low: 7)
+	inferred(8, far: 9)
+	branch(true, up: 10, other: 11)
+	given(12, outside: 13)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

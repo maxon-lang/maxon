@@ -1,0 +1,209 @@
+// A part of a literal that cannot tell its own type takes it from the parts before it, at any depth: a `none` after a
+// `some`, whether what the `some` holds is a string, a message of an instance or a message that nothing types.
+//> flat some x none
+//> nested some x | none
+//> deep some x | none
+//> tuples some x 1 none 2
+//> map values a some x b none
+//> maps a some x b none
+//> otherwise some x none
+//> flat some put 1 none
+//> nested some put 2 | none
+//> deep some put 3 | none
+//> tuples some put 4 1 none 2
+//> map values a some put 5 b none
+//> maps a some put 6 b none
+//> open nested some tick none
+
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Tag'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+typealias Texts = Array with (Option with String)
+
+typealias TextRows = Array with Texts
+
+typealias TextBlocks = Array with TextRows
+
+typealias Messages = Array with (Option with BoolBox.Message)
+
+typealias Rows = Array with Messages
+
+typealias Blocks = Array with Rows
+
+function text(o Option with String) returns String
+	match o 'o'
+		some(s) then return "some {s}"
+		none then return "none"
+	end 'o'
+end 'text'
+
+function texts(row Texts) returns String
+	var out = ""
+	var gap = ""
+	for o in row 'each'
+		out = "{out}{gap}{text(o)}"
+		gap = " "
+	end 'each'
+	return out
+end 'texts'
+
+function textRows(all TextRows) returns String
+	var out = ""
+	var gap = ""
+	for row in all 'each'
+		out = "{out}{gap}{texts(row)}"
+		gap = " | "
+	end 'each'
+	return out
+end 'textRows'
+
+function textBlocks(all TextBlocks) returns String
+	var out = ""
+	var gap = ""
+	for block in all 'each'
+		out = "{out}{gap}{textRows(block)}"
+		gap = " | "
+	end 'each'
+	return out
+end 'textBlocks'
+
+function message(m BoolBox.Message) returns String
+	match m 'kind'
+		put(x) then return "put {x.n}"
+		tick then return "tick"
+	end 'kind'
+end 'message'
+
+function shown(o Option with BoolBox.Message) returns String
+	match o 'o'
+		some(m) then return "some {message(m)}"
+		none then return "none"
+	end 'o'
+end 'shown'
+
+function cells(row Messages) returns String
+	var out = ""
+	var gap = ""
+	for o in row 'each'
+		out = "{out}{gap}{shown(o)}"
+		gap = " "
+	end 'each'
+	return out
+end 'cells'
+
+function rows(all Rows) returns String
+	var out = ""
+	var gap = ""
+	for row in all 'each'
+		out = "{out}{gap}{cells(row)}"
+		gap = " | "
+	end 'each'
+	return out
+end 'rows'
+
+function blocks(all Blocks) returns String
+	var out = ""
+	var gap = ""
+	for block in all 'each'
+		out = "{out}{gap}{rows(block)}"
+		gap = " | "
+	end 'each'
+	return out
+end 'blocks'
+
+function ordinary()
+	let flat = [Option.some("x"), Option.none]
+	let nested = [[Option.some("x")], [Option.none]]
+	let deep = [[[Option.some("x")]], [[Option.none]]]
+	print("flat {texts(flat)}\nnested {textRows(nested)}\ndeep {textBlocks(deep)}\n")
+	let tuples = [(Option.some("x"), 1), (Option.none, 2)]
+	print("tuples")
+	for (o, k) in tuples 'a'
+		print(" {text(o)} {k}")
+	end 'a'
+	print("\n")
+	let values = ["a": Option.some("x"), "b": Option.none]
+	print("map values")
+	for (k, o) in values 'b'
+		print(" {k} {text(o)}")
+	end 'b'
+	print("\n")
+	let maps = [["a": Option.some("x")], ["b": Option.none]]
+	print("maps")
+	for row in maps 'c'
+		for (k, o) in row 'cells'
+			print(" {k} {text(o)}")
+		end 'cells'
+	end 'c'
+	print("\n")
+	let held = try flat.get(0) otherwise Option.none
+	let missed = try flat.get(5) otherwise Option.none
+	print("otherwise {text(held)} {text(missed)}\n")
+end 'ordinary'
+
+function messages()
+	let flat = [Option.some(BoolBox.Message.put(Tag.make(1))), Option.none]
+	let nested = [[Option.some(BoolBox.Message.put(Tag.make(2)))], [Option.none]]
+	let deep = [[[Option.some(BoolBox.Message.put(Tag.make(3)))]], [[Option.none]]]
+	print("flat {cells(flat)}\nnested {rows(nested)}\ndeep {blocks(deep)}\n")
+	let tuples = [(Option.some(BoolBox.Message.put(Tag.make(4))), 1), (Option.none, 2)]
+	print("tuples")
+	for (o, k) in tuples 'a'
+		print(" {shown(o)} {k}")
+	end 'a'
+	print("\n")
+	let values = ["a": Option.some(BoolBox.Message.put(Tag.make(5))), "b": Option.none]
+	print("map values")
+	for (k, o) in values 'b'
+		print(" {k} {shown(o)}")
+	end 'b'
+	print("\n")
+	let maps = [["a": Option.some(BoolBox.Message.put(Tag.make(6)))], ["b": Option.none]]
+	print("maps")
+	for row in maps 'c'
+		for (k, o) in row 'cells'
+			print(" {k} {shown(o)}")
+		end 'cells'
+	end 'c'
+	print("\n")
+	let open = [[Option.some(Box.Message.tick)], [Option.none]]
+	print("open nested")
+	for row in open 'd'
+		for o in row 'cells'
+			match o 'o'
+				some(m) then print(" some {m.name}")
+				none then print(" none")
+			end 'o'
+		end 'cells'
+	end 'd'
+	print("\n")
+end 'messages'
+
+function main() returns ExitCode
+	ordinary()
+	messages()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

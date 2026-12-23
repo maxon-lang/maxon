@@ -1,0 +1,181 @@
+// The elements of a literal are joined at any depth: in an array of arrays, in a tuple of a list and in a map, a message
+// that no instance types joins one of an instance that lies at the same place in another element, in either order.
+//> put 1 | tick
+//> tick | put 2
+//> put 3 | tick
+//> tick | put 4
+//> tick | put 5 tick
+//> first put 6 1 tick 2
+//> first tick 1 put 7 2
+//> second 1 put 8 2 tick
+//> second 1 tick 2 put 9
+//> both put 10 tick tick put 11
+//> both tick put 12 put 13 tick
+//> maps a put 14 b tick
+//> maps a tick b put 15
+//> values a put 16 b tick
+//> values a tick b put 17
+//> tick | put 18
+
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Tag'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+typealias Messages = Array with BoolBox.Message
+
+typealias Rows = Array with Messages
+
+typealias Blocks = Array with Rows
+
+function shown(m BoolBox.Message) returns String
+	match m 'kind'
+		put(x) then return "put {x.n}"
+		tick then return "tick"
+	end 'kind'
+end 'shown'
+
+function cells(row Messages) returns String
+	var out = ""
+	var gap = ""
+	for m in row 'each'
+		out = "{out}{gap}{shown(m)}"
+		gap = " "
+	end 'each'
+	return out
+end 'cells'
+
+function rows(all Rows) returns String
+	var out = ""
+	var gap = ""
+	for row in all 'each'
+		out = "{out}{gap}{cells(row)}"
+		gap = " | "
+	end 'each'
+	return out
+end 'rows'
+
+function blocks(all Blocks) returns String
+	var out = ""
+	var gap = ""
+	for block in all 'each'
+		out = "{out}{gap}{rows(block)}"
+		gap = " | "
+	end 'each'
+	return out
+end 'blocks'
+
+function nested()
+	let instanceFirst = [[BoolBox.Message.put(Tag.make(1))], [Box.Message.tick]]
+	let openFirst = [[Box.Message.tick], [BoolBox.Message.put(Tag.make(2))]]
+	print("{rows(instanceFirst)}\n{rows(openFirst)}\n")
+	let deepInstanceFirst = [[[BoolBox.Message.put(Tag.make(3))]], [[Box.Message.tick]]]
+	let deepOpenFirst = [[[Box.Message.tick]], [[BoolBox.Message.put(Tag.make(4))]]]
+	print("{blocks(deepInstanceFirst)}\n{blocks(deepOpenFirst)}\n")
+	let deepInner = [[[Box.Message.tick]], [[BoolBox.Message.put(Tag.make(5)), Box.Message.tick]]]
+	print("{blocks(deepInner)}\n")
+end 'nested'
+
+function tuples()
+	let firstOfInstance = [(BoolBox.Message.put(Tag.make(6)), 1), (Box.Message.tick, 2)]
+	print("first")
+	for (m, k) in firstOfInstance 'a'
+		print(" {shown(m)} {k}")
+	end 'a'
+	print("\n")
+	let firstOpen = [(Box.Message.tick, 1), (BoolBox.Message.put(Tag.make(7)), 2)]
+	print("first")
+	for (m, k) in firstOpen 'b'
+		print(" {shown(m)} {k}")
+	end 'b'
+	print("\n")
+	let secondOfInstance = [(1, BoolBox.Message.put(Tag.make(8))), (2, Box.Message.tick)]
+	print("second")
+	for (k, m) in secondOfInstance 'c'
+		print(" {k} {shown(m)}")
+	end 'c'
+	print("\n")
+	let secondOpen = [(1, Box.Message.tick), (2, BoolBox.Message.put(Tag.make(9)))]
+	print("second")
+	for (k, m) in secondOpen 'd'
+		print(" {k} {shown(m)}")
+	end 'd'
+	print("\n")
+	let acrossInstanceFirst = [(BoolBox.Message.put(Tag.make(10)), Box.Message.tick), (Box.Message.tick, BoolBox.Message.put(Tag.make(11)))]
+	print("both")
+	for (m, n) in acrossInstanceFirst 'e'
+		print(" {shown(m)} {shown(n)}")
+	end 'e'
+	print("\n")
+	let acrossOpenFirst = [(Box.Message.tick, BoolBox.Message.put(Tag.make(12))), (BoolBox.Message.put(Tag.make(13)), Box.Message.tick)]
+	print("both")
+	for (m, n) in acrossOpenFirst 'f'
+		print(" {shown(m)} {shown(n)}")
+	end 'f'
+	print("\n")
+end 'tuples'
+
+function mapsInAList()
+	let instanceFirst = [["a": BoolBox.Message.put(Tag.make(14))], ["b": Box.Message.tick]]
+	print("maps")
+	for row in instanceFirst 'a'
+		for (k, m) in row 'cells'
+			print(" {k} {shown(m)}")
+		end 'cells'
+	end 'a'
+	print("\n")
+	let openFirst = [["a": Box.Message.tick], ["b": BoolBox.Message.put(Tag.make(15))]]
+	print("maps")
+	for row in openFirst 'b'
+		for (k, m) in row 'cells'
+			print(" {k} {shown(m)}")
+		end 'cells'
+	end 'b'
+	print("\n")
+end 'mapsInAList'
+
+function mapValues()
+	let instanceFirst = ["a": BoolBox.Message.put(Tag.make(16)), "b": Box.Message.tick]
+	print("values")
+	for (k, m) in instanceFirst 'a'
+		print(" {k} {shown(m)}")
+	end 'a'
+	print("\n")
+	let openFirst = ["a": Box.Message.tick, "b": BoolBox.Message.put(Tag.make(17))]
+	print("values")
+	for (k, m) in openFirst 'b'
+		print(" {k} {shown(m)}")
+	end 'b'
+	print("\n")
+end 'mapValues'
+
+function main() returns ExitCode
+	nested()
+	tuples()
+	mapsInAList()
+	mapValues()
+	let tickOfInstance = [[BoolBox.Message.tick], [BoolBox.Message.put(Tag.make(18))]]
+	print("{rows(tickOfInstance)}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

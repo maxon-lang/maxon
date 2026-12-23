@@ -176,6 +176,18 @@ end 'DeferredField'
 
 export typealias DeferredFieldList = Array with DeferredField
 
+// JudgedRead is a variable that a parallel loop's body reads, judged at its first read, use.
+type JudgedRead
+	var local as ast.LocalID
+	var use as ast.NodeID
+
+	static function make(local ast.LocalID, use ast.NodeID) returns Self
+		return Self{local: local, use: use}
+	end 'make'
+end 'JudgedRead'
+
+typealias JudgedReads = Array with JudgedRead
+
 export type BlockFrame
 	export var label as String
 	export var givesValue as bool
@@ -183,17 +195,24 @@ export type BlockFrame
 	// isParallel is whether the block is a parallel loop's body, whose own variables are firstInner and those after it; walked
 	// is the variable whose elements it lends to be changed, which the body may not name, or none; judged are the variables
 	// from around it whose reads were judged, once for each; tries is how many tries are around the loop; and errorRefused
-	// is whether the loop was refused for an error that it cannot drop.
+	// is the node whose failure with an error that the loop cannot drop refused the loop, or 0.
 	export var isParallel as bool
 	export var firstInner as ast.LocalID
 	export var walked as ast.LocalID
-	export var judged as ast.LocalIDList
+	var judged as JudgedReads
 	export var tries as Count
-	export var errorRefused as bool
+	export var errorRefused as ast.NodeID
 
 	export static function make(consumes label String, givesValue bool, node ast.NodeID) returns BlockFrame
-		return BlockFrame{label: label, givesValue: givesValue, node: node, isParallel: false, firstInner: ast.noLocal, walked: ast.noLocal, judged: ast.LocalIDList.create(0), tries: 0, errorRefused: false}
+		return BlockFrame{label: label, givesValue: givesValue, node: node, isParallel: false, firstInner: ast.noLocal, walked: ast.noLocal, judged: JudgedReads.create(0), tries: 0, errorRefused: 0 as ast.NodeID}
 	end 'make'
+
+	function hasJudged(local ast.LocalID) returns bool
+		for read in judged 'judged'
+			if read.local == local then return true
+		end 'judged'
+		return false
+	end 'hasJudged'
 end 'BlockFrame'
 
 export typealias BlockFrameList = Array with BlockFrame
@@ -243,22 +262,37 @@ export type ClosureFrame
 	end 'capturedOuterAt'
 end 'ClosureFrame'
 
-// Caught is the errors that what a try covers fails with, each once, and the first node that fails with each, at the same index.
-export type Caught
-	export var errors as ast.TypeIDList
-	export var sources as ast.NodeIDList
-	// brands are the brands of the errors, at the same index.
-	export var brands as ast.BrandColumn
-	// unknown is whether code the try covers has no type, so that what it can fail with is unknown.
-	export var unknown as bool
+// CaughtFailure is a failure of the code that a try covers: the node source fails with error, of brand brand. may is whether
+// the range analysis may prove that it does not (recordAccessFailure).
+type CaughtFailure
+	var error as ast.TypeID
+	var source as ast.NodeID
+	var brand as ast.Brand
+	var may as bool
 
-	export static function make() returns Caught
+	static function make(error ast.TypeID, source ast.NodeID, brand ast.Brand, may bool) returns Self
+		return Self{error: error, source: source, brand: brand, may: may}
+	end 'make'
+end 'CaughtFailure'
+
+typealias CaughtFailures = Array with CaughtFailure
+
+// Caught is the errors that what a try covers fails with, each once, and the first node that fails with each, at the same index.
+type Caught
+	var errors as ast.TypeIDList
+	var sources as ast.NodeIDList
+	// brands are the brands of the errors, at the same index.
+	var brands as ast.BrandColumn
+	// unknown is whether code the try covers has no type, so that what it can fail with is unknown.
+	var unknown as bool
+
+	static function make() returns Caught
 		return Caught{errors: ast.TypeIDList.create(0), sources: ast.NodeIDList.create(0), brands: ast.BrandColumn.create(0), unknown: false}
 	end 'make'
 
 	// add holds the failure of source with the error e of brand brand, which its caller has joined with those held
 	// (caughtBrand): a brand names the failure of no brand that is held for e, and is another error beside any other brand.
-	export function add(mutates self, e ast.TypeID, source ast.NodeID, brand ast.Brand)
+	function add(mutates self, e ast.TypeID, source ast.NodeID, brand ast.Brand)
 		for (i, error) in errors.enumerated() 'seen'
 			if error != e then continue 'seen'
 			let held = brandAt(i as Count)
@@ -274,34 +308,29 @@ export type Caught
 		brands.push(brand)
 	end 'add'
 
-	export function brandAt(at Count) returns ast.Brand
-		return try brands.get(at) otherwise panic("Caught.brands: an index past the end")
+	function brandAt(at Count) returns ast.Brand
+		return table.itemAt(brands, at: at)
 	end 'brandAt'
 
 	// brandOfError is the brand of the error e, and noBrand where it is none of the errors held.
-	export function brandOfError(e ast.TypeID) returns ast.Brand
+	function brandOfError(e ast.TypeID) returns ast.Brand
 		for (i, error) in errors.enumerated() 'held'
 			if error == e then return brandAt(i as Count)
 		end 'held'
 		return ast.noBrand
 	end 'brandOfError'
-
-	export function sourceAt(at Count) returns ast.NodeID
-		return try sources.get(at) otherwise panic("Caught.sources: an index past the end")
-	end 'sourceAt'
 end 'Caught'
 
-// A TryFrame is a try whose covered code is being checked, which collects the errors of what can fail in it: the handler
-// of a try block names that error. certain are the errors of what fails whatever the range analysis later proves: an access
-// whose precondition it may prove (a get at an index) adds its error to errors alone. names is whether the handler names the
-// error it catches.
+// A TryFrame is a try whose covered code is being checked, which collects what can fail in it: the handler of a try block names
+// that error (endCatching). unknown is whether code the try covers has no type, so that what it can fail with is unknown, and
+// names whether the handler names the error it catches.
 export type TryFrame
-	export var errors as Caught
-	export var certain as Caught
+	var failures as CaughtFailures
+	export var unknown as bool
 	export var names as bool
 
 	export static function make(names bool) returns TryFrame
-		return TryFrame{errors: Caught.make(), certain: Caught.make(), names: names}
+		return TryFrame{failures: CaughtFailures.create(0), unknown: false, names: names}
 	end 'make'
 end 'TryFrame'
 
@@ -317,47 +346,10 @@ export type TryBinding
 	end 'make'
 end 'TryBinding'
 
-// PendingMarks is how many checks a Checker had left for the verify, of each kind, when the check of a body started.
-export type PendingMarks
-	export var pendingCalls as Count
-	export var pendingBounds as Count
-	export var pendingBorrowFree as Count
-	export var pendingBoxes as Count
-	export var pendingHandles as Count
-	export var pendingValueTypes as Count
-	export var pendingKeys as Count
-	export var pendingPolicies as Count
-	export var pendingMembers as Count
-	export var pendingRequirements as Count
-	export var heldMisfits as Count
-	export var awaitedWideLets as Count
-
-	export static function new() returns PendingMarks
-		return PendingMarks{pendingCalls: 0, pendingBounds: 0, pendingBorrowFree: 0, pendingBoxes: 0, pendingHandles: 0, pendingValueTypes: 0, pendingKeys: 0, pendingPolicies: 0, pendingMembers: 0, pendingRequirements: 0, heldMisfits: 0, awaitedWideLets: 0}
-	end 'new'
-end 'PendingMarks'
-
-// markPending notes in c.bodyMarks how many checks c has left for the verify, as the check of a body starts. The marks are
-// written in place: a body that the check finds sound, nearly every one, pays for no new record.
-function markPending(mutates c Checker)
-	c.bodyMarks.pendingCalls = c.pendingCalls.count()
-	c.bodyMarks.pendingBounds = c.pendingBounds.count()
-	c.bodyMarks.pendingBorrowFree = c.pendingBorrowFree.count()
-	c.bodyMarks.pendingBoxes = c.pendingBoxes.count()
-	c.bodyMarks.pendingHandles = c.pendingHandles.count()
-	c.bodyMarks.pendingValueTypes = c.pendingValueTypes.count()
-	c.bodyMarks.pendingKeys = c.pendingKeys.count()
-	c.bodyMarks.pendingPolicies = c.pendingPolicies.count()
-	c.bodyMarks.pendingMembers = c.pendingMembers.count()
-	c.bodyMarks.pendingRequirements = c.pendingRequirements.count()
-	c.bodyMarks.heldMisfits = c.heldMisfits.count()
-	c.bodyMarks.awaitedWideLets = c.awaitedWideLets.count()
-end 'markPending'
-
 // noteReachesRefused marks the code being checked as code that reaches what an error refused without an error of its own
 // (noteUnsoundCode).
 function noteReachesRefused(mutates c Checker)
-	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).errors.unknown = true
+	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).unknown = true
 	noteUnsoundCode(c, fn: c.rootFn, stored: c.storedNow.clone())
 end 'noteReachesRefused'
 
@@ -384,19 +376,40 @@ end 'noteUnsoundCode'
 
 // dropPendingSince drops the checks left for the verify since c.bodyMarks: those of a body the check found an error in.
 function dropPendingSince(mutates c Checker)
-	c.pendingCalls.truncate(c.bodyMarks.pendingCalls)
-	c.pendingBounds.truncate(c.bodyMarks.pendingBounds)
-	c.pendingBorrowFree.truncate(c.bodyMarks.pendingBorrowFree)
-	c.pendingBoxes.truncate(c.bodyMarks.pendingBoxes)
-	c.pendingHandles.truncate(c.bodyMarks.pendingHandles)
-	c.pendingValueTypes.truncate(c.bodyMarks.pendingValueTypes)
-	c.pendingKeys.truncate(c.bodyMarks.pendingKeys)
-	c.pendingPolicies.truncate(c.bodyMarks.pendingPolicies)
-	c.pendingMembers.truncate(c.bodyMarks.pendingMembers)
-	c.pendingRequirements.truncate(c.bodyMarks.pendingRequirements)
-	c.heldMisfits.truncate(c.bodyMarks.heldMisfits)
-	c.awaitedWideLets.truncate(c.bodyMarks.awaitedWideLets)
+	let marks = c.bodyMarks.clone()
+	dropLeftSince(c, marks: marks, until: LeftUntil.verify)
 end 'dropPendingSince'
+
+// MadeInstances are the instances noted in list, in the order they were made and as often. index holds the first indexed of
+// them, so that a check that asks for none pays for no table.
+type MadeInstances
+	var list as ast.TypeIDList
+	var index as BoolIntMap
+	var indexed as Count
+
+	static function new() returns Self
+		return Self{list: ast.TypeIDList.create(0), index: BoolIntMap.new(), indexed: 0}
+	end 'new'
+
+	function note(mutates self, instance ast.TypeID)
+		list.push(instance)
+	end 'note'
+
+	function has(mutates self, instance ast.TypeID) returns bool
+		while indexed < list.count() 'index'
+			index.insert(list.get(indexed) as Count, value: true)
+			indexed = indexed + 1
+		end 'index'
+		return index.has(instance as Count)
+	end 'has'
+
+	// cutOut takes runs out of the list (cut).
+	function cutOut(mutates self, runs LeftRuns)
+		cut(list, runs: runs)
+		index = BoolIntMap.new()
+		indexed = 0
+	end 'cutOut'
+end 'MadeInstances'
 
 export type Checker
 	export var modID as diag.ModuleID
@@ -423,8 +436,8 @@ export type Checker
 	// firstStmtLocal is the slot the next local is given (nextSlot) when the check of the statement being checked began: a
 	// discard it records holds it (ast.DiscardSite.firstLocal).
 	export var firstStmtLocal as Count
-	// bodyMarks is how many checks were left for the verify when the check of the body being checked started (markPending).
-	export var bodyMarks as PendingMarks
+	// bodyMarks is how far the check had come when the check of the body being checked started.
+	var bodyMarks as LeftMarks
 	export var typing as ast.Typing
 	export var pendingCalls as PendingCallList
 	export var pendingLenders as PendingLenderList
@@ -499,6 +512,8 @@ export type Checker
 	// awaitedWideLets are those that no use in their function admitted where it has a call into another module, whose
 	// arguments the verify binds and so may admit one (refuseAwaitedLets).
 	export var awaitedWideLets as WideLetList
+	// wideAdmissions are the lets of either list that a use admitted, one for each use.
+	var wideAdmissions as ast.LocalIDList
 	export var scopes as ScopeList
 	export var blocks as BlockFrameList
 	export var nextSlot as Count
@@ -569,11 +584,11 @@ export type Checker
 	export var fnLocals as ast.LocalIDList
 	// deferred are the fields that the static factory being checked gives with `self.field = value`.
 	export var deferred as DeferredFieldList
-	// waitNow is whether the function being checked may wait, and waitCalls what it runs whose facts say whether it may: the
-	// functions it calls, each with the type arguments the function writes it, none where the callee is not generic, and the
-	// stored code its sites run; waits holds each checked function's (waits.maxon); waitBounds are the calls it makes through
-	// the bounds of its type parameters.
-	export var waitNow as bool
+	// waitNotes say what the function being checked may wait for by what it does itself, and waitCalls what it runs whose facts
+	// say whether it may wait: the functions it calls, each with the type arguments the function writes it, none where the
+	// callee is not generic, and the stored code its sites run; waits holds each checked function's (waits.maxon); waitBounds
+	// are the calls it makes through the bounds of its type parameters.
+	var waitNotes as WaitNotes
 	export var waitCalls as WaitCallList
 	export var waitBounds as WaitBoundList
 	// waitParams are the function-valued parameters that the function being checked calls, waitPasses the function values it
@@ -614,21 +629,17 @@ export type Checker
 	// after which no type reference makes one.
 	export var sendErrorsMade as bool
 	export var awaitErrorsMade as bool
-	// partyWaitNow is whether the function being checked waits on another party: a reply it keeps, or the start of a service
-	// whose factory throws; services are the services the module declares, whose rules are checked once at their declarations
+	// services are the services the module declares, whose rules are checked once at their declarations
 	// (checkServiceDecl, services.maxon), and discardedSend the send that the discard being checked drops the reply of. acts
 	// counts the calls (a union case's construction is none), sends, awaits, async calls, spawns and panics checked, outside a
 	// closure's body, by which a discard tells a value made by doing something from one that already exists (E3067).
-	export var partyWaitNow as bool
-	// blindNow is whether the function being checked calls what the check cannot see, through a function value or an interface
-	// that does not require service, which partyWaitNow counts as a wait on another party too, and blindViaNow the interface
-	// of the first such call through an interface, which a fix declares as requiring service; partyWhy is the first cause
+	// blindVias are the interfaces that do not require service through which the function being checked calls what the check
+	// cannot see (WaitNote.unseen), of which a fix declares the first as requiring service; partyWhy is the first cause
 	// of a wait on another party that the wait inference found since the verify of a requirement cleared it;
 	// pendingRequirements are the methods that meet a requirement of an interface that requires service, which the verify
 	// stage holds to a message's rules (requirements.maxon); refusedPreconditions are the methods whose preconditions are
 	// refused already, which holdToRequirement says nothing more of.
-	export var blindNow as bool
-	export var blindViaNow as ast.TypeID
+	var blindVias as ast.TypeIDList
 	export var partyWhy as ast.PartyWhy
 	export var pendingRequirements as PendingRequirementList
 	export var refusedPreconditions as ast.FuncIDList
@@ -658,14 +669,20 @@ export type Checker
 	// back, which the check of the call confirms, and false for one whose function an error left unknown.
 	export var divergingCalls as BoolIntMap
 	// crossingsRefused holds each function whose parameters a spawn or a send of this module's check was refused for (E3217).
-	export var crossingsRefused as BoolIntMap
+	export var crossingsRefused as ast.FuncIDList
 	// refusedCasts holds each cast that was refused for the value it casts, a constant that the type it names does not hold. The
 	// cast still has that type, and a use of what it gives is checked as maxon checks it, with the constant the cast was given.
 	export var refusedCasts as BoolIntMap
-	// madeInstances holds each instance of a generic type whose bounds this module queued where it made it (boundInstance,
+	// madeInstances are the instances of a generic type whose bounds this module queued where it made it (boundInstance,
 	// noteMadeInstance): that check reports a failure of them, so a call of a method on it only follows from it
 	// (requireCarried).
-	export var madeInstances as BoolIntMap
+	var madeInstances as MadeInstances
+	// closuresRead are, by the node of a closure whose reading was forgotten, the function it made, which the next reading
+	// makes again (enterClosure). failedReadings are, by the expression, what places expected of it where a reading whose
+	// errors were dropped found it wrong (failedAs), and trials is how many such readings are being made, one in another.
+	var closuresRead as ClosuresRead
+	var failedReadings as FailedReadings
+	var trials as Count
 	// constantCaptures are the locals of closures' captures that carry a constant (carriesConstant), and captureSources
 	// holds by the local of each capture the variable it captured (capturedFrom): the verify and the ownership pass read
 	// both once the closure's frame is gone.
@@ -690,7 +707,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, typesPastHalt: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), lentReturns: LentReturnList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, extensionScope: Option.none, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, resultLiterals: BoolIntMap.new(), wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramUses: ParamUses.new(), boundTargets: BoundTargets.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), elementLocals: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new(), caps: ast.CapSearch.new()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, typesPastHalt: false, reportsOwners: false, lints: false, bodyMarks: LeftMarks.make(0 as Count, nextSlot: 0 as Count), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), lentReturns: LentReturnList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, extensionScope: Option.none, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, resultLiterals: BoolIntMap.new(), wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), wideAdmissions: ast.LocalIDList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNotes: WaitNotes.create(0), waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramUses: ParamUses.new(), boundTargets: BoundTargets.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, blindVias: ast.TypeIDList.create(0), partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: ast.FuncIDList.create(0), refusedCasts: BoolIntMap.new(), madeInstances: MadeInstances.new(), closuresRead: ClosuresRead.new(), failedReadings: FailedReadings.new(), trials: 0 as Count, constantCaptures: BoolIntMap.new(), elementLocals: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new(), caps: ast.CapSearch.new()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame
@@ -2080,7 +2097,7 @@ end 'ownerInstance'
 // instance of method's generic type that they begin with (Checker.madeInstances).
 function noteMadeInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, args ast.TypeIDList)
 	match consumes ownerInstance(p, ms: ms, method: method, args: args) 'instance'
-		some(instance) then c.madeInstances.insert(instance as Count, value: true)
+		some(instance) then c.madeInstances.note(instance)
 		none then break
 	end 'instance'
 end 'noteMadeInstance'
@@ -2200,7 +2217,7 @@ function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: base).typeParams)
 	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.noFunc, params: params, args: args)
 	let instance = ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
-	c.madeInstances.insert(instance as Count, value: true)
+	c.madeInstances.note(instance)
 	return instance
 end 'boundInstance'
 

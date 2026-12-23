@@ -1,0 +1,138 @@
+// The check reads an expression again where what its place expects is known only once it is read (check.readAgain): what a
+// message of a generic service holds, a literal that chooses the type it is written for. A nest of such expressions costs by
+// the level, and a closure in one is the one function it is, however often it was read.
+
+// nestLevels is half the levels of the deeper nest, whose type nests as deep as an instance of a generic may.
+let nestLevels = 7 as Count
+
+// readingsPerLevel is more than a level of any shape is read: its expressions, each as often as its place needs.
+let readingsPerLevel = 16 as Count
+
+// ReadingGrowth is how the readings of a nest may grow with its depth. A value that no type of its own is found for is read in
+// each of the values around it to find that out of them, and then as each expects it, so such a nest grows with the square.
+enum ReadingGrowth
+	linear
+	square
+end 'ReadingGrowth'
+
+// ReadingNest is a nest of expressions, leaf inside open and close once for each level, in the module of its name, which
+// declares declared.
+type ReadingNest
+	var name as String
+	var declared as String
+	var open as String
+	var leaf as String
+	var close as String
+	var growth as ReadingGrowth
+
+	static function make(name String, declared String, open String, leaf String, close String, growth ReadingGrowth) returns Self
+		return Self{name: name.clone(), declared: declared.clone(), open: open.clone(), leaf: leaf.clone(), close: close.clone(), growth: growth}
+	end 'make'
+
+	function source(levels Count) returns String
+		var before = ""
+		var after = ""
+		for _ in 0 upto levels 'levels'
+			before = "{before}{open}"
+			after = "{after}{close}"
+		end 'levels'
+		return "{declared}export function nest() returns Count\n\tlet v = {before}{leaf}{after}\n\treturn counted(v)\nend 'nest'\n"
+	end 'source'
+
+	// refusal is why one readings of nestLevels levels and two of twice as many are more than the nest may take, or none.
+	function refusal(one Count, two Count) returns Option with String
+		let factor = match growth 'growth'
+			linear gives 5 as Count
+			square gives 10 as Count
+		end 'growth'
+		// Fewer than one a level is a reading that the count does not see.
+		if one >= nestLevels and one / readingsPerLevel <= nestLevels and two / factor <= one / 2 then return Option.none
+		return Option.some("\n{name}: {one} readings for {nestLevels} levels and {two} for twice as many")
+	end 'refusal'
+end 'ReadingNest'
+
+typealias ReadingNests = Array with ReadingNest
+
+let countedAny = "function counted(x T) uses T returns Count\n\treturn 1\nend 'counted'\n\n"
+
+let keptType = "type Kept uses T implements InitableFromArrayLiteral with T where T implements Droppable\n\tlet items as Array with T\n\n\tfunction size() returns Count\n\t\treturn items.count()\n\tend 'size'\nend 'Kept'\n\nextension Kept\n\tstatic function init(consumes items Array with T) returns Self\n\t\treturn Self\{items: items\}\n\tend 'init'\nend 'Kept'\n\ntypealias Small = int(0 to 1000)\n\nfunction small(n Count) returns Small\n\treturn try n as Small otherwise 0\nend 'small'\n\n"
+
+let messageTypes = "typealias Small = int(0 to 1000)\n\nfunction small(x T) uses T returns Small\n\treturn 1\nend 'small'\n\ntype Tag uses U\n\texport var n as Small\n\n\tstatic function of(n Small) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\nend 'Tag'\n\nservice Box uses T\n\tvar n as Small\n\n\texport function put(mutates self, consumes x Tag with T)\n\t\tself.n = x.n\n\tend 'put'\nend 'Box'\n\n"
+
+function readingNests() returns ReadingNests
+	var nests = ReadingNests.create(0)
+	nests.push(ReadingNest.make("kept", declared: "{countedAny}{keptType}", open: "Kept from [", leaf: "\"x\"", close: "]", growth: ReadingGrowth.linear))
+	// The numbers of a collection that can grow take the whole word, which the literal's own do not span.
+	nests.push(ReadingNest.make("grown", declared: "{countedAny}{keptType}", open: "Kept from [small((", leaf: "Kept from [1]", close: ").size()) + 1]", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("arrays", declared: countedAny, open: "Array from [", leaf: "1", close: "]", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("receivers", declared: "{countedAny}{keptType}", open: "[small(", leaf: "3", close: ") + 1].map(function(x) gives x).count()", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("payloads", declared: "{countedAny}{messageTypes}", open: "Box.Message.put(Tag.of(small(", leaf: "1", close: ")))", growth: ReadingGrowth.square))
+	return nests
+end 'readingNests'
+
+// readingsOf is how many times the check read an expression of each nest's module, each nest levels deep.
+function readingsOf(nests ReadingNests, levels Count) returns ShapeSteps
+	var files = nestHost()
+	for nest in nests 'write'
+		addNest(files, name: nest.name, source: nest.source(levels))
+	end 'write'
+	let p = compiledSound(files)
+	var readings = ShapeSteps.create(0)
+	for nest in nests 'read'
+		readings.push(p.typingAt(modulePlace(p, path: nest.name)).readings)
+	end 'read'
+	return readings
+end 'readingsOf'
+
+function compiledSound(files project.SourceFiles) returns ast.Project
+	var errs = diag.ErrorList.create(0)
+	let p = compiledOnCheckout(files, errs: errs)
+	for e in errs 'errors'
+		panic("readings: unexpected error {e.format()}")
+	end 'errors'
+	return p
+end 'compiledSound'
+
+test 'the check reads a nest of expressions that it reads again by the level'
+	let nests = readingNests()
+	let small = readingsOf(nests, levels: nestLevels)
+	let large = readingsOf(nests, levels: nestLevels * 2)
+	var grown = ""
+	for (i, nest) in nests.enumerated() 'nests'
+		let one = try small.get(i as Count) otherwise panic("readings: no count {i}")
+		let two = try large.get(i as Count) otherwise panic("readings: no count {i}")
+		match nest.refusal(one, two: two) 'refusal'
+			some(why) then grown = "{grown}{why}"
+			none then break
+		end 'refusal'
+	end 'nests'
+	if grown != "" then panic("readings: the check reads a nest more often than its depth asks:{grown}")
+end 'the check reads a nest of expressions that it reads again by the level'
+
+// closureProgram holds, after messageTypes, closures, one in another, in what a message holds, which the check reads twice to find its type, and one
+// after them.
+let closureProgram = "typealias Give = function() returns Small\n\nfunction run(f Give) returns Small\n\treturn f()\nend 'run'\n\nfunction main() returns ExitCode\n\tlet a = 1 as Small\n\tlet b = 2 as Small\n\tlet m = Box.Message.put(Tag.of(run(function() gives try (a + run(function() gives try (a + b) as Small otherwise 0)) as Small otherwise 0)))\n\tprint(\"\{m.name\} \{run(function() gives b)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a closure in an expression that is read twice is one function'
+	let p = compiledSound(fixtureProgramFiles("{messageTypes}{closureProgram}"))
+	let typing = p.typingAt(modulePlace(p, path: ""))
+	let none = ast.FuncSlot.none()
+	var functions = ""
+	var first = 0 as Count
+	for (i, slot) in typing.closures.inKeyOrder().enumerated() 'closures'
+		let info = typing.closures.valueAt(slot)
+		let place = ast.funcPlaceOf(info.fn)
+		if i == 0 or place < first then first = place
+		functions = "{functions}{ast.funcEntry(none, funcReads: p.funcs, f: info.fn).name}("
+		for capture in info.captures 'captures'
+			functions = "{functions}{capture.name}:{typing.localAt(capture.outerLocal as Count).name}->{typing.localAt(capture.innerLocal as Count).name} "
+		end 'captures'
+		functions = "{functions}) "
+	end 'closures'
+	let expected = "main$fn0(a:a->a b:b->b ) main$fn0$fn0(a:a->a b:b->b ) main$fn1(b:b->b ) "
+	if functions != expected then panic("readings: the closures are {functions}, not {expected}")
+	for slot in typing.closures.inKeyOrder() 'places'
+		let place = ast.funcPlaceOf(typing.closures.valueAt(slot).fn)
+		if place >= first + typing.closures.count() then panic("readings: a closure read twice left a function that no closure is, before the one at {place} of those from {first}")
+	end 'places'
+end 'a closure in an expression that is read twice is one function'

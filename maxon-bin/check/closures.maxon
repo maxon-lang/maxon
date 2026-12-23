@@ -249,13 +249,14 @@ end 'checkClosureBody'
 // parameters. A mutating closure, one written for a type that mutates its captures, borrows the mutable variables it
 // captures to change them. It gives none when a parameter cannot be bound, after reporting why.
 function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
-	var entry = ast.FuncEntry.make(ast.closureName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade), visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: e)
+	let read = try c.closuresRead.get(e as Count) otherwise ast.noFunc
+	let named = ast.closureName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade) if read == ast.noFunc else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: read).name.clone()
+	var entry = ast.FuncEntry.make(named, visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: e)
 	entry.bodyRef = ast.closureExprBodyRef(ms.tree(), id: e)
 	entry.retTy = result
 	entry.isClosure = true
 	entry.facts.mutatesCaptures = mutating
-	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: entry)
-	c.bodiesMade = table.successor(c.bodiesMade)
+	let fid = closureFunction(c, p: p, ms: ms, e: e, read: read, entry: entry, types: types, convs: convs)
 	let frame = enterNested(c, fid: fid)
 	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).mutatesCaptures = mutating
 	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
@@ -279,6 +280,29 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if failedParam then return ast.noFunc
 	return fid
 end 'enterClosure'
+
+// closureFunction gives the closure e a function with the entry entry: a new one, or read, the one it made when it was read
+// before, whose handle and name it keeps, so that a closure is one function however often it is read.
+function closureFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, read ast.FuncID, consumes entry ast.FuncEntry, types ast.TypeIDList, convs ast.ConventionList) returns ast.FuncID
+	if read == ast.noFunc 'first'
+		c.bodiesMade = table.successor(c.bodiesMade)
+		return ast.allocFunc(ms.funcs, module: c.modID, f: entry)
+	end 'first'
+	if not readsAlike(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: read), again: entry, types: types, convs: convs) then forgetFailuresIn(c, t: ms.tree(), e: e)
+	ast.replaceFunc(ms.funcs, f: read, entry: entry)
+	ms.tables.forgetLocals(read)
+	return read
+end 'closureFunction'
+
+// readsAlike is whether a closure whose function had the entry was is read for the same parameters, of types and convs, and
+// the same result as again has, so that its body is found right or wrong as it was.
+function readsAlike(was ast.FuncEntry, again ast.FuncEntry, types ast.TypeIDList, convs ast.ConventionList) returns bool
+	if was.retTy != again.retTy or was.facts.mutatesCaptures != again.facts.mutatesCaptures or not was.paramTypes.equals(types) then return false
+	for i in 0 upto types.count() 'params'
+		if was.paramAt(i).conv != try convs.get(i) otherwise panic("convs: index out of range") then return false
+	end 'params'
+	return true
+end 'readsAlike'
 
 // leaveClosure finishes the function of a closure's body and gives it. What the body captured is kept for the closure, and
 // read from it, never passed.

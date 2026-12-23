@@ -125,17 +125,11 @@ end 'haltsBody'
 // could add to what a build reports or take from it: a use here would admit a wide literal that the build refuses. What it
 // leaves pending for the verify goes with the rest of the body's (dropPendingSince).
 function typePastHalt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	let wideLets = c.wideLets.clone()
-	let brandLinks = c.brandLinks.count()
-	let brandStores = c.brandStores.count()
-	let lentReturns = c.lentReturns.count()
+	let from = leftNow(c)
 	c.dead = true
 	var untold = diag.ErrorList.create(0)
 	checkStmt(c, p: p, ms: ms, s: s, errs: untold)
-	c.wideLets = wideLets
-	c.brandLinks.truncate(brandLinks)
-	c.brandStores.truncate(brandStores)
-	c.lentReturns.truncate(lentReturns)
+	dropLeftSince(c, marks: from, until: LeftUntil.bodyEnd)
 end 'typePastHalt'
 
 // checkDiscard types a discard '_ = e', whose value must be made by doing something: a call, a send, an await, an async
@@ -494,7 +488,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'notCall'
 	beginCatching(c, names: ast.ifTryStmtErrName(ms.tree(), id: s) != "")
 	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
-	let caught = endCatching(c)
+	let caught = endCatching(c, p: p, ms: ms)
 	if t == ast.noType then return
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
 	let at = ifTryKeywordOffset(ms.tree(), call: call)
@@ -643,7 +637,7 @@ function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		checkForBodyOf(c, p: p, ms: ms, s: s, local: local, projected: borrows, errs: errs)
 		if destructures then putStepsBeforeBody(c, p: p, ms: ms, s: s, steps: bound)
 	end 'declared'
-	leaveForBody(c)
+	leaveForBody(c, s: s)
 end 'checkForBody'
 
 // checkForBodyOf checks the body of the for s, in which local is the variable it declares; projected is whether it
@@ -713,8 +707,8 @@ function requireParallelRead(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		i = i - 1
 		if not c.blockAt(i).isParallel or (local as Count) >= (c.blockAt(i).firstInner as Count) then continue 'blocks'
 		// A read judged at this loop was judged at those around it too, unless it was refused.
-		if c.blockAt(i).judged.contains(local) then return
-		c.blockAt(i).judged.push(local)
+		if c.blockAt(i).hasJudged(local) then return
+		c.blockAt(i).judged.push(JudgedRead.make(local, use: use))
 		let name = c.typing.localAt(local as Count).name.clone()
 		if local == c.blockAt(i).walked 'walked'
 			failAt(c, p: p, ms: ms, node: use, code: diag.errParallelWrite, msg: "the parallel loop lends each element of '{name}' to its own iteration to change, so its body cannot name '{name}', which another iteration is changing; use the loop's element, and walk '{name}.enumerated()' for its index", errs: errs)
@@ -735,10 +729,7 @@ function requireParallelCrossing(mutates c Checker, p ast.Project, mutates ms as
 	if ast.mentionsTypeParam(ms.types, reads: p.types, t: crossing.ty) 'generic'
 		// Code after the live statements of its block is never lowered, so no instance has it.
 		if c.dead then return true
-		if not c.typing.parallelCrossings.has(loop as Count) 'first'
-			c.typing.parallelCrossings.insert(loop as Count, value: ast.ParallelCrossingList.create(0))
-			recordUse(c, call: loop)
-		end 'first'
+		if not c.typing.parallelCrossings.has(loop as Count) then c.typing.parallelCrossings.insert(loop as Count, value: ast.ParallelCrossingList.create(0))
 		c.typing.parallelCrossings.expect(loop as Count, what: "parallel loop").push(crossing)
 		return true
 	end 'generic'
@@ -749,9 +740,12 @@ function requireParallelCrossing(mutates c Checker, p ast.Project, mutates ms as
 	return false
 end 'requireParallelCrossing'
 
-function leaveForBody(mutates c Checker)
+// leaveForBody ends what enterForBody began for the for s. A parallel loop whose crossings each instance is judged for
+// (requireParallelCrossing) is recorded here, once its body is checked, so that no expression of the body holds that record.
+function leaveForBody(mutates c Checker, s ast.NodeID)
 	popScope(c)
 	popBlock(c)
+	if c.typing.parallelCrossings.has(s as Count) then recordUse(c, call: s)
 end 'leaveForBody'
 
 // The methods of maxon's iteration protocol: a cursor's current() is its element and advance() moves it on, throwing
@@ -918,7 +912,7 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if indexName != "_" 'index'
 		let index = declareLocal(c, p: p, ms: ms, name: indexName, t: p.builtins.elementIndexTy, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: indexAt), errs: errs)
 		if index == ast.noLocal 'failed'
-			leaveForBody(c)
+			leaveForBody(c, s: s)
 			return
 		end 'failed'
 		c.typing.indexes.insert(s as Count, value: index)
@@ -936,7 +930,7 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 		c.typing.localAt(element as Count).brand = brand
 		checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
 	end 'declared'
-	leaveForBody(c)
+	leaveForBody(c, s: s)
 end 'checkEnumerated'
 
 // checkIteration finds how a for walks a value of type t through the iteration protocol, records it for the node, and
@@ -1428,15 +1422,10 @@ end 'checkLet'
 export type WideLet
 	export var local as ast.LocalID
 	export var literal as ast.NodeID
-	export var admitted as bool
 
 	export static function make(local ast.LocalID, literal ast.NodeID) returns WideLet
-		return WideLet{local: local, literal: literal, admitted: false}
+		return WideLet{local: local, literal: literal}
 	end 'make'
-
-	export static function admittedAt(literal ast.NodeID, local ast.LocalID) returns WideLet
-		return WideLet{local: local, literal: literal, admitted: true}
-	end 'admittedAt'
 end 'WideLet'
 
 export typealias WideLetList = Array with WideLet
@@ -1455,25 +1444,25 @@ function admitWide(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.N
 	if info.kind != ast.NameKind.nameLocal then return
 	var local = info.local
 	while local != ast.noLocal 'outward'
-		admitAmong(c.wideLets, local: local)
-		admitAmong(c.awaitedWideLets, local: local)
+		if isAmong(c.wideLets, local: local) or isAmong(c.awaitedWideLets, local: local) then c.wideAdmissions.push(local)
 		local = capturedFrom(c, inner: local) if c.typing.localAt(local as Count).isCapture else ast.noLocal
 	end 'outward'
 end 'admitWide'
 
-// admitAmong admits the literal of the let local, where it is one of lets.
-function admitAmong(mutates lets WideLetList, local ast.LocalID)
-	for i in 0 upto lets.count() 'lets'
-		if lets.get(i).local == local then lets.set(i, value: WideLet.admittedAt(lets.get(i).literal, local: local))
+// isAmong is whether the let local is one of lets.
+function isAmong(lets WideLetList, local ast.LocalID) returns bool
+	for wide in lets 'lets'
+		if wide.local == local then return true
 	end 'lets'
-end 'admitAmong'
+	return false
+end 'isAmong'
 
 // refuseUnadmittedLets refuses each literal above i64.max that a let of the body is bound to and that no use admitted,
 // at the literal, as maxon refuses the literal. A body with a call into another module leaves them to the verify.
 function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
-	let awaits = c.pendingCalls.count() > c.bodyMarks.pendingCalls
+	let awaits = c.pendingCalls.count() > c.bodyMarks.of(Left.pendingCalls)
 	for wide in c.wideLets 'lets'
-		if wide.admitted then continue 'lets'
+		if c.wideAdmissions.contains(wide.local) then continue 'lets'
 		if awaits 'awaits'
 			c.awaitedWideLets.push(wide.clone())
 		end 'awaits' else 'now'
@@ -1486,7 +1475,7 @@ end 'refuseUnadmittedLets'
 // refuseAwaitedLets is refuseUnadmittedLets for the literals that waited for the calls into other modules to be bound.
 function refuseAwaitedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for wide in c.awaitedWideLets 'lets'
-		if not wide.admitted then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
+		if not c.wideAdmissions.contains(wide.local) then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
 	end 'lets'
 	c.awaitedWideLets.truncate(0)
 end 'refuseAwaitedLets'
@@ -2016,11 +2005,18 @@ end 'beginCatching'
 // endCatching gives the errors the try's handler takes. Where one error is certain, the others come only from accesses the
 // range analysis may prove, which cannot fail then: the handler takes the certain one, and the analysis refuses each access
 // it does not prove whose error is another (rangeFallible).
-function endCatching(mutates c Checker) returns Caught
+function endCatching(mutates c Checker, p ast.Project, ms ast.ModuleState) returns Caught
 	let frame = try c.tries.pop() otherwise panic("a try ended that was never begun")
-	var caught = frame.errors.clone()
-	if frame.errors.errors.count() > 1 and frame.certain.errors.count() == 1 then caught = frame.certain.clone()
-	caught.unknown = frame.errors.unknown
+	var caught = Caught.make()
+	var certain = Caught.make()
+	for failure in frame.failures 'failures'
+		// Two brands of one error are two errors to a handler that names it, and a brand joins a failure of none.
+		let kept = failure.brand if failure.may else caughtBrand(c, p: p, ms: ms, caught: caught, e: failure.error, brand: failure.brand)
+		caught.add(failure.error, source: failure.source, brand: kept)
+		if not failure.may then certain.add(failure.error, source: failure.source, brand: kept)
+	end 'failures'
+	if caught.errors.count() > 1 and certain.errors.count() == 1 then caught = certain
+	caught.unknown = frame.unknown
 	return caught
 end 'endCatching'
 
@@ -2033,11 +2029,7 @@ function recordFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		refusesLeavingBrand(c, p: p, ms: ms, e: e, brand: brand, source: source, errs: errs)
 		return
 	end 'leaves'
-	let last = c.tries.count() - 1
-	// Two brands of one error are two errors to a handler that names it, and a brand joins a failure of none.
-	let kept = caughtBrand(c, p: p, ms: ms, caught: c.tries.get(last).errors, e: e, brand: brand)
-	c.tries.get(last).errors.add(e, source: source, brand: kept)
-	c.tries.get(last).certain.add(e, source: source, brand: kept)
+	c.tries.get(c.tries.count() - 1).failures.push(CaughtFailure.make(e, source: source, brand: brand, may: false))
 end 'recordFailure'
 
 // requireLoopError asks of the error of the node source what the innermost parallel loop around it does with it, where no try
@@ -2058,7 +2050,7 @@ function requireLoopError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let names = (try c.tries.get(table.predecessor(tries)) otherwise panic("check: a try past those around the code")).names if handled else false
 	match ast.loopFailureOf(handled, names: names, inTest: inTest) 'becomes'
 		failureTaken then requireTakenLoopError(c, p: p, ms: ms, at: at, error: error, source: source, errs: errs)
-		failureReported then requireLoopDrop(c, p: p, ms: ms, at: at, error: error, drops: "an iteration of this parallel loop drops the error it fails with", errs: errs)
+		failureReported then requireLoopDrop(c, p: p, ms: ms, at: at, error: error, source: source, drops: "an iteration of this parallel loop drops the error it fails with", errs: errs)
 		// The try around the loop, which names no error, is asked (requireErrorsEnded).
 		failureDropped then break
 	end 'becomes'
@@ -2068,22 +2060,22 @@ end 'requireLoopError'
 // where it does not cross there, or cannot be dropped: the loop hands on one iteration's error and drops those of the others.
 function requireTakenLoopError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
 	if not requireParallelCrossing(c, p: p, ms: ms, loop: c.blockAt(at).node, crossing: ast.ParallelCrossing.make(ast.ParallelPart.error, at: source, ty: error), errs: errs) then return
-	requireLoopDrop(c, p: p, ms: ms, at: at, error: error, drops: "this parallel loop hands on the error of one iteration and drops those of the others", errs: errs)
+	requireLoopDrop(c, p: p, ms: ms, at: at, error: error, source: source, drops: "this parallel loop hands on the error of one iteration and drops those of the others", errs: errs)
 end 'requireTakenLoopError'
 
-// requireLoopDrop refuses an error that the parallel loop whose block is at drops, as drops says, and cannot. A loop is
-// refused once.
-function requireLoopDrop(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, drops String, mutates errs diag.ErrorList)
-	if c.blockAt(at).errorRefused then return
+// requireLoopDrop refuses an error of the node source that the parallel loop whose block is at drops, as drops says, and
+// cannot. A loop is refused once.
+function requireLoopDrop(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, source ast.NodeID, drops String, mutates errs diag.ErrorList)
+	if c.blockAt(at).errorRefused != 0 then return
 	let droppable = requireDroppableError(c, p: p, ms: ms, node: c.blockAt(at).node, error: error, drops: drops, fix: "end it in the loop's body, with a handler of its own, or throw an error that can be dropped", errs: errs)
-	c.blockAt(at).errorRefused = not droppable
+	if not droppable then c.blockAt(at).errorRefused = source
 end 'requireLoopDrop'
 
 // recordAccessFailure notes the error e of the access source, whose precondition the range analysis may prove. Such an error is a
 // case of an enum, which crosses anywhere.
 function recordAccessFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
 	if c.tries.count() == 0 then return
-	c.tries.get(c.tries.count() - 1).errors.add(e, source: source, brand: ast.noBrand)
+	c.tries.get(c.tries.count() - 1).failures.push(CaughtFailure.make(e, source: source, brand: ast.noBrand, may: true))
 end 'recordAccessFailure'
 
 // requireDroppableError is E3919 at node for an error that the code there may drop, as drops says, and cannot: fix says how
@@ -2118,7 +2110,7 @@ function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let mark = errs.count()
 	beginCatching(c, names: ast.tryStmtBinding(ms.tree(), id: s) != "")
 	checkBlock(c, p: p, ms: ms, body: body, errs: errs)
-	let caught = endCatching(c)
+	let caught = endCatching(c, p: p, ms: ms)
 	let handler = ast.tryStmtHandlerRef(ms.tree(), id: s)
 	let binding = ast.tryStmtBinding(ms.tree(), id: s).clone()
 	// A body that failed or reached what an error refused before it said what it throws leaves the error the handler names unknown, so the
@@ -2174,10 +2166,10 @@ function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: caught.errors)
 	if merged != ast.noType then return merged
 	let names = clashNames(c, p: p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1), aBrand: caught.brandAt(0), bBrand: caught.brandAt(1))
-	let first = caughtText(ms.tree(), source: caught.sourceAt(0), err: names.first)
-	let second = caughtText(ms.tree(), source: caught.sourceAt(1), err: names.second)
+	let first = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 0), err: names.first)
+	let second = caughtText(ms.tree(), source: table.itemAt(caught.sources, at: 1), err: names.second)
 	let droppable = binding.clone() if ms.tree().kindOf(s) == ast.NodeKind.tryStmt else ""
-	failAt(c, p: p, ms: ms, node: caught.sourceAt(1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, droppable: droppable), errs: errs)
+	failAt(c, p: p, ms: ms, node: table.itemAt(caught.sources, at: 1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, droppable: droppable), errs: errs)
 	return ast.noType
 end 'handlerError'
 
