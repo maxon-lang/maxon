@@ -1,5 +1,6 @@
 // The door of the ownership lane whose variables carry a lent tuple from pass to pass of a loop (docs/SUBSET.md, "A tuple of
-// lent places is lent"). Every case is legal and breaks nothing. The generator runs each case as it writes it, so it knows
+// lent places is lent"). No case breaks anything, and one alone is refused: a variable that is bound to what lends from nothing
+// is given a row (givesRow). The generator runs each case as it writes it, so it knows
 // what each read gives, and a read of anything else ends the program: the tuple's words lie where the lowering put them,
 // which neither the interpreter nor the sanitizer takes for a wrong value.
 
@@ -93,6 +94,22 @@ type DrawnStep
 	function other() returns Count
 		return 1 if on == 0 else 0
 	end 'other'
+
+	// givesRow is whether the step gives its variable what lends from the rows whatever the places are: every other step gives it a
+	// Turn, which lends from nothing where they are numbers.
+	function givesRow() returns bool
+		return match step 'step'
+			picked or
+			fellBack or
+			awaited gives true
+			turned or
+			crossed or
+			kept or
+			nested or
+			changed or
+			awaitedOwn gives false
+		end 'step'
+	end 'givesRow'
 
 	// runs is whether the step gives its variable a tuple in the pass numbered at.
 	function runs(at Count) returns bool
@@ -237,8 +254,10 @@ function carriedHelpers(helper String, texts bool) returns Blocks
 end 'carriedHelpers'
 
 // tupleCarriedCase gives two variables lent tuples in the passes of a loop, in steps that the passes share, and reads both at
-// the end of each.
-function tupleCarriedCase(d CaseDraw, helper String, number Count) returns CaseText
+// the end of each. In some one of the two is bound to a Turn of its row, which lends from the rows where it is a tuple of
+// Strings, and from nothing where it is one of numbers: a step that then gives it a row is E3927, though it breaks nothing.
+// Calmed, the variable is bound to the row.
+function tupleCarriedCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
 	let texts = rng.chance(halfTheTime)
 	var body = ["{kwVar} rows = {helper}Rows.create(0)"]
@@ -249,21 +268,32 @@ function tupleCarriedCase(d CaseDraw, helper String, number Count) returns CaseT
 	end 'rows'
 	let first = try rows.get(0) otherwise panic("fuzz: a case of no rows")
 	let second = try rows.get(1) otherwise panic("fuzz: a case of one row")
-	let vars = [CarriedVar.make("z", first: first.first, second: first.second), CarriedVar.make("w", first: second.first, second: second.second)]
-	var c = CarriedCase.make(helper, texts: texts, rows: rows.clone(), vars: vars)
-	// Both are bound to what lies in the rows, which a var may then be given another of: a Turn of numbers lends from nothing.
-	body.append(["{kwVar} z = {helper}Take(rows, at: 0)", "{kwVar} w = {helper}Take(rows, at: 1)", "{kwVar} seen = {quoted("")}"])
-	let made = "({quoted("c")}, {quoted("d")})" if texts else "(3, 4)"
-	body.append(["{kwVar} changed = {helper}Rows.create(0)", "changed.push({made})", "changed.push({made})"])
-	var steps = DrawnSteps.create(0)
-	var passes = StringList.create(0)
+	var vars = [CarriedVar.make("z", first: first.first, second: first.second), CarriedVar.make("w", first: second.first, second: second.second)]
+	let turnedOne = rng.pick(2)
+	let turns = rng.chance(halfTheTime)
+	var bound = ["{helper}Take(rows, at: 0)", "{helper}Take(rows, at: 1)"]
 	var names = StringList.create(0)
-	for at in 0 upto rng.atLeast(2 as Count, extra: carriedSteps) 'steps'
+	var steps = DrawnSteps.create(0)
+	var ruled = false
+	for _ in 0 upto rng.atLeast(2 as Count, extra: carriedSteps) 'steps'
 		let drawn = DrawnStep.draw(rng)
-		passes.append(c.lines(drawn, at: at))
+		ruled = ruled or (turns and not texts and drawn.on == turnedOne and drawn.givesRow())
 		names.push(carriedStepText(drawn.step))
 		steps.push(drawn)
 	end 'steps'
+	if turns and not (ruled and calm) 'turned'
+		let name = (try vars.get(turnedOne) otherwise panic("fuzz: a variable a case has not")).clone()
+		try vars.set(turnedOne, value: name.turned(name.name)) otherwise panic("fuzz: a variable a case has not")
+		try bound.set(turnedOne, value: "{helper}Turn({helper}Take(rows, at: {turnedOne}))") otherwise panic("fuzz: a variable a case has not")
+	end 'turned'
+	var c = CarriedCase.make(helper, texts: texts, rows: rows.clone(), vars: vars)
+	body.append(["{kwVar} z = {element(bound, at: 0)}", "{kwVar} w = {element(bound, at: 1)}", "{kwVar} seen = {quoted("")}"])
+	let made = "({quoted("c")}, {quoted("d")})" if texts else "(3, 4)"
+	body.append(["{kwVar} changed = {helper}Rows.create(0)", "changed.push({made})", "changed.push({made})"])
+	var passes = StringList.create(0)
+	for (at, drawn) in steps.enumerated() 'lines'
+		passes.append(c.lines(drawn, at: at as Count))
+	end 'lines'
 	passes.append([noted("z"), noted("w")])
 	body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} {carriedPasses}", label: "passes", body: passes))
 	var want = ""
@@ -274,8 +304,9 @@ function tupleCarriedCase(d CaseDraw, helper String, number Count) returns CaseT
 		want = "{want}{c.varAt(0).wanted()}{c.varAt(1).wanted()}"
 	end 'run'
 	body.push(mustRead("seen", want: want))
-	var out = CaseText.make(body, facts: "two variables of {"texts" if texts else "numbers"}, {names.joined(separator: ", ")}")
+	let binding = ", one bound to a turned row" if turns else ""
+	var out = CaseText.make(body, facts: "two variables of {"texts" if texts else "numbers"}{binding}, {names.joined(separator: ", ")}")
 	out.helpers = carriedHelpers(helper, texts: texts)
-	out.judged(false, broken: false, code: diag.errExclusivity, shown: heldLendKinds())
+	out.judged(ruled, broken: false, code: diag.errBorrowEscapes, shown: heldLendKinds())
 	return out
 end 'tupleCarriedCase'
