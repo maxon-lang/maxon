@@ -1403,6 +1403,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 22:41:31 | bbce6a0b | The fuzzer writes the shapes of the holes that reading found | 404049 | 8082 | 8915 | 8606 | 19035492 | 1604.2 | 1684.3 | eric-pc x64-windows | C2 +22.1% since 6bdddc27, Cached +41.5% since cf5def37, Lint +23.8% since f6d02133 | 5788 | 93350 | 1.0 | 0.7 | 0.3 | 21455 | — | 203738326514 (index 99.550531, 0fb93fe1) |
 | 2026-12-23 22:51:44 | 9ac693de | fuzz: loops that turn up to 31 values round a call or an inner loop | 405258 | 7569 | 8941 | 8633 | 19106532 | 1613.4 | 1695.5 | eric-pc x64-windows | C2 +22.2% since 6bdddc27, Cached +40.6% since cf5def37, Lint +20.6% since f6d02133 | 5765 | 93369 | 1.1 | 1.3 | 0.4 | 20956 | — | 204459388562 (index 99.656819, per 1000 lines) |
 | 2026-12-23 23:05:20 | 00a1aec6 | What is kept of a module is keyed by what the modules it reaches publish | 406713 | 7719 | 9330 | 8629 | 19172132 | 1623.3 | 1707.5 | eric-pc x64-windows | busy machine | 5770 | 93369 | 12.3 | 0.7 | 0.3 | 20850 | — | 205274472709 (index 99.636390, 9ac693de) |
+| 2026-12-23 23:24:22 | 17492de3 | The website and the documents are true of the compiler (#943) | 406542 | 7365 | 11184 | 8372 | 19165988 | 1619.8 | 1699.9 | eric-pc x64-windows | C2 +18.2% since 6bdddc27, Cached +40.3% since cf5def37, Lint +17.0% since f6d02133 | 5767 | 93369 | 6.9 | 1.3 | 0.6 | 20375 | — | 205200401664 (index 99.673810, 9ac693de) |
 
 ## Accepted rises
 
@@ -1965,6 +1966,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 22:41:31 | bbce6a0b | eric-pc x64-windows | 6 | 87705087 | 11445.0 | 14765 | 1209.7 | 2.020 | 2.03 | 1.83 | — | 63753170 | 2.025 |
 | 2026-12-23 22:51:44 | 9ac693de | eric-pc x64-windows | 6 | 88018710 | 11458.9 | 14718 | 1213.4 | 2.020 | 2.04 | 1.83 | — | 64005324 | 2.025 |
 | 2026-12-23 23:05:20 | 00a1aec6 | eric-pc x64-windows | 6 | 88252753 | 11465.6 | 18468 | 1221.6 | 2.020 | 1.34 | 1.74 | — | 64192213 | 2.025 |
+| 2026-12-23 23:24:22 | 17492de3 | eric-pc x64-windows | 6 | 88261952 | 11465.4 | 17875 | 1215.8 | 2.020 | 1.56 | 1.80 | — | 64195130 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
