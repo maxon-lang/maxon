@@ -216,7 +216,7 @@ The compiler reports it as:
 
 ### E2013 — `assignToImmutable`
 
-A change is made to a place that cannot be changed there: assigning a `let`, a `for` variable, a match binding or a `let` field; or changing one in place, by a store into a field, a call that mutates it or a `mutates` argument; or changing a let parameter, a `consumes` parameter, a read-only `self`, a capture, a value lent to be read or a temporary; or walking one of these with a `for` that moves on a cursor its collection lends. The message names the place and what to write: a rebinding says it cannot be reassigned, a `let` changed in place says to declare it `var`, a plain `for` variable says to write `for mutates`, and a binding of a match says it borrows part of the subject, so copy it into a `var` or change the subject itself.
+A change is made to a place that cannot be changed there: assigning a `let`, a `for` variable, a match binding or a `let` field; or changing one in place, by a store into a field, a call that mutates it or a `mutates` argument; or changing a let parameter, a `consumes` parameter, a read-only `self`, a capture, a value lent to be read or a temporary; or walking one of these with a `for` that moves on a cursor its collection lends. The message names the place and what to write: a rebinding says it cannot be reassigned, a `let` changed in place says to declare it `var`, a plain `for` variable says to write `for mutates`, and a binding of a match says to write `mutates` before it in the pattern where the arm could take it, and otherwise that it borrows part of the subject, so copy it into a `var` or change the subject itself. It also refuses a `mutates` binding whose subject is no place the function may change: a `let`, a parameter that is not `mutates`, a `let` field, a temporary, or `self` outside a `mutates self` method.
 
 The compiler reports it as:
 
@@ -1214,7 +1214,7 @@ The compiler reports it as:
 
 ### E3186 — `argumentOverlapsWrittenParameter`
 
-An argument handed to a written parameter overlaps another operand of the call.
+A place is used while something else holds it: an argument handed to a written parameter overlaps another operand of the call; a place is changed or moved while a borrow of it lasts; or, in an arm of a match that binds a payload with `mutates`, the subject is used at all, a read included, since the arm may be changing it through the binding.
 
 The compiler reports it as:
 
@@ -1432,6 +1432,10 @@ A value that holds a borrow, a buffer's cursor or a value of a type that holds o
 ### E3928 — `libraryRootFile`
 
 A source file lies in a directory of the standard library that holds modules below it, the root or a group, which hold modules only.
+
+### E3929 — `mutatesBindingConsumed`
+
+A binding of a 'match consumes' is written 'mutates'. The match takes its subject apart, so each payload an arm binds is already owned by the arm: write the name alone, and bind it to a 'var' to change it, or match without 'consumes' to change the payload where it lies.
 
 ### E3940 — `rawValueNotLiteral`
 

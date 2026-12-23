@@ -904,7 +904,7 @@ Output: `2 shared, 3 in my copy`.
   that takes `mutates self` or `consumes self` is **E3197**, whose fix calls it on `thaw(...)`; taking a part out of it
   is **E3901**. Its elements lie inside it too: a `for mutates` over it is **E3197** at the collection, and so is a
   change through the variable of any loop over it, or of a loop over one of its elements, and a change of what a method
-  such as `get` lends from it.
+  such as `get` lends from it. A match binding marked `mutates` over its contents is **E3197** too.
 - `frozen with T` and `T` are different types: one where the other is wanted is **E3005**, whose fix writes
   `freeze(...)` or `thaw(...)`.
 - `freeze` of a plain value, which is copied freely, is **E3910**. What a frozen value holds must cross between

@@ -1863,7 +1863,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/async-promise-drop/async-promise-drop.error.a-user-extension-cannot-redeclare-a-library-move-out-door.maxon:7:11: Duplicate method 'remove': `Array.remove` is already a built-in method; give the method a name of its own
+error E3006: specs/async-promise-drop/async-promise-drop.error.a-user-extension-cannot-redeclare-a-library-move-out-door.maxon:7:11: Duplicate method 'remove' in type 'Array'
 ```
 
 <!-- test: async-promise-drop.error.a-promise-read-through-a-cursor-is-not-awaited -->

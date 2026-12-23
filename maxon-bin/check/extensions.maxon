@@ -563,17 +563,11 @@ function memberLocation(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 	return ast.placeText(p.moduleAt(ast.modIndex(module)), offset: off)
 end 'memberLocation'
 
-// firstDeclared ends a message with where the member at node is declared: with nothing for one of the standard library,
-// whose file is where the compiler is installed.
-function firstDeclared(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns String
-	if ast.isLibraryModule(p, modID: module) then return ""
-	return ", first declared at {memberLocation(p, ms: ms, module: module, node: node)}"
-end 'firstDeclared'
-
 function duplicateMethodAt(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, off diag.U32, prior ast.FuncID, mutates errs diag.ErrorList)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: prior)
+	let place = memberLocation(p, ms: ms, module: f.module, node: f.nodeID)
 	let message = diag.duplicateMethod(name, typeName: nameOfExtended(p, ms: ms, t: owner))
-	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "{message}{firstDeclared(p, ms: ms, module: f.module, node: f.nodeID)}", errs: errs)
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "{message}, first declared at {place}", errs: errs)
 end 'duplicateMethodAt'
 
 typealias MemberSites = Array with MemberSite
@@ -626,18 +620,17 @@ function precedesMember(p ast.Project, ms ast.ModuleState, a MemberSite, b Membe
 end 'precedesMember'
 
 function duplicateAt(c Checker, p ast.Project, ms ast.ModuleState, owner String, name String, first MemberSite, second MemberSite, mutates errs diag.ErrorList)
-	let written = first.node != 0 and first.module != diag.stdlibID
 	var taken = "a built-in {ast.declaredNoun(first.kind)}"
-	if written and ast.isLibraryModule(p, modID: first.module) 'library'
-		taken = "a {ast.declaredNoun(first.kind)} of the standard library"
-	end 'library' else if written 'program'
-		let held = project.declaredPlace(owner, otherInBody: first.inBody, faultInBody: second.inBody, otherFile: memberLocation(p, ms: ms, module: first.module, node: first.node))
+	var place = ""
+	if first.node != 0 and first.module != diag.stdlibID 'written'
+		place = memberLocation(p, ms: ms, module: first.module, node: first.node)
+		let held = project.declaredPlace(owner, otherInBody: first.inBody, faultInBody: second.inBody, otherFile: place)
 		taken = "a {ast.declaredNoun(first.kind)} declared {held}"
-	end 'program'
+	end 'written'
 	var message = diag.duplicateMember(ast.declaredNoun(second.kind), name: name, qualified: ast.nestedAliasName(owner, name: name), taken: taken)
-	if written and isMethodKind(second.kind) 'method'
-		if isMethodKind(first.kind) then message = "{diag.duplicateMethod(name, typeName: owner)}{firstDeclared(p, ms: ms, module: first.module, node: first.node)}"
-		if first.kind == ast.DeclaredMember.field then message = "{diag.fieldAndMethod(name, typeName: owner)}{firstDeclared(p, ms: ms, module: first.module, node: first.node)}"
+	if place != "" and isMethodKind(second.kind) 'method'
+		if isMethodKind(first.kind) then message = "{diag.duplicateMethod(name, typeName: owner)}, first declared at {place}"
+		if first.kind == ast.DeclaredMember.field then message = "{diag.fieldAndMethod(name, typeName: owner)}, first declared at {place}"
 	end 'method'
 	checkFail(c.modID, off: ms.tree().reportStartOf(second.node), code: diag.errDuplicateDefinition, msg: message, errs: errs)
 end 'duplicateAt'

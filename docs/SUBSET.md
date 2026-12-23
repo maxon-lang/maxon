@@ -763,6 +763,10 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
 - **A match arm can lend a payload to change.** `port(mutates p)` binds the payload where it lies in the subject, so
   `p.wait()` changes it there and `p = v` writes it, a scalar payload too. The subject is a place the function may change
   (`E2013`) and is not used in that arm, read or written (`E3186`); `p` is not moved out, though `exchange` swaps it.
+  `self` may be the subject in a `mutates self` method, and the change reaches the caller's value whichever way the union
+  is held. A union held as one value rather than in a box has no place inside an interface value, so an interface value of
+  such a type whose method replaces `self` that way is `E9000`: call it on the value or through a bound of a type
+  parameter.
 - **A function can return a borrowed place.** `typeEntry(tt TypeSlot, reads TypeTable, t TypeID) returns borrowed
   TypeEntry` gives a place of type `TypeEntry` that it borrows from its arguments, where `returns TypeEntry` gives a
   value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.

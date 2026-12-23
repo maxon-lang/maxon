@@ -170,7 +170,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/duplicate-functions/error.two-instance-methods-of-one-name-with-different-parameters.maxon:13:11: Duplicate method 'add' in type 'Counter', first declared at specs/duplicate-functions/error.two-instance-methods-of-one-name-with-different-parameters.maxon:9:11
+error E3006: <fragment>:13:11: Duplicate method 'add' in type 'Counter'
 ```
 
 <!-- test: error.a-static-and-an-instance-method-of-one-name -->
@@ -198,7 +198,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/duplicate-functions/error.a-static-and-an-instance-method-of-one-name.maxon:13:18: Duplicate method 'size' in type 'Counter', first declared at specs/duplicate-functions/error.a-static-and-an-instance-method-of-one-name.maxon:9:11
+error E3006: <fragment>:13:18: Duplicate method 'size' in type 'Counter'
 ```
 
 <!-- test: error.a-field-and-a-method-of-one-name -->
@@ -222,7 +222,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/duplicate-functions/error.a-field-and-a-method-of-one-name.maxon:9:11: 'total' names both a field and a method of type 'Counter', first declared at specs/duplicate-functions/error.a-field-and-a-method-of-one-name.maxon:3:6
+error E3006: <fragment>:9:11: 'total' names both a field and a method of type 'Counter'
 ```
 
 <!-- test: error.two-fields-of-one-name-in-a-type -->
@@ -397,7 +397,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/duplicate-functions/error.an-extension-method-of-a-name-the-type-already-declares.maxon:15:11: Duplicate method 'add' in type 'Counter', first declared at specs/duplicate-functions/error.an-extension-method-of-a-name-the-type-already-declares.maxon:9:11
+error E3006: <fragment>:15:11: Duplicate method 'add' in type 'Counter'
 ```
 
 <!-- test: error.two-requirements-of-one-name-in-one-interface -->

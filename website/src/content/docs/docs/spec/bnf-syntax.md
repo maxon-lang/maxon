@@ -399,7 +399,7 @@ assoc_fields  = assoc_field { ',' assoc_field }
 assoc_field   = IDENTIFIER type_ref
 ```
 
-A case's optional `= raw_value` (§3.3) is its explicit tag (`add(dest Id, src Id) = 5`) or its backing record (`= OpMeta{...}`). When struct-backed, every variant must carry an `= struct_raw_literal` of the same backing struct type. The backing struct is accessible via `.rawValue` on a union value; associated-value payloads are still accessed via `match`. An associated value may be of any type, `float` included, and a `static function` in a union is refused (E2015). Every payload is a `let`: it is never reassigned for the value's whole life, like a `let` field, and a match binding of it is a read-only place: assigning it, storing into a field of it, calling a `mutates self` method on it or passing it to a `mutates` parameter is E2013. A payload is not a parameter and takes no convention.
+A case's optional `= raw_value` (§3.3) is its explicit tag (`add(dest Id, src Id) = 5`) or its backing record (`= OpMeta{...}`). When struct-backed, every variant must carry an `= struct_raw_literal` of the same backing struct type. The backing struct is accessible via `.rawValue` on a union value; associated-value payloads are still accessed via `match`. An associated value may be of any type, `float` included, and a `static function` in a union is refused (E2015). A match binding of a payload is a read-only place: assigning it, storing into a field of it, calling a `mutates self` method on it or passing it to a `mutates` parameter is E2013. A binding written `mutates name` lends the payload to be changed in place (§5, `binding`). A payload's declaration is not a parameter and takes no convention.
 
 ### 3.5 Interface Declaration
 
@@ -759,7 +759,10 @@ literal_pattern
 
 case_pattern  = IDENTIFIER [ '(' binding_list ')' ]              (* bare case name; bindings for union associated values *)
 
-binding_list  = IDENTIFIER { ',' IDENTIFIER }                    (* '_' discards individual bindings; all-discard is error E3081 *)
+binding_list  = binding { ',' binding }
+
+binding       = [ 'mutates' ] IDENTIFIER                         (* 'mutates' lends the payload to be changed *)
+              | '_'                                              (* discards that payload; takes no 'mutates' *)
 
 range_pattern = expression 'to' expression              (* inclusive both bounds *)
               | expression 'upto' expression            (* exclusive upper bound *)

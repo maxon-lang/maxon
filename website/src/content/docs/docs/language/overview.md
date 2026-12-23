@@ -235,7 +235,7 @@ else:
 | `test` | at the top level, followed by a quoted name (see [Testing](/docs/language/testing/)) |
 | `spawn` | followed by a service's factory call (see [Services](/docs/language/async/#services--spawn)) |
 | `bits` | followed by `(` on the right-hand side of a typealias |
-| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](/docs/language/functions/#parameter-passing)) |
+| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](/docs/language/functions/#parameter-passing)); `mutates` also before a [`for` variable](/docs/language/ownership-and-borrowing/#changing-elements-in-a-loop-for-mutates) or a [match binding](/docs/language/enums-unions/#changing-a-payload-in-place) |
 | `service`, `parallel` | a service declaration and a parallel loop (see [Concurrency](/docs/language/async/)) |
 | `freeze`, `share`, `thaw` | built-in operations on frozen values (see [Frozen Values](/docs/language/ownership-and-borrowing/#frozen-values)) |
 | `requires` | a precondition of a function, or a `while` invariant |

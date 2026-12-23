@@ -563,7 +563,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/library-hidden-members/error.two-extensions-of-one-name-are-told-of-each-other-and-not-of-the-librarys.maxon:9:11: Duplicate method 'fill' in type 'StreamReader', first declared at specs/library-hidden-members/error.two-extensions-of-one-name-are-told-of-each-other-and-not-of-the-librarys.maxon:3:11
+error E3006: specs/library-hidden-members/error.two-extensions-of-one-name-are-told-of-each-other-and-not-of-the-librarys.maxon:9:11: Duplicate method 'fill' in type 'StreamReader'
 ```
 
 <!-- test: error.a-method-the-library-shows-is-still-taken -->

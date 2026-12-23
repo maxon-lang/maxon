@@ -111,9 +111,9 @@ A parameter's convention is part of a function type: `function(mutates T)` and `
 
 ## `let` Is a Read-Only Place
 
-A `let` local, a `let` field, a `let` parameter and a match binding are never changed through: a store into a field of
-one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the local `var` to
-change it. A temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the
+A `let` local, a `let` field, a `let` parameter and a match binding with no `mutates` are never changed through: a
+store into a field of one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the
+local `var` to change it, and mark the binding `mutates` ([Changing a Payload in Place](/docs/language/enums-unions/#changing-a-payload-in-place)). A temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the
 temporary to a `var` first. `self` is never replaced, but a field of a mutable `self` may be.
 
 ## Borrows Are Second-Class
@@ -271,7 +271,8 @@ end 'main'
 ## Exclusivity: No Two Names Reach One Place
 
 A place is a local or parameter followed by fields and elements; two places overlap when one is a prefix of the other
-(`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). An argument passed
+(`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). The payloads of one case that
+a `match` arm [binds `mutates`](/docs/language/enums-unions/#changing-a-payload-in-place) are places apart from each other. An argument passed
 `mutates`, `consumes` or `sets` must not overlap any other argument of the call, the receiver included (**E3186**).
 A place that an argument, an operand or the target of an assignment still borrows is not changed while the rest of the
 statement is evaluated (**E3186**), and the same holds for a part of a tuple, of a record literal or of a case's payload
@@ -323,7 +324,8 @@ end 'take'
 ```
 
 With a plain `match s`, `keep(name)` is **E3900** (`'name' is borrowed, not owned`). While an arm runs, its subject is not
-assigned, moved or passed `mutates` (**E3186**).
+assigned, moved or passed `mutates` (**E3186**), and an arm that binds a payload `mutates` does not read it either
+([Changing a Payload in Place](/docs/language/enums-unions/#changing-a-payload-in-place)).
 
 ## Closures and Coroutines
 
@@ -572,7 +574,7 @@ Maxon's old shared-state forms are not in this compiler and will not return: the
 | **E3005** | a frozen value where its contents are wanted, or the reverse |
 | **E3102** | use of a moved value |
 | **E3171** | a frozen value holds what cannot cross between threads |
-| **E3186** | two arguments reach one place, or a place is changed while it is lent |
+| **E3186** | two arguments reach one place, a place is changed while it is lent, or a `match` subject is used in an arm that binds a payload `mutates` |
 | **E3197** | a change or a consuming call through a frozen value |
 | **E3900** | a borrowed value moved to where it would be owned |
 | **E3901** | a part moved out of a value that stays in use (an element, a frozen value's contents, a temporary) |

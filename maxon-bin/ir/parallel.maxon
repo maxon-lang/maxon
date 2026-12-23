@@ -199,7 +199,7 @@ function lowerIterations(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: false)
 	match walk 'walkEnds'
 		range(_) then break
-		array(_, _) then _ = try l.parallelSlots.pop() otherwise panic("lower: a parallel loop ended that was never begun")
+		array(_, _) then _ = try l.lentPlaces.pop() otherwise panic("lower: a parallel loop ended that was never begun")
 	end 'walkEnds'
 	// The pass's scope is under its jumps, so a continue reaches cont still holding it, and cont drops it.
 	popScope(l, p: p, ms: ms)
@@ -216,32 +216,12 @@ function startValue(mutates l Lowerer, first Count, index Count, slot Count)
 end 'startValue'
 
 // startElement lends the variable of an iteration of an array its element, gives the index to the variable of a walk of
-// enumerated(), and makes an assignment to the variable store into the element (assignParallelElement).
+// enumerated(), and makes an assignment to the variable store into the element (LentPlace).
 function startElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, held Count, box ArrayBox, index Count)
-	let local = localOfNode(p, module: l.module, node: s)
-	lendElement(l, p: p, ms: ms, box: box, held: held, index: index, slot: slotOf(l, e: localEntry(p, module: l.fnModule, id: local)))
+	lendElementTo(l, p: p, ms: ms, local: localOfNode(p, module: l.module, node: s), held: held, index: index, box: box.clone())
+	lend(l, p: p, ms: ms, at: table.predecessor(l.lentPlaces.count()))
 	giveEnumeratedIndex(l, p: p, s: s, index: index)
-	l.parallelSlots.push(SlotLoop.make(local, held: held, index: index, box: box.clone()))
 end 'startElement'
-
-// parallelElementPlace is the place a call that takes the variable of a parallel loop over an array by address is given:
-// the element it is lent, which the call may change as a whole, the variable lent it again after the call (writeBack); or
-// noReg for any other variable.
-function parallelElementPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, slot Count) returns Reg
-	for k in 0 upto l.parallelSlots.count() 'loops'
-		if l.parallelSlotAt(k).local == local 'loop'
-			let box = l.parallelSlotAt(k).box.clone()
-			let held = l.parallelSlotAt(k).held
-			let index = l.parallelSlotAt(k).index
-			let arr = load(l, slot: held)
-			let at = load(l, slot: index)
-			let place = arrayPlace(l, p: p, ms: ms, box: box, arr: arr, index: at)
-			l.writeBacks.push(WriteBack.makeReload(box, arr: arr, index: at, slot: slot))
-			return place
-		end 'loop'
-	end 'loops'
-	return noReg
-end 'parallelElementPlace'
 
 // chunkLowerer is the lowerer of a chunk of the loop at the code being lowered: of the same function and instance, with the
 // function's outerSlots slots so far, those held in place included, and its owners of consumes parameters.
@@ -270,6 +250,7 @@ function chunkLowerer(mutates l Lowerer, p ast.Project, ms ast.ModuleState, oute
 	c.ownerSlots = l.ownerSlots.clone()
 	c.mergeConds = l.mergeConds.clone()
 	c.selfOwner = l.selfOwner
+	c.selfByAddress = l.selfByAddress
 	c.chunk.active = true
 	if c.b.keepsSpans then declareChunkBindings(l.b.f, chunk: c, outerSlots: outerSlots)
 	pushScope(c, block: true)

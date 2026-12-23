@@ -23,7 +23,7 @@ function visitClosureExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let inner = localEntry(p, module: l.fnModule, id: info.captures.get(i).innerLocal)
 		let t = applyType(l, p: p, ms: ms, t: inner.ty)
 		let owned = holderOwns(l, p: p, ms: ms, t: t) and info.captures.get(i).conv == ast.Convention.convConsumes
-		if inner.captureConv == ast.Convention.convMutates 'address'
+		if capturesAddress(l, loc: inner) 'address'
 			captures.push(address(l, p: p, ms: ms, e: ref))
 		end 'address' else if owned 'owned'
 			let v = lowerExpr(l, p: p, ms: ms, e: ref)
@@ -54,9 +54,15 @@ end 'functionValue'
 function captureRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
 	let closure = paramReg(l, index: 0, kind: IrKind.kindManaged)
 	var kind = IrKind.kindScalar
-	if loc.captureConv != ast.Convention.convMutates then kind = kindOf(l, p: p, ms: ms, t: loc.ty)
+	if not capturesAddress(l, loc: loc) then kind = kindOf(l, p: p, ms: ms, t: loc.ty)
 	return readField(l, obj: closure, offset: captureOffset(loc), kind: kind)
 end 'captureRead'
+
+// capturesAddress is whether the closure holds, for its body's local loc, the address of what it captured rather than the
+// value: a variable that a mutating closure changes, and self where the method takes it by address.
+function capturesAddress(l Lowerer, loc ast.LocalEntry) returns bool
+	return loc.captureConv == ast.Convention.convMutates or (loc.isSelf and isByRef(l, local: loc))
+end 'capturesAddress'
 
 // captureOffset is where the closure holds what its body's local loc captured.
 function captureOffset(loc ast.LocalEntry) returns Count

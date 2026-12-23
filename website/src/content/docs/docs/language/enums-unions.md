@@ -518,14 +518,12 @@ literal passed for a `float` payload widens to the float: `Reading.celsius(21)` 
 
 ### Payload Declarations
 
-Every payload is a `let`: it is never reassigned for the whole life of the value, like a `let` field, and
-assigning to a match binding of it is **E2013** (`'callee' is a let and cannot be reassigned`). A match
-binding is a read-only place: a field store into it, a `push` on the array it holds, a `mutates self` method
-on it or passing it to a `mutates` parameter is **E2013** too, whose message says the binding borrows part of the match
-subject and cannot be changed. To change what a payload holds, copy it into a
-`var` (`var x = p.clone()`) and assign the union a new case with it; to give a union a new payload, assign the
-union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
-a value type.
+A payload is declared by its name and type. A match binding of it is a `let`: assigning it is **E2013**
+(`'callee' is a let and cannot be reassigned`). The binding is a read-only place: a field store into it, a `push` on the
+array it holds, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013** too, whose message says
+the binding borrows part of the match subject and cannot be changed. To change a payload where it lies, mark the binding
+`mutates` ([Changing a Payload in Place](#changing-a-payload-in-place)); to give a union a new case, assign it one:
+`b = Box.full(42)`. A union whose payloads are all value types is itself a value type.
 
 ```maxon
 typealias Weight = int(0 to 100)
@@ -551,8 +549,8 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 - The number of bindings matches the case's payload fields.
 - Discard one binding with `_`: `failure(_, message)`.
-- To ignore the whole payload, omit the parentheses: `success then …`. Writing `success(_)` with every
-  binding discarded is an error.
+- To ignore the whole payload, omit the parentheses: `success then …`.
+- `mutates` before a binding lends that payload to be [changed in place](#changing-a-payload-in-place).
 - An `or`-chain can list payload cases bare; their payloads are not accessible in that arm.
 - An arm that binds a payload covers exactly one case: every case in the arm's `or`-chain must bind the
   slots the arm reads, so a binding beside a payload-less or bare case (`stay or walk(dir)`) is **E3129**.
@@ -562,10 +560,78 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 ### Payload Bindings
 
-A match binding names the payload the matched union holds, and it is a `let`, a read-only place whatever the
-scrutinee is: writing a field of a payload record in place (`value.count = value.count + 1`) or handing the
-record to a function that writes it is **E2013**. A plain `match` borrows its subject, so an arm that moves a payload out needs `match consumes` (see
-[Ownership and Borrowing](/docs/language/ownership-and-borrowing/)).
+A match binding names the payload the matched union holds. With no marker it is a `let`, a read-only place whatever
+the scrutinee is: writing a field of a payload record in place (`value.count = value.count + 1`) or handing the record to
+a function that writes it is **E2013**. A plain `match` borrows its subject, so an arm that moves a payload out needs
+`match consumes` (see [Ownership and Borrowing](/docs/language/ownership-and-borrowing/)).
+
+### Changing a Payload in Place
+
+`case(mutates name)` lends a payload to the arm to change, with no copy. `name` stands for the payload where it lies in
+the subject: a `mutates self` method, a `mutates` argument or a store into a field changes it there, and `name = value`
+writes `value` into it and drops what it held. A number or other scalar bound so is written through too, where an
+unmarked binding of one is a copy. The marker stands before each binding that changes.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+type Port
+	export var waits as Count
+
+	static function create() returns Port
+		return Port{waits: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.waits = try self.waits + 1 otherwise 0
+	end 'wait'
+end 'Port'
+
+union Link
+	port(p Port)
+	retries(left Count)
+end 'Link'
+
+function advance(mutates link Link)
+	match link 'step'
+		port(mutates p) then p.wait()
+		retries(mutates left) then left = try left - 1 otherwise 0
+	end 'step'
+end 'advance'
+
+function show(link Link)
+	match link 'each'
+		port(p) then print("waited {p.waits}\n")
+		retries(left) then print("{left} left\n")
+	end 'each'
+end 'show'
+
+function main() returns ExitCode
+	var a = Link.port(Port.create())
+	var b = Link.retries(3)
+	advance(a)
+	advance(b)
+	show(a) // waited 1
+	show(b) // 2 left
+	return 0
+end 'main'
+```
+
+- The subject is a place the function may change: a `var`, a `mutates` parameter, `self` in a `mutates self` method, a
+  `var` field, an element or what a call lends to be changed. The marker on a `let`, a temporary or any other read-only
+  place is **E2013**, and on a frozen value **E3197**.
+- A marked arm does not use its subject: reading it, changing it or matching it again there is **E3186**, also where
+  the marked payload is a scalar. A place disjoint from the subject stays usable (`self.other` in a match on
+  `self.link`). The payloads of one case are separate places, so two marked ones can be passed `mutates` to one call.
+- The subject's place is found once, before the arm is chosen: an arm of a match on
+  `try links.get(i) otherwise panic("no link")` that assigns `i` still writes the element that was matched.
+- A marked binding is not moved out (**E3900**); `exchange(name, value: v)` puts `v` in the payload's place and gives
+  back what it held.
+- Each write takes effect as it is made, so what an arm wrote stays when a `throw`, a `break` or a `return` leaves it.
+- The arms of a `match consumes` own their payloads, and the marker is refused there.
+- A union that is held as one value rather than in a box, such as one with a single payload case beside one without, has
+  no place inside an interface value: a `mutates self` method that changes such a `self` this way is called on the value or
+  through a bound of a type parameter, and an interface value of its type is **E9000**.
 
 ### Comparing Union Values
 

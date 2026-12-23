@@ -6,7 +6,17 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	// range a constant pattern may lie outside of.
 	let overSelf = ast.isIntegerSelf(ms.types, reads: p.types, t: exprType(p, module: l.module, node: subjectNode))
 	let mark = l.pending.count()
-	let subject = lowerRead(l, p: p, ms: ms, e: subjectNode)
+	// A match with an arm that lends a payload finds where the subject lies, once, and reads it from there.
+	var lent as Option with SubjectPlace
+	lent = Option.none
+	var subject = noReg
+	if not ast.matchCoreConsumes(p.moduleAt(l.mi).tree, id: core) and ast.lendsAnyPayload(p.moduleAt(l.mi).tree, core: core) 'lends'
+		let found = subjectPlace(l, p: p, ms: ms, subject: subjectNode, st: st)
+		subject = subjectValue(l, p: p, ms: ms, subject: found)
+		lent = Option.some(found.clone())
+	end 'lends' else 'reads'
+		subject = lowerRead(l, p: p, ms: ms, e: subjectNode)
+	end 'reads'
 	// A subject that the match consumes is the match's from here: each arm takes it apart before anything can fail.
 	popPending(l, n: mark)
 	let join = l.b.newBlock()
@@ -54,6 +64,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		l.cur = entry
 		// The arm's scope holds the variables it binds, which end with it.
 		pushScope(l, block: takesApart)
+		let lentMark = l.lentPlaces.count()
 		if takesApart 'takeApart'
 			takeApart(l, p: p, ms: ms, arm: arm, subject: subject, st: st)
 			if fallen 'join'
@@ -61,7 +72,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 				l.cur = body
 			end 'join'
 		end 'takeApart' else 'borrow'
-			borrowPayloads(l, p: p, ms: ms, arm: arm, subject: subject, st: st)
+			borrowPayloads(l, p: p, ms: ms, arm: arm, subject: subject, st: st, lent: lent)
 		end 'borrow'
 		let form = ast.matchArmForm(p.moduleAt(l.mi).tree, id: arm)
 		if form == ast.ArmKind.armThen 'then'
@@ -78,6 +89,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			panic("lower: unhandled match arm kind")
 		end 'other'
 		popScope(l, p: p, ms: ms)
+		l.lentPlaces.truncate(lentMark)
 		if ast.matchArmFalls(p.moduleAt(l.mi).tree, id: arm) and a + 1 < p.moduleAt(l.mi).tree.listLen(armsRef) 'falls'
 			carried = l.b.newBlock()
 			goTo(l, target: carried)
@@ -118,8 +130,9 @@ function declarePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return kindOf(l, p: p, ms: ms, t: local.ty)
 end 'declarePayload'
 
-// borrowPayloads binds the payload an arm names to a borrow of the subject's box.
-function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID)
+// borrowPayloads binds the payload an arm names to a borrow of the subject's box, and lends a binding written 'mutates' the
+// payload where it lies (lent, the subject's place).
+function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID, lent Option with SubjectPlace)
 	let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'patterns'
 		let pat = p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID
@@ -128,6 +141,13 @@ function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 			if info.bindings.get(j) != ast.noLocal 'named'
 				let local = localEntry(p, module: l.fnModule, id: info.bindings.get(j))
 				let kind = declarePayload(l, p: p, ms: ms, local: local)
+				if ast.isMutatesBinding(p.moduleAt(l.mi).tree, v: local) 'mutates'
+					match lent 'place'
+						some(place) then lendPayload(l, p: p, ms: ms, local: info.bindings.get(j), subject: place, caseIndex: info.caseIdx, index: j)
+						none then panic("lower: a payload lent from a subject that has no place")
+					end 'place'
+					continue 'bindings'
+				end 'mutates'
 				let d = unionPayload(l, p: p, ms: ms, t: st, v: subject, caseIndex: info.caseIdx, index: j, kind: kind)
 				// A payload held in place may be the managed word of its box, which the binding borrows as any managed payload.
 				settleTuple(l, v: d)

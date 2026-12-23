@@ -99,9 +99,9 @@ function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft
 	if ast.funcEntry(ft, funcReads: funcReads, f: fid).hasReceiver 'receiver'
 		// A receiver is never a float to the convention: a call through an interface value passes the value its box holds
 		// as a word, not knowing its type, so every call of a method passes a float receiver as one.
-		let conv = ast.funcEntry(ft, funcReads: funcReads, f: fid).selfConv
 		let owner = ast.funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
-		if ast.passesString(tt, reads: reads, conv: conv, t: owner) then strings = table.withArg(strings, place: 0, places: places, wide: wide)
+		let byAddress = takesSelfByAddressOf(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: fid)
+		if not byAddress and ast.heldAsString(tt, reads: reads, t: owner) then strings = table.withArg(strings, place: 0, places: places, wide: wide)
 	end 'receiver'
 	for i in 0 upto ast.funcEntry(ft, funcReads: funcReads, f: fid).params.count() 'params'
 		let conv = ast.funcEntry(ft, funcReads: funcReads, f: fid).paramAt(i).conv
@@ -119,6 +119,23 @@ function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft
 	let address = lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: fid)
 	return FloatSignature.make(args, result: not lends and ast.isFloatType(tt, reads: reads, t: retTy)).withStrings(strings, givesString: not address and ast.heldAsString(tt, reads: reads, t: retTy))
 end 'funcSignatureIn'
+
+// takesSelfByAddress is whether the method f takes its receiver at the address of the caller's place rather than its value:
+// one that may replace what self holds (CallFacts.changesSelf), of a union held as its payload's value or as a tagged word,
+// which a change through the value alone would not reach.
+function takesSelfByAddress(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return takesSelfByAddressOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+end 'takesSelfByAddress'
+
+// takesSelfByAddressOf is takesSelfByAddress through a module's slots of the tables.
+function takesSelfByAddressOf(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns bool
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
+	if not entry.hasReceiver or entry.selfConv != ast.Convention.convMutates then return false
+	if not ast.heldAsPayload(tt, reads: reads, t: entry.ownerTy) and not ast.heldAsTagged(tt, reads: reads, t: entry.ownerTy) then return false
+	let origin = ast.funcOrigin(ft, funcReads: funcReads, f: f)
+	let home = ast.funcEntry(ft, funcReads: funcReads, f: origin).module
+	return home >= 0 and ast.modIndex(home) < p.moduleCount() and p.typingAt(ast.modIndex(home)).facts.changesSelf.has(origin as Count)
+end 'takesSelfByAddressOf'
 
 // lendsByAddressOf is ast.lendsByAddress for code made after every module's check, whose typings are the project's.
 function lendsByAddressOf(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns bool

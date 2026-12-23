@@ -5246,6 +5246,33 @@ the end of a scope serves every path to it and no analysis of paths is needed.
   no-op), but an interpolation makes a new string, and so does `clone()` of a string that is not a
   literal; the copy of a literal is the literal.
 
+### Lent places
+
+A variable that is lent a place to change (`ast.lentToChange`) is the variable of a `for mutates` or a `parallel` loop over
+an array, or a payload that a `match` arm binds with `mutates`. Its slot holds what lies in the place, and lowering keeps
+one record of where that is (`ir.LentPlace`), an array and an index or a payload of a match's
+subject. An assignment to the variable stores into the place, dropping what it held, and a call that takes the variable by
+address is given the place; after either the slot is given what the place then holds, before a failure of the call is taken.
+
+A match with a marked arm finds its subject once, before the dispatch: the box of a union held in one, and otherwise the
+address of the place that holds the union, whose value the dispatch reads there. Where a payload lies follows the union's
+form (`ast.UnionForm`):
+
+| Form | The payload's place |
+|---|---|
+| boxed | the field of the box |
+| the payload's own value (`null`, `String`) | the subject's place |
+| the payload's own value, a scalar with a niche | a slot the payload is copied to for a call, stored back after it: the union's place also holds the niche, which the callee's type does not take |
+| tagged word | a slot the payload is moved to just before a call, the word made of it again after |
+
+A union that is a byte of a byte array is changed in a slot that is stored back. A payload held in place is replaced by
+copying its words into the box it lies in.
+
+`self` is such a subject, so a `mutates self` method that may replace what `self` holds (`CallFacts.changesSelf`, from the
+method's body) takes a union held as its value or as a tagged word at the address of the caller's place
+(`ir.takesSelfByAddress`), and a mutating closure in it captures that address. A table passes the value its box holds, so
+an interface value of such a union is refused (`E9000`).
+
 ### Native freeing
 
 The backend turns the drops into code, and the IR needs nothing more than what it says: an empty place is 0, a drop of 0 does
