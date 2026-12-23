@@ -64,6 +64,10 @@ let systemPageUnknown = "failed to get system page size"
 
 let systemPageBad = "bad system page size"
 
+// arenaUnaligned is the fatal error of an arena that starts apart from a multiple of pageBytes: the sanitizer's page map finds
+// a run's pages by their addresses alone (runtime/sanitize.maxon), so there a page of the map would hold parts of two runs.
+let arenaUnaligned = "runtime: an arena starts apart from a page boundary"
+
 let mapRefused = "runtime: cannot map pages in arena address space"
 
 let usedRefused = "runtime: failed to commit pages"
@@ -248,16 +252,26 @@ end 'pagesNextPass'
 // largestRunBytes ends the process here, since runEnd's end would wait for the lock the caller holds.
 function newArena(pages Count, count Count) returns Count
 	if count > largestRunBytes shr pageShift then pagesOutOfMemory(pages)
-	let group = releaseGroupPages(physPageSize())
 	var total = alignedUp(count, unit: arenaPages)
 	while total < __Raw.wrappingAdd(count, right: headerPages(total)) 'size'
 		total = __Raw.wrappingAdd(total, right: arenaPages)
 	end 'size'
-	let header = headerPages(total)
-	let mapped = alignedUp(header, unit: group)
 	var arena as Count
 	let reserved = reservePages(runBytes(total), block: arena)
 	if reserved != 0 then pagesOutOfMemory(pages)
+	arenaAt(pages, arena: arena, total: total)
+	return arena
+end 'newArena'
+
+// arenaAt makes the reserved range of total pages at arena an arena of the page heap pages, as newArena says of both.
+function arenaAt(pages Count, arena Count, total Count)
+	if (arena and pageMask) != 0 'unaligned'
+		if pages != noArena then unlock(pages, offset: pagesLockOffset)
+		runtimeFatal(arenaUnaligned)
+	end 'unaligned'
+	let group = releaseGroupPages(physPageSize())
+	let header = headerPages(total)
+	let mapped = alignedUp(header, unit: group)
 	let mapping = mapPages(arena, bytes: runBytes(mapped))
 	if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
 	let used = usedPages(arena, bytes: runBytes(header))
@@ -269,8 +283,7 @@ function newArena(pages Count, count Count) returns Count
 	__Raw.storeWord(arena, offset: arenaGroupShiftOffset, value: __Builtins.trailingZeros(group))
 	setBits(arena, bitmap: bitmapUsed, first: 0, count: header, value: true)
 	setBits(arena, bitmap: bitmapReleased, first: header, count: __Raw.wrappingSub(total, right: header), value: true)
-	return arena
-end 'newArena'
+end 'arenaAt'
 
 // releaseGroupPages is how many pages a release group holds on a system whose page is a number of bytes: its page, and at
 // least releasePages. A page size that no system has ends the process as Go's mallocinit does.
@@ -746,7 +759,8 @@ end 'clearBitmap'
 
 // The system's part, Go's sysReserve, sysMap, sysUsed and sysUnused (mem_windows.go) and physPageSize (os_windows.go, getPageSize),
 // on Windows; the Linux and macOS ones are in their files. Each call answers 0, or the system's error number. reservePages
-// reserves address space for a number of bytes and sets its address; mapPages maps a reserved range read-write, which Windows
+// reserves address space for a number of bytes and sets its address, a multiple of pageBytes whatever the system's page is;
+// mapPages maps a reserved range read-write, which Windows
 // does as it commits; usedPages commits pages of it, which read zero until written; unusedPages decommits committed pages, which
 // read zero when committed again; physPageSize is the system's page size, which no run is smaller than. Where Go's sysUsedOS
 // splits a commit that fails into halves, a range here is always inside one reservation, which one call commits and decommits

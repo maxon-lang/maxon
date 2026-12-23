@@ -182,8 +182,9 @@ let lastWordSource = "function main() returns ExitCode\n\tlet box = alloc(BYTES)
 let straddlingReadSource = "function main() returns ExitCode\n\tvar box = alloc(3000)\n\tvar tries = 0 as Count\n\twhile __Raw.wrappingAdd(box and pageMask, right: 3064) < pageBytes 'straddle'\n\t\tbox = alloc(3000)\n\t\ttries = __Raw.wrappingAdd(tries, right: 1)\n\t\tif tries == 64 then panic(\"no box lies across two pages\")\n\tend 'straddle'\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: 3064))\n\treturn 0\nend 'main'\n"
 
 // grownReadSource grows a large box in place and reads, after its free, in the part it gained. The hole it leaves below a kept
-// page takes what the sanitizer allocates for the box, so the pages after the box's run stay free.
-let grownReadSource = "function main() returns ExitCode\n\t_ = alloc(8)\n\tlet hole = keep(65536)\n\t_ = keep(8192)\n\tunkeep(hole, bytes: 65536)\n\tlet box = allocUnzeroed(200000)\n\tlet grown = grownBox(box, held: 200000, kept: 8, bytes: 400000)\n\tif grown != box then panic(\"the box did not grow in place\")\n\tfree(grown)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(grown, right: 399992))\n\treturn 0\nend 'main'\n"
+// page takes what the sanitizer allocates for the box, a directory of the page map among it where the run crosses into another
+// 64 MiB, so the pages after the box's run stay free. The hole is shorter than the box, which it must not take.
+let grownReadSource = "function main() returns ExitCode\n\t_ = alloc(8)\n\tlet hole = keep(196608)\n\t_ = keep(8192)\n\tunkeep(hole, bytes: 196608)\n\tlet box = allocUnzeroed(200000)\n\tlet grown = grownBox(box, held: 200000, kept: 8, bytes: 400000)\n\tif grown != box then panic(\"the box did not grow in place\")\n\tfree(grown)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(grown, right: 399992))\n\treturn 0\nend 'main'\n"
 
 // keptRunReadSource frees a large box, pushes it out of the quarantine into the heap's kept runs, is given its run again for a
 // box of another size, and reads that one after its free.
@@ -192,6 +193,19 @@ let keptRunReadSource = "function main() returns ExitCode\n\tlet first = alloc(4
 // returnedRunReadSource frees a large box whose run goes back to the page heap, allocates small boxes until one lies on a page
 // that was the run's after its first, and reads that one after its free.
 let returnedRunReadSource = "function main() returns ExitCode\n\tlet big = alloc(600000)\n\tfree(big)\n\tvar box = alloc(3000)\n\tvar tries = 0 as Count\n\twhile box < __Raw.wrappingAdd(big, right: pageBytes) or box >= __Raw.wrappingAdd(big, right: 600000) 'land'\n\t\tbox = alloc(3000)\n\t\ttries = __Raw.wrappingAdd(tries, right: 1)\n\t\tif tries == 4000 then panic(\"no box lands in the run that was given back\")\n\tend 'land'\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: 8))\n\treturn 0\nend 'main'\n"
+
+// shiftedArenaSource leaves the next runs of the page heap to a small arena, reserved after a range that is a page
+// of the system's longer, so that where that page is shorter than the page heap's one of two such arenas lies apart from the
+// page heap's pages unless reservePages aligns it. The arena is shorter than a huge page, since a kernel may align any longer
+// mapping to one.
+let shiftedArenaSource = "\nfunction inShiftedArena()\n\tlet pages = runningPages()\n\tlet room = runBytes(192)\n\tvar arena = shiftedRange(room)\n\tif (arena and pageMask) == 0 then arena = shiftedRange(room)\n\tarenaAt(noArena, arena: arena, total: 192)\n\tvar last = pages\n\twhile __Raw.loadWord(last, offset: arenaNextOffset) != noArena 'arenas'\n\t\tlast = __Raw.loadWord(last, offset: arenaNextOffset)\n\tend 'arenas'\n\t__Raw.storeWord(last, offset: arenaNextOffset, value: arena)\n\tvar count = 64 as Count\n\twhile count != 0 'fill'\n\t\tlet run = pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)\n\t\tif __Raw.wrappingSub(run, right: arena) < room 'reached'\n\t\t\tpageFree(pages, run: run, count: count)\n\t\t\tcount = count shr 1\n\t\tend 'reached'\n\tend 'fill'\nend 'inShiftedArena'\n\nfunction shiftedRange(room Count) returns Count\n\tvar shift as Count\n\tvar range as Count\n\tif reservePages(__Raw.wrappingAdd(room, right: physPageSize()), block: shift) != 0 then panic(\"the system reserves nothing\")\n\tif reservePages(room, block: range) != 0 then panic(\"the system reserves nothing\")\n\treturn range\nend 'shiftedRange'\n"
+
+// shiftedLastWordSource reads the last word of a freed large box of a shifted arena.
+let shiftedLastWordSource = "function main() returns ExitCode\n\tinShiftedArena()\n\tlet box = alloc(40000)\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: __Raw.wrappingSub(boxCapacity(box), right: 8)))\n\treturn 0\nend 'main'\n"
+
+// besideReturnedRunSource holds a small box in the last bytes of a chunk while a large box is made on the pages after it and its run
+// goes back to the page heap.
+let besideReturnedRunSource = "function main() returns ExitCode\n\tinShiftedArena()\n\tlet pages = runningPages()\n\tlet heap = runningHeap()\n\tlet largePages = largeBlockBytes(600000) shr pageShift\n\tlet run = pageAlloc(pages, count: __Raw.wrappingAdd(largePages, right: 2), zeroFrom: 0, zeroTo: runBytes(2))\n\tlet past = __Raw.wrappingAdd(run, right: runBytes(2))\n\t__Raw.storeWord(heap, offset: heapNextOffset, value: __Raw.wrappingSub(past, right: 1032))\n\t__Raw.storeWord(heap, offset: heapEndOffset, value: past)\n\tlet small = alloc(1000)\n\tpageFree(pages, run: past, count: largePages)\n\tlet large = alloc(600000)\n\tif small != __Raw.wrappingSub(past, right: 1024) or large != __Raw.wrappingAdd(past, right: largeBoxPadBytes) then panic(\"the large box does not lie after the small one\")\n\tfree(large)\n\tfree(small)\n\treturn 0\nend 'main'\n"
 
 // outgrownReadSource keeps the address of an array's elements while the array outgrows the room its box holds, prints what the
 // room then holds and reads it.
@@ -240,6 +254,14 @@ end 'a read in a freed large box is a use after free, on its first page, past it
 test 'a read in the part that a large box gained by growing in place is a use after free once the box is freed'
 	expectFreedRead("grown-read", source: grownReadSource, options: "")
 end 'a read in the part that a large box gained by growing in place is a use after free once the box is freed'
+
+test 'a read of the last word of a freed large box is a use after free wherever the system places the arena'
+	expectFreedRead("shifted-last-word", source: "{shiftedLastWordSource}{shiftedArenaSource}", options: "")
+end 'a read of the last word of a freed large box is a use after free wherever the system places the arena'
+
+test 'a live box beside a run that goes back to the page heap is no report wherever the system places the arena'
+	expectClean(probeRun("beside-returned-run", source: "{besideReturnedRunSource}{shiftedArenaSource}", sanitizes: true, options: "quarantine=100000"), name: "a live box beside a run given back", printed: "")
+end 'a live box beside a run that goes back to the page heap is no report wherever the system places the arena'
 
 test 'a large box given a kept run again is read as itself past its first page'
 	expectFreedRead("kept-run-read", source: keptRunReadSource, options: "quarantine=50000")

@@ -218,9 +218,22 @@
 	// held until the kernel needs them: the page heap hands out released pages as zero (pages.maxon), which only
 	// MADV_DONTNEED and a fresh mapping give. Go latches a refused advice (adviseUnused) so as not to retry it; here each call
 	// tries again, the cost of a release pass, which runs once a period.
+	//
+	// The kernel places a mapping at a multiple of its own page, which may be less than pageBytes, so reservePages asks for the
+	// most that a multiple of pageBytes can lie past one and gives back what it does not need, Go's sysReserveAligned (malloc.go).
 	function reservePages(bytes Count, sets block Count) returns Count
-		block = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtNone, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
-		return osErrorOf(block)
+		let system = physPageSize()
+		let slack = __Raw.wrappingSub(pageBytes, right: system) if system < pageBytes else 0
+		let range = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: __Raw.wrappingAdd(bytes, right: slack), arg3: linuxProtNone, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
+		block = alignedUp(range, unit: pageBytes)
+		if failed(range) then return errnoOf(range)
+		let before = __Raw.wrappingSub(block, right: range)
+		if before != 0 'before'
+			let given = unmapBlock(range, bytes: before)
+			if failed(given) then return errnoOf(given)
+		end 'before'
+		if before == slack then return 0
+		return osErrorOf(unmapBlock(__Raw.wrappingAdd(block, right: bytes), bytes: __Raw.wrappingSub(slack, right: before)))
 	end 'reservePages'
 
 	function mapPages(block Count, bytes Count) returns Count
