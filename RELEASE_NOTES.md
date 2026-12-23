@@ -131,6 +131,10 @@ it, so its first build with this release reports none of the changes below. `max
   number is wanted now gives the case's raw value: `show(try colorOf(x) otherwise panic("no"))` prints `20` for
   `green = 20`, where 0.6.0 printed the case's position, `1`.
   Fix: where the position was relied on, write `.ordinal` on the value.
+- In a `mutates self` method of a union held as one value rather than in a box (one payload beside cases that carry nothing,
+  or payloads in one tagged word), `self` passed by value is not held across a call of a `mutates self` method:
+  `self.show(self.renew())`, where `show` reads its `self`, is `E3186`.
+  Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`, or declare `show` `mutates self`.
 
 #### Ownership and borrowing
 

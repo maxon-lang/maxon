@@ -47,6 +47,9 @@ export union CallArg
 	subjectValue
 	// subjectWord is the word of a String that the box of the interface value holds, which only a String's method reads.
 	subjectWord
+	// subjectPlace is the address of the value the box of the interface value holds, at ifaceValueOffset, which only a
+	// method that takes 'self' by address reads.
+	subjectPlace
 	// failureSite and failureMessage are the two Strings of the failure the call reports, each as the two words of a literal.
 	failureSite
 	failureMessage
@@ -299,15 +302,21 @@ function inPlaceEntryOf(symbol ir.Rt) returns InPlaceEntry
 end 'inPlaceEntryOf'
 
 // witnessCall is the call of the method at slot of the table of an interface value: the entry of the table, which jumps to the
-// method, with the value the box holds first, the call's other operands, and the word of a String the box holds. A method that
-// consumes the value takes it out of the box, which the call's caller frees once it has returned.
-export function witnessCall(slot Count, consumed bool) returns LoweredCall
+// method, with the value the box holds first, the call's other operands, and last the word of a String the box holds, or,
+// for a requirement that takes its receiver as a place, the address of the value. A method that consumes the value takes it
+// out of the box, which the call's caller frees once it has returned.
+export function witnessCall(slot Count, recv ir.ReceiverConv) returns LoweredCall
+	let last = match recv 'recv'
+		receiverLent or
+		receiverMoved gives CallArg.subjectWord
+		receiverPlace gives CallArg.subjectPlace
+	end 'recv'
 	var args = CallArgs.create(0)
 	args.push(CallArg.subjectValue)
 	args.push(CallArg.operandsFrom(1))
-	args.push(CallArg.subjectWord)
+	args.push(last)
 	var call = LoweredCall.make(CallCallee.tableEntry(try tableFirstMethod + slot otherwise panic("backend: a table past memory")), args: args)
-	call.frees = consumed
+	call.frees = recv == ir.ReceiverConv.receiverMoved
 	return call
 end 'witnessCall'
 

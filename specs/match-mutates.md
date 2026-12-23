@@ -4433,9 +4433,9 @@ end 'main'
 8
 ```
 
-<!-- test: error.an-interface-value-of-a-union-whose-method-changes-self -->
+<!-- test: an-interface-value-of-a-union-whose-method-changes-self -->
 ### An interface value of a union whose method changes `self`
-A table passes the value an interface value holds, so a method that replaces a union held as its value has no place to write it to.
+A call through a table gives a `mutates self` method the place of the value the box holds, so what it writes is read back.
 
 ```maxon
 typealias Turns = int(0 to 1000)
@@ -4459,9 +4459,1326 @@ end 'Maybe'
 function main() returns ExitCode
 	var r = Maybe.some(7) as Resettable
 	r.reset()
+	match try r as Maybe otherwise panic("no Maybe") 'm'
+		some(n) then print("some {n}\n")
+		none then print("none\n")
+	end 'm'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+some 0
+```
+
+<!-- test: every-form-held-as-a-value-through-an-interface -->
+### Every form of union held as a value, through an interface
+A union held with a niche, with a null, as a String and as a tagged word has a payload replaced through an interface value, the old one dropped once.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Refills
+	function refill(mutates self, label String)
+	function show()
+end 'Refills'
+
+type Port
+	export var name as String
+
+	static function named(name String) returns Self
+		return Self{name: name.clone()}
+	end 'named'
+end 'Port'
+
+type Pipe
+	export var bore as String
+
+	static function named(bore String) returns Self
+		return Self{bore: bore.clone()}
+	end 'named'
+end 'Pipe'
+
+union Niche implements Refills
+	some(n Turns)
+	none
+
+	function refill(mutates self, label String)
+		match self 'm'
+			some(mutates n) then n = try label.byteLength() as Turns otherwise panic("long label")
+			none then print("no number for {label}\n")
+		end 'm'
+	end 'refill'
+
+	function show()
+		match self 'm'
+			some(n) then print("number {n}\n")
+			none then print("no number\n")
+		end 'm'
+	end 'show'
+end 'Niche'
+
+union Null implements Refills
+	some(p Port)
+	none
+
+	function refill(mutates self, label String)
+		match self 'm'
+			some(mutates p) then p = Port.named("port refilled with {label}")
+			none then print("no port for {label}\n")
+		end 'm'
+	end 'refill'
+
+	function show()
+		match self 'm'
+			some(p) then print("{p.name}\n")
+			none then print("no port\n")
+		end 'm'
+	end 'show'
+end 'Null'
+
+union Text implements Refills
+	text(s String)
+	none
+
+	function refill(mutates self, label String)
+		match self 'm'
+			text(mutates s) then s = "text refilled with {label}"
+			none then print("no text for {label}\n")
+		end 'm'
+	end 'refill'
+
+	function show()
+		match self 'm'
+			text(s) then print("{s}\n")
+			none then print("no text\n")
+		end 'm'
+	end 'show'
+end 'Text'
+
+union Tagged implements Refills
+	port(p Port)
+	pipe(q Pipe)
+	none
+
+	function refill(mutates self, label String)
+		match self 'm'
+			port(mutates p) then p = Port.named("tagged port refilled with {label}")
+			pipe(mutates q) then q = Pipe.named("tagged pipe refilled with {label}")
+			none then print("nothing for {label}\n")
+		end 'm'
+	end 'refill'
+
+	function show()
+		match self 'm'
+			port(p) then print("{p.name}\n")
+			pipe(q) then print("{q.bore}\n")
+			none then print("nothing\n")
+		end 'm'
+	end 'show'
+end 'Tagged'
+
+function twice(mutates r Refills, label String)
+	r.refill("{label}, once")
+	r.show()
+	r.refill("{label}, twice")
+	r.show()
+end 'twice'
+
+function main() returns ExitCode
+	let seed = "a label long enough to lie on the heap"
+	var niche = Niche.some(1) as Refills
+	var null = Null.some(Port.named("first {seed}")) as Refills
+	var text = Text.text("first {seed}") as Refills
+	var port = Tagged.port(Port.named("first {seed}")) as Refills
+	var pipe = Tagged.pipe(Pipe.named("first {seed}")) as Refills
+	var empty = Niche.none as Refills
+	var missing = Null.none as Refills
+	var blank = Text.none as Refills
+	var bare = Tagged.none as Refills
+	twice(niche, label: seed)
+	twice(null, label: seed)
+	twice(text, label: seed)
+	twice(port, label: seed)
+	twice(pipe, label: seed)
+	twice(empty, label: "none")
+	twice(missing, label: "none")
+	twice(blank, label: "none")
+	twice(bare, label: "none")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+number 44
+number 45
+port refilled with a label long enough to lie on the heap, once
+port refilled with a label long enough to lie on the heap, twice
+text refilled with a label long enough to lie on the heap, once
+text refilled with a label long enough to lie on the heap, twice
+tagged port refilled with a label long enough to lie on the heap, once
+tagged port refilled with a label long enough to lie on the heap, twice
+tagged pipe refilled with a label long enough to lie on the heap, once
+tagged pipe refilled with a label long enough to lie on the heap, twice
+no number for none, once
+no number
+no number for none, twice
+no number
+no port for none, once
+no port
+no port for none, twice
+no port
+no text for none, once
+no text
+no text for none, twice
+no text
+nothing for none, once
+nothing
+nothing for none, twice
+nothing
+```
+
+<!-- test: where-an-interface-value-lies -->
+### Where an interface value lies
+The value is changed in a local, a field, an element and a `mutates` parameter, in an array that also holds a record and a union held in a box.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Bumps
+	function bump(mutates self)
+	function show()
+end 'Bumps'
+
+union Word implements Bumps
+	text(s String)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			text(mutates s) then s = "{s}+"
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function show()
+		match self 'm'
+			text(s) then print("word {s}\n")
+			none then print("no word\n")
+		end 'm'
+	end 'show'
+end 'Word'
+
+union Tally implements Bumps
+	at(n Turns)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			at(mutates n) then n = try n + 1 otherwise panic("many")
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function show()
+		match self 'm'
+			at(n) then print("tally {n}\n")
+			none then print("no tally\n")
+		end 'm'
+	end 'show'
+end 'Tally'
+
+union Boxed implements Bumps
+	pair(low Turns, high Turns)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			pair(mutates low, mutates high) then spread(low, high: high)
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function show()
+		match self 'm'
+			pair(low, high) then print("boxed {low} {high}\n")
+			none then print("no pair\n")
+		end 'm'
+	end 'show'
+end 'Boxed'
+
+type Counter implements Bumps
+	var n as Turns
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	function bump(mutates self)
+		n = try n + 1 otherwise panic("many")
+	end 'bump'
+
+	function show()
+		print("counter {n}\n")
+	end 'show'
+end 'Counter'
+
+typealias Bumpers = Array with Bumps
+
+type Rig
+	export var one as Bumps
+
+	static function create() returns Self
+		return Self{one: Word.text("in a field, long enough for the heap")}
+	end 'create'
+end 'Rig'
+
+function spread(mutates low Turns, mutates high Turns)
+	low = try low + 1 otherwise panic("many")
+	high = try high + 2 otherwise panic("many")
+end 'spread'
+
+function twice(mutates b Bumps)
+	b.bump()
+	b.bump()
+end 'twice'
+
+function main() returns ExitCode
+	var local = Word.text("in a local, long enough for the heap") as Bumps
+	local.bump()
+	local.show()
+	twice(local)
+	local.show()
+	var rig = Rig.create()
+	rig.one.bump()
+	rig.one.show()
+	twice(rig.one)
+	rig.one.show()
+	var all = Bumpers from [Word.text("in an element, long enough for the heap"), Tally.at(1), Boxed.pair(1, high: 1), Counter.create()]
+	(try all.get(0) otherwise panic("no element")).bump()
+	(try all.get(1) otherwise panic("no element")).bump()
+	for mutates each in all 'each'
+		each.bump()
+		twice(each)
+	end 'each'
+	for each in all 'show'
+		each.show()
+	end 'show'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+word in a local, long enough for the heap+
+word in a local, long enough for the heap+++
+word in a field, long enough for the heap+
+word in a field, long enough for the heap+++
+word in an element, long enough for the heap++++
+tally 5
+boxed 4 7
+counter 3
+```
+
+<!-- test: a-change-of-a-cloned-interface-value -->
+### A change of one clone
+A clone of an interface value and the value it was made from are changed apart.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Bumps extends Cloneable
+	function bump(mutates self)
+	function show()
+end 'Bumps'
+
+union Word implements Bumps
+	text(s String)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			text(mutates s) then s = "{s}+"
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function show()
+		match self 'm'
+			text(s) then print("{s}\n")
+			none then print("no word\n")
+		end 'm'
+	end 'show'
+end 'Word'
+
+type Port
+	export var name as String
+
+	static function named(name String) returns Self
+		return Self{name: name.clone()}
+	end 'named'
+
+end 'Port'
+
+union Held implements Bumps
+	one(p Port)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			one(mutates p) then p = Port.named("{p.name}+")
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function show()
+		match self 'm'
+			one(p) then print("{p.name}\n")
+			none then print("no port\n")
+		end 'm'
+	end 'show'
+end 'Held'
+
+function split(consumes a Bumps)
+	var b = a.clone()
+	var kept = a
+	b.bump()
+	kept.show()
+	b.show()
+	kept.bump()
+	kept.bump()
+	kept.show()
+	b.show()
+end 'split'
+
+function main() returns ExitCode
+	split(Word.text("a word long enough to lie on the heap"))
+	split(Held.one(Port.named("a port name long enough to lie on the heap")))
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a word long enough to lie on the heap
+a word long enough to lie on the heap+
+a word long enough to lie on the heap++
+a word long enough to lie on the heap+
+a port name long enough to lie on the heap
+a port name long enough to lie on the heap+
+a port name long enough to lie on the heap++
+a port name long enough to lie on the heap+
+```
+
+<!-- test: a-method-that-writes-and-then-throws -->
+### A method that writes and then throws
+What a method wrote before it failed stays written.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+enum Stop implements Error
+	full
+end 'Stop'
+
+interface Fills
+	function fill(mutates self) throws Stop
+	function show()
+end 'Fills'
+
+union Word implements Fills
+	text(s String)
+	none
+
+	function fill(mutates self) throws Stop
+		match self 'm'
+			text(mutates s) then s = "{s}+"
+			none then print("")
+		end 'm'
+		throw Stop.full
+	end 'fill'
+
+	function show()
+		match self 'm'
+			text(s) then print("{s}\n")
+			none then print("no word\n")
+		end 'm'
+	end 'show'
+end 'Word'
+
+function main() returns ExitCode
+	var w = Word.text("written before the throw, long enough for the heap") as Fills
+	try w.fill() otherwise 'thrown1'
+		print("threw\n")
+	end 'thrown1'
+	w.show()
+	try w.fill() otherwise 'thrown2'
+		print("threw\n")
+	end 'thrown2'
+	w.show()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+threw
+written before the throw, long enough for the heap+
+threw
+written before the throw, long enough for the heap++
+```
+
+<!-- test: a-receiver-after-more-arguments-than-registers -->
+### A method with more arguments than registers
+The place reaches the method where the call passes it on the stack, floats among the arguments.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+typealias Ratio = float(0.0 to 1000.0)
+
+interface Takes
+	function words(mutates self, a Turns, b Turns, c Turns, d Turns, e Turns, f Turns, g Turns, h Turns, i Turns, j Turns, k String) returns Turns
+	function mixed(mutates self, a Ratio, b Turns, c Ratio, d String, e Ratio, f Ratio, g Ratio, h Ratio, i Ratio, j Ratio, k Ratio, l Turns)
+	function floats(mutates self, a Ratio, b Ratio, c Ratio, d Ratio, e Ratio, f Ratio, g Ratio, h Ratio, i Ratio, j Ratio) returns Ratio
+	function show()
+end 'Takes'
+
+union Word implements Takes
+	text(s String)
+	none
+
+	function words(mutates self, a Turns, b Turns, c Turns, d Turns, e Turns, f Turns, g Turns, h Turns, i Turns, j Turns, k String) returns Turns
+		match self 'm'
+			text(mutates s) then s = "words {a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k}"
+			none then print("")
+		end 'm'
+		return j
+	end 'words'
+
+	function mixed(mutates self, a Ratio, b Turns, c Ratio, d String, e Ratio, f Ratio, g Ratio, h Ratio, i Ratio, j Ratio, k Ratio, l Turns)
+		match self 'm'
+			text(mutates s) then s = "mixed {a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l}"
+			none then print("")
+		end 'm'
+	end 'mixed'
+
+	function floats(mutates self, a Ratio, b Ratio, c Ratio, d Ratio, e Ratio, f Ratio, g Ratio, h Ratio, i Ratio, j Ratio) returns Ratio
+		match self 'm'
+			text(mutates s) then s = "floats {a} {b} {c} {d} {e} {f} {g} {h} {i} {j}"
+			none then print("")
+		end 'm'
+		return j
+	end 'floats'
+
+	function show()
+		match self 'm'
+			text(s) then print("{s}\n")
+			none then print("no word\n")
+		end 'm'
+	end 'show'
+end 'Word'
+
+function main() returns ExitCode
+	var w = Word.text("nothing yet, long enough for the heap") as Takes
+	print("{w.words(1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: "a string argument long enough for the heap")}\n")
+	w.show()
+	w.mixed(1.5, b: 2, c: 3.5, d: "another string argument long enough for the heap", e: 5.5, f: 6.5, g: 7.5, h: 8.5, i: 9.5, j: 10.5, k: 11.5, l: 12)
+	w.show()
+	print("{w.floats(1.5, b: 2.5, c: 3.5, d: 4.5, e: 5.5, f: 6.5, g: 7.5, h: 8.5, i: 9.5, j: 10.5)}\n")
+	w.show()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+10
+words 1 2 3 4 5 6 7 8 9 10 a string argument long enough for the heap
+mixed 1.5 2 3.5 another string argument long enough for the heap 5.5 6.5 7.5 8.5 9.5 10.5 11.5 12
+10.5
+floats 1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5
+```
+
+<!-- test: a-method-that-delegates-through-an-interface -->
+### A method that only delegates
+A method that hands `self` to another `mutates self` method, through an interface value, an interface extension and a generic instantiated at the interface type.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Bumps
+	function bump(mutates self)
+	function twice(mutates self)
+	function show()
+end 'Bumps'
+
+extension Bumps
+	function fourTimes(mutates self)
+		self.twice()
+		self.twice()
+	end 'fourTimes'
+end 'Bumps'
+
+union Word implements Bumps
+	text(s String)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			text(mutates s) then s = "{s}+"
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function twice(mutates self)
+		self.bump()
+		self.bump()
+	end 'twice'
+
+	function show()
+		match self 'm'
+			text(s) then print("{s}\n")
+			none then print("no word\n")
+		end 'm'
+	end 'show'
+end 'Word'
+
+function bumpEach(mutates x T) uses T where T implements Bumps
+	x.bump()
+	x.twice()
+	x.fourTimes()
+end 'bumpEach'
+
+function main() returns ExitCode
+	var w = Word.text("delegated, and long enough for the heap ") as Bumps
+	w.twice()
+	w.show()
+	w.fourTimes()
+	w.show()
+	bumpEach(w)
+	w.show()
+	var direct = Word.text("direct, and long enough for the heap ")
+	direct.fourTimes()
+	direct.show()
+	bumpEach(direct)
+	direct.show()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+delegated, and long enough for the heap ++
+delegated, and long enough for the heap ++++++
+delegated, and long enough for the heap +++++++++++++
+direct, and long enough for the heap ++++
+direct, and long enough for the heap +++++++++++
+```
+
+<!-- test: a-widened-result-of-a-method-that-changes-self -->
+### A widened result
+A value held at an interface instance with a wider result calls the method through a stub, which passes on the place of `self` and of each `mutates` argument.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Named
+	function name() returns String
+end 'Named'
+
+interface Makes uses Item
+	function make(mutates self, mutates log String, mutates count Turns) returns Item
+	function show()
+end 'Makes'
+
+type Port implements Named
+	var text as String
+
+	static function create(text String) returns Self
+		return Self{text: text.clone()}
+	end 'create'
+
+	function name() returns String
+		return text.clone()
+	end 'name'
+end 'Port'
+
+union Maker implements Makes with Port
+	at(p Port)
+	none
+
+	function make(mutates self, mutates log String, mutates count Turns) returns Port
+		match self 'm'
+			at(mutates p) then p = Port.create("{p.name()}+")
+			none then print("")
+		end 'm'
+		log = "{log}made;"
+		count = try count + 1 otherwise panic("many")
+		return Port.create("made {count}")
+	end 'make'
+
+	function show()
+		match self 'm'
+			at(p) then print("{p.name()}\n")
+			none then print("no port\n")
+		end 'm'
+	end 'show'
+end 'Maker'
+
+type Record implements Makes with Port
+	var made as Turns
+
+	static function create() returns Self
+		return Self{made: 0}
+	end 'create'
+
+	function make(mutates self, mutates log String, mutates count Turns) returns Port
+		made = try made + 1 otherwise panic("many")
+		log = "{log}record;"
+		count = try count + 1 otherwise panic("many")
+		return Port.create("record {made}")
+	end 'make'
+
+	function show()
+		print("record made {made}\n")
+	end 'show'
+end 'Record'
+
+typealias AnyMaker = Makes with Named
+
+function drive(mutates maker AnyMaker)
+	var log = "a log long enough to lie on the heap: "
+	var count = 0 as Turns
+	print("{maker.make(log, count: count).name()}\n")
+	print("{maker.make(log, count: count).name()}\n")
+	maker.show()
+	print("{log} {count}\n")
+end 'drive'
+
+function main() returns ExitCode
+	var m = Maker.at(Port.create("a port long enough to lie on the heap")) as AnyMaker
+	drive(m)
+	var r = Record.create() as AnyMaker
+	drive(r)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+made 1
+made 2
+a port long enough to lie on the heap++
+a log long enough to lie on the heap: made;made; 2
+record 1
+record 2
+record made 2
+a log long enough to lie on the heap: record;record; 2
+```
+
+<!-- test: a-for-over-an-interface-valued-cursor -->
+### A `for` over an interface-valued cursor
+Each pass moves the value in the box on.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+union Countdown implements Iterator with Turns
+	at(n Turns)
+	done
+
+	function current() returns Turns
+		return match self 'c'
+			at(n) gives n
+			done gives 0
+		end 'c'
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		match self 'a'
+			at(mutates n) then try step(n)
+			done then throw IterationError.exhausted
+		end 'a'
+	end 'advance'
+end 'Countdown'
+
+typealias TurnCursor = Iterator with Turns
+
+function step(mutates n Turns) throws IterationError
+	if n == 1 then throw IterationError.exhausted
+	n = try n - 1 otherwise panic("negative")
+end 'step'
+
+function walk(mutates cursor TurnCursor)
+	for x in cursor 'each'
+		print("{x}\n")
+	end 'each'
+	print("left at {cursor.current()}\n")
+end 'walk'
+
+function main() returns ExitCode
+	var c = Countdown.at(3) as TurnCursor
+	walk(c)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3
+2
+1
+left at 1
+```
+
+<!-- test: a-for-over-a-temporary-cursor-that-is-replaced -->
+### A `for` over a cursor that is no place
+A temporary or a constant that is such a union is the loop's own, replaced as it moves on and dropped once.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var left as Turns
+
+	static function create(name String, left Turns) returns Self
+		return Self{name: name.clone(), left: left}
+	end 'create'
+end 'Port'
+
+union Countdown implements Iterator with Turns
+	at(p Port)
+	done
+
+	function current() returns Turns
+		return match self 'c'
+			at(p) gives p.left
+			done gives 0
+		end 'c'
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		match self 'a'
+			at(mutates p) then try shorten(p)
+			done then throw IterationError.exhausted
+		end 'a'
+	end 'advance'
+end 'Countdown'
+
+function shorten(mutates p Port) throws IterationError
+	if p.left == 1 then throw IterationError.exhausted
+	p = Port.create("{p.name}+", left: try p.left - 1 otherwise panic("negative"))
+end 'shorten'
+
+function make(left Turns) returns Countdown
+	return Countdown.at(Port.create("a temporary cursor whose name lies on the heap", left: left))
+end 'make'
+
+let start = Countdown.at(Port.create("a constant cursor whose name lies on the heap", left: 2))
+
+function main() returns ExitCode
+	for x in make(3) 'call'
+		print("{x}\n")
+		break 'call'
+	end 'call'
+	for x in make(3) 'all'
+		print("{x}\n")
+	end 'all'
+	for x in start 'constant'
+		print("{x}\n")
+	end 'constant'
+	for x in start 'again'
+		print("{x}\n")
+	end 'again'
+	for i in 2 upto 4 'loop'
+		for x in make(i) 'inner'
+			print("{x}\n")
+		end 'inner'
+	end 'loop'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3
+3
+2
+1
+2
+1
+2
+1
+2
+1
+3
+2
+1
+```
+
+<!-- test: an-extension-of-String-through-an-interface -->
+### An extension of `String` through an interface
+A `mutates self` method of a String is given the place of its two words, with arguments on the stack.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Tags
+	function tag(mutates self, a Turns, b Turns, c Turns, d Turns, e Turns, f Turns, g Turns, h Turns, label String) returns String
+	function size(mutates self) returns ByteCount
+	function read() returns ByteCount
+end 'Tags'
+
+extension String implements Tags
+	function tag(mutates self, a Turns, b Turns, c Turns, d Turns, e Turns, f Turns, g Turns, h Turns, label String) returns String
+		return "{self} {a}{b}{c}{d}{e}{f}{g}{h} {label}"
+	end 'tag'
+
+	function size(mutates self) returns ByteCount
+		return self.byteLength()
+	end 'size'
+
+	function read() returns ByteCount
+		return self.byteLength()
+	end 'read'
+end 'String'
+
+function use(mutates t Tags)
+	print("{t.tag(1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, label: "a label long enough to lie on the heap")}\n")
+	print("{t.size()} {t.read()}\n")
+end 'use'
+
+function main() returns ExitCode
+	var short = "short" as Tags
+	use(short)
+	var long = "a text long enough to lie on the heap, yes" as Tags
+	use(long)
+	var s = "a local text long enough to lie on the heap"
+	print("{s.size()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+short 12345678 a label long enough to lie on the heap
+5 5
+a text long enough to lie on the heap, yes 12345678 a label long enough to lie on the heap
+42 42
+43
+```
+
+<!-- test: an-interpolation-that-changes-self -->
+### An interpolation whose `toString` changes `self`
+The call an interpolation makes through a bound gives the method the place, and what it lent is read again after.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Counts
+	function toString(mutates self) returns String
+	function show()
+end 'Counts'
+
+union Word implements Counts
+	text(s String)
+	none
+
+	function toString(mutates self) returns String
+		match self 'm'
+			text(mutates s) then s = "{s}+"
+			none then print("")
+		end 'm'
+		return match self 'r'
+			text(s) gives s.clone()
+			none gives "none"
+		end 'r'
+	end 'toString'
+
+	function show()
+		match self 'm'
+			text(s) then print("now {s}\n")
+			none then print("now none\n")
+		end 'm'
+	end 'show'
+end 'Word'
+
+union Plain implements Counts
+	at(n Turns)
+	none
+
+	function toString(mutates self) returns String
+		return match self 'r'
+			at(n) gives "at {n}"
+			none gives "none"
+		end 'r'
+	end 'toString'
+
+	function show()
+		print("plain\n")
+	end 'show'
+end 'Plain'
+
+typealias Words = Array with Word
+
+union Holder uses T where T implements Droppable
+	full(value T, mark Turns)
+	empty
+end 'Holder'
+
+typealias WordHolder = Holder with Word
+
+function show(mutates x T) uses T where T implements Counts
+	print("{x}\n")
+	print("{x}\n")
+end 'show'
+
+function showElements(mutates items Array with T) uses T where T implements Counts and Droppable
+	for mutates item in items 'each'
+		print("{item}\n")
+		item.show()
+		print("{item}\n")
+	end 'each'
+end 'showElements'
+
+function showPayload(mutates holder Holder with T) uses T where T implements Counts and Droppable
+	match holder 'h'
+		full(mutates value, mark) then showBoth("{value} {mark}", shown: value)
+		empty then print("empty\n")
+	end 'h'
+end 'showPayload'
+
+function showBoth(text String, shown T) uses T where T implements Counts
+	print("{text}\n")
+	shown.show()
+end 'showBoth'
+
+function main() returns ExitCode
+	var w = Word.text("a word long enough to lie on the heap")
+	show(w)
+	var p = Plain.at(7)
+	show(p)
+	var all = Words from [Word.text("an element long enough to lie on the heap")]
+	show(try all.get(0) otherwise panic("no element"))
+	showElements(all)
+	var held = WordHolder.full(Word.text("a payload long enough to lie on the heap"), mark: 1)
+	showPayload(held)
+	showPayload(held)
+	var v = Word.text("boxed, and long enough to lie on the heap") as Counts
+	print("{v}\n")
+	print("{v}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a word long enough to lie on the heap+
+a word long enough to lie on the heap++
+at 7
+at 7
+an element long enough to lie on the heap+
+an element long enough to lie on the heap++
+an element long enough to lie on the heap+++
+now an element long enough to lie on the heap+++
+an element long enough to lie on the heap++++
+a payload long enough to lie on the heap+ 1
+now a payload long enough to lie on the heap+
+a payload long enough to lie on the heap++ 1
+now a payload long enough to lie on the heap++
+boxed, and long enough to lie on the heap+
+boxed, and long enough to lie on the heap++
+```
+
+<!-- test: an-interface-value-read-between-changes -->
+### Reads between changes through an interface value
+Each call reads what the calls before it wrote.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+interface Bumps
+	function bump(mutates self)
+	function read() returns Turns
+end 'Bumps'
+
+union Tally implements Bumps
+	at(n Turns)
+	none
+
+	function bump(mutates self)
+		match self 'm'
+			at(mutates n) then n = try n + 1 otherwise panic("many")
+			none then print("")
+		end 'm'
+	end 'bump'
+
+	function read() returns Turns
+		return match self 'r'
+			at(n) gives n
+			none gives 0
+		end 'r'
+	end 'read'
+end 'Tally'
+
+type Rig
+	export var tally as Bumps
+
+	static function create() returns Self
+		return Self{tally: Tally.at(10)}
+	end 'create'
+end 'Rig'
+
+function main() returns ExitCode
+	var rig = Rig.create()
+	var sum = 0 as Turns
+	for _ in 0 upto 4 'loop'
+		sum = try sum + rig.tally.read() otherwise panic("many")
+		rig.tally.bump()
+		sum = try sum + rig.tally.read() otherwise panic("many")
+	end 'loop'
+	print("{sum} {rig.tally.read()}\n")
+	var t = Tally.at(1) as Bumps
+	print("{t.read()}\n")
+	t.bump()
+	print("{t.read()}\n")
+	match try t as Tally otherwise panic("no tally") 'm'
+		at(n) then print("cast {n}\n")
+		none then print("none\n")
+	end 'm'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+96 14
+1
+2
+cast 2
+```
+
+<!-- test: self-given-by-address-while-it-is-replaced -->
+### `self` given by address while a call replaces its payload
+A `mutates self` method is given the place, so a later argument that replaces the payload is what it sees.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: name.clone()}
+	end 'create'
+end 'Port'
+
+union Holder
+	one(p Port)
+	none
+
+	function renew(mutates self) returns Turns
+		match self 'm'
+			one(mutates p) then p = Port.create("{p.name}+")
+			none then print("")
+		end 'm'
+		return 1
+	end 'renew'
+
+	function show(mutates self, n Turns)
+		match self 'm'
+			one(p) then print("{p.name} {n}\n")
+			none then print("none {n}\n")
+		end 'm'
+	end 'show'
+
+	function both(mutates self)
+		self.show(self.renew())
+	end 'both'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.one(Port.create("the first port name, long enough for the heap"))
+	h.both()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the first port name, long enough for the heap+ 1
+```
+
+<!-- test: a-shedding-policy-held-as-a-String -->
+### A shedding policy that is a union held as a String
+The `shed` of a policy that takes `self` by address is given the field of the service that holds it.
+
+```maxon
+export typealias Amount = int(0 to 1000000)
+
+union Tag implements SheddingPolicy with Sampler.Message
+	text(s String)
+	off
+
+	static function admit(arrival Arrival, message Sampler.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Sampler.Message)
+		match self 'keep'
+			text(mutates s) then grow(s)
+			off then print("off\n")
+		end 'keep'
+	end 'shed'
+end 'Tag'
+
+function grow(mutates s String)
+	s = "{s}+"
+end 'grow'
+
+service Sampler
+	var keep as Tag
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{keep: Tag.text("a policy text that lies on the heap, x"), handled: 0}
+	end 'create'
+
+	@policy self.keep
+	export function sample(mutates self, n Amount)
+		self.handled = try self.handled + n otherwise 0
+	end 'sample'
+
+	export function report() returns Amount
+		return self.handled
+	end 'report'
+end 'Sampler'
+
+function main() returns ExitCode
+	let s = spawn Sampler.create()
+	for _ in 1 to 3000 'send'
+		try s.sample(1) otherwise ignore
+	end 'send'
+	let n = try await s.report() otherwise 0
+	print("{n}\n")
+	s.handle.shutdown()
+	s.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3000
+```
+
+<!-- test: error.a-generic-union-lends-self-to-be-changed -->
+### `self` lent to be changed by an instance of a generic union
+A `self` taken by address has a place, which is still not lent: only one held in place is.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var opened as Turns
+
+	static function create() returns Self
+		return Self{opened: 0}
+	end 'create'
+end 'Port'
+
+union Slot uses T where T implements Droppable
+	full(value T)
+	empty
+
+	function me(mutates self) returns borrowed Self
+		return self
+	end 'me'
+
+	function show()
+		match self 'm'
+			full(_) then print("full\n")
+			empty then print("empty\n")
+		end 'm'
+	end 'show'
+end 'Slot'
+
+typealias PortSlot = Slot with Port
+
+function main() returns ExitCode
+	var s = PortSlot.full(Port.create())
+	s.me().show()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E9000: specs/match-mutates/error.an-interface-value-of-a-union-whose-method-changes-self.maxon:21:16: Unsupported: an interface value of a 'Maybe', whose 'reset' changes the payload that 'self' is held as, which a table passes by value: call it on the value, or through a bound of a type parameter
+error E9000: specs/match-mutates/error.a-generic-union-lends-self-to-be-changed.maxon:17:10: 'me' lends 'self' to be changed, which is not supported for a 'Slot with Port': only a record held in place, one with no destructor whose fields are all scalars or such records, is lent as 'self'; return a field or an element of 'self', or make the change in 'me'
+```
+
+<!-- test: error.self-held-by-value-while-it-is-replaced -->
+### `self` read by value while a call replaces its payload
+A union with no box is one value, which a `let self` method is given as it was read, so nothing replaces it until the call has run.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: name.clone()}
+	end 'create'
+end 'Port'
+
+union Holder
+	one(p Port)
+	none
+
+	function renew(mutates self) returns Turns
+		match self 'm'
+			one(mutates p) then p = Port.create("a new port name, long enough for the heap")
+			none then print("")
+		end 'm'
+		return 1
+	end 'renew'
+
+	function show(n Turns)
+		match self 'm'
+			one(p) then print("{p.name} {n}\n")
+			none then print("none {n}\n")
+		end 'm'
+	end 'show'
+
+	function both(mutates self)
+		self.show(self.renew())
+	end 'both'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.one(Port.create("the first port name, long enough for the heap"))
+	h.both()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/match-mutates/error.self-held-by-value-while-it-is-replaced.maxon:32:13: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
 ```

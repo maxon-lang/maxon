@@ -549,6 +549,7 @@ export type Selector
 			operand or
 			firstWord or
 			subjectWord or
+			subjectPlace or
 			failureSite or
 			failureMessage gives Option.none
 		end 'first'
@@ -580,6 +581,7 @@ export type Selector
 			firstWord then self.passWord(inputs.valueOf().firstWord())
 			subjectValue then self.addArg(boxValue.clone().unwrap(), float: table.hasArg(inputs.operandsOf().floats, place: 0, wide: f.wideArgs))
 			subjectWord then self.passWord(self.load(inputs.subjectOf(), disp: imm32Of(ifaceWordOffset)))
+			subjectPlace then self.passWord(self.addImm(inputs.subjectOf(), imm: imm32Of(ifaceValueOffset)))
 			failureSite then self.passLiteral(inputs.failureOf().site)
 			failureMessage then self.passLiteral(inputs.failureOf().message)
 		end 'arg'
@@ -1635,15 +1637,15 @@ function emitCallValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
 end 'emitCallValue'
 
-// emitCallWitness calls the entry of a method in the table of an interface value, which jumps to the method, with the
-// value the box holds first and the other arguments, and then the word of a String the box holds, which only a String's
-// method reads, through the routine its table goes through (emitStringReceiver). A method that consumes the value takes
-// it out of the box, which is freed once the method has returned.
+// emitCallWitness calls the entry of a method in the table of an interface value, which jumps to the method (witnessCall).
+// What it passes last is read only by the routine that a String's method, or one that takes 'self' by address, is called
+// through (emitMovedReceiver). A method that consumes the value takes it out of the box, which is freed
+// once the method has returned.
 function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.callWitnessArgsStart(ins)
 	let operands = OperandRun.make(start, count: ir.callWitnessArgsCount(ins), floats: ir.callFloats(fn, x: ins))
 	let iface = argAt(fn, start: start, index: 0)
-	let call = witnessCall(ir.callWitnessSlot(ins), consumed: ir.callWitnessRecv(ins) == ir.ReceiverConv.receiverMoved)
+	let call = witnessCall(ir.callWitnessSlot(ins), recv: ir.callWitnessRecv(ins))
 	sel.callLowered(call, f: fn, inputs: CallInputs.call(operands, closure: iface))
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
 	sel.takeError(ir.callWitnessErrReg(ins))

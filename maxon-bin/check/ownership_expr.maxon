@@ -1052,7 +1052,7 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site, moves: not byChange) then return true
 			continue 'each'
 		end 'lent'
-		if byChange and keepsItsPlace(o, pr: pr) then continue 'each'
+		if byChange and keepsItsPlace(o, p: p, ms: ms, pr: pr) then continue 'each'
 		if not o.probing then projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
 		return true
 	end 'each'
@@ -1065,13 +1065,22 @@ end 'refusedByHeld'
 // requireNotReceiver), so its box, and the slot of its field in the box, stay put, and a change only writes what they hold,
 // which the call that holds self reads, and the store that holds the field overwrites, after it: maxon's order, where a read
 // that runs after the write sees the new value. A move is no change: what a move takes out is gone, so it is refused still.
-// A place lent from self, or from its field, is none of these: it lies in what the change replaces.
-function keepsItsPlace(o Ownership, pr OwnProjection) returns bool
+// A place lent from self, or from its field, is none of these: it lies in what the change replaces. So does the value read of
+// a 'self' with no box (replacedWhole), which only a holder that was given the place keeps up with.
+function keepsItsPlace(o Ownership, p ast.Project, ms ast.ModuleState, pr OwnProjection) returns bool
 	if pr.lentFrom or not pr.subject.isPlace() or not o.c.typing.localAt(pr.subject.root as Count).isSelf then return false
+	if not pr.byAddress and replacedWhole(p, ms: ms, t: o.c.typing.localAt(pr.subject.root as Count).ty) then return false
 	if pr.kind == OwnProjectionKind.projectArgument or pr.kind == OwnProjectionKind.projectLiteral then return pr.subject.steps.count() == 0
 	if pr.kind != OwnProjectionKind.projectTarget or pr.subject.steps.count() != 1 then return false
 	return pr.subject.steps.get(0).kind == StepKind.stepField
 end 'keepsItsPlace'
+
+// replacedWhole is whether a change of a value of the type t may replace the one word, or String, it is: a union held as its
+// payload's value or as a tagged word, or one that an instance may hold so.
+function replacedWhole(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy then return false
+	return ast.mentionsTypeParam(ms.types, reads: p.types, t: t) or ast.heldAsPayload(ms.types, reads: p.types, t: t) or ast.heldAsTagged(ms.types, reads: p.types, t: t)
+end 'replacedWhole'
 
 // lentChanged is a change at site of lender, the place that holder, a let or a var bound to a borrowed result at bound (0
 // where nothing binds it there), holds. Where something holds holder itself, the change is refused at once, and
@@ -2008,7 +2017,9 @@ function hold(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pl
 		holdLent(o, lent: lent, at: place, kind: kind, ty: t)
 		return
 	end 'lent'
-	o.projections.push(OwnProjection.make(AccessPath.none(), place: place, kind: kind, ty: t))
+	var held = OwnProjection.make(AccessPath.none(), place: place, kind: kind, ty: t)
+	held.byAddress = byAddress
+	o.projections.push(held)
 end 'hold'
 
 // holdLent is hold for the places lent that the expression at was lent what it gives from, or that the value it made borrows.

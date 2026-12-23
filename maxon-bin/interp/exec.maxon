@@ -506,6 +506,13 @@ function execCall(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try enterCall(vm, f: f, callee: callee, start: ir.callArgsStart(x), from: 0, count: ir.callArgsCount(x), dst: x.dst as ir.Word, err: err)
 end 'execCall'
 
+// passAddress passes the address of the cell c, a word of a box, as the next argument of the call being made.
+function passAddress(mutates vm Vm, c Count)
+	let version = vm.h.oVersionAt(vm.h.cellHolderAt(c))
+	vm.argN.push(try version as ir.Word otherwise panic("interp: a version past a word"))
+	vm.argR.push(addressWord(c))
+end 'passAddress'
+
 // passArguments passes the arguments of the pool from start + from up to start + count after the arguments already passed,
 // each at its index among them, which together must not overlap where the callee changes one.
 function passArguments(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count) throws Halt
@@ -663,7 +670,8 @@ function endFrameBoxes(mutates vm Vm, serial Count)
 end 'endFrameBoxes'
 
 // execCallWitness calls the method of the table of an interface value: the receiver is the value the box holds, lent
-// or moved out of the box, which is then freed, as the method takes it.
+// or moved out of the box, which is then freed, as the method takes it, or the address of the value's place for a method
+// that takes 'self' by address.
 function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let start = ir.callWitnessArgsStart(x)
 	let count = ir.callWitnessArgsCount(x)
@@ -684,8 +692,13 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	clearArguments(vm)
 	try requirePlaceHeld(vm, c: c, what: "a call through an interface value")
 	raceCell(vm, c: c, write: conv == ir.ReceiverConv.receiverMoved)
-	vm.argN.push(vm.h.cellWords.nAt(c))
-	vm.argR.push(vm.h.cellWords.rAt(c))
+	if vm.prog.fnSelfByAddressAt(callee) 'place'
+		try requireAddressed(vm, c: c, what: "a call through an interface value")
+		passAddress(vm, c: c)
+	end 'place' else 'value'
+		vm.argN.push(vm.h.cellWords.nAt(c))
+		vm.argR.push(vm.h.cellWords.rAt(c))
+	end 'value'
 	if conv == ir.ReceiverConv.receiverMoved 'moved'
 		if vm.h.refOf(c) != 0 'object'
 			try changed(vm, c: c, o: 0)

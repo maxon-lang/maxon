@@ -5183,11 +5183,20 @@ the contents out of the frozen value in place of the receiver, as `rt.frozen.get
 and jumps to `T`'s method; the interpreter reads the contents the same way where a call through the box finds a frozen
 value in it. A frozen value only lent to a `let` parameter is boxed in the frame with its contents and `T`'s own table.
 
+A call of a requirement that is `mutates` passes, last, where another call passes the word of a String the box holds, the
+address of the box's value word: the box is a cell that holds the value, so nothing is allocated for it. A method that
+takes `self` by address (`ir.takesSelfByAddress`: a `mutates self` method of a union held as its payload's value or as a
+tagged word, or of a String) is entered through a routine of its table (`receiver <n> <table>`) that puts that last
+argument in the place of the first and jumps to the method, as the `let` method of a String is entered through one that
+moves the String's word up beside its bytes; every other method ignores it. A widening stub passes such a receiver on as
+the address it is, and the interpreter passes the address of the box's cell to a callee that takes `self` so.
+
 | Instruction | Does |
 |---|---|
 | `%r = box table, %v` | a new interface value of the table and `%v`, in a box on the heap, which owns the value: one that is consumed (a binding, a `consumes` parameter, a field, an element, a `return`) |
 | `%r = framebox table, %v in frame box n` | an interface value whose box is the function's frame box `n`, two words of its frame, which owns nothing: `%v` lent to what borrows it (a `let` parameter, a receiver), which its owner keeps, or a copy of a scalar |
-| `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` or `mutates` is lent the value, as a record's is |
+| `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` is lent the value |
+| `%r = callwitness.place n(%b, %x)` | the same for a receiver that is `mutates`, which is lent the value as a record's is, or given the address of the box's value word where it takes `self` by address |
 | `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
 | `%r = istype %b T` | 1 when `%b` holds a value of the type `T`: the entry that names its type gives the address of the word of data named for `T` (`type` and its link name), which every unit that names it defines and the link keeps once |
 
@@ -5268,10 +5277,11 @@ form (`ast.UnionForm`):
 A union that is a byte of a byte array is changed in a slot that is stored back. A payload held in place is replaced by
 copying its words into the box it lies in.
 
-`self` is such a subject, so a `mutates self` method that may replace what `self` holds (`CallFacts.changesSelf`, from the
-method's body) takes a union held as its value or as a tagged word at the address of the caller's place
-(`ir.takesSelfByAddress`), and a mutating closure in it captures that address. A table passes the value its box holds, so
-an interface value of such a union is refused (`E9000`).
+`self` is such a subject, so a `mutates self` method of a union held as its value or as a tagged word, or of a String,
+takes `self` at the address of the caller's place (`ir.takesSelfByAddress`), by its declaration alone, and a mutating
+closure in it captures that address (see "Interface values in the IR" for a call through a table). A `for` over a cursor
+that is such a union walks it where it lies; a cursor that is a temporary or a constant is put in a slot of the loop's
+own, which the loop drops.
 
 ### Native freeing
 

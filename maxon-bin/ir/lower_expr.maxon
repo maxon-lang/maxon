@@ -907,15 +907,21 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	// instance of a generic type is judged here.
 	if k == ast.NodeKind.selfExpr 'receiver'
 		if l.selfByAddress then return refAddress(l, p: p, ms: ms, loc: localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin)))
-		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).name.clone()
-		let declared = selfType(l, p: p, ms: ms)
-		let applied = applyType(l, p: p, ms: ms, t: declared)
-		let typeName = ast.typeName(ms.types, reads: p.types, t: applied)
-		refuse(l, site: siteOf(l, p: p, node: e), code: diag.errUnsupported, message: diag.selfLentToChange(name, typeName: typeName))
+		refuseSelfLent(l, p: p, ms: ms, e: e)
 		return selfReg(l, p: p, ms: ms)
 	end 'receiver'
 	panic("lower: no address for this expression")
 end 'address'
+
+// refuseSelfLent refuses, at e, the method being lowered where it lends its 'self' to be changed and 'self' is not held in
+// place, which the checker could not tell of an instance of a generic type.
+function refuseSelfLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).name.clone()
+	let declared = selfType(l, p: p, ms: ms)
+	let applied = applyType(l, p: p, ms: ms, t: declared)
+	let typeName = ast.typeName(ms.types, reads: p.types, t: applied)
+	refuse(l, site: siteOf(l, p: p, node: e), code: diag.errUnsupported, message: diag.selfLentToChange(name, typeName: typeName))
+end 'refuseSelfLent'
 
 // CallSite is a call being lowered: its node, which is where a refusal is reported, and what the checker found out about
 // it. receiver is the object it is made on, found once, and ordered are the arguments in the order of the parameters.
@@ -964,7 +970,7 @@ function lowerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'lowerCall'
 
 // receiverOf is what the method call c passes as its receiver: the value, or the receiver's place where the method takes
-// it by address (takesSelfByAddress). A call through a table passes the value the table's box holds.
+// it by address (takesSelfByAddress). A call through a table is given the interface value, whose box is that place.
 function receiverOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	if c.info.selfConv != ast.Convention.convMutates then return lowerRead(l, p: p, ms: ms, e: c.receiver)
 	let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
@@ -2124,11 +2130,19 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 		return TextPart.literal(partsRef, index: index, length: p.moduleAt(l.mi).tree.strPartText(partsRef, index: index).byteLength())
 	end 'text'
 	let e = p.moduleAt(l.mi).tree.strPartExpr(partsRef, index: index)
-	let v = lowerRead(l, p: p, ms: ms, e: e)
 	let t = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: e), params: l.bindParams, args: l.bindArgs)
+	let hooked = p.typingAt(l.mi).hooks.has(e as Count)
+	// A toString() that takes its receiver by address is given the place, so the part is not read before the call.
+	var byAddress = false
+	if hooked 'hooked'
+		let info = hookInfoAt(p, module: l.module, node: e).clone()
+		byAddress = protocolByAddress(l, p: p, ms: ms, s: e, info: info)
+	end 'hooked'
+	let places = l.writeBacks.count()
+	let v = address(l, p: p, ms: ms, e: e) if byAddress else lowerRead(l, p: p, ms: ms, e: e)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	let spec = ast.partFormatSpec(p.moduleAt(l.mi).tree, partsRef: partsRef, index: index)
-	if p.typingAt(l.mi).hooks.has(e as Count) and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
+	if hooked and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, places: places, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
 	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: spec) 'borrowed'
 		if isImmortal(l, p: p, e: e) then return TextPart.make(v, owner: TextOwner.textImmortal)
 		return TextPart.make(v, owner: TextOwner.textBorrowed)
@@ -2175,13 +2189,14 @@ function hookIsLibrarys(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return entry.extendedIface == ast.noType and ast.isLibraryModule(p, modID: entry.module)
 end 'hookIsLibrarys'
 
-// hookText is the text that the toString of the interpolated value v of e gives, called with the specifier format where it takes one.
-function hookText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, consumes format String) returns TextPart
+// hookText is the text that the toString of the interpolated value of e gives, called on v, its value or its place, with the
+// specifier format where it takes one. places is as protocolCall takes it.
+function hookText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, places Count, consumes format String) returns TextPart
 	let info = hookInfoAt(p, module: l.module, node: e).clone()
 	let given = newReg(l, kind: IrKind.kindString)
 	var specifier = noReg
 	if hookTakesText(p, ms: ms, info: info) then specifier = strReg(l, value: format)
-	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, text: specifier, dst: given, resultTy: p.builtins.stringTy, exit: l.cur.clone())
+	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, places: places, text: specifier, dst: given, resultTy: p.builtins.stringTy, exit: l.cur.clone())
 	// What toString() lends the text from outlives the join: the ownership pass holds a place (check.textPartOwn), and a value
 	// made in the part is dropped as the statement ends.
 	return TextPart.make(text, owner: TextOwner.textBorrowed if info.result == ast.ResultConv.resultBorrowed else TextOwner.textFresh)

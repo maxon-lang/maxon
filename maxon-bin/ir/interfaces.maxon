@@ -228,10 +228,6 @@ function hasCodeForTable(p ast.Project, ms ast.ModuleState, module diag.ModuleID
 		pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{conformer}', whose '{name}' defers its reply, which only a send runs: send it through a handle of the service, a '{conformer}.handle' or the interface's handle", errs: errs)
 		return false
 	end 'deferring'
-	if takesSelfByAddress(p, ms: ms, f: method) 'replaces'
-		pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{conformer}', whose '{name}' changes the payload that 'self' is held as, which a table passes by value: call it on the value, or through a bound of a type parameter", errs: errs)
-		return false
-	end 'replaces'
 	return true
 end 'hasCodeForTable'
 
@@ -385,12 +381,12 @@ function recoveredSlot(l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	return ownerOf(l, id: local, isSelf: loc.isSelf)
 end 'recoveredSlot'
 
-// receiverConv is how a call through an interface value gives the method the value its box holds, for a method whose
+// receiverConv is how a call through an interface value gives the method the value its box holds, for a requirement whose
 // receiver has the convention conv.
 function receiverConv(conv ast.Convention) returns ReceiverConv
 	return match conv 'c'
 		convLet gives ReceiverConv.receiverLent
-		convMutates gives ReceiverConv.receiverLent
+		convMutates gives ReceiverConv.receiverPlace
 		convConsumes gives ReceiverConv.receiverMoved
 		convDestructs gives ReceiverConv.receiverMoved
 		convSets gives panic("lower: a method takes its receiver as 'sets'")
@@ -459,7 +455,8 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	var args = RegList.create(0)
 	var index = 0 as Count
 	if stub.hasReceiver 'receiver'
-		args.push(passedParam(l, p: p, ms: ms, index: index, conv: stub.selfConv, t: stub.ownerTy))
+		let byAddress = takesSelfByAddress(p, ms: ms, f: fn)
+		args.push(passedParam(l, p: p, ms: ms, index: index, conv: stub.selfConv, byAddress: byAddress, t: stub.ownerTy))
 		index = table.successor(index)
 	end 'receiver' else if stub.facts.takesCount 'count'
 		args.push(paramReg(l, index: index, kind: IrKind.kindScalar))
@@ -471,7 +468,7 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 			let at = paramReg(l, index: index, kind: IrKind.kindScalar)
 			args.push(lentBytePlace(l, at: at))
 		end 'byte' else 'word'
-			args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, t: param.ty))
+			args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty))
 		end 'word'
 		index = table.successor(index)
 	end 'params'
@@ -513,8 +510,10 @@ function placedResult(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Re
 end 'placedResult'
 
 // passedKind is the kind of the register that a function is given for a parameter of the type t that it takes as conv: the
-// box of a value held in place that it consumes, which its caller boxed (argValue), and otherwise the value's own.
-function passedKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, conv ast.Convention, t ast.TypeID) returns IrKind
+// address of the caller's place where it takes it byAddress, the box of a value held in place that it consumes, which its
+// caller boxed (argValue), and otherwise the value's own.
+function passedKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, conv ast.Convention, byAddress bool, t ast.TypeID) returns IrKind
+	if byAddress then return IrKind.kindScalar
 	if conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs 'consumed'
 		return holderKind(l, p: p, ms: ms, t: t)
 	end 'consumed'
@@ -522,7 +521,7 @@ function passedKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'passedKind'
 
 // passedParam is the register of the parameter at index, of the type t, which a function takes as conv.
-function passedParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, t ast.TypeID) returns Reg
-	let kind = passedKind(l, p: p, ms: ms, conv: conv, t: t)
+function passedParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, byAddress bool, t ast.TypeID) returns Reg
+	let kind = passedKind(l, p: p, ms: ms, conv: conv, byAddress: byAddress, t: t)
 	return paramReg(l, index: index, kind: kind)
 end 'passedParam'

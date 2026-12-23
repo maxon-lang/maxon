@@ -87,37 +87,6 @@ export function mutatesBindings(t Tree, arm NodeID) returns NodeIDList
 	return out
 end 'mutatesBindings'
 
-// changesOwnSelf is whether the body of the method whose nodes run from decl to closer may replace what 'self' holds: a
-// match on 'self' that binds a payload with 'mutates', or a call or a for that hands 'self' to a method that takes it
-// 'mutates'. A union held as its value or as a tagged word is replaced by such a change, so the method needs its place.
-export function changesOwnSelf(t Tree, typing Typing, decl NodeID, closer NodeID) returns bool
-	for n in (decl as Count) upto (closer as Count) 'nodes'
-		let node = n as NodeID
-		let kind = t.kindOf(node)
-		if kind == NodeKind.matchCore 'match'
-			if not matchCoreConsumes(t, id: node) and namesSelf(t, typing: typing, e: matchCoreSubject(t, id: node)) and lendsAnyPayload(t, core: node) then return true
-		end 'match' else if kind == NodeKind.callExpr and typing.calls.has(node as Count) 'call'
-			let info = typing.calls.expect(node as Count, what: "call").clone()
-			if info.selfConv != Convention.convMutates then continue 'nodes'
-			let receiver = callReceiver(t, e: node, kind: info.kind)
-			if receiver != 0 and namesSelf(t, typing: typing, e: receiver) then return true
-		end 'call' else if kind == NodeKind.forStmt and typing.iterations.has(node as Count) 'walk'
-			let info = typing.iterations.expect(node as Count, what: "iteration").clone()
-			let mutating = info.advance.selfConv == Convention.convMutates or info.current.selfConv == Convention.convMutates
-			if mutating and not info.hasFactory and namesSelf(t, typing: typing, e: forStmtFrom(t, id: node)) then return true
-		end 'walk'
-	end 'nodes'
-	return false
-end 'changesOwnSelf'
-
-function namesSelf(t Tree, typing Typing, e NodeID) returns bool
-	let place = throughPlace(t, typing: typing, e: e)
-	if t.kindOf(place) == NodeKind.selfExpr then return true
-	if t.kindOf(place) != NodeKind.nameExpr or not typing.names.has(place as Count) then return false
-	let name = typing.names.expect(place as Count, what: "name").clone()
-	return name.kind == NameKind.nameLocal and typing.localAt(name.local as Count).isSelf
-end 'namesSelf'
-
 // lendsAnyPayload is whether an arm of the match whose core is core binds a payload with 'mutates'.
 export function lendsAnyPayload(t Tree, core NodeID) returns bool
 	let arms = matchCoreArmsRef(t, id: core)

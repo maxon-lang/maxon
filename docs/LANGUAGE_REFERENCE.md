@@ -3112,9 +3112,11 @@ end 'main'
   back what it held.
 - Each write takes effect as it is made, so what an arm wrote stays when a `throw`, a `break` or a `return` leaves it.
 - The arms of a `match consumes` own their payloads, and the marker is refused there.
-- A union that is held as one value rather than in a box, such as one with a single payload case beside one without, has
-  no place inside an interface value: a `mutates self` method that changes such a `self` this way is called on the value or
-  through a bound of a type parameter, and an interface value of its type is **E9000**.
+- In a `mutates self` method, a change of a payload of `self` reaches the caller's value however the union is held, also
+  where the method is called through an interface value. A union held as one value rather than in a box, such as one with
+  a single payload case beside one without, is replaced by such a change, so a `self` of one that is passed by value is
+  not held across a call that changes it: `self.show(self.renew())` is **E3186** where `show` reads its `self`, and allowed
+  where `show` is `mutates self`, which is given the place.
 
 ### Comparing Union Values
 

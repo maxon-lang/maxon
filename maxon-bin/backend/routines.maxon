@@ -459,6 +459,7 @@ function callLoweredWithWork(mutates u CodeUnit, a ast.TargetArch, call LoweredC
 			firstWord or
 			subjectValue or
 			subjectWord or
+			subjectPlace or
 			failureSite or
 			failureMessage then panic("routines: a call that passes the operands or the value of an instruction, which a routine has none of")
 		end 'arg'
@@ -1671,12 +1672,13 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 		beginTableEntry(u, a: a, signature: methodEntrySignature(p, ms: ms, fid: t.methods.get(i)))
 		if depth > 0 'frozen'
 			if takesStringReceiver(p, ms: ms, fid: t.methods.get(i)) then panic("routines: a frozen String was boxed to be owned (check.frozenHoldable)")
+			if ir.takesSelfByAddress(p, ms: ms, f: t.methods.get(i)) then panic("routines: a frozen value was boxed where its method changes it (check.frozenHoldable)")
 			receivers.push(i)
 			RoutineOp.jumpSymbol(frozenReceiverSymbol(t.symbol, index: i)).emit(u, a: a)
-		end 'frozen' else if takesStringReceiver(p, ms: ms, fid: t.methods.get(i)) 'string'
+		end 'frozen' else if takesStringReceiver(p, ms: ms, fid: t.methods.get(i)) or ir.takesSelfByAddress(p, ms: ms, f: t.methods.get(i)) 'moved'
 			receivers.push(i)
-			RoutineOp.jumpSymbol(stringReceiverSymbol(t.symbol, index: i)).emit(u, a: a)
-		end 'string' else 'direct'
+			RoutineOp.jumpSymbol(movedReceiverSymbol(t.symbol, index: i)).emit(u, a: a)
+		end 'moved' else 'direct'
 			RoutineOp.jumpSymbol(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: t.methods.get(i))).emit(u, a: a)
 		end 'direct'
 		padEntry(u, a: a, start: start)
@@ -1684,9 +1686,9 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	for j in 0 upto receivers.count() 'receivers'
 		if depth > 0 'frozen'
 			emitFrozenReceiver(u, p: p, ms: ms, t: t, index: receivers.get(j), depth: depth)
-		end 'frozen' else 'string'
-			emitStringReceiver(u, p: p, ms: ms, t: t, index: receivers.get(j))
-		end 'string'
+		end 'frozen' else 'moved'
+			emitMovedReceiver(u, p: p, ms: ms, t: t, index: receivers.get(j))
+		end 'moved'
 	end 'receivers'
 end 'emitTable'
 
@@ -1698,7 +1700,7 @@ end 'beginTableEntry'
 
 // methodEntrySignature is the type of the entry of the table of an interface value that calls the method fid, and of the routine that
 // moves its receiver: a call passes the value the box holds first, then the other arguments, and then the word of a String the box
-// holds, whether the method reads it or not.
+// holds or the address of the value (witnessCall), whether the method reads it or not.
 function methodEntrySignature(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns WasmSignature
 	let receiver = 2 if takesStringReceiver(p, ms: ms, fid: fid) else 1
 	let others = try wasmFuncWords(p, ms: ms, fid: fid) - receiver otherwise panic("routines: a method with fewer words than its receiver")
@@ -1748,29 +1750,37 @@ function takesStringReceiver(p ast.Project, ms ast.ModuleState, fid ast.FuncID) 
 	return table.hasArg(ir.funcSignature(p, ms: ms, fid: fid, wide: wide).strings, place: 0, wide: wide)
 end 'takesStringReceiver'
 
-// stringReceiverSymbol is the symbol of the routine through which the entry index of the table of an interface value
-// calls a method that takes a String receiver.
-function stringReceiverSymbol(table String, index Count) returns String
+// movedReceiverSymbol is the symbol of the routine through which the entry index of the table of an interface value calls
+// a method that takes its receiver from what the call passes last: a String's two words, or the place of the value.
+function movedReceiverSymbol(table String, index Count) returns String
 	return "receiver {index} {table}"
-end 'stringReceiverSymbol'
+end 'movedReceiverSymbol'
 
-// emitStringReceiver writes the routine through which the entry index of the table t calls its method, which takes its
-// receiver as a String's two words. A call through an interface value passes the first word of the value its box holds
-// as the receiver, and the second after every other word it passes (emitCallWitness), where a method of any other type
-// reads nothing: the routine moves the method's other words up one register, puts the String's word in the second, and
-// goes on to the method.
-function emitStringReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, t ir.WitnessTable, index Count)
+// emitMovedReceiver writes the routine through which the entry index of the table t calls its method, which takes its
+// receiver from what a call through an interface value passes last (witnessCall), and goes on to the method.
+function emitMovedReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, t ir.WitnessTable, index Count)
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
 	let fid = t.methodAt(index)
 	let method = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)
 	u.beginSection(SectionKind.routine)
-	u.defineFunction(stringReceiverSymbol(t.symbol, index: index), instance: true)
+	u.defineFunction(movedReceiverSymbol(t.symbol, index: index), instance: true)
 	beginTableEntry(u, a: a, signature: methodEntrySignature(p, ms: ms, fid: fid))
+	if ir.takesSelfByAddress(p, ms: ms, f: fid) 'place'
+		movePlaceReceiver(u, p: p, ms: ms, fid: fid, a: a)
+	end 'place' else 'string'
+		moveStringReceiver(u, p: p, ms: ms, fid: fid, a: a)
+	end 'string'
+	RoutineOp.jumpSymbol(method).emit(u, a: a)
+end 'emitMovedReceiver'
+
+// moveStringReceiver moves the arguments of a call to where a method that takes a String receiver wants them: the call passed
+// the first word of the value its box holds as the receiver, and the second after every other word it passes, so the method's
+// other words move up one register and the String's word goes in the second.
+function moveStringReceiver(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, fid ast.FuncID, a ast.TargetArch)
 	let last = lastReceiverWord(p, ms: ms, fid: fid, a: a)
 	if a != ast.TargetArch.wasm32 and last >= internalArgCount(a) 'stacked'
 		moveReceiverWordThroughFrame(u, p: p, ms: ms, fid: fid)
-		RoutineOp.jumpSymbol(method).emit(u, a: a)
 		return
 	end 'stacked'
 	RoutineOp.roleOfArg(rThunkBase, index: last).emit(u, a: a)
@@ -1780,8 +1790,46 @@ function emitStringReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 		RoutineOp.argFrom(table.successor(i), from: i).emit(u, a: a)
 	end 'shift'
 	RoutineOp.argOfRole(1, src: rThunkBase).emit(u, a: a)
-	RoutineOp.jumpSymbol(method).emit(u, a: a)
-end 'emitStringReceiver'
+end 'moveStringReceiver'
+
+// movePlaceReceiver puts the address of the value, which a call through an interface value passes after every other word, in
+// the place of the first argument of a method that takes 'self' by address, whose other arguments are where the call put
+// them.
+function movePlaceReceiver(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, fid ast.FuncID, a ast.TargetArch)
+	if a == ast.TargetArch.wasm32 'wasm'
+		RoutineOp.argFrom(0, from: wasmFuncWords(p, ms: ms, fid: fid)).emit(u, a: a)
+		return
+	end 'wasm'
+	var floats = wordFloats(p, ms: ms, fid: fid)
+	let last = floats.count()
+	floats.push(false)
+	var places = project.CountList.create(0)
+	_ = placeArgs(a, floats: floats, places: places)
+	let place = try places.get(last) otherwise panic("routines: a call with no arguments")
+	if isStackPlace(a, place: place) 'stack'
+		routinePrologue(u, a: a, locals: 0)
+		RoutineOp.loadArgWord(0, base: rFrame, disp: incomingArgDisp(a, place: place)).emit(u, a: a)
+		RoutineOp.leaveFrame.emit(u, a: a)
+		return
+	end 'stack'
+	let word = try wordIndices(floats, places: places, a: a).get(last) otherwise panic("wordIndices: index out of range")
+	RoutineOp.argFrom(0, from: word).emit(u, a: a)
+end 'movePlaceReceiver'
+
+// wordFloats is, for each word the function fid takes, in the order the convention passes them, whether it is a float
+// (placeArgs).
+function wordFloats(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Array with bool
+	var wide = table.WideArgs.none
+	let sig = ir.funcSignature(p, ms: ms, fid: fid, wide: wide)
+	var floats as Array with bool
+	floats = Array.create(0)
+	for place in 0 upto signaturePlaces(p, ms: ms, fid: fid) 'places'
+		pushPlaceWords(floats, args: sig.args, strings: sig.strings, wide: wide, place: place)
+	end 'places'
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then floats.push(false)
+	return floats
+end 'wordFloats'
 
 // lastReceiverWord is the place of the word of the String that a call passes after every other argument: where every word of a call
 // is a word of its own, a float's too, the last of the method's, and else the one after the words that follow the receiver.
@@ -1796,7 +1844,7 @@ end 'lastReceiverWord'
 // frame pointer it saved and the return address.
 let incomingArgsDisp = 16
 
-// moveReceiverWordThroughFrame is the move of emitStringReceiver where the words of the method fid pass the registers, so
+// moveReceiverWordThroughFrame is the move of moveStringReceiver where the words of the method fid pass the registers, so
 // that some of those it moves are on the stack: the call passed the receiver's word after every other argument, and the
 // method takes it right after the receiver's first word. Both orders place the same arguments, so the caller's stack has
 // the room of the method's. Each argument whose place differs is kept in the routine's frame before any is written, and
@@ -1805,17 +1853,7 @@ let incomingArgsDisp = 16
 function moveReceiverWordThroughFrame(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
-	var wide = table.WideArgs.none
-	let sig = ir.funcSignature(p, ms: ms, fid: fid, wide: wide)
-	let places = signaturePlaces(p, ms: ms, fid: fid)
-	var methodFloats as Array with bool
-	methodFloats = Array.create(0)
-	for place in 0 upto places 'places'
-		pushPlaceWords(methodFloats, args: sig.args, strings: sig.strings, wide: wide, place: place)
-	end 'places'
-	for _ in 0 upto resultAreasOf(p, ms: ms, fid: fid) 'area'
-		methodFloats.push(false)
-	end 'area'
+	let methodFloats = wordFloats(p, ms: ms, fid: fid)
 	let count = methodFloats.count()
 	var callerFloats as Array with bool
 	callerFloats = Array.create(0)
@@ -2118,14 +2156,9 @@ function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Module
 	let fails = entry.errTy != ast.noType
 	var sigWide = table.WideArgs.none
 	let sig = ir.funcSignature(p, ms: ms, fid: callee, wide: sigWide)
-	var floats as Array with bool
-	floats = Array.create(0)
-	for i in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'floats'
-		pushPlaceWords(floats, args: sig.args, strings: sig.strings, wide: sigWide, place: i)
-	end 'floats'
 	// The area of the result: the box the async call made for one held in place, or a frame's for a lent tuple.
 	let placed = ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy)
-	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then floats.push(false)
+	let floats = wordFloats(p, ms: ms, fid: callee)
 	let words = floats.count()
 	if words != asyncCallWords(p, ms: ms, callee: callee) 'counted'
 		panic("backend: the thunk of {calleeSymbol} passes other words than its async call writes")

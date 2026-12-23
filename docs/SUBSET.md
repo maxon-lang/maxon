@@ -764,9 +764,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `p.wait()` changes it there and `p = v` writes it, a scalar payload too. The subject is a place the function may change
   (`E2013`) and is not used in that arm, read or written (`E3186`); `p` is not moved out, though `exchange` swaps it.
   `self` may be the subject in a `mutates self` method, and the change reaches the caller's value whichever way the union
-  is held. A union held as one value rather than in a box has no place inside an interface value, so an interface value of
-  such a type whose method replaces `self` that way is `E9000`: call it on the value or through a bound of a type
-  parameter.
+  is held, through an interface value too: a `mutates self` method of a union held as one value, or of a String, takes
+  `self` by address.
 - **A function can return a borrowed place.** `typeEntry(tt TypeSlot, reads TypeTable, t TypeID) returns borrowed
   TypeEntry` gives a place of type `TypeEntry` that it borrows from its arguments, where `returns TypeEntry` gives a
   value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.
@@ -971,7 +970,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No call replaces `self` (it is never assigned, and is
   passed `mutates` only as a receiver), so its box and its field's slot stay put, and the read or the store after the call sees
   what the call left, as maxon's order has it; a move out of either is still refused (`check.keepsItsPlace`, and the
-  interpreter's windows leave out the receiver of the frame that runs). An operand is evaluated to a value before a later operand's
+  interpreter's windows leave out the receiver of the frame that runs). A union with no box is one value that a change of a
+  payload replaces, so a `self` of one passed by value is refused there too; one that is the receiver of a `mutates self`
+  call is given the place, and is not. An operand is evaluated to a value before a later operand's
   `mutates` access begins, left to right, so an operand that only reads the place first, `sum(s.byteLength(), b: put(s))`
   or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned
