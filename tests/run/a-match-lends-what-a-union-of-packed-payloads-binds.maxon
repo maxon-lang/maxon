@@ -1,0 +1,192 @@
+// Pins a borrowed result that lies in what a match binds: the unions of byte-wide scalars and of records packed in a word.
+// with: overwrites
+//> 111 255 112 true 2 121 103 7
+//> 1, 199, 3 1, 199, 3 1, 199, 3
+//> 199 blue 198
+
+typealias Octet = int(0 to 200)
+
+typealias Octets = Array with Octet
+
+typealias Full = int(0 to 255)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+type Pixel
+	export let red as Octet
+	export let lit as bool
+
+	static function make(red Octet) returns Self
+		return Self{red: red, lit: true}
+	end 'make'
+end 'Pixel'
+
+type Cell
+	export var octet as Octet
+	export var color as Color
+	export var pixel as Pixel
+
+	static function make() returns Self
+		return Self{octet: 101, color: Color.green, pixel: Pixel.make(103)}
+	end 'make'
+end 'Cell'
+
+union MaybeOctet
+	some(value Octet)
+	nothing
+end 'MaybeOctet'
+
+union MaybeFull
+	some(value Full)
+	nothing
+end 'MaybeFull'
+
+union MaybePixel
+	some(value Pixel)
+	nothing
+end 'MaybePixel'
+
+union MaybeBytes
+	some(value Octets)
+	nothing
+end 'MaybeBytes'
+
+union Cells
+	some(value Cell)
+	bytes(value Octets)
+	nothing
+end 'Cells'
+
+typealias OctetSlots = Array with MaybeOctet
+
+type Holder
+	export var octet as MaybeOctet
+	export var full as MaybeFull
+	export var pixel as MaybePixel
+	export var octets as MaybeBytes
+	export var cells as Cells
+	export var slots as OctetSlots
+
+	static function make() returns Self
+		return Self{octet: MaybeOctet.some(111), full: MaybeFull.some(255), pixel: MaybePixel.some(Pixel.make(112)), octets: MaybeBytes.some([1, 2, 3]), cells: Cells.some(Cell.make()), slots: [MaybeOctet.some(121), MaybeOctet.nothing]}
+	end 'make'
+
+	function theOctet() returns borrowed Octet
+		match octet 'held'
+			some(v) then return v
+			nothing then panic("another case")
+		end 'held'
+	end 'theOctet'
+
+	function theFull() returns borrowed Full
+		match full 'held'
+			some(v) then return v
+			nothing then panic("another case")
+		end 'held'
+	end 'theFull'
+
+	function thePixel() returns borrowed Pixel
+		match pixel 'held'
+			some(v) then return v
+			nothing then panic("another case")
+		end 'held'
+	end 'thePixel'
+
+	function at() returns borrowed Octet
+		match octets 'held'
+			some(v) then return try v.get(1) otherwise panic("range")
+			nothing then panic("another case")
+		end 'held'
+	end 'at'
+
+	function slot() returns borrowed Octet
+		match (try slots.get(0) otherwise panic("range")) 'held'
+			some(v) then return v
+			nothing then panic("another case")
+		end 'held'
+	end 'slot'
+
+	function cellPixel() returns borrowed Pixel
+		match cells 'held'
+			some(v) then return v.pixel
+			bytes(_) then panic("another case")
+			nothing then panic("another case")
+		end 'held'
+	end 'cellPixel'
+
+	function lentAt(mutates self) returns borrowed Octet
+		match octets 'held'
+			some(mutates v) then return try v.get(1) otherwise panic("range")
+			nothing then panic("another case")
+		end 'held'
+	end 'lentAt'
+
+	function lentOctet(mutates self) returns borrowed Octet
+		match cells 'held'
+			some(mutates v) then return v.octet
+			bytes(_) then panic("another case")
+			nothing then panic("another case")
+		end 'held'
+	end 'lentOctet'
+
+	function lentColor(mutates self) returns borrowed Color
+		match cells 'held'
+			some(mutates v) then return v.color
+			bytes(_) then panic("another case")
+			nothing then panic("another case")
+		end 'held'
+	end 'lentColor'
+
+	function lentPixel(mutates self) returns borrowed Pixel
+		match cells 'held'
+			some(mutates v) then return v.pixel
+			bytes(_) then panic("another case")
+			nothing then panic("another case")
+		end 'held'
+	end 'lentPixel'
+end 'Holder'
+
+function setOctet(mutates place Octet, over Word)
+	let more = overwrite()
+	place = 199 if over == more else 0
+end 'setOctet'
+
+function setColor(mutates place Color, over Word)
+	let more = overwrite()
+	place = Color.blue if over == more else Color.red
+end 'setColor'
+
+function setPixel(mutates place Pixel, over Word)
+	let more = overwrite()
+	place = Pixel.make(198 if over == more else 0)
+end 'setPixel'
+
+function main() returns ExitCode
+	var h = Holder.make()
+	let a = h.theOctet()
+	let b = h.theFull()
+	let c = h.thePixel()
+	let d = h.at()
+	let e = h.slot()
+	let f = h.cellPixel()
+	let over = overwrite()
+	print("{a} {b} {c.red} {c.lit} {d} {e} {f.red} {over}\n")
+	setOctet(h.lentAt(), over: overwrite())
+	setOctet(h.lentOctet(), over: overwrite())
+	setColor(h.lentColor(), over: overwrite())
+	setPixel(h.lentPixel(), over: overwrite())
+	match h.octets 'octets'
+		some(o) then print("{o.joined(separator: ", ")} {o.joined(separator: ", ")} {o.joined(separator: ", ")}\n")
+		nothing then print("nothing\n")
+	end 'octets'
+	match h.cells 'cells'
+		some(cell) then print("{cell.octet} {cell.color.name} {cell.pixel.red}\n")
+		bytes(_) then print("bytes\n")
+		nothing then print("nothing\n")
+	end 'cells'
+	return 0
+end 'main'

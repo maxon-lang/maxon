@@ -1,0 +1,114 @@
+// What the programs that hold a borrowed place across a call share: overwrite, which writes over the free stack and the free heap,
+// so that a place lent out of what was freed reads as other bytes, what takes a place to be changed and writes through it after
+// that, and the records the places lie in.
+
+export typealias Word = int(i64.min to i64.max)
+
+typealias Depth = int(0 to 100000)
+
+export typealias Names = Array with String
+
+typealias Texts = Array with Names
+
+// trample writes over the stack that the calls before it used: a frame of many live locals at each of n + 1 depths.
+function trample(n Depth, seed Word) returns Word
+	var a = seed xor 0x1111111111111111
+	var b = seed xor 0x2222222222222222
+	var c = seed xor 0x3333333333333333
+	var d = seed xor 0x4444444444444444
+	var e = seed xor 0x5555555555555555
+	var f = seed xor 0x6666666666666666
+	var g = seed xor 0x7777777777777777
+	var h = seed xor 0x0123456789abcdef
+	var under = seed
+	if n > 0 then under = trample(n - 1, seed: seed xor (n as Word))
+	a = a xor under
+	b = b xor a
+	c = c xor b
+	d = d xor c
+	e = e xor d
+	f = f xor e
+	g = g xor f
+	h = h xor g
+	return (a xor b) mod 1000003 + (c xor d) mod 1000033 + (e xor f) mod 1000037 + (g xor h) mod 1000039
+end 'trample'
+
+// churn frees blocks of many sizes and takes them again for other text, so that what a dangling borrow names is written over.
+function churn(round Word) returns Word
+	var kept = Texts.create(0)
+	for i in 0 upto 40 'rounds'
+		var names = Names.create(0)
+		for j in 0 upto 12 'names'
+			names.push("overwritten overwritten overwritten overwritten {round} {i} {j}")
+			names.push(long("overwritten"))
+			names.push(long("overwritten {j}"))
+			names.push(long("overwritten by {i} {j}"))
+			names.push(long("overwritten once more by {i} {j}"))
+		end 'names'
+		kept.push(names)
+		if i mod 3 == 0 then kept.clear()
+	end 'rounds'
+	return kept.count() as Word
+end 'churn'
+
+// overwrite writes over the free stack and the free heap, and is 7.
+export function overwrite() returns Word
+	let mixed = trample(300, seed: 99)
+	let again = trample(300, seed: churn(mixed))
+	return 7 if mixed != again else 8
+end 'overwrite'
+
+// long is text of its own on the heap.
+export function long(name String) returns String
+	return "{name} in text of its own that is long enough to lie on the heap"
+end 'long'
+
+// setText takes the place its caller lends before it overwrites the stack, and writes through it after.
+export function setText(mutates place String, over Word)
+	let more = overwrite()
+	print("was {place}\n")
+	place = long("written {over} {more}")
+end 'setText'
+
+export function setWord(mutates place Word, over Word)
+	let more = overwrite()
+	print("was {place}\n")
+	place = 5555 xor over xor more
+end 'setWord'
+
+export type Rec
+	export var name as String
+	export var n as Word
+	export var items as Names
+
+	export static function make(name String) returns Self
+		return Self{name: long(name), n: 41, items: [long("{name} zero"), long("{name} one")]}
+	end 'make'
+
+	export function shown() returns String
+		return "{name} {n} {items.count()}"
+	end 'shown'
+end 'Rec'
+
+export type Point
+	export var x as Word
+	export var y as Word
+
+	export static function make(x Word, y Word) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+export type Line
+	export var from as Point
+	export var to as Point
+
+	export static function make(n Word) returns Self
+		return Self{from: Point.make(n, y: 52), to: Point.make(53, y: 54)}
+	end 'make'
+end 'Line'
+
+export function setPoint(mutates place Point, over Word)
+	let more = overwrite()
+	place = Point.make(7000 xor over xor more, y: 8000)
+end 'setPoint'

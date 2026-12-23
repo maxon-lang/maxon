@@ -1,0 +1,47 @@
+// Pins a borrowed scalar that a match binds, of a boxed union: it is a copy, which a change of the subject in the arm and one after the return leave alone.
+// with: overwrites
+//> emptied 7
+//> 41 5 7
+
+union Held
+	some(name String, n Word)
+	nothing
+
+	function number() returns Word
+		return match self 'held'
+			some(_, n) gives n
+			nothing gives panic("nothing")
+		end 'held'
+	end 'number'
+end 'Held'
+
+type Holder
+	export var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.some(long("scalar"), n: 41)}
+	end 'make'
+end 'Holder'
+
+// emptied frees the subject's box and writes over it before it gives the scalar back.
+function emptied(mutates subject Held, kept Word) returns borrowed Word
+	subject = Held.nothing
+	print("emptied {overwrite()}\n")
+	return kept
+end 'emptied'
+
+function numberOnce(mutates h Holder) returns borrowed Word
+	match h.held 'held'
+		some(_, n) then return emptied(h.held, kept: n)
+		nothing then panic("nothing")
+	end 'held'
+end 'numberOnce'
+
+function main() returns ExitCode
+	var h = Holder.make()
+	let n = numberOnce(h)
+	h.held = Held.some(long("again"), n: 5)
+	let over = overwrite()
+	print("{n} {h.held.number()} {over}\n")
+	return 0
+end 'main'
