@@ -58,6 +58,9 @@ let leftOutEnd = "out..."
 
 let leftOutWords = 3 as Count
 
+// anyCount stands, in a line of calls left out that a program's calls are stated by, for their number, whatever it is.
+let anyCount = "N"
+
 // TraceItem is one item of a list of calls: a code offset, marked where the call is only likely, an address outside the
 // program's code, or the calls that a long list leaves out.
 union TraceItem
@@ -111,6 +114,16 @@ function leftOutWritten(text String) returns Option with String
 	if words.get(1) != leftOutMiddle or words.get(2) != leftOutEnd or not words.get(0).startsWith(leftOutLead) then return Option.none
 	return Option.some(afterPrefix(words.get(0), prefix: leftOutLead).clone())
 end 'leftOutWritten'
+
+// statedCall and statedLeftOut are the lines of a block of names that a program's calls are stated by, as a `Stack trace:`
+// block writes them: a call by its name, and the calls left out, whatever their number.
+function statedCall(name String) returns String
+	return "{nameCallLead}{name}"
+end 'statedCall'
+
+function statedLeftOut() returns String
+	return "{leftOutLead}{anyCount} {leftOutMiddle} {leftOutEnd}"
+end 'statedLeftOut'
 
 // decimalCount is the number that text spells in decimal digits, or none.
 function decimalCount(text String) returns Option with Count
@@ -436,3 +449,21 @@ function offsetFault(offset Count, code LinkedCode) returns Option with String
 	if offset < code.bytes then return Option.none
 	return Option.some("0x{offset:x} is past the program's {code.bytes} bytes of code")
 end 'offsetFault'
+
+// firstNamed is the calls that a trace names of its first thread, the failing one, none where it has no block.
+function firstNamed(trace CallTrace) returns StringArray
+	if trace.names.count() == 0 then return StringArray.create(0)
+	return trace.names.get(0).clone()
+end 'firstNamed'
+
+// sameCalls is whether the lines that a trace names are the stated ones, anyCount matching whatever number of calls is left out.
+function sameCalls(stated StringArray, named StringArray) returns bool
+	if stated.count() != named.count() then return false
+	for i in 0 upto stated.count() 'calls'
+		let wanted = stated.get(i)
+		let got = named.get(i)
+		// A named line of calls left out has a number: the reader refuses any other.
+		if wanted != got and not (leftOutWritten(wanted).holds(anyCount) and leftOutWritten(got).isSome()) then return false
+	end 'calls'
+	return true
+end 'sameCalls'

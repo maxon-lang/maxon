@@ -1,0 +1,688 @@
+// The sections of a stacks program, which run before its ending, each printing one line once its checks are made. A call
+// section passes many mixed arguments through a door to a callee that compares each with the literal it was drawn as, and
+// compares what the callee returns of them. A climb section runs a recursion deep, whose sum the generator computes in closed
+// form. Each section is a function of its own, so that main writes no closure of a section's and a chain's closure in main
+// keeps its name.
+
+let minCallSections = 2 as Count
+
+let extraCallSections = 4 as Count
+
+let maxClimbSections = 2 as Count
+
+// waitingSectionsPercent is how often a program's sections use `async`. A program that waits runs main as a green thread, so
+// the sections of the other programs use none, which leaves their calls and recursions on the stack of main's own thread.
+let waitingSectionsPercent = 60
+
+let minArguments = 8 as Count
+
+let maxArguments = 18 as Count
+
+// maxClassArguments is the most arguments of a signature that one class of registers, the integer or the float, passes: past
+// what either architecture passes in registers, 6 of each on x64 and 8 on arm64.
+let maxClassArguments = 12 as Count
+
+// The shares of the integer class that are a bool, a String, a record and a tuple, the rest integers.
+let boolPercent = 10 as Count
+
+let textPercent = 15 as Count
+
+let recordPercent = 15 as Count
+
+let tuplePercent = 15 as Count
+
+let maxFields = 3 as Count
+
+let minReturned = 2 as Count
+
+let maxReturned = 4 as Count
+
+let scalarResultPercent = 50
+
+let recordResultPercent = 50
+
+let negativePercent = 50
+
+let evenPercent = 50 as Count
+
+// zeroPercent is how often the first integer near zero that a signature draws is 0, which an argument register or a stack
+// slot that nothing wrote may hold as well.
+let zeroPercent = 10 as Count
+
+// A float is a number of quarters below floatQuarters in magnitude, which a double holds exactly.
+let floatQuarters = 1048576 as Count
+
+let quartersPerUnit = 4 as Count
+
+let quarterDigits = StringArray from ["0", "25", "5", "75"]
+
+let argumentWords = StringArray from ["", "x", "kept", "two words", "held past the two words that a String is kept in"]
+
+// StacksScalar is what a value of one word or a String is.
+enum StacksScalar
+	integer
+	boolean
+	float
+	text
+end 'StacksScalar'
+
+// StacksRange is the range of an integer type: how a program writes its ends, and its greatest value. The least value of a
+// signed type is one further from 0 than the greatest.
+type StacksRange
+	var lowest as String
+	var highest as String
+	var greatest as Count
+
+	static function make(consumes lowest String, consumes highest String, greatest Count) returns StacksRange
+		return StacksRange{lowest: lowest, highest: highest, greatest: greatest}
+	end 'make'
+
+	// between is the range as a typealias writes it.
+	function between() returns String
+		return "{lowest} {kwTo} {highest}"
+	end 'between'
+end 'StacksRange'
+
+// StacksType is the type of a scalar that a program passes or that a loop advances. round is the alias of a loop's rounds.
+enum StacksType
+	s8
+	u8
+	s16
+	u16
+	s32
+	u32
+	s64
+	u64
+	round
+	boolean
+	real
+	text
+
+	function written() returns String
+		return match self 'type'
+			s8 gives "S8"
+			u8 gives "U8"
+			s16 gives "S16"
+			u16 gives "U16"
+			s32 gives "S32"
+			u32 gives "U32"
+			s64 gives "S64"
+			u64 gives "U64"
+			round gives "Round"
+			boolean gives "bool"
+			real gives "Real"
+			text gives "String"
+		end 'type'
+	end 'written'
+
+	function scalar() returns StacksScalar
+		return match self 'type'
+			s8 or
+			u8 or
+			s16 or
+			u16 or
+			s32 or
+			u32 or
+			s64 or
+			u64 or
+			round gives StacksScalar.integer
+			boolean gives StacksScalar.boolean
+			real gives StacksScalar.float
+			text gives StacksScalar.text
+		end 'type'
+	end 'scalar'
+
+	// range is that of an integer type of a width, and none for any other.
+	function range() returns Option with StacksRange
+		return match self 'type'
+			s8 gives Option.some(StacksRange.make("i8.min", highest: "i8.max", greatest: 127))
+			u8 gives Option.some(StacksRange.make("0", highest: "u8.max", greatest: 255))
+			s16 gives Option.some(StacksRange.make("i16.min", highest: "i16.max", greatest: 32767))
+			u16 gives Option.some(StacksRange.make("0", highest: "u16.max", greatest: 65535))
+			s32 gives Option.some(StacksRange.make("i32.min", highest: "i32.max", greatest: 2147483647))
+			u32 gives Option.some(StacksRange.make("0", highest: "u32.max", greatest: 4294967295))
+			s64 gives Option.some(StacksRange.make("i64.min", highest: "i64.max", greatest: 9223372036854775807))
+			u64 gives Option.some(StacksRange.make("0", highest: "u64.max", greatest: 18446744073709551615))
+			round or
+			boolean or
+			real or
+			text gives Option.none
+		end 'type'
+	end 'range'
+
+	function isSigned() returns bool
+		return match self 'type'
+			s8 or
+			s16 or
+			s32 or
+			s64 or
+			real gives true
+			u8 or
+			u16 or
+			u32 or
+			u64 or
+			round or
+			boolean or
+			text gives false
+		end 'type'
+	end 'isSigned'
+
+	// isWide is whether a sum that holds a value of the type may leave Signed: one of narrower integers and of rounds does not.
+	function isWide() returns bool
+		return match self 'type'
+			s64 or
+			u64 gives true
+			s8 or
+			u8 or
+			s16 or
+			u16 or
+			s32 or
+			u32 or
+			round or
+			boolean or
+			real or
+			text gives false
+		end 'type'
+	end 'isWide'
+end 'StacksType'
+
+typealias StacksTypes = Array with StacksType
+
+function integerTypes() returns StacksTypes
+	var types = StacksTypes.create(0)
+	for each in StacksType.allCases 'types'
+		if each.range().isSome() then types.push(each)
+	end 'types'
+	return types
+end 'integerTypes'
+
+// StacksSignature holds the scalars that one signature has drawn. No two integers of it are alike, whatever their widths, and
+// no two floats or Strings, and where it holds two bools or more they are not all alike: a lost or a misplaced argument then
+// differs from the one that belongs in its place.
+type StacksSignature
+	var drawn as StringList
+	var bools as Count
+	var firstBool as bool
+
+	static function new() returns Self
+		return Self{drawn: StringList.create(0), bools: 0, firstBool: false}
+	end 'new'
+
+	function holds(literal String) returns bool
+		return drawn.contains(literal)
+	end 'holds'
+
+	// taken records literal, which the signature does not hold, and gives it.
+	function taken(mutates self, consumes literal String) returns String
+		drawn.push(literal.clone())
+		return literal
+	end 'taken'
+
+	function boolLiteral(mutates self, mutates w StacksWriter) returns String
+		var value = w.rand.chance(evenPercent)
+		if bools == 0 then firstBool = value
+		if bools == 1 then value = not firstBool
+		bools = table.successor(bools)
+		return kwTrue if value else kwFalse
+	end 'boolLiteral'
+end 'StacksSignature'
+
+// StacksEdge is what an integer is drawn at or beside.
+enum StacksEdge
+	least
+	greatest
+	zero
+end 'StacksEdge'
+
+// edgeLiteral is the value that is step inward of the edge of a range.
+function edgeLiteral(range StacksRange, edge StacksEdge, step Count) returns String
+	return match edge 'edge'
+		least gives range.lowest.clone() if step == 0 else "-{try range.greatest + 1 - step otherwise panic("fuzz: a step past the range")}"
+		greatest gives range.highest.clone() if step == 0 else "{try range.greatest - step otherwise panic("fuzz: a step past the range")}"
+		zero gives "{step}"
+	end 'edge'
+end 'edgeLiteral'
+
+// StacksLeaf is a scalar that a value holds: the path to it from the value, and the literal it was drawn as.
+type StacksLeaf
+	var path as String
+	var literal as String
+
+	static function make(consumes path String, consumes literal String) returns StacksLeaf
+		return StacksLeaf{path: path, literal: literal}
+	end 'make'
+end 'StacksLeaf'
+
+typealias StacksLeaves = Array with StacksLeaf
+
+// StacksArgument is a value that a section passes: the type a signature writes it as, the expression that makes it, what it
+// holds, and whether a result must hold a copy of it.
+type StacksArgument
+	var written as String
+	var made as String
+	var leaves as StacksLeaves
+	var copied as bool
+
+	static function make(consumes written String, consumes made String, consumes leaves StacksLeaves, copied bool) returns StacksArgument
+		return StacksArgument{written: written, made: made, leaves: leaves, copied: copied}
+	end 'make'
+
+	// isScalar is whether the value is one that a result held in place may hold.
+	function isScalar() returns bool
+		return leaves.count() == 1 and not copied
+	end 'isScalar'
+end 'StacksArgument'
+
+typealias StacksArguments = Array with StacksArgument
+
+function drawnWord(mutates w StacksWriter, words StringArray) returns String
+	return (try words.get(w.rand.intn(words.count())) otherwise panic("fuzz: a draw past the words")).clone()
+end 'drawnWord'
+
+function quarterLiteral(quarters Count, negated bool) returns String
+	let digits = try quarterDigits.get(quarters mod quartersPerUnit) otherwise panic("fuzz: a quarter past the digits")
+	let sign = "-" if quarters > 0 and negated else ""
+	return "{sign}{quarters / quartersPerUnit}.{digits}"
+end 'quarterLiteral'
+
+function floatLiteral(mutates w StacksWriter, mutates signature StacksSignature) returns String
+	var quarters = w.rand.intn(floatQuarters)
+	let negated = w.rand.chance(negativePercent)
+	var literal = quarterLiteral(quarters, negated: negated)
+	while signature.holds(literal) 'taken'
+		quarters = (try quarters + 1 otherwise panic("fuzz: quarters past memory")) mod floatQuarters
+		literal = quarterLiteral(quarters, negated: negated)
+	end 'taken'
+	return signature.taken(literal)
+end 'floatLiteral'
+
+function stringLiteral(mutates w StacksWriter, mutates signature StacksSignature) returns String
+	let word = drawnWord(w, words: argumentWords)
+	var literal = quoted(word)
+	var again = 1 as Count
+	while signature.holds(literal) 'taken'
+		literal = quoted("{word} {again}")
+		again = table.successor(again)
+	end 'taken'
+	return signature.taken(literal)
+end 'stringLiteral'
+
+// integerLiteral is a value at or beside an edge of the range, the edge itself where the signature does not hold it.
+function integerLiteral(mutates w StacksWriter, mutates signature StacksSignature, written StacksType, range StacksRange) returns String
+	let edges = StacksEdge.allCases
+	var edge = try edges.get(w.rand.intn(edges.count())) otherwise panic("fuzz: a draw past the edges")
+	// The least value of an unsigned type is 0.
+	if edge == StacksEdge.least and not written.isSigned() then edge = StacksEdge.zero
+	var step = 0 as Count
+	if edge == StacksEdge.zero and not w.rand.chance(zeroPercent) then step = 1
+	var literal = edgeLiteral(range, edge: edge, step: step)
+	while signature.holds(literal) 'taken'
+		step = table.successor(step)
+		literal = edgeLiteral(range, edge: edge, step: step)
+	end 'taken'
+	return signature.taken(literal)
+end 'integerLiteral'
+
+// scalarArgument is a value of one leaf.
+function scalarArgument(written StacksType, consumes literal String, copied bool) returns StacksArgument
+	var leaves = StacksLeaves.create(0)
+	leaves.push(StacksLeaf.make("", literal: literal.clone()))
+	return StacksArgument.make(written.written(), made: literal, leaves: leaves, copied: copied)
+end 'scalarArgument'
+
+// declareType declares the alias that a program names the type by, where the language has no name of its own for it.
+function declareType(mutates w StacksWriter, written StacksType)
+	match written 'type'
+		s8 or
+		u8 or
+		s16 or
+		u16 or
+		s32 or
+		u32 or
+		s64 or
+		u64 then w.typealiasOf(written.written(), range: written.range().unwrap().between())
+		round then w.typealiasOf(written.written(), range: "0 {kwTo} {loopRounds}")
+		real then w.declareOnce(written.written(), declaration: ["{kwTypealias} {written.written()} = float(f64.min {kwTo} f64.max)"])
+		boolean or
+		text then return
+	end 'type'
+end 'declareType'
+
+// orOutOfRange handles the failure of checked arithmetic that a program's values never reach.
+function orOutOfRange() returns String
+	return "{kwOtherwise} panic({quoted("out of range")})"
+end 'orOutOfRange'
+
+function drawnInteger(mutates w StacksWriter, mutates signature StacksSignature) returns StacksArgument
+	let types = integerTypes()
+	let drawn = try types.get(w.rand.intn(types.count())) otherwise panic("fuzz: a draw past the integers")
+	declareType(w, written: drawn)
+	let range = drawn.range().unwrap()
+	return scalarArgument(drawn, literal: integerLiteral(w, signature: signature, written: drawn, range: range), copied: false)
+end 'drawnInteger'
+
+function drawnFloat(mutates w StacksWriter, mutates signature StacksSignature) returns StacksArgument
+	declareType(w, written: StacksType.real)
+	return scalarArgument(StacksType.real, literal: floatLiteral(w, signature: signature), copied: false)
+end 'drawnFloat'
+
+// drawnScalar is a value of the kind, whose typealias it declares.
+function drawnScalar(mutates w StacksWriter, mutates signature StacksSignature, kind StacksScalar) returns StacksArgument
+	return match kind 'kind'
+		integer gives drawnInteger(w, signature: signature)
+		boolean gives scalarArgument(StacksType.boolean, literal: signature.boolLiteral(w), copied: false)
+		float gives drawnFloat(w, signature: signature)
+		text gives scalarArgument(StacksType.text, literal: stringLiteral(w, signature: signature), copied: true)
+	end 'kind'
+end 'drawnScalar'
+
+function drawnFields(mutates w StacksWriter, mutates signature StacksSignature) returns StacksArguments
+	var fields = StacksArguments.create(0)
+	for _ in 0 upto w.rand.atLeast(2, extra: maxFields - 1) 'fields'
+		let kinds = StacksScalar.allCases
+		let kind = try kinds.get(w.rand.intn(kinds.count())) otherwise panic("fuzz: a draw past the kinds")
+		fields.push(drawnScalar(w, signature: signature, kind: kind))
+	end 'fields'
+	return fields
+end 'drawnFields'
+
+function writtenTypes(parts StacksArguments) returns StringList
+	var types = StringList.create(0)
+	for part in parts 'parts'
+		types.push(part.written.clone())
+	end 'parts'
+	return types
+end 'writtenTypes'
+
+function madeExpressions(parts StacksArguments) returns StringList
+	var made = StringList.create(0)
+	for part in parts 'parts'
+		made.push(part.made.clone())
+	end 'parts'
+	return made
+end 'madeExpressions'
+
+// placedNames are the names of count things in order, each prefix and its place.
+function placedNames(prefix String, count Count) returns StringList
+	var names = StringList.create(0)
+	for at in 0 upto count 'names'
+		names.push("{prefix}{at}")
+	end 'names'
+	return names
+end 'placedNames'
+
+// partLeaves are the leaves of the parts of a value, each at its place, its name following the prefix.
+function partLeaves(parts StacksArguments, prefix String) returns StacksLeaves
+	var leaves = StacksLeaves.create(0)
+	for (at, part) in parts.enumerated() 'parts'
+		for leaf in part.leaves 'leaves'
+			leaves.push(StacksLeaf.make(".{prefix}{at}{leaf.path}", literal: leaf.literal.clone()))
+		end 'leaves'
+	end 'parts'
+	return leaves
+end 'partLeaves'
+
+// declareRecord declares the record name, whose fields, named prefix and their places, are of the types of parts, with the
+// factory `make` that takes them.
+function declareRecord(mutates w StacksWriter, name String, prefix String, parts StacksArguments)
+	let names = placedNames(prefix, count: parts.count())
+	var members = StringList.create(0)
+	var stored = StringList.create(0)
+	for (at, part) in parts.enumerated() 'parts'
+		let field = try names.get(at) otherwise panic("fuzz: a part with no field")
+		members.push("{kwVar} {field} {kwAs} {part.written}")
+		let held = "{field}.clone()" if part.copied else field.clone()
+		stored.push("{field}: {held}")
+	end 'parts'
+	members.push("")
+	members.append(block("{kwStatic} {kwFunction} make({paired(names, values: writtenTypes(parts), between: " ", bareFirst: false)}) {kwReturns} {name}", label: "make", body: ["{kwReturn} {name}{openBrace}{stored.joined(separator: ", ")}{closeBrace}"]))
+	w.declare(block("{kwType} {name}", label: name, body: members))
+end 'declareRecord'
+
+// madeRecord is the call of the factory of the record name, whose fields are named prefix and their places, with made.
+function madeRecord(name String, prefix String, made StringList) returns String
+	return "{name}.make({paired(placedNames(prefix, count: made.count()), values: made, between: ": ", bareFirst: true)})"
+end 'madeRecord'
+
+function drawnRecord(mutates w StacksWriter, mutates signature StacksSignature, name String) returns StacksArgument
+	let fields = drawnFields(w, signature: signature)
+	declareRecord(w, name: name, prefix: "f", parts: fields)
+	return StacksArgument.make(name.clone(), made: madeRecord(name, prefix: "f", made: madeExpressions(fields)), leaves: partLeaves(fields, prefix: "f"), copied: true)
+end 'drawnRecord'
+
+// tupled is a tuple's parentheses around its parts.
+function tupled(parts StringList) returns String
+	return "({parts.joined(separator: ", ")})"
+end 'tupled'
+
+function drawnTuple(mutates w StacksWriter, mutates signature StacksSignature) returns StacksArgument
+	let items = drawnFields(w, signature: signature)
+	return StacksArgument.make(tupled(writtenTypes(items)), made: tupled(madeExpressions(items)), leaves: partLeaves(items, prefix: ""), copied: true)
+end 'drawnTuple'
+
+// drawnWordArgument is a value passed in the integer registers, a record's being declared as name.
+function drawnWordArgument(mutates w StacksWriter, mutates signature StacksSignature, name String) returns StacksArgument
+	let roll = w.rand.intn(100)
+	if roll < boolPercent then return drawnScalar(w, signature: signature, kind: StacksScalar.boolean)
+	if roll < boolPercent + textPercent then return drawnScalar(w, signature: signature, kind: StacksScalar.text)
+	if roll < boolPercent + textPercent + recordPercent then return drawnRecord(w, signature: signature, name: name)
+	if roll < boolPercent + textPercent + recordPercent + tuplePercent then return drawnTuple(w, signature: signature)
+	return drawnScalar(w, signature: signature, kind: StacksScalar.integer)
+end 'drawnWordArgument'
+
+// drawnFloats is how many of total arguments are floats, no class taking more than maxClassArguments.
+function drawnFloats(mutates w StacksWriter, total Count) returns Count
+	let fewest = try total - maxClassArguments otherwise 0
+	let most = min(total, maxClassArguments)
+	return w.rand.atLeast(fewest, extra: try most - fewest + 1 otherwise panic("fuzz: fewer floats at most than at least"))
+end 'drawnFloats'
+
+// drawnArguments are the arguments of call section number, in a drawn order, each class taking no more than maxClassArguments.
+function drawnArguments(mutates w StacksWriter, number Count) returns StacksArguments
+	let total = w.rand.atLeast(minArguments, extra: maxArguments - minArguments + 1)
+	let floats = drawnFloats(w, total: total)
+	var arguments = StacksArguments.create(0)
+	var signature = StacksSignature.new()
+	for at in w.rand.shuffled(total) 'arguments'
+		if at < floats 'float'
+			arguments.push(drawnScalar(w, signature: signature, kind: StacksScalar.float))
+		end 'float' else 'word'
+			arguments.push(drawnWordArgument(w, signature: signature, name: "Take{number}Record{arguments.count()}"))
+		end 'word'
+	end 'arguments'
+	return arguments
+end 'drawnArguments'
+
+// drawnReturned are the places of the arguments that a callee returns: some of them, or of its scalars alone, whose tuple or
+// record is held in place and written to the area its caller passes.
+function drawnReturned(mutates w StacksWriter, arguments StacksArguments) returns project.CountList
+	var candidates = project.CountList.create(0)
+	let scalarsAlone = w.rand.chance(scalarResultPercent)
+	for (at, argument) in arguments.enumerated() 'arguments'
+		if argument.isScalar() or not scalarsAlone then candidates.push(at as Count)
+	end 'arguments'
+	if candidates.count() < minReturned then candidates = table.placesUpTo(arguments.count())
+	let wanted = min(w.rand.atLeast(minReturned, extra: maxReturned - minReturned + 1), candidates.count())
+	let order = w.rand.shuffled(candidates.count())
+	var returned = project.CountList.create(0)
+	for i in 0 upto wanted 'returned'
+		returned.push(try candidates.get(try order.get(i) otherwise panic("fuzz: a shuffle shorter than its list")) otherwise panic("fuzz: a shuffle past its list"))
+	end 'returned'
+	return returned
+end 'drawnReturned'
+
+// declareSection declares section number, whose parameters are named names and take arguments, and calls it from main.
+function declareSection(mutates w StacksWriter, number Count, names StringList, arguments StacksArguments, consumes body StringList)
+	let name = "section{number}"
+	w.declare(block("{kwFunction} {name}({paired(names, values: writtenTypes(arguments), between: " ", bareFirst: false)})", label: name, body: body))
+	w.opening.push("{name}({paired(names, values: madeExpressions(arguments), between: ": ", bareFirst: true)})")
+end 'declareSection'
+
+// sectionLine adds to body the printing of line, which the section prints once its checks are made.
+function sectionLine(mutates w StacksWriter, mutates body StringList, consumes line String)
+	body.push(printedText(line))
+	w.said.push(line)
+end 'sectionLine'
+
+// checked is the statement that prints wrong where what a place holds is not the leaf's literal.
+function checked(place String, leaf StacksLeaf, wrong String) returns String
+	return "{kwIf} {place}{leaf.path} != {leaf.literal} {kwThen} {printedText(wrong)}"
+end 'checked'
+
+function callSection(mutates w StacksWriter, number Count, doors StacksDoors)
+	let door = w.oneOfDoors(doors)
+	let arguments = drawnArguments(w, number: number)
+	let names = placedNames("p", count: arguments.count())
+	let returned = drawnReturned(w, arguments: arguments)
+	var parts = StacksArguments.create(0)
+	var given = StringList.create(0)
+	var expressions = StringList.create(0)
+	for at in returned 'returned'
+		let argument = try arguments.get(at) otherwise panic("fuzz: a returned argument past the signature")
+		parts.push(argument.clone())
+		given.push("p{at}")
+		expressions.push("p{at}.clone()" if argument.copied else "p{at}")
+	end 'returned'
+	let asRecord = w.rand.chance(recordResultPercent)
+	let record = "Take{number}Result"
+	var result = tupled(writtenTypes(parts))
+	var returning = tupled(expressions)
+	var prefix = ""
+	if asRecord 'record'
+		prefix = "r"
+		declareRecord(w, name: record, prefix: prefix, parts: parts)
+		result = record.clone()
+		returning = madeRecord(record, prefix: prefix, made: given)
+	end 'record'
+	let callee = StacksCallee.make("take", prefix: "Take", number: number, names: names.clone(), types: writtenTypes(arguments), result: result)
+	var checks = StringList.create(0)
+	for (at, argument) in arguments.enumerated() 'checks'
+		for leaf in argument.leaves 'leaves'
+			checks.push(checked("p{at}", leaf: leaf, wrong: "wrong call {number} parameter {at}"))
+		end 'leaves'
+	end 'checks'
+	checks.push("{kwReturn} {returning}")
+	w.calleeBehind(door, callee: callee, body: checks)
+	var body = callLines(door, callee: callee, arguments: names, into: "reached")
+	for (at, at2) in returned.enumerated() 'results'
+		let argument = try arguments.get(at2) otherwise panic("fuzz: a returned argument past the signature")
+		for leaf in argument.leaves 'leaves'
+			body.push(checked("reached.{prefix}{at}", leaf: leaf, wrong: "wrong call {number} result {at}"))
+		end 'leaves'
+	end 'results'
+	sectionLine(w, body: body, line: "call {number} ok")
+	// The section takes the arguments in an order of its own. Were it to pass them on as it took them, a callee that reads two
+	// of them from each other's places would undo what the section, reading them so too, had done.
+	var taken = StringList.create(0)
+	var passed = StacksArguments.create(0)
+	for at in w.rand.shuffled(arguments.count()) 'taken'
+		let argument = try arguments.get(at) otherwise panic("fuzz: a shuffled argument past the signature")
+		taken.push("p{at}")
+		passed.push(argument.clone())
+	end 'taken'
+	declareSection(w, number: number, names: taken, arguments: passed, body: body)
+end 'callSection'
+
+// waitlessDoors are the doors whose callee the caller runs itself.
+function waitlessDoors() returns StacksDoors
+	var doors = StacksDoors.create(0)
+	for door in StacksDoor.allCases 'doors'
+		if door != StacksDoor.asyncAwait then doors.push(door)
+	end 'doors'
+	return doors
+end 'waitlessDoors'
+
+// writeSections writes the sections of a program, in the order main runs them.
+function writeSections(mutates w StacksWriter)
+	let waiting = w.rand.chance(waitingSectionsPercent)
+	var doors = waitlessDoors()
+	if waiting then doors.push(StacksDoor.asyncAwait)
+	var number = 0 as Count
+	for _ in 0 upto w.rand.atLeast(minCallSections, extra: extraCallSections) 'calls'
+		number = table.successor(number)
+		callSection(w, number: number, doors: doors)
+	end 'calls'
+	for _ in 0 upto w.rand.atLeast(1, extra: maxClimbSections) 'climbs'
+		number = table.successor(number)
+		climbSection(w, number: number, waiting: waiting)
+	end 'climbs'
+	if not waiting then return
+	number = table.successor(number)
+	waitSection(w, number: number)
+	if w.rand.chance(loopSectionsPercent) then loopSection(w, number: table.successor(number))
+end 'writeSections'
+
+// A climb keeps its locals live across its own call, a word each. Every native target (x64-windows, x64-linux, arm64-linux,
+// arm64-macos) gives main's stack and each green thread's target.stackReserveBytes, 256 MB, and a climb's depth keeps it
+// under stackShare of that, taking its level to be no more than levelOverheadBytes, which covers the frame of a closure or
+// of an interface's function beside its own, and two words a local.
+let stackShare = 4 as Count
+
+let levelOverheadBytes = 512 as Count
+
+let localBytes = 16 as Count
+
+let fewLocals = 24 as Count
+
+// manyLocalsLeast is past the locals that a frame of 4 KB holds.
+let manyLocalsLeast = 600 as Count
+
+let manyLocalsExtra = 100 as Count
+
+let manyLocalsPercent = 30
+
+// climbDeepest is the most levels a climb of locals goes.
+function climbDeepest(locals Count) returns Count
+	let level = try levelOverheadBytes + localBytes * locals otherwise panic("fuzz: a frame past memory")
+	if level == 0 then panic("fuzz: a level of no bytes")
+	return (target.stackReserveBytes / stackShare) / level
+end 'climbDeepest'
+
+// climbSum is what a climb of locals that goes depth levels gives: the level d, counted from 0, adds its locals, which are
+// d + 1 + k for each k from 1 to locals.
+function climbSum(depth Count, locals Count) returns Count
+	let levels = try locals * (depth * (depth + 1) / 2) otherwise panic("fuzz: a sum past memory")
+	return try levels + depth * (locals * (locals + 1) / 2) otherwise panic("fuzz: a sum past memory")
+end 'climbSum'
+
+// climbSection writes a recursion, which calls itself through a door, and a section that runs it from main and, in a program
+// that waits, from a coroutine as well.
+function climbSection(mutates w StacksWriter, number Count, waiting bool)
+	let door = w.oneOfDoors(waitlessDoors())
+	var locals = 0 as Count
+	if w.rand.chance(manyLocalsPercent) 'wide'
+		locals = w.rand.atLeast(manyLocalsLeast, extra: manyLocalsExtra)
+	end 'wide' else 'narrow'
+		locals = w.rand.atLeast(1, extra: fewLocals)
+	end 'narrow'
+	let deepest = climbDeepest(locals)
+	let shallowest = deepest / 4
+	let depth = w.rand.atLeast(shallowest, extra: try deepest - shallowest otherwise panic("fuzz: a depth below 0"))
+	let overflow = orOutOfRange()
+	w.declareLevel()
+	w.declareOnce("sink", declaration: block("{kwFunction} sink(x Level) {kwReturns} Level", label: "sink", body: ["{kwReturn} {kwTry} x + 1 {overflow}"]))
+	let callee = StacksCallee.make("climb", prefix: "Climb", number: number, names: ["depth"], types: ["Level"], result: "Level")
+	var body = StringList.create(0)
+	body.push("{kwIf} depth >= {depth} {kwThen} {kwReturn} 0")
+	body.push("{kwLet} n = sink(depth)")
+	var summed = StringList.create(0)
+	summed.push("below")
+	for local in 0 upto locals 'locals'
+		body.push("{kwLet} v{local} = {kwTry} n + {local + 1} {overflow}")
+		summed.push("v{local}")
+	end 'locals'
+	body.append(callLines(door, callee: callee, arguments: ["depth + 1"], into: "below"))
+	body.push("{kwReturn} {kwTry} {summed.joined(separator: " + ")} {overflow}")
+	w.calleeBehind(door, callee: callee, body: body)
+	let sum = climbSum(depth, locals: locals)
+	var section = callLines(door, callee: callee, arguments: ["0"], into: "here")
+	section.push("{kwIf} here != {sum} {kwThen} {printedText("wrong climb {number}")}")
+	if waiting 'coroutine'
+		let rise = StacksCallee.make("rise", prefix: "Rise", number: number, names: ["depth"], types: ["Level"], result: "Level")
+		w.calleeBehind(StacksDoor.asyncAwait, callee: rise, body: forwardedCall(door, callee: callee, arguments: ["depth"]))
+		section.append(callLines(StacksDoor.asyncAwait, callee: rise, arguments: ["0"], into: "there"))
+		section.push("{kwIf} there != {sum} {kwThen} {printedText("wrong climb {number} in a coroutine")}")
+	end 'coroutine'
+	sectionLine(w, body: section, line: "climb {number} ok")
+	declareSection(w, number: number, names: StringList.create(0), arguments: StacksArguments.create(0), body: section)
+end 'climbSection'

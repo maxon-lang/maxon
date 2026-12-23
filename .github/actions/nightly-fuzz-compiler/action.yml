@@ -12,9 +12,13 @@ runs:
   using: composite
   steps:
     - name: Build the compiler through C1
-      if: ${{ inputs.cross-built != 'true' }}
+      if: ${{ inputs.cross-built != 'true' && runner.os != 'Windows' }}
       shell: bash
       run: ./tools/gate.sh build
+    - name: Build the compiler through C1 (Windows)
+      if: ${{ inputs.cross-built != 'true' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: .\tools\gate.ps1 build
     - uses: actions/download-artifact@v7
       if: ${{ inputs.cross-built == 'true' }}
       with:
@@ -29,6 +33,12 @@ runs:
         mkdir -p maxon-bin/.maxon
         mv bin/maxon maxon-bin/.maxon/maxon
         chmod +x maxon-bin/.maxon/maxon
+    # The runner takes the compiler's path as it is, with the host's executable suffix; the jobs' fuzz steps read it here.
     - name: Build the fuzz runner
       shell: bash
-      run: ./maxon-bin/.maxon/maxon build tools/fuzzshards --no-debug-info --output=bin/fuzzshards
+      run: |
+        set -euo pipefail
+        . tools/scripts/lib/host-binaries.sh
+        compiler="$(maxon_compiler_path .)"
+        "$compiler" build tools/fuzzshards --no-debug-info --output="bin/fuzzshards$MAXON_EXE_EXT"
+        echo "FUZZ_COMPILER=$compiler" >> "$GITHUB_ENV"

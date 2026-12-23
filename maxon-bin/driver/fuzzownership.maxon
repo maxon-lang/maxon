@@ -67,22 +67,23 @@ end 'holeVerdictOf'
 
 // holeVerdict runs a hole alone and is what the interpreter makes of it. With --native the executable's outcome is quoted and
 // decides nothing.
-function holeVerdict(options FuzzOptions, seed Count, library String, hole fuzz.OwnershipCase, cases fuzz.OwnershipCases, shared SharedRuntime) returns String throws ast.OutputRefusal
+function holeVerdict(options FuzzOptions, seed Count, library String, hole fuzz.OwnershipCase, cases fuzz.OwnershipCases, shared SharedRuntime, mutates tally FuzzTally) returns String throws ast.OutputRefusal
 	let alone = calmedProgram(options, seed: seed, library: library, calmed: everyCaseBut(cases, number: hole.unitNumber()), runs: true)
 	let outcome = alone.outcome
 	let verdict = holeVerdictOf(outcome, hole: hole, seed: seed)
 	if not options.native or outcome.rejected then return verdict
-	let native = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(alone.source.clone()), lane: options.lane, outcome: outcome, pins: options.pins)
+	let native = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(alone.source.clone()), lane: options.lane, outcome: outcome, pins: options.pins, tally: tally)
+	if native.mismatch == "" and not native.ran then return "{verdict}; the executable ran past its deadline"
 	if native.mismatch == "" then return "{verdict}; the executable gives the interpreter's outcome"
 	return "{verdict}; the executable: {native.mismatch}"
 end 'holeVerdict'
 
 // holeFault is why the cases that the checker accepted and that break the rule fail the run, each with the interpreter's verdict.
-function holeFault(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, holes project.CountList, shared SharedRuntime) returns String throws ast.OutputRefusal
+function holeFault(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, holes project.CountList, shared SharedRuntime, mutates tally FuzzTally) returns String throws ast.OutputRefusal
 	var text = "the checker accepted cases that break the rule:"
 	for unit in program.cases 'cases'
 		if not holes.contains(unit.unitNumber()) then continue 'cases'
-		let verdict = try holeVerdict(options, seed: seed, library: library, hole: unit, cases: program.cases, shared: shared)
+		let verdict = try holeVerdict(options, seed: seed, library: library, hole: unit, cases: program.cases, shared: shared, tally: tally)
 		text = "{text}\n{unit.text()}\n    {verdict}"
 	end 'cases'
 	return text
@@ -105,7 +106,7 @@ function calmedOwnershipFault(options FuzzOptions, seed Count, library String, c
 	let fault = calmedFault(run.outcome, judged: run.outcome.oracleFailures)
 	if fault.isSome() then return fault
 	if not options.native then return Option.none
-	let native = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(run.source.clone()), lane: options.lane, outcome: run.outcome, pins: options.pins)
+	let native = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(run.source.clone()), lane: options.lane, outcome: run.outcome, pins: options.pins, tally: tally)
 	if native.mismatch != "" then return Option.some("the executable and the interpreter differ on the program with its refused cases calmed: {native.mismatch}")
 	if native.ran then tally.countCompared(run.outcome)
 	return Option.none
@@ -160,7 +161,7 @@ function ownershipFault(options FuzzOptions, seed Count, library String, program
 	faultLenient(program.cases, refused: refused, faults: verdict.faults)
 	let holes = holesOf(program.cases, refused: refused)
 	if holes.count() > 0 'holes'
-		verdict.faults.push(try holeFault(options, seed: seed, library: library, program: program, holes: holes, shared: shared))
+		verdict.faults.push(try holeFault(options, seed: seed, library: library, program: program, holes: holes, shared: shared, tally: tally))
 		let moved = calmedProgram(options, seed: seed, library: library, calmed: refused, runs: false)
 		if moved.outcome.rejected then verdict.faults.push("the checker refuses the program with its refused cases calmed, so its verdict on one case moves its verdict on another: {moved.outcome.rejectedText}")
 	end 'holes'

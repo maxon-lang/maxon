@@ -1,12 +1,13 @@
-# The nightly fuzz: `fuzz --native`, `fuzz --waits`, `fuzz --splits` and `fuzz --ownership --native --sanitize`, each over 20,000 new seeds a night, and
-# `fuzz --modules --native` over the first 5,000 of them, as a job of its own on each lane whose row of
-# tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, and `fuzz --scheduler` over the 20,000 on the x64 Linux services runner
-# alone, since a seed of the machine model runs the same on every host; all sharded over the runner's cores by tools/fuzzshards/, built by
-# the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so each night
-# runs seeds no night ran before, in every mode; a manual run may name its own range, which every mode then runs whole. A job fails
-# when a shard finds a failure; it names the lowest failing seed and the command that reproduces it in its summary, and keeps the failing
-# programs as an artifact of its own. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the
-# repository, and opens an issue only for a job near its time limit.
+# The nightly fuzz: `fuzz --native`, `fuzz --waits`, `fuzz --splits` and `fuzz --ownership --native --sanitize`, each over 20,000 new
+# seeds a night, `fuzz --modules --native` over the first 5,000 of them and `fuzz --stacks` over the first 2,000, each mode as a job of its own on each
+# lane whose row of tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, and `fuzz --scheduler` over the 20,000 on the x64
+# Linux services runner alone, since a seed of the machine model runs the same on every host; all sharded over the runner's cores by
+# tools/fuzzshards/, built by the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since
+# 2026-01-01 times 20,000, so each night runs seeds no night ran before, in every mode; a manual run may name its own range, which
+# every mode then runs whole. A job fails when a shard finds a failure; it names the lowest failing seed and the command that
+# reproduces it in its summary, and keeps the shards' logs and the failing programs as an artifact of its own. The modes are jobs
+# of their own, so that each has a bound of its own. It writes nothing to the repository, and opens an issue only for a job near
+# its time limit.
 name: nightly-fuzz
 
 on:
@@ -20,7 +21,7 @@ on:
         default: ""
         type: string
       count:
-        description: "Number of seeds of every mode (default: 20000, and 5000 of --modules)"
+        description: "Number of seeds of every mode (default: 20000, 5000 of --modules and 2000 of --stacks)"
         required: false
         default: ""
         type: string
@@ -38,6 +39,7 @@ env:
   GH_TOKEN: ${{ github.token }}
   SEEDS_PER_NIGHT: "20000"
   MODULE_SEEDS_PER_NIGHT: "5000"
+  STACKS_SEEDS_PER_NIGHT: "2000"
   # 2026-01-01 in days since 1970-01-01.
   EPOCH_DAY: "20454"
 
@@ -50,6 +52,7 @@ jobs:
       start: ${{ steps.range.outputs.start }}
       count: ${{ steps.range.outputs.count }}
       modules-count: ${{ steps.range.outputs.modules-count }}
+      stacks-count: ${{ steps.range.outputs.stacks-count }}
       lanes: ${{ steps.lanes.outputs.lanes }}
     steps:
       - uses: actions/checkout@v5
@@ -79,20 +82,23 @@ jobs:
           esac
           [ "$count" -gt 0 ] || { echo "::error::count is at least 1"; exit 1; }
           modules=${COUNT:-$MODULE_SEEDS_PER_NIGHT}
-          echo "seeds $start to $(( start + count - 1 )) ($count seeds, $modules of --modules), commit $GITHUB_SHA"
+          stacks=${COUNT:-$STACKS_SEEDS_PER_NIGHT}
+          echo "seeds $start to $(( start + count - 1 )) ($count seeds, $modules of --modules, $stacks of --stacks), commit $GITHUB_SHA"
           echo "start=$start" >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "modules-count=$modules" >> "$GITHUB_OUTPUT"
-          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds, $modules of \`--modules\`), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "stacks-count=$stacks" >> "$GITHUB_OUTPUT"
+          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds, $modules of \`--modules\`, $stacks of \`--stacks\`), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
   # The native mode, one job for each lane over the night's seeds. The minutes that each mode's job takes on each lane are in
   # tools/fuzzshards/times.tsv, which tools/scripts/test-workflows.sh holds to three quarters of the job's timeout-minutes.
-  # A fuzz step has its own bound under the job's, so that a night that runs long ends the step as a
-  # failure that keeps its summary and its artifact, where the job's bound would cancel them. The modes are jobs of their own, not
-  # one matrix over the modes, because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
+  # A fuzz step has its own bound under the job's, so that a night that runs long ends the step as a failure, after which the job
+  # uploads what the shards had logged and kept until then, where the job's bound would cancel the upload. That is all of FUZZ_OUT,
+  # since failures/ is written only when the last shard has ended. The modes are jobs of their own, not one matrix over the modes,
+  # because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
   # (tools/scripts/test-workflows.sh); what they share is the action nightly-fuzz-compiler.
   fuzz:
     needs: [prepare, cross-built-compiler]
@@ -102,6 +108,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
+      # A Windows runner's git converts line endings (its system config has core.autocrlf=true), and the repository's files are as
+      # committed. Its long paths are already on (LongPathsEnabled), and git is asked for them too.
+      - &windows-git
+        name: Git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nightly-fuzz-compiler
         with:
@@ -112,12 +126,13 @@ jobs:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --native
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --native
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-native-failures-${{ matrix.target }}
-          path: ${{ runner.temp }}/fuzz/failures
+          path: ${{ runner.temp }}/fuzz
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
@@ -131,6 +146,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
+      - *windows-git
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nightly-fuzz-compiler
         with:
@@ -141,12 +157,13 @@ jobs:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --waits
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --waits
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-waits-failures-${{ matrix.target }}
-          path: ${{ runner.temp }}/fuzz/failures
+          path: ${{ runner.temp }}/fuzz
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
@@ -161,6 +178,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     steps:
+      - *windows-git
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nightly-fuzz-compiler
         with:
@@ -171,12 +189,13 @@ jobs:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --ownership --native --sanitize
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --ownership --native --sanitize
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-ownership-failures-${{ matrix.target }}
-          path: ${{ runner.temp }}/fuzz/failures
+          path: ${{ runner.temp }}/fuzz
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
@@ -191,6 +210,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
+      - *windows-git
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nightly-fuzz-compiler
         with:
@@ -201,12 +221,45 @@ jobs:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.modules-count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --modules --native
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --modules --native
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-modules-failures-${{ matrix.target }}
-          path: ${{ runner.temp }}/fuzz/failures
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+  # The stacks mode: each seed's executable is built and run three times, under three worker counts, and computes for longer than the
+  # programs of the other modes, so a night runs fewer of them.
+  fuzz-stacks:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - *windows-git
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: 105
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.stacks-count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --stacks
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-stacks-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
@@ -221,6 +274,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
+      - *windows-git
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nightly-fuzz-compiler
         with:
@@ -231,12 +285,13 @@ jobs:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --splits
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --splits
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: fuzz-splits-failures-${{ matrix.target }}
-          path: ${{ runner.temp }}/fuzz/failures
+          path: ${{ runner.temp }}/fuzz
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
@@ -276,14 +331,14 @@ jobs:
         if: failure()
         with:
           name: fuzz-scheduler-failures-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/fuzz/failures
+          path: ${{ runner.temp }}/fuzz
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
 
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-scheduler]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-stacks, fuzz-splits, fuzz-scheduler]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -112,6 +112,26 @@ type SideValues
 		let weight = drawnValue(rng, least: leastWeight, offset: offset)
 		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0}
 	end 'drawn'
+
+	// take makes the change of an edit drawn for this side.
+	function take(mutates self, edit EditStep)
+		match edit.kind 'kind'
+			movedCall then break
+			loopedBody then self.step = wrapAdd(self.step, b: edit.change)
+			copiedBody then self.lift = wrapAdd(self.lift, b: edit.change)
+			constantValue then self.weight = wrapAdd(self.weight, b: edit.change)
+			defaultValue then self.pad = wrapAdd(self.pad, b: edit.change)
+			shiftedLines then self.lines = wrapAdd(self.lines, b: 1)
+			addedComment then self.comments = wrapAdd(self.comments, b: 1)
+			changedString then self.letters = wrapAdd(self.letters, b: 1)
+			addedNodes then self.conditions = wrapAdd(self.conditions, b: 1)
+		end 'kind'
+	end 'take'
+
+	// sharesNumber is whether a declaration of this side gives what the one of the same name of other's side gives.
+	function sharesNumber(other SideValues) returns bool
+		return self.step == other.step or self.lift == other.lift or self.pad == other.pad or self.weight == other.weight
+	end 'sharesNumber'
 end 'SideValues'
 
 function drawnValue(mutates rng Rand, least Count, offset Count) returns Count
@@ -225,13 +245,26 @@ type ModuleEdit
 		var rng = Rand.new(wrapAdd(seed, b: moduleEditSeedOffset))
 		let leftValues = SideValues.drawn(rng, offset: 0)
 		let rightValues = SideValues.drawn(rng, offset: rightOffset)
-		var steps = EditSteps.create(0)
+		var edit = ModuleEdit{steps: EditSteps.create(0), leftValues: leftValues, rightValues: rightValues, tells: false}
 		for _ in 0 upto editsOfSeed 'steps'
-			let step = EditStep.drawn(rng, earlier: steps)
-			steps.push(step)
+			var step = EditStep.drawn(rng, earlier: edit.steps)
+			if edit.bringsSidesTogether(step) then step.change = wrapAdd(step.change, b: 1)
+			edit.steps.push(step)
 		end 'steps'
-		return ModuleEdit{steps: steps, leftValues: leftValues, rightValues: rightValues, tells: rng.intn(2) == 0}
+		edit.tells = rng.intn(2) == 0
+		return edit
 	end 'draw'
+
+	// bringsSidesTogether is whether step, taken after the edits so far, gives its side a number of the other side's. A moved
+	// call between two such declarations shows nothing, and neither does a call that reaches the wrong one of them, so such a
+	// step takes a change of one more.
+	function bringsSidesTogether(step EditStep) returns bool
+		let made = steps.count()
+		var changed = self.valuesOf(step.side, made: made)
+		changed.take(step)
+		let other = Owner.right if step.side == Owner.left else Owner.left
+		return changed.sharesNumber(self.valuesOf(other, made: made))
+	end 'bringsSidesTogether'
 
 	// prints is whether the program prints otherwise after the edit at at.
 	function prints(at Count) returns bool
@@ -291,18 +324,7 @@ type ModuleEdit
 		var values = leftValues.clone() if each == Owner.left else rightValues.clone()
 		for at in 0 upto made 'steps'
 			let step = self.stepAt(at)
-			if each != step.side then continue 'steps'
-			match step.kind 'kind'
-				movedCall then break
-				loopedBody then values.step = wrapAdd(values.step, b: step.change)
-				copiedBody then values.lift = wrapAdd(values.lift, b: step.change)
-				constantValue then values.weight = wrapAdd(values.weight, b: step.change)
-				defaultValue then values.pad = wrapAdd(values.pad, b: step.change)
-				shiftedLines then values.lines = wrapAdd(values.lines, b: 1)
-				addedComment then values.comments = wrapAdd(values.comments, b: 1)
-				changedString then values.letters = wrapAdd(values.letters, b: 1)
-				addedNodes then values.conditions = wrapAdd(values.conditions, b: 1)
-			end 'kind'
+			if each == step.side then values.take(step)
 		end 'steps'
 		return values
 	end 'valuesOf'

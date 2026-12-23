@@ -1,0 +1,140 @@
+// What a run does with a seed that overran a deadline, its worker's (fuzzwatch.maxon) or its executable's (testRunDeadlineMs).
+// A machine that other work keeps full starves a seed past either, so neither is a finding until the seed has been run again
+// alone, once the run's other seeds have run and one worker at a time. A second run that fails in any way makes it a finding;
+// one that passes secondRunsAlone of them makes it slow, which fails nothing and is never silent, since it may be a rare hang.
+// Every other failure is a finding at once.
+
+// secondRunsAlone is how many second runs in a row a seed that overran must pass to be slow.
+let secondRunsAlone = 3 as Count
+
+// secondRunSeedsPerWorker is how many seeds of one worker's chunk are run again. Past it a seed that overran is a finding at
+// once: so many in one chunk are no accident of load, and the second runs of a chunk of real hangs would take hours.
+let secondRunSeedsPerWorker = 5 as Count
+
+// workerOverran starts a line of a worker's output that hands its supervisor a seed whose executable overran: the seed and
+// what overran.
+let workerOverran = "overran "
+
+// slowMark follows the seed in the line of a slow one, which tools/fuzzshards reads as no failure.
+let slowMark = "slow: "
+
+let overrunRecordName = "overran"
+
+let secondRunRecordName = "again"
+
+// OverrunSeed is a seed whose run overran a deadline, and what did.
+type OverrunSeed
+	var seed as Count
+	var what as String
+
+	static function make(seed Count, consumes what String) returns OverrunSeed
+		return OverrunSeed{seed: seed, what: what}
+	end 'make'
+end 'OverrunSeed'
+
+typealias OverrunSeeds = Array with OverrunSeed
+
+// SecondRuns are the seeds that a run has yet to run again, and how many of them are of the chunk in hand.
+type SecondRuns
+	var seeds as OverrunSeeds
+	var ofChunk as Count
+
+	static function new() returns SecondRuns
+		return SecondRuns{seeds: OverrunSeeds.create(0), ofChunk: 0}
+	end 'new'
+
+	function startChunk(mutates self)
+		ofChunk = 0
+	end 'startChunk'
+
+	function add(mutates self, consumes overrun OverrunSeed)
+		seeds.push(overrun)
+		ofChunk = table.successor(ofChunk)
+	end 'add'
+end 'SecondRuns'
+
+// overrunDirectory is where the programs of a seed whose executable overran are recorded, apart from those of the seeds its
+// worker goes on to.
+function overrunDirectory(record String, seed Count) returns String
+	return FilePath.joinedSpelling(record, name: "{overrunRecordName}{seed}")
+end 'overrunDirectory'
+
+// settledSeed adds what a seed came to in a worker to the worker's tally. A seed whose only trouble is an executable past its
+// deadline is not added: its programs are recorded apart, and the lines given hand it to the supervisor. Any other failure
+// has been reported already, whatever else overran.
+function settledSeed(options FuzzOptions, seed Count, consumes one FuzzTally, mutates tally FuzzTally) returns String
+	if one.failures > 0 or not one.overrunReport.isSome() 'judged'
+		if not tally.add(one.line()) then panic("fuzz: the counts of a seed are no line of counts")
+		return ""
+	end 'judged'
+	keepPrograms(overrunDirectory(options.record, seed: seed), stem: recordedStem, programs: recordedPrograms(options.record))
+	return "fuzz: the run of seed {seed} overran: {one.overrunReport.clone().unwrap()}\n{workerOverran}{seed} the executable ran past its deadline of {testRunDeadlineMs} ms\n"
+end 'settledSeed'
+
+// overrunOfLine is the seed that a line of a worker's output hands over, or none for any other line.
+function overrunOfLine(line String) returns Option with OverrunSeed
+	let handed = try line.cutPrefix(workerOverran) otherwise return Option.none
+	let space = findText(handed, needle: spaceText)
+	if not space.isSome() then return Option.none
+	let at = space.unwrap()
+	let seed = parseSeed(handed.sliceBytes(0, endPos: at))
+	if not seed.isSome() then return Option.none
+	return Option.some(OverrunSeed.make(seed.unwrap(), what: handed.sliceBytes(table.successor(at), endPos: handed.byteLength()).clone()))
+end 'overrunOfLine'
+
+// secondRunLine is a line that a worker printed in a second run of the seed, the one that fails it naming what the first run
+// overran too.
+function secondRunLine(line String, overrun OverrunSeed) returns String
+	let failing = "seed {overrun.seed}: "
+	let rest = try line.cutPrefix(failing) otherwise return line.clone()
+	return "{failing}{overrun.what}, and run again alone: {rest}"
+end 'secondRunLine'
+
+// takeOverrun takes a seed that overran, its programs recorded in record: to be run again, and past the bound a finding.
+function takeOverrun(options FuzzOptions, consumes overrun OverrunSeed, record String, mutates tally FuzzTally, mutates second SecondRuns)
+	if second.ofChunk >= secondRunSeedsPerWorker 'bounded'
+		var from = options.clone()
+		from.record = record.clone()
+		fail(tally, options: from, seed: overrun.seed, message: "{overrun.what}, and is not run again alone, as {secondRunSeedsPerWorker} seeds of its worker overran before it")
+		return
+	end 'bounded'
+	keepPrograms(options.keep, stem: "timeout{overrun.seed}", programs: recordedPrograms(record))
+	print("fuzz: seed {overrun.seed}: {overrun.what}; it runs again alone once the other seeds have run\n")
+	second.add(overrun)
+end 'takeOverrun'
+
+// ranAgain runs a seed that overran again alone and adds what it came to to the tally: a finding that names both ends, or a
+// slow seed. It says whether the run could go on.
+function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates tally FuzzTally) uses W returns bool where W implements ChunkWorkers
+	let seed = overrun.seed
+	for attempt in 1 upto table.successor(secondRunsAlone) 'attempts'
+		var own = options.clone()
+		own.record = FilePath.joinedSpelling(options.record, name: "{secondRunRecordName}{seed}-{attempt}")
+		let ran = heardWorker(own, workers: workers, first: seed, count: 1, again: Option.some(overrun.clone()), tally: tally)
+		if not ran.isSome() then return false
+		let heard = ran.clone().unwrap()
+		if not heard.counted 'died'
+			if not seedInHand(heard.run, record: own.record).isSome() then return false
+			fail(tally, options: own, seed: seed, message: "{overrun.what}, and run again alone: {heard.run.death}")
+			return true
+		end 'died'
+		if heard.overruns.count() > 0 'overranAgain'
+			var from = own.clone()
+			from.record = overrunDirectory(own.record, seed: seed)
+			let again = heard.overruns.get(0)
+			fail(tally, options: from, seed: seed, message: "{overrun.what}, and run again alone: {again.what}")
+			return true
+		end 'overranAgain'
+		// A failure of the seed's own has been printed by its worker, with both ends (secondRunLine).
+		if heard.counts.failures > 0 'failed'
+			if not tally.add(heard.counts.line()) then panic("fuzz: the counts of a worker are no line of counts")
+			return true
+		end 'failed'
+		if attempt == secondRunsAlone 'slow'
+			if not tally.add(heard.counts.line()) then panic("fuzz: the counts of a worker are no line of counts")
+			tally.slow = table.successor(tally.slow)
+			print("seed {seed}: {slowMark}{overrun.what}, and passed {secondRunsAlone} times alone\n")
+		end 'slow'
+	end 'attempts'
+	return true
+end 'ranAgain'

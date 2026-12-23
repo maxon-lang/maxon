@@ -7,8 +7,9 @@
 // The fuzz flags (the lane of the run, such as --waits, --ownership or --scheduler, and --native and --sanitize) go to every shard,
 // which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The shards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go
 // under FUZZ_OUT (default: a new temporary directory): shard<k>.log, keep<k>/, and failures/, which holds the failing programs
-// and the logs of the shards that failed. When GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0
-// when every shard passed, 1 when one failed, and 2 when its arguments are wrong.
+// and the logs of the shards that failed. A seed that fuzz found slow fails nothing and is named in the report. When
+// GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0 when every shard passed, 1 when one failed,
+// and 2 when its arguments are wrong.
 //
 // A shard's standard output is written to its log as it comes, and its standard error, which fuzz writes only when it cannot
 // run, after it ends: the library's Configuration opens a file once for each stream it is given.
@@ -47,6 +48,9 @@ let signalledBase = 128
 
 // The largest output of a shard's standard error that is kept.
 let errorLimit = 16777216 as ByteLimit
+
+// slowMark follows the seed in the fuzz command's line of a slow one.
+let slowMark = "slow: "
 
 let zeroByte = 48 as Byte
 
@@ -167,16 +171,20 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 	end 'shards'
 	let scheduler = flags.contains(schedulerFlag)
 	var failed = Shards.create(0)
+	var slow = StringArray.create(0)
 	for shard in started 'reports'
 		let pending = try ends.remove(0) otherwise panic("fuzzshards: a shard with no end")
 		let code = await pending
 		let shardLast = try shard.first + shard.count - 1 otherwise panic("fuzzshards: a shard past the last seed")
 		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, exit {code}\n")
-		for line in reportedLines(readOrEmpty(logPath(out, shard: shard.number)), scheduler: scheduler) 'tail'
+		let log = readOrEmpty(logPath(out, shard: shard.number))
+		for line in reportedLines(log, scheduler: scheduler) 'tail'
 			print("   {line}\n")
 		end 'tail'
+		slow.append(slowLines(log))
 		if code != 0 then failed.push(Shard.make(shard.number, first: shard.first, count: shard.count))
 	end 'reports'
+	try reportSlow(slow, summary: summary)
 	if failed.count() == 0 'passed'
 		print("fuzzshards: every shard passed\n")
 		try appendSummary(summary, text: "Every shard passed.\n")
@@ -314,34 +322,45 @@ function keptOf(name String) returns Kept
 	return Kept.unknown
 end 'keptOf'
 
-// The forms are the one file, the directory of a program of several files, its one-module twin, the reverse of its one module, its
-// edited program, and those of a seed that has several of a kind, each with its number: an edit, a placement into modules, and a
-// variant that a lane compiled.
+// seedNamed is the seed of the name of a kept program: the prefix, the seed's number and, for a program kept beside the
+// generated one, `-` and the word of its form. Which words there are is fuzz's own, so any word is one. A program of one file
+// is kept as a `.maxon` file and one of several as a directory, whatever its form.
 function seedNamed(name String, prefix String) returns Option with Count
 	let afterPrefix = try name.cutPrefix(prefix) otherwise return Option.none
-	for form in [".maxon", "", "-joined.maxon", "-reversed.maxon", "-edited"] 'forms'
-		let digits = try afterPrefix.cutSuffix(form) otherwise continue 'forms'
-		let seed = try Count.fromDigits(digits) otherwise continue 'forms'
-		return Option.some(seed)
-	end 'forms'
-	let file = try afterPrefix.cutSuffix(".maxon") otherwise return numberedSeed(afterPrefix, marks: ["-edited", "-placement"])
-	return numberedSeed(file, marks: ["-variant", "-placement"])
+	let stem = try afterPrefix.cutSuffix(".maxon") otherwise afterPrefix.clone()
+	let parts = stem.split("-")
+	if parts.count() > 2 then return Option.none
+	if parts.count() == 2 'formed'
+		let form = parts.get(1)
+		if form == "" or form.contains(".") then return Option.none
+	end 'formed'
+	let digits = try parts.get(0) otherwise panic("fuzzshards: a name split into no part")
+	let seed = try Count.fromDigits(digits) otherwise return Option.none
+	return Option.some(seed)
 end 'seedNamed'
 
-// numberedSeed is the seed of what stands between the prefix and the ending of a name, `<N><mark><K>` with one of marks.
-function numberedSeed(stem String, marks StringArray) returns Option with Count
-	for mark in marks 'marks'
-		let parts = stem.split(mark)
-		if parts.count() != 2 then continue 'marks'
-		let number = try Count.fromDigits(parts.get(1)) otherwise return Option.none
-		let seed = try Count.fromDigits(parts.get(0)) otherwise return Option.none
-		return Option.some(seed) if number > 0 else Option.none
-	end 'marks'
-	return Option.none
-end 'numberedSeed'
+// SeedLine is what a line of a shard's log `seed <N>: ...` says of its seed: that it failed, or that it was slow (the fuzz
+// command's slowMark), which fails nothing.
+type SeedLine
+	var seed as Count
+	var slow as bool
 
-// seedOfLine is the seed of a line of a shard's log that names a failing one, `seed <N>: ...`.
+	static function make(seed Count, slow bool) returns SeedLine
+		return SeedLine{seed: seed, slow: slow}
+	end 'make'
+end 'SeedLine'
+
+// seedOfLine is the seed of a line of a shard's log that names a failing one.
 function seedOfLine(line String) returns Option with Count
+	let named = seedLine(line)
+	if not named.isSome() then return Option.none
+	let found = named.clone().unwrap()
+	if found.slow then return Option.none
+	return Option.some(found.seed)
+end 'seedOfLine'
+
+// seedLine reads a line of a shard's log that begins `seed <N>: `, or none for any other.
+function seedLine(line String) returns Option with SeedLine
 	let prefix = "seed "
 	if not line.startsWith(prefix) then return Option.none
 	var stop = prefix.byteLength()
@@ -351,8 +370,31 @@ function seedOfLine(line String) returns Option with Count
 	if stop == prefix.byteLength() or stop + 1 >= line.byteLength() then return Option.none
 	if line.sliceBytes(stop, endPos: stop + 2) != ": " then return Option.none
 	let seed = try Count.fromDigits(line.sliceBytes(prefix.byteLength(), endPos: stop)) otherwise return Option.none
-	return Option.some(seed)
-end 'seedOfLine'
+	let said = line.sliceBytes(stop + 2, endPos: line.byteLength())
+	return Option.some(SeedLine.make(seed, slow: said.startsWith(slowMark)))
+end 'seedLine'
+
+// slowLines are the lines of a log that name a slow seed.
+function slowLines(log String) returns StringArray
+	var slow = StringArray.create(0)
+	for line in log.lines() 'lines'
+		let named = seedLine(line)
+		if named.isSome() and named.clone().unwrap().slow then slow.push(line.clone())
+	end 'lines'
+	return slow
+end 'slowLines'
+
+// reportSlow names the slow seeds, by the line that the fuzz command says of each.
+function reportSlow(slow StringArray, summary String) throws Failure
+	if slow.count() == 0 then return
+	print("fuzzshards: slow seeds, which fail nothing:\n")
+	var listed = ""
+	for line in slow 'lines'
+		print("   {line}\n")
+		listed = "{listed}- {line}\n"
+	end 'lines'
+	try appendSummary(summary, text: "**Slow seeds**, which fail nothing and may be rare hangs:\n\n{listed}\n")
+end 'reportSlow'
 
 function isDigit(b Byte) returns bool
 	return b >= zeroByte and b <= nineByte

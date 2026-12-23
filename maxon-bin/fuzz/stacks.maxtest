@@ -1,0 +1,269 @@
+// The stacks generator's truth: what each ending's calls are, and that the seeds reach every door and ending.
+
+// drawnChains is how many seeds are enough to draw every door into a chain.
+let drawnChains = 200 as Count
+
+let drawnSignatures = 300 as Count
+
+// integerEdges is how many ends of a range a program names: each width's greatest and each signed width's least.
+let integerEdges = 12 as Count
+
+function callsText(calls StacksCalls) returns String
+	var names = StringList.create(0)
+	for call in calls 'calls'
+		match call 'call'
+			named(name) then names.push(name.clone())
+			leftOut then names.push("...")
+		end 'call'
+	end 'calls'
+	return names.joined(separator: " ")
+end 'callsText'
+
+function chainText(doors StacksDoors) returns String
+	return callsText(chainCalls(doors))
+end 'chainText'
+
+function descents(count Count) returns StringList
+	var names = StringList.create(0)
+	for _ in 0 upto count 'calls'
+		names.push("export::descend")
+	end 'calls'
+	return names
+end 'descents'
+
+test 'the calls of a chain name what a door put between a frame and its caller, and end at the innermost async'
+	var doors = StacksDoors.create(0)
+	doors.push(StacksDoor.closureCall)
+	doors.push(StacksDoor.interfaceValue)
+	doors.push(StacksDoor.methodCall)
+	doors.push(StacksDoor.functionValue)
+	let synchronous = chainText(doors)
+	let wanted = "export::step4 export::Box3.step export::Impl2.step export::apply2 export::step1 export::main$fn0 export::main"
+	if synchronous != wanted then panic("fuzz: the calls of a chain are {synchronous}")
+	doors.push(StacksDoor.asyncAwait)
+	doors.push(StacksDoor.closureCall)
+	let asynchronous = chainText(doors)
+	let cut = "export::step6 export::step5$fn0 export::step5"
+	if asynchronous != cut then panic("fuzz: the calls of a chain through an async call are {asynchronous}")
+end 'the calls of a chain name what a door put between a frame and its caller, and end at the innermost async'
+
+test 'the calls of an overflow count the runtime calls below main, one more where the program waits'
+	var wanted = descents(tracedEndCalls)
+	wanted.push("...")
+	wanted.append(descents(44))
+	wanted.push("export::launch2")
+	wanted.push("export::launch1")
+	wanted.push("export::main")
+	let alone = callsText(overflowCalls(3, waits: false))
+	if alone != wanted.joined(separator: " ") then panic("fuzz: the calls of an overflow are {alone}")
+	let waiting = callsText(overflowCalls(3, waits: true))
+	var fewer = descents(tracedEndCalls)
+	fewer.push("...")
+	fewer.append(descents(43))
+	fewer.push("export::launch2")
+	fewer.push("export::launch1")
+	fewer.push("export::main")
+	if waiting != fewer.joined(separator: " ") then panic("fuzz: the calls of an overflow of a program that waits are {waiting}")
+end 'the calls of an overflow count the runtime calls below main, one more where the program waits'
+
+test 'the seeds draw every door into a chain, and no closure into a method'
+	var drawn = StacksDoors.create(0)
+	for seed in 0 upto drawnChains 'seeds'
+		var writer = StacksWriter.new(seed)
+		var callerPlain = true
+		for door in writer.drawnChain() 'doors'
+			if door == StacksDoor.closureCall and not callerPlain then panic("fuzz: seed {seed} writes a closure in a method")
+			callerPlain = door.plainCallee()
+			if not drawn.contains(door) then drawn.push(door)
+		end 'doors'
+	end 'seeds'
+	if drawn.count() != StacksDoor.allCases.count() then panic("fuzz: {drawn.count()} doors are drawn of {StacksDoor.allCases.count()}")
+end 'the seeds draw every door into a chain, and no closure into a method'
+
+test 'three consecutive seeds give the three endings, and a program is a function of its seed'
+	for first in 0 upto 4 'sets'
+		var clean = 0 as Count
+		var panics = 0 as Count
+		var overflows = 0 as Count
+		for seed in first * 3 upto first * 3 + 3 'seeds'
+			let program = generateStacks(seed)
+			match program.ending 'ending'
+				exitsClean then clean = clean + 1
+				panicsAt or
+				panicsInLibrary then panics = panics + 1
+				overflows then overflows = overflows + 1
+			end 'ending'
+			if generateStacks(seed).source != program.source then panic("fuzz: seed {seed} writes two programs")
+		end 'seeds'
+		if clean != 1 or panics != 1 or overflows != 1 then panic("fuzz: the seeds from {first * 3} give {clean} clean, {panics} panicking and {overflows} overflowing programs")
+	end 'sets'
+end 'three consecutive seeds give the three endings, and a program is a function of its seed'
+
+test 'the line of a panic is the line of the statement that holds its message'
+	var seen = 0 as Count
+	for seed in 0 upto drawnChains 'seeds'
+		let program = generateStacks(seed)
+		match program.ending 'ending'
+			panicsAt(line, message) then requirePanicAt(program.source, line: line, message: message)
+			panicsInLibrary then seen = seen + 1
+			exitsClean or
+			overflows then continue 'seeds'
+		end 'ending'
+	end 'seeds'
+	if seen == 0 then panic("fuzz: no seed panics in the library")
+end 'the line of a panic is the line of the statement that holds its message'
+
+test 'a signature takes 8 to 18 arguments, and each class of registers is passed up to its most'
+	var mostWords = 0 as Count
+	var mostFloats = 0 as Count
+	for seed in 0 upto drawnChains 'seeds'
+		var writer = StacksWriter.new(seed)
+		let arguments = drawnArguments(writer, number: 1)
+		var floats = 0 as Count
+		for argument in arguments 'arguments'
+			if argument.written == "Real" then floats = floats + 1
+		end 'arguments'
+		let words = try arguments.count() - floats otherwise panic("fuzz: more floats than arguments")
+		if arguments.count() < minArguments or arguments.count() > maxArguments then panic("fuzz: seed {seed} draws {arguments.count()} arguments")
+		if floats > maxClassArguments or words > maxClassArguments then panic("fuzz: seed {seed} draws {floats} floats and {words} others")
+		mostWords = max(mostWords, words)
+		mostFloats = max(mostFloats, floats)
+	end 'seeds'
+	if mostWords != maxClassArguments or mostFloats != maxClassArguments then panic("fuzz: no seed fills a class: {mostWords} and {mostFloats}")
+end 'a signature takes 8 to 18 arguments, and each class of registers is passed up to its most'
+
+// outermostCalls is how many calls a trace lists after those it leaves out.
+function outermostCalls(calls StacksCalls) returns Count
+	var after = 0 as Count
+	var leftOut = false
+	for call in calls 'calls'
+		match call 'call'
+			named then after = table.successor(after) if leftOut else after
+			leftOut then leftOut = true
+		end 'call'
+	end 'calls'
+	return after
+end 'outermostCalls'
+
+test 'an overflow counts one more runtime call below main exactly where its program uses async'
+	var waiting = 0 as Count
+	var alone = 0 as Count
+	for set in 0 upto drawnChains 'seeds'
+		let program = generateStacks(set * 3 + 2)
+		let waits = program.source.contains("{kwAsync} ")
+		let wanted = 46 as Count if waits else 47 as Count
+		let outermost = outermostCalls(program.calls)
+		if outermost != wanted then panic("fuzz: seed {set * 3 + 2} lists {outermost} outermost calls against {wanted}")
+		if waits 'waits'
+			waiting = waiting + 1
+		end 'waits' else 'runs'
+			alone = alone + 1
+		end 'runs'
+	end 'seeds'
+	if waiting == 0 or alone == 0 then panic("fuzz: {waiting} overflowing programs wait and {alone} do not")
+end 'an overflow counts one more runtime call below main exactly where its program uses async'
+
+test 'more than half of the programs hold a wait section, and about a third of them a loop section as well'
+	var waits = 0 as Count
+	var loops = 0 as Count
+	var serviced = 0 as Count
+	for seed in 0 upto drawnChains 'seeds'
+		let source = generateStacks(seed).source.clone()
+		if source.contains("wrong waits") then waits = waits + 1
+		if not source.contains("wrong loop") then continue 'seeds'
+		if not source.contains("wrong waits") then panic("fuzz: seed {seed} loops and holds no wait section")
+		loops = loops + 1
+		if source.contains("spawn Spinner") then serviced = serviced + 1
+	end 'seeds'
+	if waits < drawnChains / 2 or waits > drawnChains * 7 / 10 then panic("fuzz: {waits} programs of {drawnChains} wait")
+	if loops < drawnChains / 4 or loops > drawnChains * 2 / 5 then panic("fuzz: {loops} programs of {drawnChains} loop")
+	if serviced < loops / 3 or serviced > loops * 2 / 3 then panic("fuzz: {serviced} programs of {loops} loop in services")
+end 'more than half of the programs hold a wait section, and about a third of them a loop section as well'
+
+function requirePanicAt(source String, line Count, message String)
+	let lines = source.split("\n")
+	let held = try lines.get(try line - 1 otherwise panic("fuzz: a panic at line 0")) otherwise panic("fuzz: a panic at line {line} of {lines.count()}")
+	if not held.contains("panic(\"{message}\")") then panic("fuzz: line {line} is {held}, not the panic of {message}")
+end 'requirePanicAt'
+
+// requireBoolsApart panics where the bools of a signature, two or more, are all alike.
+function requireBoolsApart(bools StringList, seed Count)
+	if bools.count() < 2 then return
+	if not bools.contains(kwTrue) or not bools.contains(kwFalse) then panic("fuzz: seed {seed} draws {bools.count()} bools that are all alike")
+end 'requireBoolsApart'
+
+test 'no two integers, floats or Strings of a signature are alike, its bools are not all alike, and 0 is rare'
+	var zeros = 0 as Count
+	var edges = StringList.create(0)
+	for seed in 0 upto drawnSignatures 'seeds'
+		var writer = StacksWriter.new(seed)
+		var seen = StringList.create(0)
+		var bools = StringList.create(0)
+		for argument in drawnArguments(writer, number: 1) 'arguments'
+			for leaf in argument.leaves 'leaves'
+				if leaf.literal == kwTrue or leaf.literal == kwFalse 'bool'
+					bools.push(leaf.literal.clone())
+					continue 'leaves'
+				end 'bool'
+				if seen.contains(leaf.literal) then panic("fuzz: seed {seed} passes {leaf.literal} twice")
+				seen.push(leaf.literal.clone())
+				if leaf.literal == "0" then zeros = table.successor(zeros)
+				let named = leaf.literal.endsWith(".min") or leaf.literal.endsWith(".max")
+				if named and not edges.contains(leaf.literal) then edges.push(leaf.literal.clone())
+			end 'leaves'
+		end 'arguments'
+		requireBoolsApart(bools, seed: seed)
+	end 'seeds'
+	if zeros == 0 or zeros > drawnSignatures / 5 then panic("fuzz: {zeros} zeros in {drawnSignatures} signatures")
+	if edges.count() != integerEdges then panic("fuzz: {edges.count()} ends of a range are drawn of {integerEdges}")
+end 'no two integers, floats or Strings of a signature are alike, its bools are not all alike, and 0 is rare'
+
+test 'no two numbers that a loop advances begin alike, and its bools do not all turn alike'
+	for seed in 0 upto drawnSignatures 'seeds'
+		var writer = StacksWriter.new(seed)
+		var begun = StringList.create(0)
+		var bools = StringList.create(0)
+		for (at, running) in drawnRunnings(writer).enumerated() 'runnings'
+			if at == 0 then continue 'runnings'
+			if not running.isSummed() 'bool'
+				bools.push(running.initial.clone())
+				continue 'runnings'
+			end 'bool'
+			let start = "{running.base}.0" if running.isFloat() else "{running.base}"
+			if running.base == 0 then panic("fuzz: seed {seed} begins p{at} at 0, as the round begins")
+			if begun.contains(start) then panic("fuzz: seed {seed} begins two variables at {start}")
+			begun.push(start)
+		end 'runnings'
+		requireBoolsApart(bools, seed: seed)
+	end 'seeds'
+end 'no two numbers that a loop advances begin alike, and its bools do not all turn alike'
+
+// parameterNames are the names of the parameters in the first line of source that begins with head, in the order it takes them.
+function parameterNames(source String, head String) returns String
+	for line in source.split("\n") 'lines'
+		if not line.startsWith(head) then continue 'lines'
+		let parameters = try line.cutPrefix("{head}(") otherwise panic("fuzz: {line} takes no parameters")
+		var names = StringList.create(0)
+		for part in parameters.split(", ") 'parts'
+			let words = part.split(" ")
+			let name = try words.get(0) otherwise panic("fuzz: a parameter with no name in {line}")
+			if name.startsWith("p") then names.push(name.clone())
+		end 'parts'
+		return names.joined(separator: " ")
+	end 'lines'
+	panic("fuzz: no line of the program begins with {head}")
+end 'parameterNames'
+
+test 'a section takes its arguments in another order than its callee, so that a callee that misplaces them is not undone'
+	for seed in 0 upto drawnChains 'seeds'
+		var writer = StacksWriter.new(seed)
+		callSection(writer, number: 1, doors: waitlessDoors())
+		let source = writer.lines.joined(separator: "\n")
+		let section = parameterNames(source, head: "function section1")
+		var declared = StringList.create(0)
+		for at in 0 upto section.split(" ").count() 'parameters'
+			declared.push("p{at}")
+		end 'parameters'
+		if section == declared.joined(separator: " ") then panic("fuzz: seed {seed} takes {section} in the order of its callee")
+	end 'seeds'
+end 'a section takes its arguments in another order than its callee, so that a callee that misplaces them is not undone'

@@ -1,0 +1,463 @@
+// The stacks generator writes programs that a native run is judged on by the truth they carry: what they print, how they end
+// and the names of the failing thread's calls, each computed from what the generator drew (Csmith's design), so no program
+// is judged by the interpreter. A program runs its sections, prints one line and then ends as its seed says (StacksEnding):
+// clean, by a panic under a chain of calls, or by running out of main's stack. Each function a chain or a section reaches is
+// reached through a door (StacksDoor), and each frame of a chain is of a kind whose name in a trace a spec case pins.
+
+// StacksDoor is a way a function reaches the next.
+enum StacksDoor
+	directCall
+	methodCall
+	functionValue
+	closureCall
+	interfaceValue
+	asyncAwait
+
+	// plainCallee is whether the function reached through the door is a plain function, the one kind that a chain writes a
+	// closure in.
+	function plainCallee() returns bool
+		return match self 'door'
+			directCall or
+			functionValue or
+			closureCall or
+			asyncAwait gives true
+			methodCall or
+			interfaceValue gives false
+		end 'door'
+	end 'plainCallee'
+end 'StacksDoor'
+
+typealias StacksDoors = Array with StacksDoor
+
+// StacksEnding is how a program ends: a seed's is its remainder by their count, so that consecutive seeds reach each.
+enum StacksEnding
+	cleanExit
+	panicThrough
+	stackOverflow
+end 'StacksEnding'
+
+// StacksEnd is how a run of a program ends.
+export union StacksEnd
+	exitsClean
+	panicsAt(line Count, message String)
+	panicsInLibrary(file String, message String)
+	overflows
+end 'StacksEnd'
+
+// StacksCall is a line of the failing thread's calls: a call's name, or the calls left out of the middle of a long list.
+export union StacksCall
+	named(name String)
+	leftOut
+end 'StacksCall'
+
+export typealias StacksCalls = Array with StacksCall
+
+// StacksProgram is a program and the truth of its run.
+export type StacksProgram
+	export var source as String
+	export var stdout as String
+	export var ending as StacksEnd
+	// calls are the failing thread's, innermost first, and none for a clean exit.
+	export var calls as StacksCalls
+
+	static function make(consumes source String, consumes stdout String, consumes ending StacksEnd, consumes calls StacksCalls) returns StacksProgram
+		return StacksProgram{source: source, stdout: stdout, ending: ending, calls: calls}
+	end 'make'
+end 'StacksProgram'
+
+// StacksCallee is a function that a door reaches: what it and the types a door writes around it are named, and what it takes
+// and gives. stem names the function and its method, and prefix begins the names of its types.
+type StacksCallee
+	var stem as String
+	var prefix as String
+	var number as Count
+	var names as StringList
+	var types as StringList
+	var result as String
+
+	static function make(consumes stem String, consumes prefix String, number Count, consumes names StringList, consumes types StringList, consumes result String) returns StacksCallee
+		return StacksCallee{stem: stem, prefix: prefix, number: number, names: names, types: types, result: result}
+	end 'make'
+
+	function functionName() returns String
+		return "{stem}{number}"
+	end 'functionName'
+
+	// holderName, stepperName, implementingName and applyName are what the types and the function that a door writes around a
+	// callee are named.
+	function holderName() returns String
+		return "{prefix}Box{number}"
+	end 'holderName'
+
+	function stepperName() returns String
+		return "{prefix}Stepper{number}"
+	end 'stepperName'
+
+	function implementingName() returns String
+		return "{prefix}Impl{number}"
+	end 'implementingName'
+
+	function applyName() returns String
+		return "apply{prefix}{number}"
+	end 'applyName'
+
+	// parameters are the declarations of what the function takes.
+	function parameters() returns String
+		return paired(names, values: types, between: " ", bareFirst: false)
+	end 'parameters'
+end 'StacksCallee'
+
+// chainCallee is the frame of that number of a chain, which takes and gives an Amount.
+function chainCallee(number Count) returns StacksCallee
+	return StacksCallee.make("step", prefix: "", number: number, names: ["n"], types: ["Amount"], result: "Amount")
+end 'chainCallee'
+
+// paired is each name with the value at its place, between them, as the lists of a signature and of a call are written.
+// bareFirst leaves the first value without its name, which is how a call writes its first argument.
+function paired(names StringList, values StringList, between String, bareFirst bool) returns String
+	var written = StringList.create(0)
+	for (at, value) in values.enumerated() 'values'
+		let name = try names.get(at) otherwise panic("fuzz: a value with no name")
+		written.push(value.clone() if bareFirst and at == 0 else "{name}{between}{value}")
+	end 'values'
+	return written.joined(separator: ", ")
+end 'paired'
+
+// A trace lists a thread's innermost tracedEndCalls calls and its outermost tracedEndCalls (the runtime's traceEndCalls),
+// and counts among the outermost the runtime's calls below main, which it does not name: mainRuntimeCalls of them where main
+// runs on the process's own thread, and greenMainRuntimeCalls where the program waits, which runs main as a green thread.
+let tracedEndCalls = 50 as Count
+
+let mainRuntimeCalls = 3 as Count
+
+let greenMainRuntimeCalls = 4 as Count
+
+let maxChainFrames = 4 as Count
+
+// maxOverflowCallers bounds the callers of the recursion, main among them.
+let maxOverflowCallers = 4 as Count
+
+// A chain passes one value down, an Amount that the innermost frame refuses: past every Small, and so past the end of every
+// word that an out-of-range read is of.
+let largestSmall = 10 as Count
+
+let largestAmount = 1000 as Count
+
+let panicWords = StringArray from ["no room", "refused", "out of step", "bad draw"]
+
+let libraryReadPercent = 50 as Count
+
+let stringsFile = "strings.maxon"
+
+let byteReadMessage = "string byte position out of bounds"
+
+let printedBeforeEnding = "before the end"
+
+// chainCalls are the names of a panic under the chain of doors, the first of which main takes: the frames from the innermost
+// out, each with what its door put between it and its caller, as far as the first `async`, whose callee is the first call of
+// its green thread.
+function chainCalls(doors StacksDoors) returns StacksCalls
+	var calls = StacksCalls.create(0)
+	var number = doors.count()
+	while number > 0 'frames'
+		let door = try doors.get(number - 1) otherwise panic("fuzz: a chain has no door {number}")
+		calls.push(namedCall(frameName(door, number: number)))
+		if door == StacksDoor.asyncAwait then return calls
+		let between = betweenFrames(door, number: number, caller: callerName(doors, number: number - 1))
+		if between.isSome() then calls.push(namedCall(between.clone().unwrap()))
+		number = number - 1
+	end 'frames'
+	calls.push(namedCall("main"))
+	return calls
+end 'chainCalls'
+
+// betweenFrames is what a door puts between the frame of that number, which it reaches, and its caller, or none.
+function betweenFrames(door StacksDoor, number Count, caller String) returns Option with String
+	return match door 'door'
+		closureCall gives Option.some("{caller}$fn0")
+		interfaceValue gives Option.some(chainCallee(number).applyName())
+		directCall or
+		methodCall or
+		functionValue or
+		asyncAwait gives Option.none
+	end 'door'
+end 'betweenFrames'
+
+// callerName is the name of the frame of that number in the chain of doors, main being 0.
+function callerName(doors StacksDoors, number Count) returns String
+	if number == 0 then return "main"
+	let door = try doors.get(number - 1) otherwise panic("fuzz: a chain has no door {number}")
+	return frameName(door, number: number)
+end 'callerName'
+
+// frameName is what the frame of that number, reached through door, is named within its module.
+function frameName(door StacksDoor, number Count) returns String
+	let frame = chainCallee(number)
+	return match door 'door'
+		methodCall gives "{frame.holderName()}.{frame.stem}"
+		interfaceValue gives "{frame.implementingName()}.{frame.stem}"
+		directCall or
+		functionValue or
+		closureCall or
+		asyncAwait gives frame.functionName()
+	end 'door'
+end 'frameName'
+
+function namedCall(name String) returns StacksCall
+	return StacksCall.named("{ast.rootQualifier}::{name}")
+end 'namedCall'
+
+// overflowCalls are the names of a main stack run out by a recursion under callers calls, main among them: the recursion's
+// innermost calls, those left out, its outermost and the callers, innermost first. waits is whether the program waits.
+function overflowCalls(callers Count, waits bool) returns StacksCalls
+	let runtimeCalls = greenMainRuntimeCalls if waits else mainRuntimeCalls
+	let outermost = try tracedEndCalls - runtimeCalls - callers otherwise panic("fuzz: {callers} callers leave no call of the recursion")
+	var calls = StacksCalls.create(0)
+	for _ in 0 upto tracedEndCalls 'innermost'
+		calls.push(namedCall("descend"))
+	end 'innermost'
+	calls.push(StacksCall.leftOut)
+	for _ in 0 upto outermost 'outermost'
+		calls.push(namedCall("descend"))
+	end 'outermost'
+	var launch = table.predecessor(callers)
+	while launch > 0 'launches'
+		calls.push(namedCall("launch{launch}"))
+		launch = launch - 1
+	end 'launches'
+	calls.push(namedCall("main"))
+	return calls
+end 'overflowCalls'
+
+// StacksWriter is a program as far as it is written.
+type StacksWriter
+	var rand as Rand
+	var lines as StringList
+	// waits says that the program waits, so the runtime runs its main as a green thread.
+	var waits as bool
+	// declared are the names of the declarations that are written once however often they are wanted.
+	var declared as StringList
+	// opening are the statements of main before its ending, and said the lines that they print.
+	var opening as StringList
+	var said as StringList
+
+	static function new(seed Count) returns Self
+		return Self{rand: Rand.new(seed), lines: StringList.create(0), waits: false, declared: StringList.create(0), opening: StringList.create(0), said: StringList.create(0)}
+	end 'new'
+
+	function declare(mutates self, declaration StringList)
+		if lines.count() > 0 then lines.push("")
+		lines.append(declaration.clone())
+	end 'declare'
+
+	// declareOnce writes declaration, which declares name, unless name is declared.
+	function declareOnce(mutates self, name String, declaration StringList)
+		if declared.contains(name) then return
+		declared.push(name.clone())
+		self.declare(declaration)
+	end 'declareOnce'
+
+	function typealiasOf(mutates self, name String, range String)
+		self.declareOnce(name, declaration: ["{kwTypealias} {name} = int({range})"])
+	end 'typealiasOf'
+
+	// declareLevel declares Level, the range of what a program counts up: the levels of a recursion and what they sum to, and
+	// the sleepers of a wait.
+	function declareLevel(mutates self)
+		self.typealiasOf("Level", range: "0 {kwTo} i64.max")
+	end 'declareLevel'
+
+	function mainOf(mutates self, consumes body StringList)
+		var statements = opening.clone()
+		statements.push(printedText(printedBeforeEnding))
+		statements.append(body)
+		statements.push("{kwReturn} 0")
+		self.declare(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: statements))
+	end 'mainOf'
+
+	// calleeBehind declares callee with body as its statements, as the kind of function that door reaches.
+	function calleeBehind(mutates self, door StacksDoor, callee StacksCallee, consumes body StringList)
+		let signature = "({callee.parameters()}) {kwReturns} {callee.result}"
+		match door 'door'
+			directCall or
+			functionValue or
+			closureCall then self.plainFunction(callee, signature: signature, body: body)
+			asyncAwait then self.sleepingFunction(callee, signature: signature, leading: ["sleep(1)"], body: body)
+			methodCall then self.holderType(callee.holderName(), header: "{kwType} {callee.holderName()}", method: "{kwFunction} {callee.stem}{signature}", label: callee.stem, body: body)
+			interfaceValue then self.interfaceCallee(callee, signature: signature, body: body)
+		end 'door'
+	end 'calleeBehind'
+
+	function plainFunction(mutates self, callee StacksCallee, signature String, consumes body StringList)
+		self.declare(block("{kwFunction} {callee.functionName()}{signature}", label: callee.functionName(), body: body))
+	end 'plainFunction'
+
+	// The body of an `async` call is refused unless it yields (E3073), which leading does by sleeping.
+	function sleepingFunction(mutates self, callee StacksCallee, signature String, leading StringList, body StringList)
+		waits = true
+		var statements = leading.clone()
+		statements.append(body.clone())
+		self.plainFunction(callee, signature: signature, body: statements)
+	end 'sleepingFunction'
+
+	// holderType declares a type of one method, whose header is method and statements body.
+	function holderType(mutates self, name String, header String, method String, label String, body StringList)
+		var members = StringList.create(0)
+		members.push("{kwVar} unused {kwAs} bool")
+		members.push("")
+		members.append(block("{kwStatic} {kwFunction} create() {kwReturns} {name}", label: "create", body: ["{kwReturn} {name}{openBrace}unused: false{closeBrace}"]))
+		members.push("")
+		members.append(block(method, label: label, body: body.clone()))
+		self.declare(block(header, label: name, body: members))
+	end 'holderType'
+
+	function interfaceCallee(mutates self, callee StacksCallee, signature String, body StringList)
+		let stepper = callee.stepperName()
+		let implementing = callee.implementingName()
+		let apply = callee.applyName()
+		let method = "{kwFunction} {callee.stem}{signature}"
+		self.declare(block("{kwInterface} {stepper}", label: stepper, body: [method.clone()]))
+		self.holderType(implementing, header: "{kwType} {implementing} {kwImplements} {stepper}", method: method, label: callee.stem, body: body)
+		let forward = "{kwReturn} stepper.{callee.stem}({paired(callee.names, values: callee.names, between: ": ", bareFirst: true)})"
+		self.declare(block("{kwFunction} {apply}(stepper {stepper}, {callee.parameters()}) {kwReturns} {callee.result}", label: apply, body: [forward]))
+	end 'interfaceCallee'
+
+	// drawnDoor is a door for the next frame of a chain from a caller, whose closure, which only a plain function of a chain is
+	// written with, no spec case pins the name of in a method.
+	function drawnDoor(mutates self, callerPlain bool) returns StacksDoor
+		var doors = StacksDoors.create(0)
+		for door in StacksDoor.allCases 'doors'
+			if door != StacksDoor.closureCall or callerPlain then doors.push(door)
+		end 'doors'
+		return self.oneOfDoors(doors)
+	end 'drawnDoor'
+
+	function oneOfDoors(mutates self, doors StacksDoors) returns StacksDoor
+		return try doors.get(rand.intn(doors.count())) otherwise panic("fuzz: a draw past the doors")
+	end 'oneOfDoors'
+
+	function drawnChain(mutates self) returns StacksDoors
+		var doors = StacksDoors.create(0)
+		var callerPlain = true
+		for _ in 0 upto rand.atLeast(1, extra: maxChainFrames) 'frames'
+			let door = self.drawnDoor(callerPlain)
+			doors.push(door)
+			callerPlain = door.plainCallee()
+		end 'frames'
+		return doors
+	end 'drawnChain'
+
+	// panicProgram writes a chain of calls, and in it the frames' declarations from the outermost in, and gives its truth.
+	function panicProgram(mutates self) returns StacksProgram
+		let doors = self.drawnChain()
+		let value = rand.atLeast(table.successor(largestSmall), extra: largestAmount - largestSmall)
+		let inLibrary = rand.chance(libraryReadPercent)
+		let word = try panicWords.get(rand.intn(panicWords.count())) otherwise panic("fuzz: a draw past the words")
+		let message = "{word} at frame {doors.count()}"
+		let refusal = "{kwTry} n {kwAs} Small {kwOtherwise} panic({quoted(message)})"
+		self.typealiasOf("Amount", range: "0 {kwTo} {largestAmount}")
+		self.typealiasOf("Small", range: "0 {kwTo} {largestSmall}")
+		for (at, door) in doors.enumerated() 'frames'
+			let number = table.successor(at as Count)
+			var body = StringList.create(0)
+			if number < doors.count() 'calls'
+				let next = doors.get(number)
+				body = forwardedCall(next, callee: chainCallee(number + 1), arguments: ["n"])
+			end 'calls' else if inLibrary 'reads'
+				body.push("{kwLet} text = {quoted(word)}")
+				body.push("{kwReturn} text.byteAt(n {kwAs} stdlib.Count) {kwAs} Amount")
+			end 'reads' else 'checks'
+				body.push("{kwLet} small = {refusal}")
+				body.push("{kwReturn} small {kwAs} Amount")
+			end 'checks'
+			self.calleeBehind(door, callee: chainCallee(number), body: body)
+		end 'frames'
+		let first = try doors.get(0) otherwise panic("fuzz: a chain of no door")
+		var statements = callLines(first, callee: chainCallee(1), arguments: ["{value}"], into: "reached")
+		statements.push(printed("reached"))
+		self.mainOf(statements)
+		var ending = StacksEnd.panicsInLibrary(stringsFile, message: byteReadMessage)
+		if not inLibrary then ending = StacksEnd.panicsAt(self.lineOf(refusal), message: message)
+		return self.finished(ending, calls: chainCalls(doors))
+	end 'panicProgram'
+
+	// The outermost calls of the trace are counted by frames, so a caller that the inliner copied into its own would leave one
+	// more call of the recursion in them. It copies none of these: they take no argument and add to what their call gives, and it
+	// copies a body only where a loop holds its call, a constant argument decides something in it or nothing follows its calls
+	// (chooseStraight, chooseBody, isThin), nor the recursion itself.
+	function overflowProgram(mutates self) returns StacksProgram
+		let callers = rand.atLeast(1, extra: maxOverflowCallers)
+		self.declareLevel()
+		self.declare(block("{kwFunction} descend(depth Level) {kwReturns} Level", label: "descend", body: ["{kwReturn} {kwTry} descend({kwTry} depth + 1 {orOutOfRange()}) + 1 {orOutOfRange()}"]))
+		for launch in 1 upto callers 'launches'
+			let next = "launch{launch + 1}()" if launch + 1 < callers else "descend(0)"
+			self.declare(block("{kwFunction} launch{launch}() {kwReturns} Level", label: "launch{launch}", body: ["{kwReturn} {kwTry} {next} + 1 {orOutOfRange()}"]))
+		end 'launches'
+		let entry = "launch1()" if callers > 1 else "descend(0)"
+		self.mainOf(["{kwLet} reached = {entry}", printed("reached")])
+		return self.finished(StacksEnd.overflows, calls: overflowCalls(callers, waits: waits))
+	end 'overflowProgram'
+
+	function cleanProgram(mutates self) returns StacksProgram
+		self.mainOf(StringList.create(0))
+		return self.finished(StacksEnd.exitsClean, calls: StacksCalls.create(0))
+	end 'cleanProgram'
+
+	// lineOf is the line, counted from 1, of the one statement that holds text.
+	function lineOf(text String) returns Count
+		for (at, line) in lines.enumerated() 'lines'
+			if line.contains(text) then return table.successor(at as Count)
+		end 'lines'
+		panic("fuzz: no line of the program holds {text}")
+	end 'lineOf'
+
+	function finished(consumes ending StacksEnd, consumes calls StacksCalls) returns StacksProgram
+		var stdout = said.clone()
+		stdout.push(printedBeforeEnding)
+		return StacksProgram.make("{lines.joined(separator: "\n")}\n", stdout: "{stdout.joined(separator: "\n")}\n", ending: ending, calls: calls)
+	end 'finished'
+end 'StacksWriter'
+
+// callLines are the statements by which a function reaches callee through door with arguments, leaving what it gives in the
+// local named into.
+function callLines(door StacksDoor, callee StacksCallee, arguments StringList, into String) returns StringList
+	let written = paired(callee.names, values: arguments, between: ": ", bareFirst: true)
+	return match door 'door'
+		directCall gives ["{kwLet} {into} = {callee.functionName()}({written})"]
+		methodCall gives ["{kwLet} {into} = {callee.holderName()}.create().{callee.stem}({written})"]
+		functionValue gives ["{kwLet} hop = {callee.functionName()}", "{kwLet} {into} = hop({arguments.joined(separator: ", ")})"]
+		closureCall gives ["{kwLet} hop = {closureOf(callee)}", "{kwLet} {into} = hop({arguments.joined(separator: ", ")})"]
+		interfaceValue gives ["{kwLet} {into} = {callee.applyName()}({callee.implementingName()}.create(), {paired(callee.names, values: arguments, between: ": ", bareFirst: false)})"]
+		asyncAwait gives ["{kwLet} waiting = {kwAsync} {callee.functionName()}({written})", "{kwLet} {into} = {kwAwait} waiting"]
+	end 'door'
+end 'callLines'
+
+// forwardedCall is the body of a function that gives what callee, reached through door with arguments, gives it.
+function forwardedCall(door StacksDoor, callee StacksCallee, arguments StringList) returns StringList
+	var body = callLines(door, callee: callee, arguments: arguments, into: "reached")
+	body.push("{kwReturn} reached")
+	return body
+end 'forwardedCall'
+
+// closureOf is a closure that passes what it is given to callee.
+function closureOf(callee StacksCallee) returns String
+	var given = StringList.create(0)
+	for at in 0 upto callee.names.count() 'parameters'
+		given.push("a{at}")
+	end 'parameters'
+	return "{kwFunction}({paired(given, values: callee.types, between: " ", bareFirst: false)}) {kwGives} {callee.functionName()}({paired(callee.names, values: given, between: ": ", bareFirst: true)})"
+end 'closureOf'
+
+// generateStacks writes the program of the seed and its truth.
+export function generateStacks(seed Count) returns StacksProgram
+	var writer = StacksWriter.new(seed)
+	writeSections(writer)
+	let endings = StacksEnding.allCases
+	let place = try seed mod endings.count() otherwise panic("fuzz: no ending to choose")
+	let ending = try endings.get(place) otherwise panic("fuzz: a remainder past the endings")
+	return match ending 'ending'
+		cleanExit gives writer.cleanProgram()
+		panicThrough gives writer.panicProgram()
+		stackOverflow gives writer.overflowProgram()
+	end 'ending'
+end 'generateStacks'

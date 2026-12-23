@@ -7,7 +7,7 @@
 # runner refuses it otherwise. A workflow that only another calls (workflow_call) has no run of its own and is neither. It reads the
 # files through tools/scripts/lib/workflow-facts.sh, the verdict's own reader; a layout it cannot read fails, naming the file. Run
 # on the repository's workflows, it also runs itself on workflows that must be refused, and holds the nightly fuzz's jobs to their
-# measured times (tools/fuzzshards/times.tsv).
+# measured times (tools/fuzzshards/times.tsv), and to uploading all their shards wrote when a fuzz step hits its own bound.
 #
 # Usage: tools/scripts/test-workflows.sh [<workflows directory>|--fresh-clone]
 
@@ -217,6 +217,49 @@ expect_services_fuzz_times() {
 	[ "$actual" = "$expected" ] || fail "self-test, $label: the problems are '$actual', not '$expected'"
 }
 
+# The problems of the fuzz jobs of <workflow>, the text of one, one a line. A night that runs long must end at the fuzz step's own
+# bound, under the job's, and upload FUZZ_OUT whole, which holds what the shards had logged and kept: fuzzshards writes
+# failures/ only when the last shard has ended.
+fuzz_artifact_problems() {
+	printf '%s\n' "$1" | awk '
+		function report() {
+			if (job == "") return
+			if (step_minutes == "" || step_minutes + 0 >= job_minutes + 0) print job ": its fuzz step has no timeout-minutes under the job\x27s, whose bound would cancel the upload"
+			if (out == "") print job ": its fuzz step names no FUZZ_OUT"
+			else if (uploaded != out) print job ": it uploads \x27" uploaded "\x27 and not its FUZZ_OUT whole, \x27" out "\x27"
+			if (condition != "failure()") print job ": its upload is not under if: failure()"
+		}
+		/^jobs:[ ]*$/ { in_jobs = 1; next }
+		in_jobs && /^  [A-Za-z0-9_-]+:[ ]*$/ {
+			report()
+			name = $1; sub(/:$/, "", name)
+			job = (name ~ /^fuzz(-|$)/) ? name : ""
+			job_minutes = step_minutes = out = uploaded = condition = step = ""
+			next
+		}
+		job == "" { next }
+		/^    timeout-minutes:/ { job_minutes = $2 }
+		/^      - / { step = $0 }
+		step ~ /name: Fuzz$/ && /^        timeout-minutes:/ { step_minutes = $2 }
+		step ~ /name: Fuzz$/ && /^          FUZZ_OUT:/ { out = $0; sub(/^ *FUZZ_OUT: */, "", out) }
+		step ~ /uses: actions\/upload-artifact@/ && /^        if:/ { condition = $0; sub(/^ *if: */, "", condition) }
+		step ~ /uses: actions\/upload-artifact@/ && /^          path:/ { uploaded = $0; sub(/^ *path: */, "", uploaded) }
+		END { report() }'
+}
+
+# The problems of a nightly of one fuzz job of 100 minutes, whose fuzz step is bounded at <minutes> and writes to `out`, and
+# whose upload is of <path> under <condition>, must be <expected>, or none.
+expect_fuzz_artifact() {
+	local label="$1" minutes="$2" condition="$3" path="$4" expected="$5" actual
+	actual="$(fuzz_artifact_problems "$(printf '%s\n' "jobs:" "  fuzz:" "    timeout-minutes: 100" "    steps:" "      - name: Fuzz" \
+		"        timeout-minutes: $minutes" "        env:" "          FUZZ_OUT: out" "      - uses: actions/upload-artifact@v6" \
+		"        if: $condition" "        with:" "          path: $path" "  verdict:" "    timeout-minutes: 5")")"
+	case "$actual" in
+		"$expected"*) [ -n "$expected" ] || [ -z "$actual" ] || fail "self-test, $label: refused: $actual" ;;
+		*) fail "self-test, $label: the problems are '$actual', not '$expected'" ;;
+	esac
+}
+
 # Runs this script on a directory of <workflow name> with <jobs>, before its job verdict, and a workflow_run workflow listing it;
 # the run must fail, saying <refusal>.
 expect_refused() {
@@ -277,6 +320,15 @@ if [ $# -eq 0 ]; then
 	done <<<"$(fuzz_time_problems "$(tr -d '\r' <tools/fuzzshards/times.tsv)" "$(workflow_lanes .github/workflows/nightly-fuzz.yml)" \
 		"$(tools/scripts/targets/matrix.sh list target native roles=nightly-fuzz)" \
 		"$(services_fuzz_jobs .github/workflows/nightly-fuzz.yml)" "$(tools/scripts/targets/matrix.sh list target native roles=services)")"
+
+	expect_fuzz_artifact "a bounded step that uploads all it wrote" 90 "failure()" out ""
+	expect_fuzz_artifact "an upload of the failures alone" 90 "failure()" out/failures "fuzz: it uploads 'out/failures' and not its FUZZ_OUT whole, 'out'"
+	expect_fuzz_artifact "a step bound no lower than the job's" 100 "failure()" out "fuzz: its fuzz step has no timeout-minutes under the job's"
+	expect_fuzz_artifact "an upload that a failed step leaves out" 90 "success()" out "fuzz: its upload is not under if: failure()"
+
+	while IFS= read -r problem; do
+		[ -z "$problem" ] || fail ".github/workflows/nightly-fuzz.yml: $problem"
+	done <<<"$(fuzz_artifact_problems "$(tr -d '\r' <.github/workflows/nightly-fuzz.yml)")"
 
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
 	gate_cap="$(sed -n 's/^ *cap=\([0-9][0-9]*\)[ ]*$/\1/p' .github/workflows/ci.yml)"

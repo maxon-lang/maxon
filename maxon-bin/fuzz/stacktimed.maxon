@@ -1,0 +1,300 @@
+// The sections that only a program which waits holds. A wait section ends many sleeps at once and folds what the sleepers
+// give, in the order it started them. A loop section spins in coroutines or in services, and on main, for long past the
+// monitor's time slice, each round passing values that the loop advances apart from one another to a callee that checks the
+// relations among them, which no optimizer proves, so a stop that loses a register leaves them broken. What either gives is
+// computed in closed form.
+
+// loopSectionsPercent is how often a program whose sections use `async` holds a loop section, whose loops take far longer
+// than the rest of a program does.
+let loopSectionsPercent = 55
+
+// serviceLoopsPercent is how often a loop section's loops run in services. The coroutines of one caller are one strand, so
+// their loops run one after another; each service is a strand of its own, so the workers run their loops at the same time.
+let serviceLoopsPercent = 50
+
+let minNaps = 16 as Count
+
+let maxNaps = 256 as Count
+
+let maxDurations = 3 as Count
+
+let maxNapMillis = 12 as Count
+
+let maxNapFactor = 1000 as Count
+
+function waitSection(mutates w StacksWriter, number Count)
+	let naps = w.rand.atLeast(minNaps, extra: maxNaps - minNaps + 1)
+	let durations = w.rand.atLeast(1, extra: maxDurations)
+	let factor = w.rand.atLeast(1, extra: maxNapFactor)
+	let added = w.rand.intn(maxNapFactor)
+	let overflow = orOutOfRange()
+	w.declareLevel()
+	let worth = StacksCallee.make("worth", prefix: "Worth", number: number, names: ["index"], types: ["Level"], result: "Level")
+	let worthDoor = w.oneOfDoors(waitlessDoors())
+	w.calleeBehind(worthDoor, callee: worth, body: ["{kwReturn} {kwTry} index * {factor} + {added} {overflow}"])
+	var sleeping = StringList.create(0)
+	sleeping.push("{kwVar} millis = {w.rand.atLeast(1, extra: maxNapMillis)} {kwAs} Milliseconds")
+	for duration in 1 upto durations 'durations'
+		sleeping.push("{kwIf} index mod {durations} == {duration} {kwThen} millis = {w.rand.atLeast(1, extra: maxNapMillis)}")
+	end 'durations'
+	sleeping.push("sleep(millis)")
+	let nap = StacksCallee.make("nap", prefix: "Nap", number: number, names: ["index"], types: ["Level"], result: "Level")
+	w.sleepingFunction(nap, signature: "({nap.parameters()}) {kwReturns} {nap.result}", leading: sleeping, body: forwardedCall(worthDoor, callee: worth, arguments: ["index"]))
+	w.declare(["{kwTypealias} Nap{number}Promise = Promise {kwWith} Level"])
+	w.declare(["{kwTypealias} Naps{number} = Array {kwWith} Nap{number}Promise"])
+	// The sleeper at index i, counted from 0, gives factor * i + added, and counts i + 1 times in the fold.
+	let weighted = try factor * ((naps - 1) * naps * (naps + 1) / 3) + added * (naps * (naps + 1) / 2) otherwise panic("fuzz: a fold past memory")
+	var section = StringList.create(0)
+	section.push("{kwVar} waiting = Naps{number}.create(0)")
+	section.push("{kwVar} index = 0 {kwAs} Level")
+	section.append(block("{kwWhile} index < {naps} 'naps'", label: "naps", body: ["waiting.push({kwAsync} {nap.functionName()}(index))", "index = index + 1"]))
+	section.push("{kwVar} place = 0 {kwAs} Level")
+	section.push("{kwVar} folded = 0 {kwAs} Level")
+	section.append(block("{kwFor} waited {kwIn} waiting.drain() 'waits'", label: "waits", body: ["place = {kwTry} place + 1 {overflow}", "folded = {kwTry} folded + place * ({kwAwait} waited) {overflow}"]))
+	section.push("{kwIf} folded != {weighted} {kwThen} {printedText("wrong waits {number}")}")
+	sectionLine(w, body: section, line: "waits {number} ok")
+	declareSection(w, number: number, names: StringList.create(0), arguments: StacksArguments.create(0), body: section)
+end 'waitSection'
+
+let minAsyncLoops = 2 as Count
+
+let maxAsyncLoops = 6 as Count
+
+let maxLoopStride = 7 as Count
+
+let maxLoopBase = 1000 as Count
+
+let loopBoolPercent = 10 as Count
+
+// loopRounds is how many rounds a loop makes: about 50 ms of them or more on a desktop processor, several of the monitor's
+// time slices, and few enough that each float sum of a loop is a whole number that a double holds exactly.
+let loopRounds = 5000000 as Count
+
+// loopIntegers are the integers that a loop advances, each wide enough for its base and its strides over the rounds of a loop.
+function loopIntegers() returns StacksTypes
+	return [StacksType.s32, StacksType.u32, StacksType.s64] as StacksTypes
+end 'loopIntegers'
+
+// StacksRunning is a value that a loop holds in a variable and advances each round, and what a callee given it computes of
+// it: the value expected of the round, unless it is the round itself. A bool is in neither sum.
+type StacksRunning
+	var written as StacksType
+	var initial as String
+	var step as String
+	var wanted as Option with String
+	var base as Count
+	var stride as Count
+	var descends as bool
+
+	static function make(written StacksType, consumes initial String, consumes step String, consumes wanted Option with String, base Count, stride Count, descends bool) returns StacksRunning
+		return StacksRunning{written: written, initial: initial, step: step, wanted: wanted, base: base, stride: stride, descends: descends}
+	end 'make'
+
+	function isFloat() returns bool
+		return written.scalar() == StacksScalar.float
+	end 'isFloat'
+
+	function isSummed() returns bool
+		return written.scalar() != StacksScalar.boolean
+	end 'isSummed'
+end 'StacksRunning'
+
+typealias StacksRunnings = Array with StacksRunning
+
+// runningRound is p0, the round itself.
+function runningRound() returns StacksRunning
+	return StacksRunning.make(StacksType.round, initial: "0 {kwAs} {StacksType.round.written()}", step: "p0 = p0 + 1", wanted: Option.none, base: 0, stride: 1, descends: false)
+end 'runningRound'
+
+function drawnRunningBool(mutates w StacksWriter, mutates signature StacksSignature, at Count) returns StacksRunning
+	let initial = signature.boolLiteral(w)
+	// The variable is true in the rounds of this parity.
+	let parity = 0 as Count if initial == kwTrue else 1 as Count
+	return StacksRunning.make(StacksType.boolean, initial: initial, step: "p{at} = {kwNot} p{at}", wanted: Option.some("p0 mod 2 == {parity}"), base: 0, stride: 0, descends: false)
+end 'drawnRunningBool'
+
+// drawnBase is the value that a loop's variable begins at, written before suffix: above 0, where the round begins, and unlike
+// that of every other variable of the signature that is written so.
+function drawnBase(mutates w StacksWriter, mutates signature StacksSignature, suffix String) returns Count
+	var base = w.rand.atLeast(1, extra: maxLoopBase)
+	while signature.holds("{base}{suffix}") 'taken'
+		base = table.successor(base)
+	end 'taken'
+	_ = signature.taken("{base}{suffix}")
+	return base
+end 'drawnBase'
+
+function drawnRunningInteger(mutates w StacksWriter, mutates signature StacksSignature, at Count) returns StacksRunning
+	let types = loopIntegers()
+	let drawn = try types.get(w.rand.intn(types.count())) otherwise panic("fuzz: a draw past the integers")
+	declareType(w, written: drawn)
+	let base = drawnBase(w, signature: signature, suffix: "")
+	let stride = w.rand.atLeast(1, extra: maxLoopStride)
+	let descends = drawn.isSigned() and w.rand.chance(negativePercent)
+	let sign = "-" if descends else "+"
+	return StacksRunning.make(drawn, initial: "{base} {kwAs} {drawn.written()}", step: "p{at} = {kwTry} p{at} {sign} {stride} {orOutOfRange()}", wanted: Option.some("{base} {sign} (p0 {kwAs} Signed) * {stride}"), base: base, stride: stride, descends: descends)
+end 'drawnRunningInteger'
+
+function drawnRunningFloat(mutates w StacksWriter, mutates signature StacksSignature, at Count) returns StacksRunning
+	declareType(w, written: StacksType.real)
+	let base = drawnBase(w, signature: signature, suffix: ".0")
+	let stride = w.rand.atLeast(1, extra: maxLoopStride)
+	let real = StacksType.real.written()
+	return StacksRunning.make(StacksType.real, initial: "{base}.0 {kwAs} {real}", step: "p{at} = p{at} + {stride}.0", wanted: Option.some("(p0 {kwAs} {real}) * {stride}.0 + {base}.0"), base: base, stride: stride, descends: false)
+end 'drawnRunningFloat'
+
+// drawnRunnings are what one loop holds, p0 first: the floats and the others of a signature, at least one float.
+function drawnRunnings(mutates w StacksWriter) returns StacksRunnings
+	let total = w.rand.atLeast(minArguments, extra: maxArguments - minArguments + 1)
+	let others = try total - 1 otherwise panic("fuzz: a signature of no argument")
+	let floats = max(1 as Count, min(drawnFloats(w, total: total), others))
+	var runnings = StacksRunnings.create(0)
+	var signature = StacksSignature.new()
+	runnings.push(runningRound())
+	for at in w.rand.shuffled(others) 'runnings'
+		let place = runnings.count()
+		if at < floats 'float'
+			runnings.push(drawnRunningFloat(w, signature: signature, at: place))
+		end 'float' else if w.rand.chance(loopBoolPercent) 'bool'
+			runnings.push(drawnRunningBool(w, signature: signature, at: place))
+		end 'bool' else 'integer'
+			runnings.push(drawnRunningInteger(w, signature: signature, at: place))
+		end 'integer'
+	end 'runnings'
+	return runnings
+end 'drawnRunnings'
+
+// loopSum is the sum over the rounds of the floats, or of the integers, that a loop holds: each is its base, plus or minus its
+// stride a round.
+function loopSum(runnings StacksRunnings, floats bool) returns String
+	var ascending = 0 as Count
+	var descending = 0 as Count
+	let pairs = loopRounds * (loopRounds - 1) / 2
+	for running in runnings 'runnings'
+		if not running.isSummed() or running.isFloat() != floats then continue 'runnings'
+		let strides = try running.stride * pairs otherwise panic("fuzz: a sum past memory")
+		ascending = try ascending + running.base * loopRounds otherwise panic("fuzz: a sum past memory")
+		if running.descends 'down'
+			descending = try descending + strides otherwise panic("fuzz: a sum past memory")
+		end 'down' else 'up'
+			ascending = try ascending + strides otherwise panic("fuzz: a sum past memory")
+		end 'up'
+	end 'runnings'
+	let sum = "-{descending - ascending}" if descending > ascending else "{ascending - descending}"
+	return "{sum}.0" if floats else sum
+end 'loopSum'
+
+// declareTurn declares the callee of a loop, which gives the sums of its integers and of its floats and whether every
+// relation among what it was given holds, printing each that does not.
+function declareTurn(mutates w StacksWriter, door StacksDoor, turn StacksCallee, runnings StacksRunnings, loop Count)
+	var body = StringList.create(0)
+	body.push("{kwVar} held = {kwTrue}")
+	var integers = StringList.create(0)
+	var floats = StringList.create(0)
+	var wide = false
+	for (at, running) in runnings.enumerated() 'runnings'
+		if running.isSummed() 'summed'
+			if running.isFloat() 'float'
+				floats.push("p{at}")
+			end 'float' else 'integer'
+				integers.push("(p{at} {kwAs} Signed)")
+				if running.written.isWide() then wide = true
+			end 'integer'
+		end 'summed'
+		if not running.wanted.isSome() then continue 'runnings'
+		var given = "p{at}"
+		var wanted = running.wanted.clone().unwrap()
+		if running.isSummed() and not running.isFloat() 'widened'
+			body.push("{kwLet} w{at} = {wanted}")
+			given = "(p{at} {kwAs} Signed)"
+			wanted = "w{at}"
+		end 'widened'
+		body.append(block("{kwIf} {given} != ({wanted}) 'bad{at}'", label: "bad{at}", body: [printedText("wrong loop {loop} parameter {at}"), "held = {kwFalse}"]))
+	end 'runnings'
+	var whole = integers.joined(separator: " + ")
+	// Only a sum that holds an S64 can leave Signed: the round and every narrower integer together do not.
+	if wide then whole = "{kwTry} {whole} {orOutOfRange()}"
+	body.push("{kwReturn} ({whole}, {floats.joined(separator: " + ")}, held)")
+	w.calleeBehind(door, callee: turn, body: body)
+end 'declareTurn'
+
+// declareLoop declares loop number loop of a section, whose function reached reaches and which calls through one of doors, and
+// gives the comparison of what it gives, held in the local named got, with what it must.
+function declareLoop(mutates w StacksWriter, section Count, loop Count, reached StacksDoor, doors StacksDoors, got String) returns String
+	let door = w.oneOfDoors(doors)
+	let runnings = drawnRunnings(w)
+	let names = placedNames("p", count: runnings.count())
+	var types = StringList.create(0)
+	for running in runnings 'types'
+		types.push(running.written.written())
+	end 'types'
+	let turn = StacksCallee.make("turn{section}x", prefix: "Turn{section}x", number: loop, names: names.clone(), types: types, result: "(Signed, Real, bool)")
+	let named = "{section}x{loop}"
+	declareTurn(w, door: door, turn: turn, runnings: runnings, loop: loop)
+	let overflow = orOutOfRange()
+	var body = StringList.create(0)
+	for (at, running) in runnings.enumerated() 'declarations'
+		body.push("{kwVar} p{at} = {running.initial}")
+	end 'declarations'
+	body.push("{kwVar} total = 0 {kwAs} Signed")
+	body.push("{kwVar} weight = 0.0 {kwAs} Real")
+	var round = callLines(door, callee: turn, arguments: names, into: "given")
+	round.push("{kwIf} {kwNot} given.2 {kwThen} {kwBreak} 'rounds'")
+	round.push("total = {kwTry} total + given.0 {overflow}")
+	round.push("weight = weight + given.1")
+	for running in runnings 'steps'
+		round.push(running.step.clone())
+	end 'steps'
+	body.append(block("{kwWhile} p0 < {loopRounds} 'rounds'", label: "rounds", body: round))
+	body.push("{kwReturn} (total, weight)")
+	let spin = StacksCallee.make("spin{section}x", prefix: "Spin{section}x", number: loop, names: StringList.create(0), types: StringList.create(0), result: "(Signed, Real)")
+	w.calleeBehind(reached, callee: spin, body: body)
+	return "{kwIf} {got}.0 != {loopSum(runnings, floats: false)} {kwOr} {got}.1 != {loopSum(runnings, floats: true)} {kwThen} {printedText("wrong loop {named}")}"
+end 'declareLoop'
+
+// servicedDoors are the doors of a loop that a message runs, whose call the check of E3221 must see: it refuses one through a
+// function value or through an interface that does not require service.
+function servicedDoors() returns StacksDoors
+	return [StacksDoor.directCall, StacksDoor.methodCall] as StacksDoors
+end 'servicedDoors'
+
+// declareSpinner declares the service whose message runs the function of that loop, and gives its name.
+function declareSpinner(mutates w StacksWriter, section Count, loop Count) returns String
+	let name = "Spinner{section}x{loop}"
+	w.holderType(name, header: "{kwService} {name}", method: "{kwExport} {kwFunction} spin() {kwReturns} (Signed, Real)", label: "spin", body: ["{kwReturn} spin{section}x{loop}()"])
+	return name
+end 'declareSpinner'
+
+// loopSection writes loops in coroutines or in services, and one on main: each of the others is started before main's loop
+// runs, and awaited after it.
+function loopSection(mutates w StacksWriter, number Count)
+	declareType(w, written: StacksType.round)
+	w.typealiasOf("Signed", range: "i64.min {kwTo} i64.max")
+	let others = w.rand.atLeast(minAsyncLoops, extra: maxAsyncLoops - minAsyncLoops + 1)
+	let serviced = w.rand.chance(serviceLoopsPercent)
+	var started = StringList.create(0)
+	var awaited = StringList.create(0)
+	for loop in 0 upto others 'others'
+		let reached = StacksDoor.directCall if serviced else StacksDoor.asyncAwait
+		let comparison = declareLoop(w, section: number, loop: loop, reached: reached, doors: servicedDoors() if serviced else waitlessDoors(), got: "got{loop}")
+		if serviced 'service'
+			started.push("{kwLet} spinner{loop} = {kwSpawn} {declareSpinner(w, section: number, loop: loop)}.create()")
+			started.push("{kwLet} spinning{loop} = {kwTry} spinner{loop}.handle.spin() {kwOtherwise} panic({quoted("no send")})")
+		end 'service' else 'coroutine'
+			started.push("{kwLet} spinning{loop} = {kwAsync} spin{number}x{loop}()")
+		end 'coroutine'
+		awaited.push("{kwLet} got{loop} = {kwAwait} spinning{loop}")
+		awaited.push(comparison)
+		if serviced 'ends'
+			awaited.push("spinner{loop}.handle.shutdown()")
+			awaited.push("spinner{loop}.wait()")
+		end 'ends'
+	end 'others'
+	let onMain = declareLoop(w, section: number, loop: others, reached: StacksDoor.directCall, doors: waitlessDoors(), got: "ran")
+	var section = started.clone()
+	section.push("{kwLet} ran = spin{number}x{others}()")
+	section.push(onMain)
+	section.append(awaited.clone())
+	sectionLine(w, body: section, line: "loops {number} ok")
+	declareSection(w, number: number, names: StringList.create(0), arguments: StacksArguments.create(0), body: section)
+end 'loopSection'

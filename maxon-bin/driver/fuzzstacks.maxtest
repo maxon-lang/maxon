@@ -1,0 +1,80 @@
+// The stacks lane's judge, on runs written by hand against a program of its generator.
+
+let judgedBuild = "0123456789abcdef"
+
+// judgedCode is the code of a build that the hand-written traces are of.
+function judgedCode() returns LinkedCode
+	return LinkedCode.make(judgedBuild, bytes: 4096)
+end 'judgedCode'
+
+// firstPanicking is the program of the first seed that panics at a line of its own.
+function firstPanicking() returns fuzz.StacksProgram
+	for seed in 0 upto 100 'seeds'
+		let program = fuzz.generateStacks(seed)
+		match program.ending 'ending'
+			panicsAt then return fuzz.generateStacks(seed)
+			exitsClean or
+			panicsInLibrary or
+			overflows then continue 'seeds'
+		end 'ending'
+	end 'seeds'
+	panic("fuzz: no seed panics at a line of its own")
+end 'firstPanicking'
+
+// traceNaming is a trace of the build whose one thread's calls are those the lines state.
+function traceNaming(stated StringArray) returns String
+	return "stack trace, build {judgedBuild}\nmain thread: 0x1\nmain thread:{callLines(stated)}\n"
+end 'traceNaming'
+
+function faultOfRun(program fuzz.StacksProgram, code Count, stdout String, stderr String) returns String
+	let out = ProgramOutput.make(TerminationStatus.exited(try code as ExitInt otherwise panic("fuzz: no exit code {code}")), stdout: stdout.clone(), stderr: stderr.clone())
+	let fault = stacksRunFault(out, program: program, code: judgedCode())
+	if not fault.isSome() then return "agrees"
+	return fault.clone().unwrap()
+end 'faultOfRun'
+
+test 'a run of a stacks program is judged by its exit code, output, panic line and calls'
+	let program = firstPanicking()
+	let stated = statedCalls(program.calls)
+	let panicLine = stacksPanicLine(program.ending)
+	let stderr = "{panicLine}{traceNaming(stated)}"
+	let agreeing = faultOfRun(program, code: 2, stdout: program.stdout, stderr: stderr)
+	if agreeing != "agrees" then panic("fuzz: a run that agrees is judged: {agreeing}")
+	let exited = faultOfRun(program, code: 0, stdout: program.stdout, stderr: stderr)
+	if not exited.contains("exit code 0 against 2") then panic("fuzz: another exit code is judged: {exited}")
+	let printed = faultOfRun(program, code: 2, stdout: "", stderr: stderr)
+	if not printed.contains("standard output is") then panic("fuzz: other output is judged: {printed}")
+	let said = faultOfRun(program, code: 2, stdout: program.stdout, stderr: "panic at p.maxon:1: other\n{traceNaming(stated)}")
+	if not said.contains("standard error beside its traces") then panic("fuzz: another panic line is judged: {said}")
+	let silent = faultOfRun(program, code: 2, stdout: program.stdout, stderr: panicLine)
+	if not silent.contains("holds 0 traces") then panic("fuzz: a run with no trace is judged: {silent}")
+	var other = stated.clone()
+	other.push(statedCall("export::other"))
+	let renamed = faultOfRun(program, code: 2, stdout: program.stdout, stderr: "{panicLine}{traceNaming(other)}")
+	if not renamed.contains("names other calls") then panic("fuzz: a trace naming another call is judged: {renamed}")
+	let leaked = faultOfRun(program, code: 2, stdout: program.stdout, stderr: "{stderr}{leakMessage}\n")
+	if not leaked.contains("live heap boxes") then panic("fuzz: a leak is judged: {leaked}")
+end 'a run of a stacks program is judged by its exit code, output, panic line and calls'
+
+test 'a program of the stacks generator that panics is built, run under each worker count and judged to agree'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.stacks
+	let shared = nativeRuntime(options)
+	let program = firstPanicking()
+	var tally = FuzzTally.new()
+	let fault = try stacksFault(shared, program: program, pins: options.pins, tally: tally) otherwise panic("fuzz: the program writes no output")
+	if fault.isSome() or tally.overrunReport.isSome() then panic("fuzz: the program is faulted or ran past its deadline")
+	process.ended()
+end 'a program of the stacks generator that panics is built, run under each worker count and judged to agree'
+
+test 'the stacks lane is chosen by its flag, always runs natively, takes --sanitize and refuses --native'
+	requireFlagChooses(commandline.fuzzStacksFlag, lane: FuzzLane.stacks)
+	if not FuzzLane.stacks.runsNatively() then panic("fuzz: the stacks lane runs no executable")
+	if FuzzLane.stacks.libraryFile().isSome() then panic("fuzz: the programs of the stacks lane start with a library")
+	if readRefused(["fuzz", commandline.fuzzStacksFlag, "{commandline.fuzzCountFlag}3"], sanitizes: false) then panic("fuzz: --stacks alone is refused")
+	if readRefused(["fuzz", commandline.fuzzStacksFlag], sanitizes: true) then panic("fuzz: --stacks --sanitize is refused")
+	if not readRefused(["fuzz", commandline.fuzzStacksFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --stacks --native is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzStacksFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --stacks --native --sanitize is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzStacksFlag, commandline.fuzzSplitsFlag], sanitizes: false) then panic("fuzz: --stacks --splits is read as a run")
+end 'the stacks lane is chosen by its flag, always runs natively, takes --sanitize and refuses --native'

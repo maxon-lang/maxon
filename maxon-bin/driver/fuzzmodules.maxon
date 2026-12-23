@@ -82,8 +82,8 @@ end 'formsFault'
 
 // pushExecutableFault adds how the executable of one form differs from the interpreter's run of it, and is whether it ran.
 // The executable is built into the build cache at cache where there is one.
-function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, cache Option with String, mutates faults ast.StringList) returns bool throws ast.OutputRefusal
-	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: judged.outcome, pins: options.pins, cache: cache)
+function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, cache Option with String, mutates faults ast.StringList, mutates tally FuzzTally) returns bool throws ast.OutputRefusal
+	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: judged.outcome, pins: options.pins, tally: tally, cache: cache)
 	if check.mismatch != "" then faults.push("the executable of the {form} and the interpreter differ: {check.mismatch}")
 	return check.ran
 end 'pushExecutableFault'
@@ -205,10 +205,11 @@ function differingOffset(one ByteArray, other ByteArray) returns Option with Cou
 end 'differingOffset'
 
 // executableEnding is how a run of the executable at exe ended.
-function executableEnding(exe String, pins HashPins) returns String
-	return match consumes executedGenerated(exe, pins: pins, serial: 0) 'run'
+function executableEnding(exe String, pins HashPins, mutates tally FuzzTally) returns String
+	return match consumes executedGenerated(exe, pins: pins, serial: 0, environment: StringArray.create(0), tally: tally) 'run'
 		ran(out) gives "ends with exit code {target.exitCodeOf(out.status)} and the output:\n{out.stdout}"
 		noOutput(why, _) gives "gives no output: {why}"
+		overran gives "runs past its deadline of {testRunDeadlineMs} ms"
 	end 'run'
 end 'executableEnding'
 
@@ -233,13 +234,14 @@ function endingFault(consumes fault String, mutates faults ast.StringList) retur
 end 'endingFault'
 
 // editedEnding is how the run of the executable of the edited program, at exe, ended, or none where it ended with a defect, which it
-// adds to faults. The ending of the program before the edit is one too where the edit has it print otherwise, since a copy of what
+// adds to faults, or overran, which tally holds. The ending of the program before the edit is one too where the edit has it print otherwise, since a copy of what
 // was there before would not show with it, and any other where it has not.
-function editedEnding(exe String, named String, prints bool, before ProgramEnding, pins HashPins, mutates faults ast.StringList) returns Option with ProgramEnding
+function editedEnding(exe String, named String, prints bool, before ProgramEnding, pins HashPins, mutates faults ast.StringList, mutates tally FuzzTally) returns Option with ProgramEnding
 	var out as ProgramOutput
-	match consumes executedGenerated(exe, pins: pins, serial: 0) 'run'
+	match consumes executedGenerated(exe, pins: pins, serial: 0, environment: StringArray.create(0), tally: tally) 'run'
 		ran(wrote) then out = wrote
 		noOutput(why, _) then return endingFault("the executable of the {named}: {why}", faults: faults)
+		overran then return Option.none
 	end 'run'
 	let defect = runDefect(out)
 	if defect.isSome() then return endingFault("the {named}: {defect.unwrap()}", faults: faults)
@@ -253,7 +255,7 @@ end 'editedEnding'
 // judgeWarmBuild adds why the split program after an edit fails the seed, and gives how its run ended, or none where it fails. The
 // build of it on directory's cache, which holds what the builds of the programs before it put there, takes modules from it and
 // builds others again, and its executable and its sidecar are byte for byte those built with no cache.
-function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count, before ProgramEnding, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList) returns Option with ProgramEnding
+function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count, before ProgramEnding, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally) returns Option with ProgramEnding
 	let named = "{editedForm} {number} ({edited.kind.name})"
 	let mark = faults.count()
 	var warmOptions = nativeOptions(shared, lane: options.lane)
@@ -261,10 +263,10 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	warmOptions.metrics = directory.emptiedMetrics()
 	let warm = directory.executable(warmBuildName)
 	var warmErrs = diag.ErrorList.create(0)
-	buildGenerated(shared, program: edited.program, output: warm, options: warmOptions, errs: warmErrs)
+	_ = buildGenerated(shared, program: edited.program, output: warm, options: warmOptions, errs: warmErrs)
 	let clean = directory.executable(cleanBuildName)
 	var cleanErrs = diag.ErrorList.create(0)
-	buildGenerated(shared, program: edited.program, output: clean, options: nativeOptions(shared, lane: options.lane), errs: cleanErrs)
+	_ = buildGenerated(shared, program: edited.program, output: clean, options: nativeOptions(shared, lane: options.lane), errs: cleanErrs)
 	if cleanErrs.count() > 0 'refused'
 		return endingFault("the {named} is refused where the {splitForm} is accepted: {joinErrors(cleanErrs)}", faults: faults)
 	end 'refused'
@@ -277,7 +279,7 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	let cleanBytes = builtBytes(clean)
 	let offset = differingOffset(warmBytes, other: cleanBytes)
 	if offset.isSome() 'differ'
-		faults.push("the warm and the clean build of the {named} differ, first at offset {offset.unwrap()}: the warm executable has {warmBytes.count()} bytes and the clean one {cleanBytes.count()}.\nThe warm executable {executableEnding(warm, pins: options.pins)}\nwhere the clean one {executableEnding(clean, pins: options.pins)}")
+		faults.push("the warm and the clean build of the {named} differ, first at offset {offset.unwrap()}: the warm executable has {warmBytes.count()} bytes and the clean one {cleanBytes.count()}.\nThe warm executable {executableEnding(warm, pins: options.pins, tally: tally)}\nwhere the clean one {executableEnding(clean, pins: options.pins, tally: tally)}")
 		return Option.none
 	end 'differ'
 	let sidecarOffset = differingOffset(builtBytes(mxdbg.sidecarPathOf(warm)), other: builtBytes(mxdbg.sidecarPathOf(clean)))
@@ -285,19 +287,19 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	directory.settle()
 	warmOptions.verifiesCache = true
 	var verifyErrs = diag.ErrorList.create(0)
-	buildGenerated(shared, program: edited.program, output: directory.executable(verifiedBuildName), options: warmOptions, errs: verifyErrs)
+	_ = buildGenerated(shared, program: edited.program, output: directory.executable(verifiedBuildName), options: warmOptions, errs: verifyErrs)
 	if verifyErrs.count() > 0 then faults.push("the build of the {named} that verifies the cache is refused: {joinErrors(verifyErrs)}")
 	directory.settle()
-	let ending = editedEnding(clean, named: named, prints: edited.prints, before: before, pins: options.pins, faults: faults)
+	let ending = editedEnding(clean, named: named, prints: edited.prints, before: before, pins: options.pins, faults: faults, tally: tally)
 	if faults.count() > mark then return Option.none
 	return ending
 end 'judgeWarmBuild'
 
 // judgeWarmBuilds is judgeWarmBuild of the split program after each of edits in turn, up to the first that fails; split is its run.
-function judgeWarmBuilds(options FuzzOptions, edits EditedPrograms, split GeneratedRun, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList)
+function judgeWarmBuilds(options FuzzOptions, edits EditedPrograms, split GeneratedRun, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally)
 	var before = ProgramEnding.make(split.exitCode, stdout: split.stdout)
 	for (at, edited) in edits.enumerated() 'edits'
-		match consumes judgeWarmBuild(options, edited: edited, number: table.successor(at as Count), before: before, directory: directory, shared: shared, faults: faults) 'ending'
+		match consumes judgeWarmBuild(options, edited: edited, number: table.successor(at as Count), before: before, directory: directory, shared: shared, faults: faults, tally: tally) 'ending'
 			some(ending) then before = ending
 			none then return
 		end 'ending'
@@ -320,12 +322,12 @@ function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, li
 	if not options.native then return
 	var directory = try WarmDirectory.make(shared, seed: seed)
 	var faults = ast.StringList.create(0)
-	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, cache: Option.some(directory.cache()), faults: faults)
-	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, cache: Option.none, faults: faults)
+	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, cache: Option.some(directory.cache()), faults: faults, tally: tally)
+	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, cache: Option.none, faults: faults, tally: tally)
 	if faults.count() == 0 'alike'
 		if splitRan and twinRan then tally.countCompared(forms.split.outcome)
 		directory.settle()
-		judgeWarmBuilds(options, edits: programs.edits, split: forms.split.outcome, directory: directory, shared: shared, faults: faults)
+		judgeWarmBuilds(options, edits: programs.edits, split: forms.split.outcome, directory: directory, shared: shared, faults: faults, tally: tally)
 		if faults.count() == 0 then tally.countWarmBuild()
 	end 'alike'
 	directory.removed()

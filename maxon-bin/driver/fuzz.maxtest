@@ -231,7 +231,8 @@ test 'a warm build of an edited modules program that takes nothing from the buil
 	var directory = try WarmDirectory.make(run.shared, seed: seed) otherwise panic("fuzz: the warm directory cannot be made")
 	var faults = ast.StringList.create(0)
 	// Nothing was built into the directory's cache, so the warm build finds it empty.
-	judgeWarmBuilds(run.options, edits: programs.edits, split: split.outcome, directory: directory, shared: run.shared, faults: faults)
+	var tally = FuzzTally.new()
+	judgeWarmBuilds(run.options, edits: programs.edits, split: split.outcome, directory: directory, shared: run.shared, faults: faults, tally: tally)
 	directory.removed()
 	run.process.ended()
 	let wrong = joinedFaults(faults)
@@ -584,7 +585,7 @@ test 'every lane is chosen by its own flag, and the lane with no flag by none'
 			if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: the flag {lane.flag().unwrap()} does not choose its lane")
 		end 'flagged'
 	end 'lanes'
-	if flagged != 8 then panic("fuzz: {flagged} lanes have a flag, not 8")
+	if flagged != 9 then panic("fuzz: {flagged} lanes have a flag, not 9")
 	if laneOfFlag(commandline.fuzzNativeFlag).isSome() then panic("fuzz: --native chooses a lane")
 end 'every lane is chosen by its own flag, and the lane with no flag by none'
 
@@ -967,6 +968,9 @@ function plantedRun(record String, count Count, arguments StringArray, limits Wo
 	return try watchedRun(sleeper, arguments: arguments, record: record, count: count, limits: limits)
 end 'plantedRun'
 
+// noPlantedSeed is a number no planted run has a seed of.
+let noPlantedSeed = 0 as Count
+
 // PlantedWorkers stand for a supervisor's workers. Each records its seeds as a worker does and, at a seed planted for a death
 // or a hang, runs a program of the system that does that; a worker with none gives its counts.
 type PlantedWorkers implements ChunkWorkers
@@ -977,10 +981,21 @@ type PlantedWorkers implements ChunkWorkers
 	var unwritten as Count
 	var hangs as Count
 	var overtaken as Count
+	// starves is the seed whose worker never ends while it has other seeds to run, and ends when it has that one alone.
+	var starves as Count
 
 	static function of(library String, dies Count, unwritten Count, hangs Count, overtaken Count) returns PlantedWorkers
-		return PlantedWorkers{library: library.clone(), dies: dies, unwritten: unwritten, hangs: hangs, overtaken: overtaken}
+		return PlantedWorkers{library: library.clone(), dies: dies, unwritten: unwritten, hangs: hangs, overtaken: overtaken, starves: noPlantedSeed}
 	end 'of'
+
+	static function starving(library String, seed Count) returns PlantedWorkers
+		return PlantedWorkers{library: library.clone(), dies: noPlantedSeed, unwritten: noPlantedSeed, hangs: noPlantedSeed, overtaken: noPlantedSeed, starves: seed}
+	end 'starving'
+
+	// starvingThenDying has the worker of seed overrun with other seeds to run, and die when it has that one alone.
+	static function starvingThenDying(library String, seed Count) returns PlantedWorkers
+		return PlantedWorkers{library: library.clone(), dies: seed, unwritten: noPlantedSeed, hangs: noPlantedSeed, overtaken: noPlantedSeed, starves: seed}
+	end 'starvingThenDying'
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
 		if not isMarkedRecord(options.record) then panic("fuzz: a worker was given a record that its supervisor did not make")
@@ -991,8 +1006,8 @@ type PlantedWorkers implements ChunkWorkers
 				return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
 			end 'unwritten'
 			_ = writtenAndRecorded(options, seed: seed, library: library)
+			if seed == hangs or (seed == starves and count > 1) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 			if seed == dies then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
-			if seed == hangs then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 			// The race of a watch and a worker that moves on, which no run of a real one can be made to meet.
 			if seed > first and seed == table.successor(overtaken) then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(overtaken), outlived: "")
 		end 'seeds'
@@ -1027,11 +1042,12 @@ test 'a seed whose worker dies or hangs is named, its program is kept, and the s
 	let stale = FilePath.joinedSpelling(options.keep, name: "seed5.maxon")
 	keepFile(stale, text: "")
 	var tally = FuzzTally.new()
+	options.count = 9
 	let started = Clock.nowMs()
-	if not runChunk(options, workers: workers, first: 1, count: 9, tally: tally) then panic("fuzz: the chunk was given up")
+	if not ranSeeds(options, workers: workers, tally: tally) then panic("fuzz: the chunk was given up")
 	let took = Clock.elapsedMs(started)
 	if took >= plantedAcceptedMs as DurationMs then panic("fuzz: the chunk took {took} ms, so its hung worker was not ended at the limit of a seed")
-	if tally.failures != 3 or tally.accepted != 6 then panic("fuzz: {tally.failures} seeds failed and {tally.accepted} ran, of 3 planted and 6 others")
+	if tally.failures != 3 or tally.accepted != 6 or tally.slow != 0 then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.slow} were slow, of 3 planted, 6 others and none")
 	for seed in [2, 4] 'planted'
 		let program = seedPrograms(options, seed: seed, library: library).program.clone()
 		if keptText(options.keep, name: "seed{seed}.maxon") != program.onlyText() then panic("fuzz: the program of seed {seed} is not kept")
@@ -1045,13 +1061,152 @@ test 'a seed whose worker dies or hangs is named, its program is kept, and the s
 	process.ended()
 end 'a seed whose worker dies or hangs is named, its program is kept, and the seeds around it run'
 
+// OverrunRun is a run of the seeds 1 to count over planted workers: its tally, the code its summary ends it with, and the
+// directory it kept programs in.
+type OverrunRun
+	export var tally as FuzzTally
+	export var exit as ExitCode
+	export var kept as String
+
+	static function through(workers W, count Count) uses W returns OverrunRun where W implements ChunkWorkers
+		var process = TestProcess.start()
+		var options = FuzzOptions.new(process.options(checkoutHome()))
+		options.record = recordDirectory("overrun-record")
+		options.keep = recordDirectory("overrun-kept")
+		options.count = count
+		var tally = FuzzTally.new()
+		if not ranSeeds(options, workers: workers, tally: tally) then panic("fuzz: the run was given up")
+		let exit = fuzzSummary(tally, options: options)
+		removeKept(options.record)
+		process.ended()
+		return OverrunRun{tally: tally, exit: exit, kept: options.keep.clone()}
+	end 'through'
+
+	function has(name String) returns bool
+		return project.readTextFile(FilePath.joinedSpelling(kept, name: name)).isSome()
+	end 'has'
+
+	function requireCounts(failures Count, accepted Count, slow Count)
+		if tally.failures != failures or tally.accepted != accepted or tally.slow != slow then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.slow} were slow, of {failures}, {accepted} and {slow}")
+		if (exit == 0) != (failures == 0) then panic("fuzz: a run of {failures} failed seeds ends {exit}")
+	end 'requireCounts'
+end 'OverrunRun'
+
+// standardLibrary is the checkout's library of the main generator.
+function standardLibrary() returns String
+	let found = laneLibrary(checkoutHome(), lane: FuzzLane.standard)
+	if not found.isSome() then panic("fuzz: no library of the lane in the checkout")
+	return found.unwrap()
+end 'standardLibrary'
+
+test 'a seed whose worker overran and passes alone is slow, is kept as a timeout and fails nothing'
+	let library = standardLibrary()
+	var run = OverrunRun.through(PlantedWorkers.starving(library, seed: 2), count: 3)
+	run.requireCounts(0, accepted: 3, slow: 1)
+	if keptText(run.kept, name: "timeout2.maxon") != fuzz.generate(2, library: library).onlyText() then panic("fuzz: the program of the slow seed is not kept as a timeout")
+	if run.has("seed2.maxon") then panic("fuzz: a slow seed is kept as one that failed")
+	removeKept(run.kept)
+end 'a seed whose worker overran and passes alone is slow, is kept as a timeout and fails nothing'
+
+test 'a seed whose worker overran and then dies alone is a finding, and its program is kept'
+	let library = standardLibrary()
+	var run = OverrunRun.through(PlantedWorkers.starvingThenDying(library, seed: 2), count: 3)
+	run.requireCounts(1, accepted: 2, slow: 0)
+	if keptText(run.kept, name: "seed2.maxon") != fuzz.generate(2, library: library).onlyText() then panic("fuzz: the program of the failed seed is not kept")
+	removeKept(run.kept)
+end 'a seed whose worker overran and then dies alone is a finding, and its program is kept'
+
+// OverrunningWorkers stand for workers that run their seeds as a worker does, the executables of those from lowest to highest
+// running past their deadline in a worker of leastCount seeds or more. The worker of the seed dies ends with that seed in hand.
+type OverrunningWorkers implements ChunkWorkers
+	var library as String
+	var lowest as Count
+	var highest as Count
+	var leastCount as Count
+	var dies as Count
+
+	static function of(library String, lowest Count, highest Count, leastCount Count, dies Count = noPlantedSeed) returns OverrunningWorkers
+		return OverrunningWorkers{library: library.clone(), lowest: lowest, highest: highest, leastCount: leastCount, dies: dies}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		var tally = FuzzTally.new()
+		var output = ""
+		let past = try first + count otherwise panic("fuzz: the seeds pass the largest number")
+		for seed in first upto past 'seeds'
+			_ = writtenAndRecorded(options, seed: seed, library: library)
+			var one = FuzzTally.ofSeed(tally.failures)
+			if seed == dies then return WorkerRun.ofExit(output.clone(), said: "planted death")
+			if seed >= lowest and seed <= highest and count >= leastCount 'overruns'
+				_ = one.executableOverran("planted: timed out")
+			end 'overruns' else 'clean'
+				one.accepted = 1
+			end 'clean'
+			output = "{output}{settledSeed(options, seed: seed, one: one, tally: tally)}"
+		end 'seeds'
+		return WorkerRun.ofExit("{output}{tally.line()}\n", said: "")
+	end 'ranWorker'
+end 'OverrunningWorkers'
+
+test 'a seed whose executable overran and passes alone is slow, and one that overruns again is a finding'
+	let library = standardLibrary()
+	var passing = OverrunRun.through(OverrunningWorkers.of(library, lowest: 2, highest: 2, leastCount: 2), count: 8)
+	passing.requireCounts(0, accepted: 8, slow: 1)
+	if not passing.has("timeout2.maxon") or passing.has("seed2.maxon") then panic("fuzz: the program of a slow seed is kept as a timeout alone")
+	removeKept(passing.kept)
+	var failing = OverrunRun.through(OverrunningWorkers.of(library, lowest: 2, highest: 2, leastCount: 1), count: 8)
+	failing.requireCounts(1, accepted: 7, slow: 0)
+	if not failing.has("seed2.maxon") then panic("fuzz: the program of a seed that overran again is not kept")
+	removeKept(failing.kept)
+end 'a seed whose executable overran and passes alone is slow, and one that overruns again is a finding'
+
+test 'a seed that a dead worker had handed over as overrun is run again alone, not in a later chunk'
+	// Only the whole chunk overruns, so a seed that a later chunk runs again would be counted as one that never did.
+	var run = OverrunRun.through(OverrunningWorkers.of(standardLibrary(), lowest: 2, highest: 2, leastCount: 8, dies: 5), count: 8)
+	run.requireCounts(1, accepted: 7, slow: 1)
+	removeKept(run.kept)
+end 'a seed that a dead worker had handed over as overrun is run again alone, not in a later chunk'
+
+test 'the seeds of a worker past the bound of second runs are findings without one'
+	var run = OverrunRun.through(OverrunningWorkers.of(standardLibrary(), lowest: 1, highest: 6, leastCount: 2), count: 8)
+	run.requireCounts(1, accepted: 7, slow: 5)
+	if not run.has("seed6.maxon") or run.has("timeout6.maxon") or not run.has("timeout5.maxon") then panic("fuzz: the sixth seed alone is kept as a failed one")
+	removeKept(run.kept)
+end 'the seeds of a worker past the bound of second runs are findings without one'
+
+test 'an executable past its deadline is noted and faulted by no lane, and any other failure of its seed is judged at once'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.record = recordDirectory("noted-record")
+	var one = FuzzTally.ofSeed(0)
+	let unjudged = match consumes generatedExecution(ExecutableRun.timedOut("timed out"), exe: "program", tally: one) 'run'
+		overran gives true
+		ran(_) gives false
+		noOutput(_, _) gives false
+	end 'run'
+	if not unjudged then panic("fuzz: a run past its deadline is judged")
+	if not one.overrunReport.isSome() or one.overrunReport.clone().unwrap() != "program: timed out" then panic("fuzz: the run past its deadline is not noted")
+	one.failures = 1
+	var tally = FuzzTally.new()
+	if settledSeed(options, seed: 1, one: one, tally: tally) != "" or tally.failures != 1 then panic("fuzz: a seed that failed is handed to the supervisor as an overrun")
+	process.ended()
+end 'an executable past its deadline is noted and faulted by no lane, and any other failure of its seed is judged at once'
+
+test 'the line that fails a second run names what the first run overran'
+	let overrun = OverrunSeed.make(7, what: "the worker was ended")
+	let failed = secondRunLine("seed 7: the two differ", overrun: overrun)
+	if failed != "seed 7: the worker was ended, and run again alone: the two differ" then panic("fuzz: the line is {failed}")
+	if secondRunLine("seed 70: other", overrun: overrun) != "seed 70: other" then panic("fuzz: a line of another seed is changed")
+end 'the line that fails a second run names what the first run overran'
+
 test 'a worker that gives its counts and does not exit fails the run and no seed'
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.record = recordDirectory("lingering-record")
 	options.count = 2
 	var tally = FuzzTally.new()
-	if not runChunk(options, workers: LingeringWorkers.of(hungSeconds), first: 1, count: 2, tally: tally) then panic("fuzz: the chunk was given up")
+	var second = SecondRuns.new()
+	if not runChunk(options, workers: LingeringWorkers.of(hungSeconds), first: 1, count: 2, tally: tally, second: second) then panic("fuzz: the chunk was given up")
 	if tally.failures != 0 or tally.accepted != 2 or tally.unexited != 1 then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.unexited} workers did not exit, of 0, 2 and 1")
 	if fuzzSummary(tally, options: options) == 0 then panic("fuzz: a run whose worker did not exit passes")
 	removeKept(options.record)
