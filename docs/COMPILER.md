@@ -48,15 +48,16 @@ seed:
 .\tools\gate.ps1 build
 ```
 
-which `maxon run build` at the root starts as well (the task `build` of `maxon.maxtasks`), so that a fresh clone builds with only the
-release installed: the release compiles the task file alone, against its own library, and the task starts the launcher,
-`tools\gate.ps1 build` through Windows PowerShell by its path under `%SystemRoot%` on Windows and `/bin/sh tools/gate.sh build`
-elsewhere, takes no words, shows the launcher's output when it ends and exits with its code. The installed compiler compiles
-nothing of the tree. The release is the one that `tools/scripts/release-tag` names, which the gate's steps `driver files` and `driver tasks`
-install (`tools/scripts/fetch-seed.sh <tag> --output=.bootstrap/release/maxon`, once, into `.bootstrap/release/`, with its library beside
-it) and compile and run `maxon.maxtasks` with, and CI's job `fresh-clone` installs: the tree's compiler never compiles that file, so it
-keeps to what that release compiles, and it starts its children through the compiler's built-in `Subprocess`, whose output it prints
-when the child ends. A release cut that changes an API the file calls moves the file to the new spelling and the pin to that release.
+which `maxon run build` at the root starts as well. A fresh clone needs only the installed release to start the build.
+It compiles `maxon.maxtasks` alone against its own library. The `build` task takes no words and runs `tools\gate.ps1 build`
+through Windows PowerShell by its path under `%SystemRoot%` on Windows and `/bin/sh tools/gate.sh build` elsewhere.
+It exits with the launcher's code. The launcher, `npm` and `code` each inherit the calling task's standard output and
+standard error, so their messages appear as they write them.
+
+The gate's steps `driver files` and `driver tasks` compile and run `maxon.maxtasks` with the release that
+`tools/scripts/release-tag` names. They install it once with its library beside it
+(`tools/scripts/fetch-seed.sh <tag> --output=.bootstrap/release/maxon`). CI's job `fresh-clone` installs the same release.
+
 The launcher has the seed build `bin\c1.exe` against its release's library and C1 build `maxon-bin\.maxon\maxon.exe` against the tree's (it then removes `bin\c1.exe`): `maxon-bin/` compiled by itself, with today's code
 generator and runtime even where the seed's are older. It is the one compiler every command of the gate uses, and nothing makes it but
 that build through C1: a compiler the seed built alone would carry the release's runtime while every program it builds links the tree's.

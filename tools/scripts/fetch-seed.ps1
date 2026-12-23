@@ -199,7 +199,9 @@ function Get-FileDigest([string]$Path) {
 }
 
 function Install-ReleaseSeed([string]$ForTag) {
-	$archiveName = "maxon-$ForTag-$Target.zip"
+	# As in seed_archive_file, a release archive uses the version, while a seed keeps its whole tag.
+	$version = $ForTag -creplace '^v(?=[0-9])', ''
+	$archiveName = "maxon-$version-$Target.zip"
 	[void][IO.Directory]::CreateDirectory($bootstrap)
 	$work = Get-StageName (Join-Path $bootstrap 'fetch')
 	[void][IO.Directory]::CreateDirectory($work)

@@ -233,6 +233,66 @@ test 'the installed release checks the repository file of tasks and refuses a fi
 	if not failure.contains("E3004") or not failure.contains("is compiled by the installed release {release.tag}") then panic("the refusal read \"{failure}\"")
 end 'the installed release checks the repository file of tasks and refuses a file it cannot compile'
 
+let buildOutputLine = "building on stdout"
+
+let buildErrorLine = "building on stderr"
+
+let buildAcknowledged = 37 as ExitInt
+
+let buildResponseMs = 60000 as DurationMs
+
+// Only the acknowledgement can give the launcher its expected exit code, so seeing both lines after exit cannot pass.
+function acknowledgeBuild(mutates child StreamingSubprocess, mutates pump ChildPump, mutates output FedSession) throws sys.Failure
+	let started = Clock.nowMs()
+	while not output.said.contains(buildOutputLine) or not output.errors.contains(buildErrorLine) 'lines'
+		let event = pump.nextWithin(buildResponseMs, started: started, deadlineMs: buildResponseMs)
+		let stopped = output.took(event, until: Option.none)
+		if stopped.isSome() then throw sys.fail("before both launcher lines arrived the output {readEndText(stopped.unwrap())}")
+	end 'lines'
+	try child.writeStdin("continue\n") otherwise (e) 'unwritten'
+		throw sys.fail("cannot acknowledge the launcher: {e.displayReason()}")
+	end 'unwritten'
+	child.closeStdin()
+	let code = try child.wait(WaitDeadline.within(buildResponseMs as WaitDeadlineMs)) otherwise (e) 'unended'
+		throw sys.fail("cannot wait for the build task: {e.displayReason()}")
+	end 'unended'
+	if code != buildAcknowledged then throw sys.fail("the build task exited {code}, expected {buildAcknowledged}")
+end 'acknowledgeBuild'
+
+test 'the build task streams both launcher outputs before exit and returns its exit code'
+	let release = try compilers.installedRelease(repositoryRoot) otherwise (e) 'unavailable'
+		panic("build task: {e.text()}")
+	end 'unavailable'
+	let tasks = try sys.readText(FilePath.joinedSpelling(repositoryRoot, name: repositoryTasks)) otherwise panic("cannot read {repositoryTasks}")
+	#if os(Windows)
+		let launcher = "tools/gate.ps1"
+		let script = "[Console]::Out.WriteLine('{buildOutputLine}')\n[Console]::Error.WriteLine('{buildErrorLine}')\nif ([Console]::ReadLine() -eq 'continue') \{ exit {buildAcknowledged} \}\nexit 1\n"
+	#else
+		let launcher = "tools/gate.sh"
+		let script = "echo '{buildOutputLine}'\necho '{buildErrorLine}' >&2\nread -r reply && [ \"$reply\" = continue ] && exit {buildAcknowledged}\nexit 1\n"
+	#endif
+	let root = plainTree([repositoryTasks, launcher], texts: [tasks, script])
+	var child = try sys.spawned(root, env: sys.noEnvironment(), name: release.compiler, args: [runCommand, buildCommand]) otherwise (e) 'unstarted'
+		sys.removeTree(root)
+		panic("build task: {e.text()}")
+	end 'unstarted'
+	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
+		_ = child.endTree()
+		child.release()
+		sys.removeTree(root)
+		panic("build task: {e.displayReason()}")
+	end 'untaken'
+	var output = FedSession.new()
+	try acknowledgeBuild(child, pump: pump, output: output) otherwise (e) 'failed'
+		_ = child.endTree()
+		pump.release(child)
+		sys.removeTree(root)
+		panic("{release.tag} run build: {e.text()}\n{output.shown()}")
+	end 'failed'
+	pump.release(child)
+	sys.removeTree(root)
+end 'the build task streams both launcher outputs before exit and returns its exit code'
+
 let installTask = "a-install"
 
 let otherTask = "z-package"

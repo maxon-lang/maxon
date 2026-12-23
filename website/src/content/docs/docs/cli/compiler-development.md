@@ -22,7 +22,7 @@ maxon run build              # builds maxon-bin/.maxon/maxon (maxon.exe on Windo
 The installed `maxon` compiles none of the tree. `maxon run build`, a task of the root's `maxon.maxtasks`, starts the repository's
 launcher: `tools\gate.ps1 build` on Windows, through Windows PowerShell by its path under the Windows directory, and
 `tools/gate.sh build` on Linux and macOS. The launcher downloads the pinned seed from its public release and builds the compiler
-through it (below). The task shows the launcher's output when the build ends and exits with its code. Beyond the release and the
+through it (below). The task shows the launcher's output as it runs and exits with its code. Beyond the release and the
 clone it needs only the system's own tools: Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and
 macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 Linux and arm64 macOS; on arm64 Linux the
 launcher refuses, naming the host. CI's job `fresh-clone` holds this flow on each of those three: it installs that release,

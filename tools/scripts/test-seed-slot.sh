@@ -340,6 +340,11 @@ if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 		MAXON_DOWNLOAD_BASE="${ps_download_base:-$mirror_url}" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$ps_repo/tools/scripts/fetch-seed.ps1")" "$@"
 	}
 
+	mkdir -p "$mirror/v1.2.3"
+	cp "$work/dist-release/"* "$mirror/v1.2.3/"
+	ps_fetch v1.2.3 -Output ".bootstrap/release/maxon$exe_ext" || fail "fetch-seed.ps1 must fetch a release by version under its tag"
+	assert_file_contains "$ps_repo/.bootstrap/release/lib-v1.2.3-$host_target/maxon$exe_ext" "release-lib" "fetch-seed.ps1's staged release"
+
 	ps_fetch -IfStale > "$work/ps.log" 2>&1 || fail "fetch-seed.ps1 failed: $(cat "$work/ps.log")"
 	assert_file_contains "$ps_slot" "seed-lib-a" "fetch-seed.ps1's seed"
 	assert_eq "$(tr -d '\r\n' < "$ps_slot$SeedRecordSuffix")" "$tag_a $host_target" "fetch-seed.ps1's record"

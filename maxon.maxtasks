@@ -1,11 +1,7 @@
 // What `maxon run <task>` offers at the repository root. This file marks no project.
 //
-// It is compiled by the installed release, alone and against that release's library, so it keeps to the process calls that release has.
 // `build` only starts the repository's launcher, which fetches the pinned seed and builds the compiler through it: the installed
-// `maxon` never compiles the tree. The release that tools/scripts/release-tag names compiles it in the gate and in CI's job
-// `fresh-clone`; the release that ships a newer subprocess API moves this file to that spelling and the pin to itself.
-//
-// Children run through the built-in Subprocess, whose output shows when the child ends.
+// `maxon` never compiles the tree. The gate and CI's job `fresh-clone` compile these tasks with the pinned release.
 let TaskSucceeded = 0 as ExitCode
 
 let TaskFailed = 1 as ExitCode
@@ -14,9 +10,6 @@ let TaskRefused = 2 as ExitCode
 
 // CommandLine.args() starts with the program; the words a person typed after the task's name follow it.
 let FirstTaskWord = 1 as Count
-
-// Past any build of the compiler or the extension, on a cold machine too.
-let ChildDeadline = 3600000 as WaitDeadlineMs
 
 let ExtensionDirectory = "vscode-extension"
 
@@ -78,38 +71,37 @@ function runGateBuild() returns ExitCode
 			return TaskFailed
 		end 'noSystemRoot'
 		let shell = try FilePath.from("{systemRoot}\\{PowerShellUnderSystemRoot}") otherwise panic("runGateBuild: the Windows PowerShell path is well formed")
-		return runFromRoot(Executable.path(shell), arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "tools\\gate.ps1", "build"], program: "powershell.exe")
+		return runChild(Executable.path(shell), arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "tools\\gate.ps1", "build"], program: "powershell.exe")
 	#else
 		let shell = try FilePath.from("/bin/sh") otherwise panic("runGateBuild: /bin/sh is a well-formed path")
-		return runFromRoot(Executable.path(shell), arguments: ["tools/gate.sh", "build"], program: "/bin/sh")
+		return runChild(Executable.path(shell), arguments: ["tools/gate.sh", "build"], program: "/bin/sh")
 	#endif
 end 'runGateBuild'
 
-function runFromRoot(executable Executable, arguments StringArray, program String) returns ExitCode
-	let pending = async Subprocess.run(executable.clone(), arguments: arguments.clone(), deadline: ChildDeadline)
-	let outcome = try await pending otherwise (e) 'couldNotRun'
-		return couldNotRun(commandLineOf(program, arguments: arguments), reason: "{e}")
-	end 'couldNotRun'
-	return childEnded(outcome, commandLine: commandLineOf(program, arguments: arguments))
-end 'runFromRoot'
-
 function runInExtensionDirectory(program String, arguments StringArray) returns ExitCode
 	let directory = try FilePath.from(ExtensionDirectory) otherwise panic("runInExtensionDirectory: '{ExtensionDirectory}' is a well-formed relative path")
-	let pending = async Subprocess.runInDirectory(Executable.name(scriptName(program)), arguments: arguments.clone(), directory: directory, deadline: ChildDeadline)
-	let outcome = try await pending otherwise (e) 'couldNotRun'
-		return couldNotRun(commandLineOf(program, arguments: arguments), reason: "{e}")
-	end 'couldNotRun'
-	return childEnded(outcome, commandLine: commandLineOf(program, arguments: arguments))
+	#if os(Windows)
+		let script = "{program}.cmd"
+	#else
+		let script = program.clone()
+	#endif
+	return runChild(Executable.name(script), arguments: arguments, program: program, directory: WorkingDirectory.at(directory))
 end 'runInExtensionDirectory'
 
-// On Windows npm and code are `.cmd` files, and the latest release adds no `.cmd` to a name it looks up.
-function scriptName(program String) returns String
-	#if os(Windows)
-		return "{program}.cmd"
-	#else
-		return program.clone()
-	#endif
-end 'scriptName'
+// On Windows the default console lets Ctrl-C reach both the task and its child.
+function runChild(executable Executable, arguments StringArray, program String, directory WorkingDirectory = WorkingDirectory.inherit) returns ExitCode
+	var child = try StreamingSubprocess.spawnTraceable(executable, arguments: arguments, workingDirectory: directory, environment: Environment.inherit, traced: false, standardInput: StreamingInput.inherit, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise (e) 'couldNotStart'
+		return couldNotRun(commandLineOf(program, arguments: arguments), reason: e.displayReason())
+	end 'couldNotStart'
+	let status = try child.wait() otherwise (e) 'couldNotWait'
+		child.release()
+		return couldNotRun(commandLineOf(program, arguments: arguments), reason: e.displayReason())
+	end 'couldNotWait'
+	child.release()
+	let code = try status as ExitCode otherwise panic("the exit status {status} is past the exit codes of the system")
+	if code != TaskSucceeded then printError("{commandLineOf(program, arguments: arguments)} exited with {code}\n")
+	return code
+end 'runChild'
 
 function commandLineOf(program String, arguments StringArray) returns String
 	var commandLine = program.clone()
@@ -123,13 +115,3 @@ function couldNotRun(commandLine String, reason String) returns ExitCode
 	printError("{commandLine}: {reason}\n")
 	return TaskFailed
 end 'couldNotRun'
-
-// The child's exit code is the task's.
-function childEnded(outcome CollectedOutput, commandLine String) returns ExitCode
-	print(outcome.stdout)
-	printError(outcome.stderr)
-	if not outcome.succeeded() 'failed'
-		printError("{commandLine} exited with {outcome.exitCode()}\n")
-	end 'failed'
-	return outcome.exitCode() as ExitCode
-end 'childEnded'
