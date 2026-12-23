@@ -1268,7 +1268,7 @@ The compiler reports it as:
 
 ### E3212 — `semanticTiedPromiseRefused`
 
-The promise of an async call that was lent the caller's data is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function.
+The promise of an async call that was lent the caller's data, or whose result holds a borrow or is a borrowed place, is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function.
 
 The compiler reports it as:
 

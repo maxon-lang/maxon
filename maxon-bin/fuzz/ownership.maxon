@@ -54,6 +54,7 @@ enum OwnershipDoor
 	holderIfTry
 	holderInUnion
 	holderAsync
+	holderAwaited
 	moveThenRead
 	exclusiveFields
 	exclusiveElements
@@ -121,6 +122,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		holderIfTry gives "a value that holds a borrow, bound by an if try"
 		holderInUnion gives "a value that holds a borrow, given to a union case and matched with match consumes"
 		holderAsync gives "a borrow lent to an async call until its await"
+		holderAwaited gives "a value that holds a borrow, given by the await of an async call"
 		moveThenRead gives "a move, then a read"
 		exclusiveFields gives "two fields of one record passed to one call, one of them mutates"
 		exclusiveElements gives "two elements of one array passed to one call, one of them mutates"
@@ -182,6 +184,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		holderIfTry or
 		holderInUnion gives "What it may not do (E3927): ... be taken over by a closure or a behaviour, be put in an interface value, be bound by if try or match consumes; or stand for a type parameter"
 		holderAsync gives "The change is refused at once where the let is still held: ... lent to an async call's coroutine until its await"
+		holderAwaited gives "let got = await async part(tags), where function part(tags Tags) returns View gives a slice, means what let got = part(tags) means (maxon#900). An await of a result that holds a borrow ... borrows what the result of the call without async would, under the same rules (E3186 for a change of a lender while it is in scope, E3927 where it would outlive one). Before the await the coroutine's lends above hold the lenders. Such a promise is always tied ...: a place passed to a let parameter is lent to be read until the promise is awaited, so changing it is E3943, and returning the promise is E3212. With the await directly over its async, a temporary argument lasts to the end of the statement, as in the call without async; a promise bound over a temporary ... that the result may borrow is E3927"
 		moveThenRead gives "Using it afterwards is E3102 ...: a use on another path, such as the way out of a loop that moved it in an earlier iteration, says nothing more; assigning the variable again gives it a value again"
 		exclusiveFields gives "two places overlap when one is a prefix of the other (a and a.f; a.f and a.g do not ...). An argument passed mutates, consumes or sets must not overlap any other argument of the call (E3186)"
 		exclusiveElements gives "two elements of a do, for every index"
@@ -264,6 +267,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		holderTypeArgument or
 		holderIfTry or
 		holderInUnion or
+		holderAwaited or
 		exclusiveElements or
 		scalarBesideMutates or
 		heldTarget or
@@ -314,6 +318,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		holderIfTry or
 		holderInUnion or
 		holderAsync or
+		holderAwaited or
 		exclusiveFields or
 		exclusiveElements or
 		scalarBesideMutates or
@@ -401,6 +406,17 @@ function untaken(lines StringList) returns StringList
 	if lines.count() == 0 then return StringList.create(0)
 	return labelled("{kwIf} pick > neverBelow", label: "never", body: lines)
 end 'untaken'
+
+// heldBlock is the lines in a block of their own that runs, which ends what they declare.
+function heldBlock(lines StringList) returns StringList
+	return labelled("{kwIf} pick < neverBelow", label: "held", body: lines)
+end 'heldBlock'
+
+// tagsChange changes the array of tags named: it grows it, or replaces it, which ends what a view of it reads.
+function tagsChange(name String, grows bool) returns String
+	if grows then return "{name}.push(7)"
+	return "{name} = tagsOf(pick)"
+end 'tagsChange'
 
 // ViewBind is how a String view is bound.
 enum ViewBind
@@ -851,11 +867,10 @@ function holderBoundCase(d CaseDraw, calm bool) returns CaseText
 	let lender = "s = {made("walked")}" if walksText else "a = tagsOf(pick)"
 	var body = ["{introducer(d.changes)} {lender}"]
 	bound.push(read.clone())
-	let growth = "a.push(7)" if grows else "a = tagsOf(pick)"
-	let changed = onlyIf(d.changes, line: "s = {made("changed")}" if walksText else growth)
+	let changed = onlyIf(d.changes, line: "s = {made("changed")}" if walksText else tagsChange("a", grows: grows))
 	if calm 'calm'
 		bound.append(onlyIf(d.readsAfter, line: read))
-		body.append(labelled("{kwIf} pick < neverBelow", label: "held", body: bound))
+		body.append(heldBlock(bound))
 		body.append(changed.clone())
 	end 'calm' else 'held'
 		body.append(bound)
@@ -985,6 +1000,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		holderReturned or
 		holderInField or
 		holderAsync or
+		holderAwaited or
 		moveThenRead or
 		exclusiveFields or
 		exclusiveElements or
@@ -1314,6 +1330,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		holderIfTry or
 		holderInUnion or
 		holderAsync or
+		holderAwaited or
 		moveThenRead or
 		exclusiveFields or
 		exclusiveElements or
@@ -1591,6 +1608,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		holderIfTry or
 		holderInUnion gives heldOnwardCase(d.door, calm: calm)
 		holderAsync gives holderAsyncCase(d, calm: calm)
+		holderAwaited gives holderAwaitedCase(d, name: helper, calm: calm)
 		moveThenRead gives moveThenReadCase(d, calm: calm)
 		exclusiveFields gives exclusiveFieldsCase(d, calm: calm)
 		exclusiveElements gives exclusiveElementsCase(d, calm: calm)

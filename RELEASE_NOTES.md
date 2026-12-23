@@ -855,6 +855,8 @@ it, so its first build with this release reports none of the changes below. `max
 - **`PendingView.age(i)`** gives a shedding policy how long a queued message has waited.
 - **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`. The promise
   of a call that takes one at a `let` parameter stays in the scope that starts it (`E3212`).
+- **An `async` call gives a value that holds a borrow**, such as a view or an iterator. What the `await` gives borrows what
+  the result of a direct call would.
 - **Values that cannot be dropped cross interface handles.** A `File` or another such value is sent through `I.handle`, and
   a failed send gives it back.
 - **The types a service makes can be named**, such as `Worker.work.awaitError` and, for a generic service,

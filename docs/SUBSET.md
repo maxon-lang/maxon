@@ -3249,16 +3249,15 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the
     coroutine, which drops them once the function has returned and, for a coroutine cancelled before it started, at the
     cancel; the value must be `Droppable`, as a `consumes` argument's must (`E2015`). What a function that returns a managed
-    place `borrowed` may lend it from stays the statement's (`ast.Typing.asyncOwned` leaves it out), which drops it after
-    the await as it does after the call;
+    place or a view `borrowed` may lend it from, and what a result that holds a borrow may borrow, stays the statement's
+    (`ast.Typing.asyncOwned` leaves it out), which drops it after the await as it does after the call;
   - an argument whose type holds a borrow (a view) lends what it borrows, as a place is lent: each local it borrows is lent
     to be read until the await (`E3943`, and the promise is tied, `E3212`, as to a place), so `async File.writeBinary(path,
     content: bytes)` and `content: view` are lent the array the view reads. The place that holds the view's words, or what a
     call lends it from, is lent too. A view of a value the statement makes
     (`makeBytes().slice(0, endIndex: 4)`) has nothing to lend: `E3927`, which says to bind what it borrows to a local first. An
     array given to a `let` view parameter is lent as a whole view. A temporary array given there belongs to the
-    coroutine (`content: bytes.clone()`), which drops the array after the call and at a cancel before the start. A result
-    that holds a borrow stays `E2015`;
+    coroutine (`content: bytes.clone()`), which drops the array after the call and at a cancel before the start;
   - a view is words in the frame that starts the coroutine, which gets a copy of those it reads out of a record, so a promise whose
     call was given one at a `let` parameter is tied also where the view borrows a constant (`E3212`). A `consumes` parameter
     takes a view in a box that the coroutine owns;
@@ -3269,7 +3268,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
     the receiver, under the same rule. Anything else by reference (an element, a field of `self`, a capture) is `E2015`,
     and a function value that lives on and borrows what is lent is `E3186`;
   - a promise is taken only by a `consumes` parameter (`E3141` at a `let` one).
-- **An await of a function that returns a managed place `borrowed`** (a lent promise) is the place that the call without `async`
+- **An await of a function that returns a managed place or a view `borrowed`** (a lent promise) is the place that the call without `async`
   is: every rule of a borrowed result asks `ast.lendingCall` for the call whose place an expression is, and for an await the
   answer is the awaited call, which the check records at the await (`ast.Typing.awaitedLends`), found through the operand or
   through what the operand's local was declared with. So the place is held to the call's lenders from the await to its last
@@ -3280,9 +3279,16 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   that its statement makes and drops (`E3927`); one that a `let` of the call would keep, a constant built where it is read,
   it keeps. Nobody owns what a lent promise gives: the call of the runtime's entry says so in the IR, no drop reaches
   it, and `p.cancel()` leaves it where it lies, so its type need not be `Droppable`.
+- **An await of a result that holds a borrow** (a view, a record or a tuple that holds one, an iterator) gives the value to
+  the awaiter, which owns it and drops it. It borrows what the result of the call without `async` would, under the same
+  rules (`E3186` for a change of a lender while it is in scope, `E3927` where it would outlive one). Before the await the
+  coroutine's lends above hold the lenders. Such a promise is always **tied**, also where its call lent nothing, and its
+  variable is given no other promise (`E3212`). With the await directly over its `async`, a temporary argument lasts to the
+  end of the statement, as in the call without `async`; a promise bound over a temporary, or an omitted managed default,
+  that the result may borrow is `E3927`. A promise whose error type holds a borrow is refused (`E3927`).
 - **A promise in a local is linear.** It is never copied, and never dropped there: on every path out of its scope it is awaited, cancelled,
   returned or passed to a `consumes` parameter, else `E3213` (a failure that ends a test aside, and one in its `parallel` loop for a promise begun before the loop). Awaiting or cancelling it again is `E3142`, and awaiting
-  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything is **tied** to what it borrows: it is bound by the declaration
+  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything, and one of a borrowed place or of a result that holds a borrow, is **tied** to what it borrows: it is bound by the declaration
   of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
   it on, passing its variable to a `mutates` parameter (an `exchange`'s too) or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, but a failure that ends a test or, for a promise begun before its `parallel` loop, an iteration of it, or an assignment over it), as maxon's. A
   closure that captures a promise, or that moves in a value that holds one at any depth, is `E3141` (once: neither its tie nor

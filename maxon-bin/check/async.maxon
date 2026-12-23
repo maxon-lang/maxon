@@ -109,10 +109,6 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			return false
 		end 'undroppable'
 	end 'owned'
-	if holdsBorrow(p, ms: ms, t: result) 'borrowResult'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives a value that holds a borrow, and the promise carries it past the scope of what it borrows: give the buffer, and make the cursor where it is used", errs: errs)
-		return false
-	end 'borrowResult'
 	return true
 end 'requireStartable'
 
@@ -131,14 +127,30 @@ function calleeBaseText(tree ast.Tree, call ast.NodeID) returns String
 	return placeText(tree, e: callee)
 end 'calleeBaseText'
 
-// startedLend is the call that the async expression e starts, under the tries and casts that keep its place, where the promise
-// is a lent one: the call returns a managed place 'borrowed', which the await gives as the call would. It is 0 for any other
+// startedAt is the call that the async expression e starts, under the tries and casts that keep its place, and 0 for any other
+// expression.
+function startedAt(c Checker, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let started = ast.throughPlace(ms.tree(), typing: c.typing, e: e)
+	return ast.asyncExprCall(ms.tree(), id: started) if ms.tree().kindOf(started) == ast.NodeKind.asyncExpr else 0 as ast.NodeID
+end 'startedAt'
+
+// startedBorrow is the call that the async expression e starts (startedAt) where its result holds a borrow, which the await gives
+// its taker to own, held to what the call was lent. It is 0 for any other expression.
+function startedBorrow(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let call = startedAt(c, ms: ms, e: e)
+	return call if call != 0 and holdsBorrow(p, ms: ms, t: ast.nodeType(c.typing, node: call)) else 0 as ast.NodeID
+end 'startedBorrow'
+
+// startedLend is the call that the async expression e starts (startedAt), where the promise
+// is a lent one: the call returns a managed place or a view 'borrowed', which the await gives as the call would. It is 0 for any other
 // expression. A scalar place is read as a value, so its promise is as any other.
 function startedLend(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
-	let started = ast.throughPlace(ms.tree(), typing: c.typing, e: e)
-	if ms.tree().kindOf(started) != ast.NodeKind.asyncExpr then return 0 as ast.NodeID
-	let call = ast.asyncExprCall(ms.tree(), id: started)
-	let lends = ast.lendingCall(ms.tree(), typing: c.typing, e: call) != 0 and ast.isManagedType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: call))
+	let call = startedAt(c, ms: ms, e: e)
+	if call == 0 then return 0 as ast.NodeID
+	if ast.lendingCall(ms.tree(), typing: c.typing, e: call) == 0 then return 0 as ast.NodeID
+	// A view is no managed value, and its place is lent as one's is.
+	let t = ast.nodeType(c.typing, node: call)
+	let lends = ast.isManagedType(ms.types, reads: p.types, t: t) or ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinView)
 	return call if lends else 0 as ast.NodeID
 end 'startedLend'
 

@@ -1,0 +1,134 @@
+// The promise of a function whose result holds a borrow stays in its scope, whatever its call was lent, and its variable takes no
+// other. What the call was given is lent until the await, and is no value that the statement of the start ends and the result may
+// borrow: an await would read it after its end. A promise that no async call of the function made gives a value that borrows
+// what is not known.
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias TagsView = ArrayView with Tag
+
+type Labelled
+	let label as String
+	let seen as TagsView
+
+	static function make(consumes label String, seen TagsView) returns Self
+		return Self{label: label, seen: seen}
+	end 'make'
+end 'Labelled'
+
+type Rack
+	let tags as Tags
+
+	static function make(consumes tags Tags) returns Self
+		return Self{tags: tags}
+	end 'make'
+end 'Rack'
+
+let fixed = [1, 2, 3] as Tags
+
+let built = Rack.make([1, 2])
+
+function part(tags Tags) returns TagsView
+	return try tags.slice(0, endIndex: 1) otherwise panic("the run lies in the array")
+end 'part'
+
+function ofFixed() returns TagsView
+	return part(fixed)
+end 'ofFixed'
+
+function orDefault(tags Tags = Tags from [1, 2]) returns TagsView
+	return part(tags)
+end 'orDefault'
+
+function peek(held Labelled) returns borrowed TagsView
+	return held.seen
+end 'peek'
+
+function grown(mutates tags Tags) returns TagsView
+	tags.push(4)
+	return part(tags)
+end 'grown'
+
+function returned(tags Tags) returns Promise with TagsView
+	return async part(tags)
+end 'returned'
+
+function returnedOfNothing() returns Promise with TagsView
+	return async ofFixed()
+end 'returnedOfNothing'
+
+function listed(tags Tags)
+	let promises = [async part(tags)]
+	print("{promises.count()}\n")
+end 'listed'
+
+function again()
+	var starting = async ofFixed()
+	print("{(await starting).count()}\n")
+	starting = async ofFixed()
+	print("{(await starting).count()}\n")
+end 'again'
+
+function changedBefore(mutates tags Tags)
+	let starting = async part(tags)
+	tags.push(4)
+	let got = await starting
+	print("{got.count()}\n")
+end 'changedBefore'
+
+function readBefore(mutates tags Tags)
+	let starting = async grown(tags)
+	print("{tags.count()}\n")
+	let got = await starting
+	print("{got.count()}\n")
+end 'readBefore'
+
+function overTemporary()
+	let starting = async part(Tags from [1, 2])
+	let got = await starting
+	print("{got.count()}\n")
+end 'overTemporary'
+
+function overDefault()
+	let starting = async orDefault()
+	let got = await starting
+	print("{got.count()}\n")
+end 'overDefault'
+
+// A constant that code makes is built where it is read, and ends with the statement.
+function overBuilt()
+	let starting = async part(built.tags)
+	let got = await starting
+	print("{got.count()}\n")
+end 'overBuilt'
+
+function overLentView(tags Tags)
+	let starting = async peek(Labelled.make("tags", seen: part(tags)))
+	let got = await starting
+	print("{got.count()}\n")
+end 'overLentView'
+
+function unknown(consumes starting Promise with TagsView)
+	let got = await starting
+	print("{got.count()}\n")
+end 'unknown'
+
+function main() returns ExitCode
+	again()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+
+// expect-error: E3212 at 54:9
+// expect-error: E3212 at 58:9
+// expect-error: E3212 at 62:18
+// expect-error: E3212 at 69:13
+// expect-error: E3943 at 75:2
+// expect-error: E3102 at 82:10
+// expect-error: E3927 at 88:17
+// expect-error: E3927 at 94:17
+// expect-error: E3927 at 101:17
+// expect-error: E3927 at 107:37
+// expect-error: E3927 at 113:12

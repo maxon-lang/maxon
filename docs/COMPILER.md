@@ -6004,7 +6004,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   goes, a move, places that overlap in one call, a destructor, a borrow returned, a borrowed result of a function that returns only
   some of its parameters, the others left to a default, made in the call or a variable replaced afterwards, a place read while a later
   operand of the same expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of
-  an assignment or an exchange, a match subject, a loop's collection, each with a twin whose call is given another place),
+  an assignment or an exchange, a match subject, a loop's collection, each with a twin whose call is given another place,
+  and an `async` call whose result holds a borrow, written direct, as an `await` over its `async` or from a bound promise:
+  `maxon-bin/fuzz/awaited.maxon`),
   changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
   output. The doors of a method that lends a place (`maxon-bin/fuzz/lends.maxon`) compose a case from what is lent, where it
   lies, how the caller reaches the method and how the method lends it, and then use it: read it, write through it, pass it

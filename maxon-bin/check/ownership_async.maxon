@@ -14,17 +14,19 @@
 //
 // A promise whose call lent anything is tied to what it borrows: it is bound by the declaration of a local, which ends
 // inside the scope of everything it borrows, and is awaited there and nowhere else, never returned, stored, captured or
-// passed on (E3212). So is a promise whose function returns a managed place 'borrowed', whatever its call lent, since its await
-// gives the place that the call would and is held to the call's lenders (startedLend), and one whose call was given a view, whose
-// words lie in the frame that starts the coroutine (givesViewWords). Every promise is must-use: it is never copied and never dropped (E3213), so each coroutine is
+// passed on (E3212). So is a promise whose function returns a managed place or a view 'borrowed', or a value that holds a borrow,
+// whatever its call lent, since its await gives what the call would and is held to the call's lenders (startedLend,
+// bindPromised), and one whose call was given a view, whose words lie in the frame that starts the coroutine (givesViewWords).
+// Every promise is must-use: it is never copied and never dropped (E3213), so each coroutine is
 // awaited before the frames that lent it anything end, and the borrows it holds are the frame's own. A lend lives in the
 // state of the pass (OwnState.lends), so it ends on the path where its promise is awaited and no other.
 
-// OwnTie is what ties a promise to its scope: a local its call was lent, the place it gives (startedLend), or the words of a view
-// its call was given (givesViewWords).
+// OwnTie is what ties a promise to its scope: a local its call was lent, the place it gives (startedLend), the value
+// it gives, which holds a borrow (startedBorrow), or the words of a view its call was given (givesViewWords).
 enum OwnTie
 	lent
 	place
+	borrow
 	words
 end 'OwnTie'
 
@@ -132,8 +134,13 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let lent = startedLend(o.c, p: p, ms: ms, e: e)
 	let awaited = o.awaitedStart == e
-	o.startsLent = lent != 0 and not awaited
-	let owned = Option.some(table.noArgs) if awaited else ownedLets(o, p: p, ms: ms, call: call, info: info, lent: lent != 0, site: site)
+	let holds = startedBorrow(o.c, p: p, ms: ms, e: e) != 0
+	let tied = lent != 0 or holds
+	o.startsLent = tied and not awaited
+	// A start whose result borrows what ends with the statement is refused where its promise is bound (bindPromised), so nothing of it is
+	// refused for moving into the coroutine.
+	let ends = holds and not awaited and valueBorrows(o, p: p, ms: ms, e: call, fallback: false).untracked
+	let owned = Option.some(table.noArgs) if awaited or ends else ownedLets(o, p: p, ms: ms, call: call, info: info, lent: lent != 0, holds: holds, site: site)
 	if not owned.isSome() then return passArguments(o, p: p, ms: ms, site: site, e: call, call: info, receiver: 0 as ast.NodeID, fails: false, s: s)
 	let lets = owned.unwrap()
 	if lets != table.noArgs 'owns'
@@ -151,7 +158,9 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if out.dead or out.lends.count() > before then return out
 	if lent != 0 'place'
 		out.lends.push(OwnLend.unlent(OwnTie.place, site: site))
-	end 'place' else if givesViewWords(o, p: p, ms: ms, info: info) 'words'
+	end 'place' else if holds 'borrow'
+		out.lends.push(OwnLend.unlent(OwnTie.borrow, site: site))
+	end 'borrow' else if givesViewWords(o, p: p, ms: ms, info: info) 'words'
 		out.lends.push(OwnLend.unlent(OwnTie.words, site: site))
 	end 'words'
 	return out
@@ -172,9 +181,10 @@ end 'givesViewWords'
 // ownedLets is the let parameters of the async call's function whose values its coroutine owns, or none where it refused
 // one: a temporary the statement makes, which it would drop while the coroutine reads it, and a managed default. Each must
 // be Droppable, as what a consumes parameter takes is, since a cancel before the coroutine starts drops it. Where the promise
-// is a lent one, what the call may lend its result from is not the coroutine's, which would drop it before the result is read: it
-// stays the statement's, as in the call without async.
-function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo, lent bool, site diag.U32) returns Option with table.ArgSet
+// is a lent one (lent), what the call may lend its result from is not the coroutine's, which would drop it before the result is
+// read: it stays the statement's, as in the call without async. Where the result holds a borrow (holds), a value made here that it
+// may borrow is refused where the promise is bound (bindPromised).
+function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo, lent bool, holds bool, site diag.U32) returns Option with table.ArgSet
 	var owned = table.noArgs
 	var refused = false
 	let from = lenders(o, p: p, ms: ms, call: call) if lent else Lenders.create(0)
@@ -185,6 +195,8 @@ function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		if passesLender(from, arg: arg, place: i) then continue 'params'
 		let moves = ast.isManagedType(ms.types, reads: p.types, t: spec.ty) if arg == 0 else movesIntoCoroutine(o, p: p, ms: ms, arg: arg)
 		if not moves then continue 'params'
+		// The result may point into a constant, so the coroutine reads it where it lies and drops no copy of it.
+		if holds and not endsWithStatement(o, p: p, ms: ms, call: call, info: info, arg: arg, place: i) then continue 'params'
 		if arg != 0 then o.c.coroutineTemporaries.insert(arg as Count, value: true)
 		// The argument is what moves in: an array given to a view parameter moves in whole.
 		let ty = spec.ty if arg == 0 else ownType(o, node: arg)
@@ -198,6 +210,29 @@ function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	if refused then return Option.none
 	return Option.some(owned)
 end 'ownedLets'
+
+// endsWithStatement is whether what the call passes at place, the argument arg or the default where arg is 0, lies in a value that the
+// statement makes and drops. The value of a function is made where its name is read.
+function endsWithStatement(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo, arg ast.NodeID, place Count) returns bool
+	let t = info.paramSpecAt(place).ty if arg == 0 else ownType(o, node: arg)
+	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) then return true
+	if arg == 0 then return defaultEnds(o, p: p, ms: ms, site: call, place: place, view: false, fallback: false)
+	return temporaryIn(o, p: p, ms: ms, e: arg, fallback: false).isSome()
+end 'endsWithStatement'
+
+// bindPromised records for local what the result of the coroutine that the async expression init starts borrows, where it holds a
+// borrow. What the statement ends would be read after its end by an await of local, as the let of the call without async is refused
+// (bindBorrowSet).
+function bindPromised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, init ast.NodeID)
+	let call = startedBorrow(o.c, p: p, ms: ms, e: init)
+	if call == 0 then return
+	let b = valueBorrows(o, p: p, ms: ms, e: call, fallback: false)
+	if b.untracked 'untracked'
+		let name = o.c.typing.localAt(local as Count).name.clone()
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: init), code: diag.errBorrowEscapes, msg: "'{name}' is the promise of a value that holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and start the call with that variable")
+	end 'untracked'
+	o.promised.insert(local as Count, value: b)
+end 'bindPromised'
 
 // passesLender is whether from holds what a call passes at place: the argument arg, or the default where arg is 0.
 function passesLender(from Lenders, arg ast.NodeID, place Count) returns bool
@@ -384,6 +419,7 @@ function tiedEscapesText(lend OwnLend) returns String
 	return match lend.tie 'tie'
 		lent gives diag.tiedPromiseEscapes()
 		place gives "the promise of this `async` call gives a place that its function returns 'borrowed', which only an await in this scope can hold to what lends it: {ends}; to hand the promise on, start a function that returns a value of its own"
+		borrow gives "the promise of this `async` call gives a value that holds a borrow, which only an await in this scope can hold to what the call was given: {ends}; to hand the promise on, start a function that returns a value of its own"
 		words gives "the coroutine of this `async` call reads a view that lies in this function's frame, so its promise stays in this scope: {ends}; to hand the promise on, give the coroutine an array of its own, '.toArray()'"
 	end 'tie'
 end 'tiedEscapesText'
@@ -405,13 +441,16 @@ function refuseTemporaryPromised(mutates o Ownership, p ast.Project, mutates ms 
 	end 'lender'
 end 'refuseTemporaryPromised'
 
-// refuseLentReassigned refuses at site giving the variable local of a lent promise another promise: an await of the variable
-// gives a place held to what the call it was declared with was given (boundLend).
+// refuseLentReassigned refuses at site giving another promise to the variable local of a lent promise, or of one whose result
+// holds a borrow: an await of the variable gives what is held to what the call it was declared with was given (boundLend,
+// bindPromised).
 function refuseLentReassigned(mutates o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, site diag.U32)
+	let borrows = o.promised.has(local as Count)
 	let call = boundLend(o.c, p: p, ms: ms, local: local)
-	if call == 0 then return
+	if call == 0 and not borrows then return
 	let name = o.c.typing.localAt(local as Count).name.clone()
-	fail(o, p: p, site: site, code: diag.errTiedPromise, msg: "'{name}' is the promise of a place that '{projectionName(o, p: p, ms: ms, call: call)}' returns 'borrowed', which its await holds to what that call was given, so '{name}' takes no other promise; bind the new one to a variable of its own")
+	let gift = "a value that holds a borrow" if borrows else "a place that '{projectionName(o, p: p, ms: ms, call: call)}' returns 'borrowed'"
+	fail(o, p: p, site: site, code: diag.errTiedPromise, msg: "'{name}' is the promise of {gift}, which its await holds to what that call was given, so '{name}' takes no other promise; bind the new one to a variable of its own")
 end 'refuseLentReassigned'
 
 function hasPending(s OwnState) returns bool
@@ -479,9 +518,17 @@ function lentText(o Ownership, p ast.Project, ms ast.ModuleState, lend OwnLend) 
 	let name = o.c.typing.localAt(lend.root as Count).name.clone()
 	let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: lend.site)
 	if lend.exclusive then return diag.lentToCoroutine(name, line: "{at.line}", column: "{at.col}")
+	var slot as Count
+	var borrows = false
+	if o.promised.find(lend.holder as Count, slot: slot) then borrows = o.promised.valueAt(slot).roots.contains(lend.root) or o.promised.valueAt(slot).inherits.contains(lend.root)
 	let lends = lend.holder != ast.noLocal and boundLend(o.c, p: p, ms: ms, local: lend.holder) != 0
-	let change = "change it after the last use of what that await gives" if lends else "change it after the await"
-	return "'{name}' is lent to the coroutine of the `async` call at {at.line}:{at.col}, which reads it until that promise is awaited, so it cannot be changed or moved here; {change}, or {lentCopyFix(lends)}"
+	var change = "change it after the await"
+	if borrows 'result'
+		change = "change it after the scope of what that await gives"
+	end 'result' else if lends 'place'
+		change = "change it after the last use of what that await gives"
+	end 'place'
+	return "'{name}' is lent to the coroutine of the `async` call at {at.line}:{at.col}, which reads it until that promise is awaited, so it cannot be changed or moved here; {change}, or {lentCopyFix(lends or borrows)}"
 end 'lentText'
 
 function lentFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, lend OwnLend, site diag.U32)
@@ -542,6 +589,7 @@ function promiseDropped(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		let msg = match lend.tie 'tie'
 			lent gives exit
 			place gives "{leaves} gives a place that its function returns 'borrowed', which nothing else may take: {ends} before this exit"
+			borrow gives "{leaves} gives a value that holds a borrow, which nothing else may take: {ends} before this exit"
 			words gives "{leaves} was given a view that lies in this function's frame: {ends} before this exit"
 		end 'tie'
 		failProvisional(o, p: p, site: site, code: diag.errTiedPromise, msg: msg)

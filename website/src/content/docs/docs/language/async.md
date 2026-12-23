@@ -62,7 +62,8 @@ run at once.
   statement makes is no place to lend: bind the value to a local first;
 - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the coroutine,
   which drops them when the function has returned, or at a cancel before it started. Where the function returns a place
-  `borrowed`, what it may lie in stays the statement's, as in the call without `async`;
+  `borrowed` or a result that holds a borrow, what that result may lie in or borrow stays the statement's, as in the call
+  without `async`;
 - an argument that holds a borrow, such as a view of an array, lends what it borrows, as a place is lent: the array's
   local is the coroutine's to read until the await. A view of a value the statement makes is **E3927**: bind it to a local
   first;
@@ -138,6 +139,64 @@ variable another promise is **E3212**. Bound to a variable, it lends from nothin
 higher(day, b: makeLevels())` is **E3927**, as `let got = higher(day, b: makeLevels())` is, while `(await async higher(day,
 b: makeLevels())).count()` reads the place before the statement ends.
 
+**A result that holds a borrow.** A function started with `async` may give a value that holds a borrow: a view such as a
+slice, a record or tuple that holds one, or an iterator. The await gives the value to the awaiter, which owns and drops
+it, and it borrows what the result of the call without `async` would, with the same errors: changing a lender while the
+result is in scope is **E3186**, and letting the result outlive a lender is **E3927**. A function that `returns borrowed`
+a view follows the same rules. Until the await, the lenders are lent to the coroutine (**E3943**, or **E3102** for a
+`mutates` argument). The promise is tied to its scope (**E3212**), whatever the call was given, and its variable takes no
+other promise. In `(await async f(makeLevels())).count()` a temporary argument lives to the end of the statement, as in
+the call without `async`; binding a promise over a temporary, or over an omitted managed default, that the result may
+borrow is **E3927**. A promise whose error type holds a borrow is refused.
+
+```maxon
+typealias Level = int(0 to 100)
+
+typealias Levels = Array with Level
+
+typealias LevelView = ArrayView with Level
+
+function firstTwo(levels Levels) returns LevelView
+	sleep(1)
+	return try levels.slice(0, endIndex: 2) otherwise panic("fewer than two levels")
+end 'firstTwo'
+
+function main() returns ExitCode
+	var day = Levels from [3, 4, 5]
+	if day.count() > 0 'read'
+		let taking = async firstTwo(day)
+		let early = await taking
+		print("{early.count()}\n")
+	end 'read'
+	day.push(6)
+	return 0
+end 'main'
+```
+
+Without the block around `taking` and `early`, the `day.push(6)` is **E3186**:
+
+```maxon error
+typealias Level = int(0 to 100)
+
+typealias Levels = Array with Level
+
+typealias LevelView = ArrayView with Level
+
+function firstTwo(levels Levels) returns LevelView
+	sleep(1)
+	return try levels.slice(0, endIndex: 2) otherwise panic("fewer than two levels")
+end 'firstTwo'
+
+function main() returns ExitCode
+	var day = Levels from [3, 4, 5]
+	let taking = async firstTwo(day)
+	let early = await taking
+	day.push(6) // E3186: early holds a borrow of day
+	print("{early.count()}\n")
+	return 0
+end 'main'
+```
+
 ## Throwing Async Functions
 
 A promise from a throwing function is awaited with `try await`, which accepts every `otherwise` form a synchronous
@@ -204,7 +263,8 @@ function namer(consumes job Job) returns function() returns String
 end 'namer'
 ```
 
-**A promise whose call lent anything is tied** to what it borrows. It is bound by the declaration of a local, and it
+**A promise whose call lent anything is tied** to what it borrows, and so is the promise of a borrowed place or of a
+result that holds a borrow, whatever its call was given. It is bound by the declaration of a local, and it
 is awaited or cancelled there, on every way out of the function, an early `return`, a `throw` and a propagating `try`
 included (a failure that ends a test aside: [Uncaught Errors in Tests](/docs/language/testing/#uncaught-errors-in-tests)). Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
 unawaited is **E3212**:
@@ -214,9 +274,10 @@ error E3212: this exit leaves 'p' neither awaited nor cancelled, and the corouti
 ```
 
 So every coroutine ends before the frames that lent it anything do. A call that lends nothing, one given only scalars
-and values it consumes, gives an untied promise, which may be returned and stored. A view, such as a slice, given to a `let` parameter ties the
-promise whatever it borrows, a constant too, since its words lie in the function that starts the coroutine: give the coroutine an array of its own,
-`.toArray()`, to hand the promise on.
+and values it consumes, gives an untied promise, which may be returned and stored, unless its result is a borrowed
+place or holds a borrow. A view, such as a slice, given to a `let` parameter ties the promise whatever it borrows, a constant too,
+since its words lie in the function that starts the coroutine: give the coroutine an array of its own, `.toArray()`, to hand the
+promise on.
 
 ## Promises in Collections and Fields
 

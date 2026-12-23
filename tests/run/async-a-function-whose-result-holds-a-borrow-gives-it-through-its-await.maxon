@@ -1,0 +1,358 @@
+// An async call of a function whose result holds a borrow, a view, a record or a tuple that holds one, gives it through its
+// await as the call without async does. Each line prints what the call gives, what 'await async' gives and what the await of a
+// promise bound first gives.
+//> view 1 2 | 1 2 | 1 2
+//> of a view 2 | 2 | 2
+//> two lenders 1 2 5 6 | 1 2 5 6 | 1 2 5 6
+//> record n3 1 2 | n3 1 2 | n3 1 2
+//> tuple 1 2 5 6 | 1 2 5 6 | 1 2 5 6
+//> of a temporary 7 8 | 7 8
+//> of a default 4 4 | 4 4
+//> changed first 1 2 | 1 2 | 1 2
+//> failed 5 6 | 5 6 | 5 6
+//> given 1 2 | 1 2 | 1 2
+//> lent view 1 2 | 1 2 | 1 2
+//> through an interface 9 9 | 9 9 | 9 9
+//> through a bound 9 9 | 9 9 | 9 9
+//> through a function value 1 2 | 1 2 | 1 2
+//> returned 1 2 | 1 2 | 1 2
+//> stored 1 2 | 1 2 | 1 2
+//> walked 1 2 | 1 2 | 1 2
+//> in one branch 1 2
+//> in a loop 1 2 1 2 1 2
+//> later 1 2 5 6
+//> of a constant 1 2
+//> given a constant 1 2 1 2 1 2
+//> given an iterator 1 5 6 | 1 5 6 | 1 5 6
+//> an iterator 1 | 1 | 1
+//> cancelled
+//> 7 3
+// unsupported-targets: wasm32-wasi
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias TagsView = ArrayView with Tag
+
+typealias Cut = function(Tags) returns TagsView
+
+let fixed = [1, 2, 3] as Tags
+
+enum Missing implements Error
+	odd
+end 'Missing'
+
+type Pair
+	let left as TagsView
+	let right as TagsView
+
+	static function make(left TagsView, right TagsView) returns Self
+		return Self{left: left, right: right}
+	end 'make'
+end 'Pair'
+
+type Labelled
+	let label as String
+	let seen as TagsView
+
+	static function make(consumes label String, seen TagsView) returns Self
+		return Self{label: label, seen: seen}
+	end 'make'
+end 'Labelled'
+
+interface Seen
+	function seen() returns TagsView
+end 'Seen'
+
+type Rack implements Seen
+	let tags as Tags
+
+	static function make(n Tag) returns Self
+		return Self{tags: Tags from [n, n, n]}
+	end 'make'
+
+	export function seen() returns TagsView
+		return head(self.tags)
+	end 'seen'
+end 'Rack'
+
+function head(tags Tags) returns TagsView
+	return try tags.slice(0, endIndex: 2) otherwise panic("the run lies in the array")
+end 'head'
+
+function part(tags Tags) returns TagsView
+	sleep(1)
+	return head(tags)
+end 'part'
+
+function tail(seen TagsView) returns TagsView
+	sleep(1)
+	return try seen.slice(1, endIndex: 2) otherwise panic("the run lies in the view")
+end 'tail'
+
+function both(a Tags, b Tags) returns Pair
+	sleep(1)
+	return Pair.make(head(a), right: head(b))
+end 'both'
+
+function labelled(tags Tags) returns Labelled
+	sleep(1)
+	return Labelled.make("n{tags.count()}", seen: head(tags))
+end 'labelled'
+
+function two(a Tags, b Tags) returns (TagsView, TagsView)
+	sleep(1)
+	return (head(a), head(b))
+end 'two'
+
+function orDefault(tags Tags = Tags from [4, 4]) returns TagsView
+	sleep(1)
+	return head(tags)
+end 'orDefault'
+
+function grown(mutates tags Tags) returns TagsView
+	sleep(1)
+	tags.push(77)
+	return head(tags)
+end 'grown'
+
+function found(tags Tags, ok bool) returns TagsView throws Missing
+	sleep(1)
+	if not ok then throw Missing.odd
+	return head(tags)
+end 'found'
+
+function given(tags Tags, consumes own Tags, text String) returns TagsView
+	sleep(1)
+	if own.count() == text.byteLength() then return head(tags)
+	panic("the coroutine has what it was given")
+end 'given'
+
+function peek(held Labelled) returns borrowed TagsView
+	sleep(1)
+	return held.seen
+end 'peek'
+
+function ofSeen(x Seen) returns TagsView
+	sleep(1)
+	return x.seen()
+end 'ofSeen'
+
+function ofBound(x T) uses T returns TagsView where T implements Seen
+	sleep(1)
+	return x.seen()
+end 'ofBound'
+
+function cutBy(tags Tags, cut Cut) returns TagsView
+	sleep(1)
+	return cut(tags)
+end 'cutBy'
+
+function ofFixed() returns TagsView
+	sleep(1)
+	return head(fixed)
+end 'ofFixed'
+
+// A constant lies in the executable's data, so what a promise gives may point into it, as a default too.
+function orFixed(tags Tags = fixed) returns TagsView
+	sleep(1)
+	return head(tags)
+end 'orFixed'
+
+// What it gives borrows nothing of the iterator itself, which is a value that the statement of the start makes.
+function besides(at ArrayIterator with Tag, tags Tags) returns Labelled
+	sleep(1)
+	return Labelled.make("{at.current()}", seen: head(tags))
+end 'besides'
+
+function again(at ArrayIterator with Tag) returns ArrayIterator with Tag
+	sleep(1)
+	return at.clone()
+end 'again'
+
+function returnedCall(tags Tags) returns TagsView
+	return part(tags)
+end 'returnedCall'
+
+function returnedAtOnce(tags Tags) returns TagsView
+	return await async part(tags)
+end 'returnedAtOnce'
+
+function returnedLater(tags Tags) returns TagsView
+	let starting = async part(tags)
+	let got = await starting
+	return got
+end 'returnedLater'
+
+function text(seen TagsView) returns String
+	var out = ""
+	for n in seen 'tags'
+		out = "{out} {n}"
+	end 'tags'
+	return out
+end 'text'
+
+function pairText(a TagsView, b TagsView) returns String
+	return "{text(a)}{text(b)}"
+end 'pairText'
+
+function values(tags Tags, more Tags)
+	let p1 = async part(tags)
+	let g1 = await p1
+	print("view{text(part(tags))} |{text(await async part(tags))} |{text(g1)}\n")
+	let p2 = async tail(g1)
+	let g2 = await p2
+	print("of a view{text(tail(g1))} |{text(await async tail(g1))} |{text(g2)}\n")
+	let p3 = async both(tags, b: more)
+	let c3 = both(tags, b: more)
+	let a3 = await async both(tags, b: more)
+	let g3 = await p3
+	print("two lenders{pairText(c3.left, b: c3.right)} |{pairText(a3.left, b: a3.right)} |{pairText(g3.left, b: g3.right)}\n")
+	let p4 = async labelled(tags)
+	let c4 = labelled(tags)
+	let a4 = await async labelled(tags)
+	let g4 = await p4
+	print("record {c4.label}{text(c4.seen)} | {a4.label}{text(a4.seen)} | {g4.label}{text(g4.seen)}\n")
+	let p5 = async two(tags, b: more)
+	let c5 = two(tags, b: more)
+	let (a, b) = await async two(tags, b: more)
+	let g5 = await p5
+	print("tuple{pairText(c5.0, b: c5.1)} |{pairText(a, b: b)} |{pairText(g5.0, b: g5.1)}\n")
+end 'values'
+
+function lenders(tags Tags, more Tags)
+	print("of a temporary{text(part(Tags from [7, 8, 9]))} |{text(await async part(Tags from [7, 8, 9]))}\n")
+	print("of a default{text(orDefault())} |{text(await async orDefault())}\n")
+	var one = tags.clone()
+	var two = tags.clone()
+	var three = tags.clone()
+	let p1 = async grown(three)
+	let g1 = await p1
+	print("changed first{text(grown(one))} |{text(await async grown(two))} |{text(g1)}\n")
+	let c2 = try found(tags, ok: false) otherwise head(more)
+	let a2 = try await async found(tags, ok: false) otherwise head(more)
+	let p2 = async found(tags, ok: false)
+	let g2 = try await p2 otherwise head(more)
+	print("failed{text(c2)} |{text(a2)} |{text(g2)}\n")
+	let c3 = given(tags, own: more.clone(), text: "abc")
+	let a3 = await async given(tags, own: more.clone(), text: "abc")
+	let p3 = async given(tags, own: more.clone(), text: "abc")
+	let g3 = await p3
+	print("given{text(c3)} |{text(a3)} |{text(g3)}\n")
+	let held = labelled(tags)
+	let p4 = async peek(held)
+	let g4 = await p4
+	print("lent view{text(peek(held))} |{text(await async peek(held))} |{text(g4)}\n")
+end 'lenders'
+
+function reached(tags Tags)
+	let rack = Rack.make(9)
+	let p1 = async ofSeen(rack)
+	let g1 = await p1
+	print("through an interface{text(ofSeen(rack))} |{text(await async ofSeen(rack))} |{text(g1)}\n")
+	let p2 = async ofBound(rack)
+	let g2 = await p2
+	print("through a bound{text(ofBound(rack))} |{text(await async ofBound(rack))} |{text(g2)}\n")
+	let p3 = async cutBy(tags, cut: head)
+	let g3 = await p3
+	print("through a function value{text(cutBy(tags, cut: head))} |{text(await async cutBy(tags, cut: head))} |{text(g3)}\n")
+end 'reached'
+
+function kept(tags Tags)
+	print("returned{text(returnedCall(tags))} |{text(returnedAtOnce(tags))} |{text(returnedLater(tags))}\n")
+	var held = labelled(tags)
+	held = labelled(tags)
+	let c1 = text(held.seen)
+	held = await async labelled(tags)
+	let a1 = text(held.seen)
+	let p1 = async labelled(tags)
+	held = await p1
+	print("stored{c1} |{a1} |{text(held.seen)}\n")
+	print("walked")
+	for n in part(tags) 'call'
+		print(" {n}")
+	end 'call'
+	print(" |")
+	for n in await async part(tags) 'atOnce'
+		print(" {n}")
+	end 'atOnce'
+	let p2 = async part(tags)
+	print(" |")
+	for n in await p2 'later'
+		print(" {n}")
+	end 'later'
+	print("\n")
+end 'kept'
+
+function iterators(tags Tags, more Tags)
+	let p1 = async part(fixed)
+	let g1 = await p1
+	let p2 = async orFixed()
+	let g2 = await p2
+	print("given a constant{text(part(fixed))}{text(g1)}{text(g2)}\n")
+	let c3 = besides(try tags.createIterator() otherwise panic("tags has tags"), tags: more)
+	let a3 = await async besides(try tags.createIterator() otherwise panic("tags has tags"), tags: more)
+	let p3 = async besides(try tags.createIterator() otherwise panic("tags has tags"), tags: more)
+	let g3 = await p3
+	print("given an iterator {c3.label}{text(c3.seen)} | {a3.label}{text(a3.seen)} | {g3.label}{text(g3.seen)}\n")
+	let c4 = again(try tags.createIterator() otherwise panic("tags has tags"))
+	let a4 = await async again(try tags.createIterator() otherwise panic("tags has tags"))
+	let p4 = async again(try tags.createIterator() otherwise panic("tags has tags"))
+	let g4 = await p4
+	print("an iterator {c4.current()} | {a4.current()} | {g4.current()}\n")
+end 'iterators'
+
+// Each lender is changed once what borrows it has ended, on every path to the change.
+function flows(mutates tags Tags, more Tags)
+	let p1 = async part(tags)
+	if more.count() == 3 'awaits'
+		let got = await p1
+		print("in one branch{text(got)}\n")
+	end 'awaits' else 'cancels'
+		p1.cancel()
+	end 'cancels'
+	tags.push(4)
+	print("in a loop")
+	for _ in 0 upto 3 'passes'
+		let starting = async part(tags)
+		let got = await starting
+		print(text(got))
+	end 'passes'
+	print("\n")
+	tags.push(5)
+	if true 'overlapping'
+		let p2 = async part(tags)
+		let p3 = async both(tags, b: more)
+		let pair = await p3
+		let got = await p2
+		print("later{pairText(got, b: pair.right)}\n")
+	end 'overlapping'
+	tags.push(6)
+	let p4 = async ofFixed()
+	let got = await p4
+	print("of a constant{text(got)}\n")
+	iterators(tags, more: more)
+	let p5 = async labelled(tags)
+	p5.cancel()
+	let p6 = async labelled(tags)
+	sleep(5)
+	p6.cancel()
+	let p7 = async found(tags, ok: false)
+	sleep(5)
+	p7.cancel()
+	tags.push(7)
+	_ = await async labelled(tags)
+	print("cancelled\n")
+end 'flows'
+
+function main() returns ExitCode
+	var tags = Tags from [1, 2, 3]
+	let more = Tags from [5, 6, 7]
+	values(tags, more: more)
+	lenders(tags, more: more)
+	reached(tags)
+	kept(tags)
+	flows(tags, more: more)
+	print("{tags.count()} {more.count()}\n")
+	return 0
+end 'main'

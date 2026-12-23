@@ -566,10 +566,11 @@
   at a `let` parameter, an element or what a method lends among them, is the coroutine's to read until the promise is awaited, so the caller may read it but not change
   it, move it or pass it `mutates` meanwhile (`E3943`, minimaxon's), where maxon lets the caller write a `var` its
   coroutine reads, kept alive by reference counts. A tied
-  promise is any whose call lent a place, not only mutable data, and it may not be assigned to a variable declared before
-  it. The await of a function that returns a managed place `borrowed` gives that place, held to what the call was lent as the
+  promise is any whose call lent a place, not only mutable data, or whose result is a borrowed place or holds a borrow, and it may not be assigned to a variable declared before
+  it. The await of a function that returns a managed place or a view `borrowed` gives that place, held to what the call was lent as the
   call's result is, where maxon's await takes a counted reference; its promise is tied whatever the call was given, and its variable
-  takes no other promise (`E3212`). An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, or a temporary or a managed default at a `let` one where the statement does not await the call at once), where maxon refuses
+  takes no other promise (`E3212`). A result that holds a borrow (a view, a record or tuple that holds one, an iterator) is
+  held, from its await, to what the call was lent, as the call's result is, with the same rules for its promise. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, or a temporary or a managed default at a `let` one where the statement does not await the call at once), where maxon refuses
   only a float result. A promise whose result or error is not `Droppable` is not cancelled (`E3017`), dropped or overwritten
   as a part of what holds it, or discarded as a reply (`E3919`, `E3017` at a bound), where maxon's cancel and its drop lose the value. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
@@ -1971,7 +1972,7 @@
   `throws` may name the interface `Error`, and its `Parsable.fromString` throws `Error`; here a `throws` of an interface is
   `E3113` (see "Errors of the program" in SUBSET.md), so a requirement that throws `Error` cannot be written, and a type of the program
   implements the library's `Parsable` by throwing its `ParseError` (see the item on floats in this section).
-- **A tied promise is bound by the declaration of a local.** A promise whose call lent anything is tied to what it borrows
+- **A tied promise is bound by the declaration of a local.** A promise whose call lent anything, or whose result is a borrowed place or holds a borrow, is tied to what it borrows
   and bound by the declaration of a local that ends inside the scope of everything it borrows (see "Coroutines: async and
   await"), so assigning one to a variable declared before it is `E3212`, beside the overwrite of an unawaited one that
   maxon refuses alone.

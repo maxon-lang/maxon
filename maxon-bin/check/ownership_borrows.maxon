@@ -102,6 +102,10 @@ function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		addCallBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
 		return
 	end 'call'
+	if k == ast.NodeKind.awaitExpr 'await'
+		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+		return
+	end 'await'
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'literal'
 		let parts = (try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the record literal at node {e} was not typed")).ordered.clone()
 		addPartBorrows(o, p: p, ms: ms, e: e, parts: parts, fallback: fallback, out: out)
@@ -154,6 +158,26 @@ function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		addLenderBorrows(o, p: p, ms: ms, from: lender, fallback: fallback, out: out)
 	end 'lenders'
 end 'addCallBorrows'
+
+// addAwaitedBorrows adds what the value that the await e gives borrows: what the call its promise started would give. A promise
+// that no async call of this function made borrows what is not known here.
+function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return
+	let promise = ast.throughPlace(ms.tree(), typing: o.c.typing, e: ast.awaitExprE(ms.tree(), id: e))
+	let call = startedAt(o.c, ms: ms, e: promise)
+	if call != 0 'started'
+		addCallBorrows(o, p: p, ms: ms, e: call, fallback: fallback, out: out)
+		return
+	end 'started'
+	if ms.tree().kindOf(promise) == ast.NodeKind.nameExpr and ownName(o, node: promise).kind == ast.NameKind.nameLocal 'named'
+		var slot as Count
+		if o.promised.find(ownName(o, node: promise).local as Count, slot: slot) 'bound'
+			out.addAll(o.promised.valueAt(slot))
+			return
+		end 'bound'
+	end 'named'
+	out.untracked = true
+end 'addAwaitedBorrows'
 
 function addLenderBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLender, fallback bool, mutates out OwnBorrows)
 	match from.lender 'lender'
@@ -639,7 +663,7 @@ function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.M
 		destCast then break
 		// A branch of a conditional: requireOutlivesScope in condExprOwn.
 		destBranch then break
-		// A promise holds no borrow: requireStartable refuses a result that holds one.
+		// A promise holds no borrow of its own: what its await gives does (addAwaitedBorrows).
 		destAwait then break
 		// Either side of a try: requireOutlivesScope in fallbackTryOwn, and addValueBorrows through triedValues.
 		destTry then break

@@ -1,0 +1,360 @@
+// The door of an async call whose result holds a borrow: what the await gives is held to what the call was given, as the
+// result of the call without async is.
+
+// AwaitedShape is what such a call gives: a view, or a record of views beside a String of its own.
+enum AwaitedShape
+	view
+	record
+end 'AwaitedShape'
+
+// CallForm is how a case writes the call.
+enum CallForm
+	direct
+	awaited
+	bound
+end 'CallForm'
+
+typealias CallForms = Array with CallForm
+
+// HoldingUse is what a case does with the call and what it gives.
+enum HoldingUse
+	changedBeforeAwait
+	changedWhileHeld
+	changedAfterScope
+	returned
+	temporary
+	handedOn
+	cancelled
+	constantLent
+	besideIterator
+end 'HoldingUse'
+
+let firstPlace = "a"
+
+let secondPlace = "b"
+
+// formsOf is the forms a use can be written in: some need a promise bound to a local.
+function formsOf(use HoldingUse) returns CallForms
+	return match use 'use'
+		changedBeforeAwait or
+		handedOn or
+		cancelled gives [CallForm.bound]
+		changedWhileHeld or
+		changedAfterScope or
+		returned or
+		temporary or
+		constantLent or
+		besideIterator gives CallForm.allCases
+	end 'use'
+end 'formsOf'
+
+// HoldingCall is the call of a case: what it gives, how it is written, whether it is lent two places, and then whether a
+// view it gives is of the first of them.
+type HoldingCall
+	var shape as AwaitedShape
+	var form as CallForm
+	var two as bool
+	var ofFirst as bool
+
+	static function make(shape AwaitedShape, form CallForm, two bool, ofFirst bool) returns HoldingCall
+		return HoldingCall{shape: shape, form: form, two: two, ofFirst: ofFirst}
+	end 'make'
+
+	static function draw(mutates rng Rand, use HoldingUse) returns HoldingCall
+		let shape = chosen(rng, from: AwaitedShape.allCases)
+		let form = chosen(rng, from: formsOf(use))
+		let two = rng.chance(halfTheTime)
+		let ofFirst = rng.chance(halfTheTime)
+		return HoldingCall.make(shape, form: form, two: two, ofFirst: ofFirst)
+	end 'draw'
+
+	// text is what a case's facts say of the call and of its use.
+	function text(use HoldingUse) returns String
+		let given = match shape 'shape'
+			view gives "a view"
+			record gives "a record of views beside a String"
+		end 'shape'
+		let lent = "two places" if two else "one place"
+		let written = match form 'form'
+			direct gives "written direct"
+			awaited gives "awaited over its async"
+			bound gives "awaited from a bound promise"
+		end 'form'
+		let used = match use 'use'
+			changedBeforeAwait gives "changed before the await"
+			changedWhileHeld gives "changed while what it gives lives"
+			changedAfterScope gives "changed after the scope of what it gives"
+			returned gives "returned from a function"
+			temporary gives "given a temporary"
+			handedOn gives "its promise returned"
+			cancelled gives "its promise cancelled"
+			constantLent gives "lent a constant"
+			besideIterator gives "given a temporary iterator beside its places"
+		end 'use'
+		return "{given} of {lent} {written}, {used}"
+	end 'text'
+
+	function places() returns StringList
+		if two then return [firstPlace, secondPlace]
+		return [firstPlace]
+	end 'places'
+
+	// arguments is the arguments given, the second by its label.
+	function arguments(given StringList) returns String
+		let first = try given.get(0) otherwise panic("fuzz: a call given nothing")
+		if not two then return first.clone()
+		let second = try given.get(1) otherwise panic("fuzz: a call over two places given one")
+		return "{first}, {secondPlace}: {second}"
+	end 'arguments'
+
+	// over is the call of the library's function over the arguments given.
+	function over(given StringList) returns String
+		let passed = self.arguments(given)
+		return match shape 'shape'
+			view gives "eitherHead({passed}, first: {kwTrue if ofFirst else kwFalse})" if two else "headOf({passed})"
+			record gives "labelledPair({passed})" if two else "labelledOf({passed})"
+		end 'shape'
+	end 'over'
+
+	// past is the call of the library's function that also reads the iterator given, over the arguments given.
+	function past(iterator String, given StringList) returns String
+		let first = try given.get(0) otherwise panic("fuzz: a call given nothing")
+		let second = try given.get(1 if two else 0) otherwise panic("fuzz: a call over two places given one")
+		let passed = "{iterator}, {firstPlace}: {first}, {secondPlace}: {second}"
+		return match shape 'shape'
+			view gives "eitherPast({passed}, first: {kwTrue if ofFirst else kwFalse})"
+			record gives "labelledPast({passed})"
+		end 'shape'
+	end 'past'
+
+	function resultType() returns String
+		return match shape 'shape'
+			view gives "ArrayView {kwWith} Tag"
+			record gives "Labelled"
+		end 'shape'
+	end 'resultType'
+
+	// read prints a digest of all that the value e, which the call gave, reads.
+	function read(e String) returns String
+		return match shape 'shape'
+			view gives readTags(e)
+			record gives printed("digestLabelled({e})")
+		end 'shape'
+	end 'read'
+
+	// reaches is whether what the call gives lies in the place named.
+	function reaches(place String) returns bool
+		if not two then return true
+		return match shape 'shape'
+			view gives (place == firstPlace) == ofFirst
+			record gives true
+		end 'shape'
+	end 'reaches'
+
+	// started is the statements before the value of the call can be written: the binding of its promise where it is bound.
+	function started(call String) returns StringList
+		return onlyIf(form == CallForm.bound, line: "{kwLet} q = {kwAsync} {call}")
+	end 'started'
+
+	// value is what gives the result of call in the form, after started.
+	function value(call String) returns String
+		return match form 'form'
+			direct gives call.clone()
+			awaited gives "{kwAwait} {kwAsync} {call}"
+			bound gives "{kwAwait} q"
+		end 'form'
+	end 'value'
+
+	// kept binds got to the result of call, with between after the call was started.
+	function kept(call String, between StringList) returns StringList
+		var lines = joined(self.started(call), after: between)
+		lines.push("{kwLet} got = {self.value(call)}")
+		return lines
+	end 'kept'
+end 'HoldingCall'
+
+// placeLine declares a place the call is lent, a var where the case changes it.
+function placeLine(place String, changes bool) returns String
+	return "{introducer(changes)} {place} = tagsOf(pick)"
+end 'placeLine'
+
+function placeLines(places StringList, changed String, changes bool) returns StringList
+	var lines = StringList.create(0)
+	for place in places 'places'
+		lines.push(placeLine(place, changes: changes and place == changed))
+	end 'places'
+	return lines
+end 'placeLines'
+
+function drawnPlace(mutates rng Rand, call HoldingCall) returns String
+	return chosen(rng, from: call.places())
+end 'drawnPlace'
+
+// changedCase changes a place the call is lent: before the await of its bound promise, which is E3943; while what it gave
+// lives, which is E3186 for the whole scope of the local; or after that scope, which is accepted, as a calmed case is
+// written. A replacement of a place that the result lies in breaks where the result is read after it.
+function changedCase(d CaseDraw, call HoldingCall, use HoldingUse, mutates rng Rand, calm bool) returns CaseText
+	let changed = drawnPlace(rng, call: call)
+	let grows = rng.chance(halfTheTime)
+	let early = use == HoldingUse.changedBeforeAwait
+	let after = use == HoldingUse.changedAfterScope
+	let change = onlyIf(d.changes, line: tagsChange(changed, grows: grows))
+	let written = call.over(call.places())
+	var body = placeLines(call.places(), changed: changed, changes: d.changes)
+	var lived = call.kept(written, between: change.clone() if early and not calm else StringList.create(0))
+	lived.push(call.read("got"))
+	if after or calm 'ended'
+		body.append(heldBlock(lived))
+		body.append(change)
+	end 'ended' else 'living'
+		body.append(lived)
+		if not early 'late'
+			body.append(change)
+			body.append(onlyIf(d.readsAfter, line: call.read("got")))
+		end 'late'
+	end 'living'
+	let lentOne = "the first" if changed == firstPlace else "the second"
+	let how = "grown" if grows else "replaced"
+	var facts = ", {lentOne} {how}" if d.changes else ", nothing changed"
+	if use == HoldingUse.changedWhileHeld then facts = "{facts}{writtenText(d.readsAfter, what: "read after it")}"
+	var out = CaseText.make(body, facts: facts)
+	let ruled = d.changes and not after
+	let breaks = ruled and not grows and call.reaches(changed) and (early or d.readsAfter)
+	out.judged(ruled, broken: breaks, code: diag.errLentToCoroutine if early else diag.errExclusivity, shown: holderKinds())
+	return out
+end 'changedCase'
+
+// givingCase writes the call in a function of its own, which returns what it gives or, for handedOn, its promise, over
+// places of its own or the caller's. A promise returned is E3212, and a result that borrows a place of the function's own
+// is E3927; both break where the place is the function's own. Calmed, the function awaits the call over its caller's places.
+function givingCase(call HoldingCall, use HoldingUse, mutates rng Rand, name String, calm bool) returns CaseText
+	let local = rng.chance(halfTheTime)
+	let bindsFirst = rng.chance(halfTheTime)
+	let handed = use == HoldingUse.handedOn
+	let own = local and not calm
+	let promised = handed and not calm
+	let written = call.over(call.places())
+	var helper = StringList.create(0)
+	if own then helper.append(placeLines(call.places(), changed: firstPlace, changes: false))
+	if promised 'promise'
+		let start = "{kwAsync} {written}"
+		if bindsFirst 'held'
+			helper.append(["{kwLet} q = {start}", "{kwReturn} q"])
+		end 'held' else 'started'
+			helper.push("{kwReturn} {start}")
+		end 'started'
+	end 'promise' else 'value'
+		if bindsFirst 'bound'
+			helper.append(call.kept(written, between: StringList.create(0)))
+			helper.push("{kwReturn} got")
+		end 'bound' else 'atOnce'
+			helper.append(call.started(written))
+			helper.push("{kwReturn} {call.value(written)}")
+		end 'atOnce'
+	end 'value'
+	var parameters = StringList.create(0)
+	for place in call.places() 'places'
+		parameters.push("{place} Tags")
+	end 'places'
+	let passed = "pick" if own else call.arguments(call.places())
+	let result = "Promise {kwWith} {call.resultType()}" if promised else call.resultType()
+	var body = StringList.create(0)
+	if not own then body.append(placeLines(call.places(), changed: firstPlace, changes: false))
+	body.push(call.read("{kwAwait} {name}({passed})" if promised else "{name}({passed})"))
+	let from = "a local" if local else "a parameter"
+	let binds = "bound first" if bindsFirst else "returned at once"
+	var out = CaseText.make(body, facts: ", from {from}, {binds}")
+	let declared = "pick Tag" if own else parameters.joined(separator: ", ")
+	out.helpers.push(block("{kwFunction} {name}({declared}) {kwReturns} {result}", label: name, body: helper))
+	out.judged(handed or local, broken: local, code: diag.errTiedPromise if handed else diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'givingCase'
+
+// givenFor is the arguments of the call: value for each of its places, or, where declared, the places, which body declares.
+function givenFor(call HoldingCall, value String, declared bool, mutates body StringList) returns StringList
+	if declared 'declared'
+		body.append(placeLines(call.places(), changed: firstPlace, changes: false))
+		return call.places()
+	end 'declared'
+	var given = StringList.create(0)
+	for _ in 0 upto call.places().count() 'places'
+		given.push(value.clone())
+	end 'places'
+	return given
+end 'givenFor'
+
+// temporaryCase gives the call values that its statement makes. Read in that statement, what the call gives is accepted;
+// bound to a local, or with its promise bound over them, it is E3927 and breaks. Calmed, the values are bound first.
+function temporaryCase(call HoldingCall, mutates rng Rand, calm bool) returns CaseText
+	let kept = rng.chance(halfTheTime)
+	let ruled = kept or call.form == CallForm.bound
+	var body = StringList.create(0)
+	let written = call.over(givenFor(call, value: "tagsOf(pick)", declared: calm, body: body))
+	if kept 'kept'
+		body.append(call.kept(written, between: StringList.create(0)))
+		body.push(call.read("got"))
+	end 'kept' else 'read'
+		body.append(call.started(written))
+		body.push(call.read(call.value(written)))
+	end 'read'
+	let used = "its result bound" if kept else "read in the statement"
+	var out = CaseText.make(body, facts: ", {used}")
+	out.judged(ruled, broken: ruled, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'temporaryCase'
+
+// cancelledCase cancels the promise, before its coroutine starts or after a sleep that lets it, and changes a place it was
+// lent, which is accepted.
+function cancelledCase(call HoldingCall, mutates rng Rand) returns CaseText
+	let slept = rng.chance(halfTheTime)
+	let changed = drawnPlace(rng, call: call)
+	let grows = rng.chance(halfTheTime)
+	var body = placeLines(call.places(), changed: changed, changes: true)
+	body.append(call.started(call.over(call.places())))
+	body.append(onlyIf(slept, line: "sleep(1)"))
+	body.push("q.cancel()")
+	body.push(tagsChange(changed, grows: grows))
+	body.push(readTags(changed))
+	let when = "after a sleep" if slept else "before the start"
+	var out = CaseText.make(body, facts: ", {when}")
+	out.judged(false, broken: false, code: diag.errLentToCoroutine, shown: holderKinds())
+	return out
+end 'cancelledCase'
+
+// keptCase binds what the call gives and reads it, which is accepted. The call is lent a constant, which lasts the run, or
+// is given a temporary iterator beside its places, which its coroutine reads after it waits.
+function keptCase(call HoldingCall, constant bool) returns CaseText
+	var body = StringList.create(0)
+	let given = givenFor(call, value: "fixedTags", declared: not constant, body: body)
+	var written = call.over(given)
+	if not constant 'iterated'
+		body.push("{kwLet} other = tagsOf(pick)")
+		written = call.past(tried("other.createIterator()", fallback: panicking("iterator")), given: given)
+	end 'iterated'
+	body.append(call.kept(written, between: StringList.create(0)))
+	body.push(call.read("got"))
+	var out = CaseText.make(body, facts: "")
+	out.judged(false, broken: false, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'keptCase'
+
+// holderAwaitedCase calls a function whose result holds a borrow, written direct, awaited over its async or awaited from a
+// bound promise, and uses the call and what it gives.
+function holderAwaitedCase(d CaseDraw, name String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let use = chosen(rng, from: HoldingUse.allCases)
+	let call = HoldingCall.draw(rng, use: use)
+	var out = match use 'use'
+		changedBeforeAwait or
+		changedWhileHeld or
+		changedAfterScope gives changedCase(d, call: call, use: use, rng: rng, calm: calm)
+		returned or
+		handedOn gives givingCase(call, use: use, rng: rng, name: name, calm: calm)
+		temporary gives temporaryCase(call, rng: rng, calm: calm)
+		cancelled gives cancelledCase(call, rng: rng)
+		constantLent gives keptCase(call, constant: true)
+		besideIterator gives keptCase(call, constant: false)
+	end 'use'
+	out.facts = "{call.text(use)}{out.facts}"
+	return out
+end 'holderAwaitedCase'

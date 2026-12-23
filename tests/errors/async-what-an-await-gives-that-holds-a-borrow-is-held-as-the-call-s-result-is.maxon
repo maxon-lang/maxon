@@ -1,0 +1,216 @@
+// What the await of a function whose result holds a borrow gives is refused where the call's result is, with its code: a lender
+// changed or moved while it lives, and a result that is returned, stored or used past what it borrows. Each rule stands for the
+// call, for 'await async' and for a promise bound first.
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias TagsView = ArrayView with Tag
+
+type Labelled
+	let label as String
+	let seen as TagsView
+
+	static function make(consumes label String, seen TagsView) returns Self
+		return Self{label: label, seen: seen}
+	end 'make'
+end 'Labelled'
+
+type Pair
+	let left as TagsView
+	let right as TagsView
+
+	static function make(left TagsView, right TagsView) returns Self
+		return Self{left: left, right: right}
+	end 'make'
+end 'Pair'
+
+function part(tags Tags) returns TagsView
+	return try tags.slice(0, endIndex: 1) otherwise panic("the run lies in the array")
+end 'part'
+
+function labelled(tags Tags) returns Labelled
+	return Labelled.make("tags", seen: part(tags))
+end 'labelled'
+
+function both(a Tags, b Tags) returns Pair
+	return Pair.make(part(a), right: part(b))
+end 'both'
+
+function feed(seen TagsView, mutates tags Tags)
+	if seen.count() > 0 then tags.push(4)
+end 'feed'
+
+function changedCall(mutates tags Tags)
+	let got = part(tags)
+	tags.push(4)
+	print("{got.count()}\n")
+end 'changedCall'
+
+function changedAtOnce(mutates tags Tags)
+	let got = await async part(tags)
+	tags.push(4)
+	print("{got.count()}\n")
+end 'changedAtOnce'
+
+function changedLater(mutates tags Tags)
+	let starting = async part(tags)
+	let got = await starting
+	tags.push(4)
+	print("{got.count()}\n")
+end 'changedLater'
+
+function secondCall(tags Tags, mutates more Tags)
+	let got = both(tags, b: more)
+	more.push(4)
+	print("{got.left.count()}\n")
+end 'secondCall'
+
+function secondLater(tags Tags, mutates more Tags)
+	let starting = async both(tags, b: more)
+	let got = await starting
+	more.push(4)
+	print("{got.left.count()}\n")
+end 'secondLater'
+
+function ofViewCall(mutates tags Tags)
+	let seen = part(tags)
+	let got = Labelled.make("view", seen: seen)
+	tags.push(4)
+	print("{got.label}\n")
+end 'ofViewCall'
+
+function ofViewLater(mutates tags Tags)
+	let seen = part(tags)
+	let starting = async Labelled.make("view", seen: seen)
+	let got = await starting
+	tags.push(4)
+	print("{got.label}\n")
+end 'ofViewLater'
+
+function sameStatementCall(mutates tags Tags)
+	feed(part(tags), tags: tags)
+end 'sameStatementCall'
+
+function sameStatementAtOnce(mutates tags Tags)
+	feed(await async part(tags), tags: tags)
+end 'sameStatementAtOnce'
+
+function sameStatementLater(mutates tags Tags)
+	let starting = async part(tags)
+	feed(await starting, tags: tags)
+end 'sameStatementLater'
+
+function walkedCall(mutates tags Tags)
+	for tag in part(tags) 'tags'
+		tags.push(tag)
+	end 'tags'
+end 'walkedCall'
+
+function walkedLater(mutates tags Tags)
+	let starting = async part(tags)
+	for tag in await starting 'tags'
+		tags.push(tag)
+	end 'tags'
+end 'walkedLater'
+
+function returnedCall() returns TagsView
+	let tags = Tags from [1, 2]
+	return part(tags)
+end 'returnedCall'
+
+function returnedAtOnce() returns TagsView
+	let tags = Tags from [1, 2]
+	return await async part(tags)
+end 'returnedAtOnce'
+
+function returnedLater() returns TagsView
+	let tags = Tags from [1, 2]
+	let starting = async part(tags)
+	return await starting
+end 'returnedLater'
+
+function storedCall(mutates held Labelled, tags Tags)
+	let mine = tags.clone()
+	held = labelled(mine)
+end 'storedCall'
+
+function storedLater(mutates held Labelled, tags Tags)
+	let mine = tags.clone()
+	let starting = async labelled(mine)
+	held = await starting
+end 'storedLater'
+
+function pastBlockCall(tags Tags)
+	var held = labelled(tags)
+	if tags.count() > 1 'inner'
+		let mine = tags.clone()
+		held = labelled(mine)
+	end 'inner'
+	print("{held.seen.count()}\n")
+end 'pastBlockCall'
+
+function pastBlockLater(tags Tags)
+	var held = labelled(tags)
+	if tags.count() > 1 'inner'
+		let mine = tags.clone()
+		let starting = async labelled(mine)
+		held = await starting
+	end 'inner'
+	print("{held.seen.count()}\n")
+end 'pastBlockLater'
+
+function capturedCall(tags Tags)
+	let got = part(tags)
+	let count = function() gives got.count()
+	print("{count()}\n")
+end 'capturedCall'
+
+function capturedLater(tags Tags)
+	let starting = async part(tags)
+	let got = await starting
+	let count = function() gives got.count()
+	print("{count()}\n")
+end 'capturedLater'
+
+function temporaryCall()
+	let got = part(Tags from [1, 2])
+	print("{got.count()}\n")
+end 'temporaryCall'
+
+function temporaryAtOnce()
+	let got = await async part(Tags from [1, 2])
+	print("{got.count()}\n")
+end 'temporaryAtOnce'
+
+function main() returns ExitCode
+	var tags = Tags from [1, 2]
+	changedCall(tags)
+	return 0
+end 'main'
+
+// expect-error: E3186 at 46:2
+// expect-error: E3186 at 52:2
+// expect-error: E3186 at 59:2
+// expect-error: E3186 at 65:2
+// expect-error: E3186 at 72:2
+// expect-error: E3186 at 79:2
+// expect-error: E3186 at 87:2
+// expect-error: E3186 at 92:25
+// expect-error: E3186 at 96:37
+// expect-error: E3186 at 101:29
+// expect-error: E3186 at 106:3
+// expect-error: E3186 at 113:3
+// expect-error: E3927 at 119:9
+// expect-error: E3927 at 124:9
+// expect-error: E3927 at 130:9
+// expect-error: E3927 at 135:2
+// expect-error: E3927 at 141:2
+// expect-error: E3927 at 148:3
+// expect-error: E3927 at 158:3
+// expect-error: E3927 at 165:31
+// expect-error: E3927 at 172:31
+// expect-error: E3927 at 177:12
+// expect-error: E3927 at 182:12
+
+// unsupported-targets: wasm32-wasi
