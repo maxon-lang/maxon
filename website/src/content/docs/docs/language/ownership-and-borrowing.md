@@ -180,6 +180,61 @@ receiver and no `return` of the method reaches its place through a `let` field; 
 to be changed. A string literal, a cast, a conditional and a `try` that gives a value on a failure give what is only
 read, so a `mutates self` method returns none of them (**E3926**).
 
+A binding of a `match` that does not consume its subject owns nothing, it stands for a part of the subject. So it, a
+field of it or an element of it is returned where a place of the subject could be, however deep the matches nest. A
+binding of `match consumes` is the arm's own, and returning it as borrowed is **E3926**. A `mutates self` method lends
+through a binding only where the binding is written `mutates`, and lends what lies behind the payload, a field or an
+element of it; the payload itself only where its type names no type parameter and is
+[held in place](/docs/language/memory-model/#values-and-records) (**E3926**).
+
+```maxon
+typealias Tags = Array with String
+
+type Config
+	export var host as String
+	export var tags as Tags
+
+	static function create(consumes host String) returns Config
+		return Config{host: host, tags: Tags.create(0)}
+	end 'create'
+end 'Config'
+
+union Slot
+	filled(config Config)
+	empty
+end 'Slot'
+
+type Server
+	var slot as Slot
+
+	static function create() returns Server
+		return Server{slot: Slot.filled(Config.create("localhost"))}
+	end 'create'
+
+	function host() returns borrowed String
+		match self.slot 'slot'
+			filled(config) then return config.host
+			empty then panic("no config")
+		end 'slot'
+	end 'host'
+
+	function tags(mutates self) returns borrowed Tags
+		match self.slot 'slot'
+			filled(mutates config) then return config.tags
+			empty then panic("no config")
+		end 'slot'
+	end 'tags'
+end 'Server'
+
+function main() returns ExitCode
+	var server = Server.create()
+	server.tags().push("eu") // changed where it lies in the union
+	let count = server.tags().count()
+	print("{server.host()} {count}\n") // localhost 1
+	return 0
+end 'main'
+```
+
 A `let` field is read-only wherever it is reached, and so is every place inside it: a field of it at any depth, an
 element of an array it holds, a member of a tuple it holds, a union's or an `Option`'s payload. That holds for a path
 the program writes and for a place a method lends. A lend gives its caller the access it would have to the place if it

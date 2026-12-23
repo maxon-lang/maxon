@@ -821,7 +821,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   with the function's other facts (`ast.lendsFrom`, `check/lentplaces.maxon`), so the result borrows those of the
   arguments given to its `let` and `mutates` parameters, the receiver among them, for as long as the caller uses it.
   Where no body decides (a call through a bound or an interface value) or the proof cannot follow a `return` (a view
-  held in a `var`, or taken from a destructuring, a `match` binding or a `for` variable), it borrows each of them, as a
+  held in a `var`, or taken from a destructuring or a `for` variable), it borrows each of them, as a
   `let` projection in Hylo borrows its `let` arguments. The body decides for a returned place alone: a value that holds
   a borrow, an error, what a call may store in a `mutates` argument and what the coroutine of an `async` call holds are
   judged by the signature. Everywhere a place is held (an argument while later ones are evaluated, an operand, a for
@@ -1044,7 +1044,8 @@ and an index, and nothing counts references.
   changing or moving one there is `E3186`. It is passed to any parameter, which lends it or hands it on to what the call
   gives. It is returned only where everything it borrows is lent by the caller: a `let` or `mutates` parameter or `self`,
   or what a parameter of a type that holds a borrow carries (`E3927` otherwise, for a local or a `consumes` parameter it
-  borrows). It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a type that holds a
+  borrows). A binding of a `match` that does not consume its subject owns
+  nothing, it stands for a part of the subject, and is judged by what the subject borrows. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a type that holds a
   borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
   (`E3927`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other
   captures among it, so the closure gives it only what the variable carries already. No variable, parameter, `self` or
