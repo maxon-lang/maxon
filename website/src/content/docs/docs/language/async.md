@@ -105,7 +105,8 @@ is awaited as a statement: `await p`. `await` of what is not a promise is **E300
 
 A promise is consumed exactly once. Awaiting it again, or using it after `.cancel()`, is **E3142**; awaiting inside a
 loop a promise that was started outside the loop is **E3100**. `p.isComplete()` asks whether the coroutine has
-finished, without waiting and without consuming the promise.
+finished, without waiting and without consuming the promise, and `p.requestCancel()` asks it to end early and consumes
+nothing either ([Cancellation and Dropped Promises](#cancellation-and-dropped-promises)).
 
 **A borrowed result.** The await of a function that `returns borrowed T` gives the place that the call without `async`
 gives, with the same lenders, the same life and the same errors: a change of what lends it while it is still read is
@@ -323,8 +324,13 @@ finished and returns its index. It consumes none of them. Each promise can have 
 and `Slots.awaitAny` take `mutates self`. Use `var` for a local collection, as with `naps` above, or `mutates` for a
 parameter or receiver. An array with no promise in any slot, one that is empty or whose
 every slot a take has emptied, has nothing to wait for: `awaitAny` of it panics at once with `awaitAny of an array that holds no
-promise to wait for (empty, or every promise taken); push a promise or do not wait`, so check `count()` first. A value that
-holds a promise is not put in an interface value (**E3919**) and never crosses to another thread.
+promise to wait for (empty, or every promise taken); push a promise or do not wait`, so check `count()` first.
+
+A value that holds a promise is not put in an interface value (**E3919**), and never leaves the green thread that started
+its coroutine: no message is given it (**E3217**), no closure owns it (**E3141**), and the body of a `parallel` loop does not
+read it from around the loop (**E3963**). A coroutine that `async` starts runs on that same green thread, so it may be given
+such a value or lent one. Only the owner of a promise awaits or cancels it, but a borrow, such as one through a closure that a
+parallel loop calls, may ask it `isComplete()` and `requestCancel()`.
 
 ## Cancellation and Dropped Promises
 
@@ -338,7 +344,7 @@ A cancel takes nothing from the coroutine, so it is only for a promise whose res
 a destructor, holds a value that has one, or is the owner of a service, the cancel is **E3017**, since `cancel()` bounds
 the result and the error `Droppable`; the drop of such a promise in a local is **E3213** whatever it gives, and its drop
 as a part of what holds it and a discarded reply (`_ = try h.message()`) are **E3919**: await the promise and end the
-value it gives. For the same reason `cancel()` meets a requirement of an interface only for a conformance whose `where`
+value it gives. To stop its work early first, ask with `requestCancel()`, below. For the same reason `cancel()` meets a requirement of an interface only for a conformance whose `where`
 gives those bounds (`extension Promise implements Stops where T implements Droppable, E implements Droppable`), else
 **E3016**: a call through the interface would cancel a promise of any result.
 
@@ -373,6 +379,43 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
   throws, as any loop does. A loop whose iterations must wait whatever happens runs outside the coroutine that may be cancelled, where nothing cancels it: a coroutine that the cancelled one awaits, or
   that an iteration awaits, is cancelled with it.
 - The cancel then drops what the coroutine returned, a value or an error.
+
+`promise.requestCancel()` asks the coroutine to end early and keeps the promise: it neither waits nor consumes it, and the
+`await` it still owes gives what the function gave, a result or an error. A cancel ends the promise and drops that outcome,
+so it needs one that can be dropped; a request drops nothing, so a promise of any result and error takes it. The coroutine
+is marked as a cancel marks it, with all that is said above of its waits, its sends, the coroutines it waits on and its
+parallel loops, except that a function that has not started still runs, its waits ending at once. What the call was lent
+stays lent until the `await`. A second request, or one to work that has finished, does nothing. A message a service is
+called with runs on, so a request to its reply changes nothing.
+
+```maxon
+typealias Port = int(0 to 65535)
+
+type Session
+	let port as Port
+
+	static function open(port Port) returns Self
+		sleep(60000)
+		print("opened {port}\n")
+		return Self{port: port}
+	end 'open'
+
+	function close(destructs self)
+		print("closed {self.port}\n")
+	end 'close'
+end 'Session'
+
+function main() returns ExitCode
+	let opening = async Session.open(80)
+	opening.requestCancel()
+	let session = await opening
+	session.close()
+	return 0
+end 'main'
+```
+
+Output: `opened 80`, then `closed 80`. The request ends the sleep. A `Session` has a destructor, so `opening.cancel()`
+would be **E3017**, and the `await` gives the session to be closed.
 
 ## Yielding
 

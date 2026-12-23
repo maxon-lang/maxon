@@ -1,0 +1,86 @@
+// A cancel refuses only a send that would be slowed, and a send of a kind that coalesces never is: a coroutine asked to stop sends
+// to a service that is behind, where its send of a Keep kind fails with `SendError.cancelled` and its send of a Latest kind is
+// queued and handled. The service is behind for certain: `hold` sends itself more messages than slow a sender, which slows none of
+// its own, and then waits for main, so none of them has started while the coroutine sends.
+// schedules: 6
+//> held, behind: true
+//> the Keep kind: cancelled
+//> the Latest kind: sent
+//> handled: the Latest kind, after 100 ticks
+let Ticks = 100 as Count
+
+service Store implements Ends
+	var listener as TcpListener
+	var ticks as Count
+
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener, ticks: 0}
+	end 'create'
+
+	// hold tells the connection it accepts that the service is held, and holds it until that connection is closed.
+	export function hold(mutates self)
+		for _ in 0 upto Ticks 'fill'
+			try self.handle.tick() otherwise panic("a live service takes the send")
+		end 'fill'
+		var peer = try self.listener.accept() otherwise panic("a connection to the store")
+		print("held, behind: {underLoad()}\n")
+		_ = try peer.send("h") otherwise panic("a send to main")
+		_ = try peer.readSome(1) otherwise panic("main's close of the connection")
+		try peer.close() otherwise ignore
+	end 'hold'
+
+	export function tick(mutates self)
+		self.ticks = try self.ticks + 1 otherwise panic("more ticks than a count")
+	end 'tick'
+
+	export function keep(what String)
+		print("handled: {what}, which was refused\n")
+	end 'keep'
+
+	@policy Latest
+	export function latest(what String)
+		print("handled: {what}, after {self.ticks} ticks\n")
+	end 'latest'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+function sendBoth(h Store.handle) returns bool
+	try h.keep("the Keep kind") otherwise (failure) 'kept'
+		print("the Keep kind: {named(failure)}\n")
+	end 'kept'
+	try h.latest("the Latest kind") otherwise (failure) 'latest'
+		print("the Latest kind: {named(failure)}\n")
+		return false
+	end 'latest'
+	print("the Latest kind: sent\n")
+	return true
+end 'sendBoth'
+
+function named(failure SendError) returns String
+	return match failure 'failure'
+		cancelled gives "cancelled"
+		serviceStopped gives "stopped"
+	end 'failure'
+end 'named'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	let port = listener.port()
+	let store = spawn Store.create(listener)
+	try store.hold() otherwise panic("a live service takes the send")
+	var holding = try TcpClient.connect("127.0.0.1", port: port, deadlineMs: 5000) otherwise panic("a connection to the store")
+	// One byte, so that no part of it is still to come.
+	_ = try holding.readSome(1) otherwise panic("the store's word that it is held")
+	let sending = async sendBoth(store.handle)
+	sending.requestCancel()
+	let sent = await sending
+	try holding.close() otherwise ignore
+	store.handle.shutdown()
+	store.wait()
+	return 0 if sent else 1
+end 'main'
+
+// unsupported-targets: wasm32-wasi

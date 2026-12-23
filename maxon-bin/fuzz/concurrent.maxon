@@ -1,15 +1,17 @@
 // The concurrency generator writes programs over what the race oracle and the oracles of backpressure check: parallel loops
 // of the three forms, whose bodies read what is around them, write their own element, call a mutates helper with it, throw
 // at some index, nest, await a coroutine of their own and send to a service; async calls that lend a local to be changed
-// or read until their await; a frozen value that the iterations of a loop read and share, and that is sent to a service as
-// the messages it makes; a drop of a value that holds promises below another holder; and a service whose handler runs a loop
-// of its own, mixed with records, strings and arrays.
+// or read until their await; coroutines asked to end early while their promises are still to be awaited; a frozen value
+// that the iterations of a loop read and share, and that is sent to a service as the messages it makes; a drop of a value
+// that holds promises below another holder; and a service whose handler runs a loop of its own, mixed with records, strings
+// and arrays.
 // Unlike the main generator's, every program is written to be accepted, after the compiler's own fix pass takes out the
 // tries the analysis proves needless, so a refusal is the generator's fault or the checker's, and every program's output is
 // the same under every schedule and every count of workers: a loop's results land in its own elements and are read in
-// index order, the error of a loop is its lowest index's, and a service's state does not depend on the order its messages
-// come in. Each program runs under several schedules of the interpreter, whose loops take from 1 to 4 workers as the seed
-// says, and natively, and the outputs must agree.
+// index order, the error of a loop is its lowest index's, a service's state does not depend on the order its messages
+// come in, and a request that a coroutine end early ends its waits and changes nothing of what its await gives. Each
+// program runs under several schedules of the interpreter, whose loops take from 1 to 4 workers as the seed says, and
+// natively, and the outputs must agree.
 //
 // A program is the library of concurrent.txt, a few helper functions, a few scenario functions, each a fold of the pieces it
 // runs into one number, and a main that prints each scenario's number.
@@ -53,7 +55,34 @@ let pieceFrozen = 9 as Count
 
 let pieceHeld = 10 as Count
 
-let pieceKinds = 11 as Count
+let pieceRequested = 11 as Count
+
+let pieceKinds = 12 as Count
+
+// The naps in milliseconds of a coroutine that may be asked to end early: one it sleeps out, and one far past what a run
+// is given, which only the request ends.
+let concShortNap = 1 as Count
+
+let concLongNap = 600000 as Count
+
+// RequestMoment is when a coroutine is asked to end early, as the program that awaits it goes: at once, after a yield or a
+// sleep, or once it has finished.
+enum RequestMoment
+	atOnce
+	yielded
+	slept
+	finished
+end 'RequestMoment'
+
+// RequestedResult is what the await of a coroutine that was asked to end early gives: a number, one of a coroutine that
+// awaits another, a record, or a value that the program ends. Its raw value is the function of concurrent.txt that the
+// coroutine runs.
+enum RequestedResult
+	number = "napped"
+	chained = "nappedUnder"
+	record = "nappedCell"
+	ticket = "nappedTicket"
+end 'RequestedResult'
 
 type ConcGen
 	var rng as Rand
@@ -125,6 +154,7 @@ type ConcGen
 		end 'send' else if kind == 7 'await'
 			let q = self.fresh("q")
 			self.line("{kwLet} {q} = async later({x})")
+			self.maybeRequest(q)
 			self.line("{x} = mix(await {q}, v: 1)")
 		end 'await' else if nested and rng.chance(concNestPercent) 'nest'
 			let i = self.fresh("i")
@@ -234,7 +264,9 @@ type ConcGen
 			self.frozenPiece()
 		end 'frozen' else if kind == pieceHeld 'held'
 			self.heldPiece()
-		end 'held' else 'unknown'
+		end 'held' else if kind == pieceRequested 'requested'
+			self.requestedPiece()
+		end 'requested' else 'unknown'
 			panic("fuzz: {kind} is no kind of piece")
 		end 'unknown'
 	end 'piece'
@@ -321,6 +353,8 @@ type ConcGen
 			self.line("{kwLet} {pc} = async readCell({c})")
 		end 'reads'
 		self.line("{kwLet} {pn} = async lendNum({n})")
+		self.maybeRequest(pc)
+		self.maybeRequest(pn)
 		let between = rng.pick(3)
 		if between == 0 'base'
 			self.line("h = mix(h, v: base)")
@@ -422,6 +456,58 @@ type ConcGen
 		helpers.push("")
 		self.line("h = mix(h, v: {fn}())")
 	end 'heldPiece'
+
+	// request writes the request that the coroutine of the promise q end early, at the moment given, and now and then a
+	// second one.
+	function request(mutates self, q String, moment RequestMoment)
+		match moment 'moment'
+			atOnce then break
+			yielded then self.line("Scheduler.yield()")
+			slept then self.line("sleep(1)")
+			finished then self.waitFinished(q)
+		end 'moment'
+		self.line("{q}.requestCancel()")
+		if rng.chance(halfTheTime) then self.line("{q}.requestCancel()")
+	end 'request'
+
+	function waitFinished(mutates self, q String)
+		let wait = self.fresh("w")
+		self.open("{kwWhile} {kwNot} {q}.isComplete() '{wait}'")
+		self.line("sleep(1)")
+		self.close("{kwEnd} '{wait}'")
+	end 'waitFinished'
+
+	// maybeRequest writes, half the time, a request to the coroutine of the promise q, whose nap ends unasked, so that any
+	// moment will do.
+	function maybeRequest(mutates self, q String)
+		if rng.chance(halfTheTime) then self.request(q, moment: chosen(rng, from: RequestMoment.allCases))
+	end 'maybeRequest'
+
+	// requestedPiece awaits a coroutine that was asked to end early, which runs its function whenever the request came and
+	// gives its result all the same. It leaves a trace of having run, and it is the only one outstanding, so the traces come
+	// in the order of the program.
+	function requestedPiece(mutates self)
+		let moment = chosen(rng, from: RequestMoment.allCases)
+		let result = chosen(rng, from: RequestedResult.allCases)
+		var nap = concShortNap
+		if moment != RequestMoment.finished and rng.chance(halfTheTime) then nap = concLongNap
+		let q = self.fresh("q")
+		let n = self.literal()
+		self.line("{kwLet} {q} = {kwAsync} {result.rawValue}({n}, napMs: {nap})")
+		self.request(q, moment: moment)
+		match result 'given'
+			number or
+			chained then self.line("h = mix(h, v: {kwAwait} {q})")
+			record then self.foldRecord(q)
+			ticket then self.line("h = mix(h, v: ({kwAwait} {q}).close())")
+		end 'given'
+	end 'requestedPiece'
+
+	function foldRecord(mutates self, q String)
+		let c = self.fresh("c")
+		self.line("{kwLet} {c} = {kwAwait} {q}")
+		self.line("h = mix(h, v: mix({c}.value, v: numOf({c}.label.byteLength())))")
+	end 'foldRecord'
 
 	function scenario(mutates self, k Count)
 		self.open("{kwFunction} scenario{k}() {kwReturns} Num")

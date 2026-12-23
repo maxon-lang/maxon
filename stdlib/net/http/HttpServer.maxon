@@ -181,9 +181,12 @@ public type HttpServing
 
 	/// Stop the server and wait until every connection has ended: the listener closes at once, an idle connection closes
 	/// at once, and a connection busy with a request finishes its answer and closes. One still open `deadlineMs` after the
-	/// stop is closed then, its answer unfinished. The accept loop stops itself once the last connection has ended.
+	/// stop is closed then, its answer unfinished. The accept loop stops itself once the last connection has ended. All of this
+	/// holds too in a coroutine that was asked to stop or cancelled.
 	public function stop(destructs self, deadlineMs net.SocketDeadlineMs)
-		try acceptor.stopServing(deadlineMs) otherwise ignore
+		try acceptor.stopServing(deadlineMs) otherwise (failure) 'unsent'
+			requireReceiverEnded(failure)
+		end 'unsent'
 		acceptor.wait()
 	end 'stop'
 
@@ -192,3 +195,12 @@ public type HttpServing
 		acceptor.wait()
 	end 'wait'
 end 'HttpServing'
+
+// requireReceiverEnded takes the failure of a send of a kind that coalesces, which is never slowed, so no cancel refuses it:
+// what it was sent to has ended.
+function requireReceiverEnded(failure SendError)
+	match failure 'failure'
+		serviceStopped then return
+		cancelled then panic("a send of a kind that coalesces was refused by a cancel, which refuses only a slowed send")
+	end 'failure'
+end 'requireReceiverEnded'

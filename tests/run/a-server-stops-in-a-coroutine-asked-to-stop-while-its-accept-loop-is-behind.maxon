@@ -1,0 +1,80 @@
+// `serving.stop` stops the server in a coroutine asked to stop, whatever the load of the accept loop. Each round puts the loop behind:
+// the connections waiting at the listener are closed already, so while one message of the loop accepts them all, their ends
+// queue behind it, more than a turn's worth. The answer to the probe, the last connection, says that they were all accepted, and
+// the stop is sent while their ends are still queued in many rounds, not in every one, and in none on one processor. The
+// interpreter's schedules do not put the loop behind, so one of them is run.
+// schedules: 1
+//> stopped
+// How many connections wait at the listener: more than a turn's worth of messages, and with the probe no more than the listener
+// holds (128).
+let WaitingConnections = 120 as Count
+
+let Rounds = 24 as Count
+
+type Hello implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: "hello", contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'Hello'
+
+// Callers is the server's clients: a service, so that the cancel of the coroutine that serves ends none of their waits.
+service Callers
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function callAndLeave(port NetworkPort) returns bool
+		for _ in 0 upto WaitingConnections 'calls'
+			var client = connected(port)
+			try client.close() otherwise ignore
+		end 'calls'
+		return true
+	end 'callAndLeave'
+
+	export function probe(port NetworkPort) returns bool
+		var client = connected(port)
+		try client.setReadDeadline(5000) otherwise panic("a read deadline")
+		_ = try client.send("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise panic("a request")
+		let answer = try client.readSome(4096) otherwise panic("the probe's answer")
+		try client.close() otherwise ignore
+		return not answer.isEmpty()
+	end 'probe'
+end 'Callers'
+
+function connected(port NetworkPort) returns TcpClient
+	return try TcpClient.connect("127.0.0.1", port: port, deadlineMs: 5000) otherwise panic("a connection to the server")
+end 'connected'
+
+function serveUntilAsked(callers Callers.handle) returns bool
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	_ = try await callers.callAndLeave(port) otherwise panic("a live service takes the send")
+	let probe = try callers.probe(port) otherwise panic("a live service takes the send")
+	let serving = server.serve(freeze(Hello.create()))
+	let answered = await probe
+	serving.stop(1000)
+	return answered
+end 'serveUntilAsked'
+
+function main() returns ExitCode
+	let callers = spawn Callers.create()
+	for round in 0 upto Rounds 'rounds'
+		let serving = async serveUntilAsked(callers.handle)
+		serving.requestCancel()
+		if not await serving then panic("round {round}: the probe was not answered")
+	end 'rounds'
+	callers.handle.shutdown()
+	callers.wait()
+	print("stopped\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

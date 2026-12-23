@@ -1481,7 +1481,7 @@ end 'main'
 `async f(args)` starts a coroutine and gives a `Promise with T`; `await p` waits (`try await p otherwise 0` for a throwing
 function) and `p.cancel()` cancels and drops what it gave. A promise whose result or error has a destructor, or is a
 service's owner, is never cancelled (**E3017**), dropped with what holds it or, as a reply, discarded (**E3919**): await it
-and end the value. Every promise held in a local is awaited, cancelled, stored or returned on every path
+and end the value. `p.requestCancel()` first ends its work early; it takes any promise and leaves it to be awaited. Every promise held in a local is awaited, cancelled, stored or returned on every path
 out of its scope; a dropped, overwritten or `_ =`-discarded one is **E3213**. An `async` call that is lent your data, or
 whose result holds a borrow or is a borrowed place, makes a tied promise: await it or `.cancel()` it before every exit, and never return, store or pass it on (**E3212**); its
 arguments are not changed or moved until the await (**E3943**, **E3102**). A promise is used once (E3142).

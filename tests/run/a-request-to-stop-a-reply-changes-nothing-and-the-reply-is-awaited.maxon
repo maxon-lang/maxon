@@ -1,0 +1,70 @@
+// requestCancel on the promise of a service call has no effect: the message runs on, its own waits run their whole time,
+// and the await gets the reply, whether the request comes before the reply is answered or after. A reply that a message
+// deferred with reply.later() is no coroutine either.
+//> handled, its sleep cut short: false
+//> before the answer: false
+//> after the answer: a reply long enough to live on the heap 2
+//> deferred: later
+typealias Digit = int(0 to 99)
+
+typealias Parked = Array with Reply with String
+
+typealias Texts = Array with (Promise with String)
+
+service Slow
+	var parked as Parked
+
+	static function create() returns Self
+		return Self{parked: Parked.create(0)}
+	end 'create'
+
+	export function napped(napMs Milliseconds) returns bool
+		let start = Clock.nowMs()
+		sleep(napMs)
+		let took = try Clock.nowMs() - start otherwise 0
+		let cut = took < napMs
+		print("handled, its sleep cut short: {cut}\n")
+		return cut
+	end 'napped'
+
+	export function text(n Digit) returns String
+		return "a reply long enough to live on the heap {n}"
+	end 'text'
+
+	export function park(mutates self) returns String throws ReplyStopped
+		let pending = reply.later()
+		self.parked.push(pending)
+		return
+	end 'park'
+
+	export function answerAll(mutates self, consumes text String)
+		while self.parked.count() > 0 'each'
+			let pending = self.parked.pop()
+			pending.answer(text.clone())
+		end 'each'
+	end 'answerAll'
+end 'Slow'
+
+function main() returns ExitCode
+	let slow = spawn Slow.create()
+	let unanswered = try slow.napped(200) otherwise panic("the message is not sent")
+	unanswered.requestCancel()
+	unanswered.requestCancel()
+	print("before the answer: {await unanswered}\n")
+	var texts = Texts.create(0)
+	texts.push(try slow.text(2) otherwise panic("the message is not sent"))
+	_ = texts.awaitAny()
+	let answered = texts.remove(0)
+	texts.dropEmpty()
+	answered.requestCancel()
+	print("after the answer: {await answered}\n")
+	let later = try slow.park() otherwise panic("the message is not sent")
+	later.requestCancel()
+	try slow.answerAll("later") otherwise panic("the message is not sent")
+	print("deferred: {try await later otherwise panic("the service stopped")}\n")
+	slow.handle.shutdown()
+	slow.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

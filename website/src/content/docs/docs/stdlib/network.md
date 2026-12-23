@@ -978,7 +978,7 @@ holds a handle to.
 ### HttpServing
 
 An `HttpServing` holds the owner of the server's accept loop, so it cannot be dropped: a program ends it with `wait()` or
-`stop(deadlineMs)` before `main` returns.
+`stop(deadlineMs)` before `main` returns. A `stop` stops the server too in a coroutine that was asked to stop or cancelled.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1263,7 +1263,8 @@ The common cases are the values `text/plain; charset=utf-8`, `text/html; charset
 `exchange.respondLater()` returns an `HttpResponder`, the right to answer one request later and the duty to. It is linear:
 each of `respond(answer)`, `respondWith(code, body:, contentType:)`, `fail(code)` and `abandon()` ends it, once, so dropping
 it unanswered is refused at compile time. An answer is a message to the connection that keeps no reply, so it never waits
-and any message may send it. An answer to a connection that has ended goes nowhere.
+and any message may send it; a coroutine that was asked to stop or cancelled sends it too. An answer to a connection that has
+ended goes nowhere.
 
 | Member | Returns | Description |
 |--------|---------|-------------|

@@ -1958,7 +1958,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.cancel-a-promise-no-frame-owns.maxon:25:2: 'p' is or holds a promise it only borrows from what holds it, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the promise out of what holds it ('pop()' or 'remove(at:)' of an array, or a 'drain()' walk) instead of reading it through a borrow
+error E3141: specs/async-promise-drop/async-promise-drop.error.cancel-a-promise-no-frame-owns.maxon:25:2: 'p' is or holds a promise it only borrows from what holds it, so it cannot be moved into a 'cancel': a promise has one owner, which awaits it; take the promise out of what holds it ('pop()' or 'remove(at:)' of an array, or a 'drain()' walk) instead of reading it through a borrow
 ```
 
 <!-- test: async-promise-drop.a-callee-awaits-the-promise-it-is-handed -->
@@ -2305,7 +2305,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/async-promise-drop/async-promise-drop.error.a-field-cancelled-then-awaited-is-refused.maxon:22:22: 'h.p' was moved into an 'await' at line 21; assign 'h.p' again before using it
+error E3102: specs/async-promise-drop/async-promise-drop.error.a-field-cancelled-then-awaited-is-refused.maxon:22:22: 'h.p' was moved into a 'cancel' at line 21; assign 'h.p' again before using it
 ```
 
 <!-- test: async-promise-drop.a-field-rearmed-between-awaits-answers-both -->

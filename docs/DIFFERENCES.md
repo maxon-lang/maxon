@@ -572,7 +572,8 @@
   takes no other promise (`E3212`). A result that holds a borrow (a view, a record or tuple that holds one, an iterator) is
   held, from its await, to what the call was lent, as the call's result is, with the same rules for its promise. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, or a temporary or a managed default at a `let` one where the statement does not await the call at once), where maxon refuses
   only a float result. A promise whose result or error is not `Droppable` is not cancelled (`E3017`), dropped or overwritten
-  as a part of what holds it, or discarded as a reply (`E3919`, `E3017` at a bound), where maxon's cancel and its drop lose the value. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
+  as a part of what holds it, or discarded as a reply (`E3919`, `E3017` at a bound), where maxon's cancel and its drop lose the value: `p.requestCancel()` ends
+  such a promise's work early and leaves its value to the `await`. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
   after its cancel comes before what the caller prints after it. So does the drop of a promise in a container, which
   cancels it as `p.cancel()` does, where maxon's returns at once; an array's or a record's drop cancels all of its

@@ -514,7 +514,7 @@ it, so its first build with this release reports none of the changes below. `max
 - Some methods no longer meet a requirement (`E3016`): one with type parameters of its own; a library type's method that is
   not `public`; a `Table`'s or `SideTable`'s `get` and `set`; and a built-in method that not every instance could call
   directly, such as an `Array`'s `contains` over elements that may not be `Equatable`, `awaitAny`, `readWord64` or a
-  `Promise`'s `cancel` (a raw member such as `requestCancel` is `E3185`).
+  `Promise`'s `cancel` (a raw member such as a `SlotKey`'s `word` is `E3185`).
   Fix: give the method no type parameter; declare the method in your extension; add the `where` the message names (`extension
   Array implements Finds with Element where Element implements Equatable`); or wrap the value in a type of your own.
 - A requirement that lends (`returns borrowed` of a view, or of a scalar from a `mutates self` method) is not met by a method
@@ -1072,6 +1072,8 @@ it, so its first build with this release reports none of the changes below. `max
 - **A dump of a running program.** SIGQUIT (Ctrl-\) on Linux and macOS, or the event `Local\maxon-dump-<pid>` on Windows,
   makes a program that runs the scheduler write the state of its processors, threads and green threads, and exit with 2.
 - **`h.isStopRequested()`** says, without waiting, whether a service was asked to stop, so a long message can end early.
+- **`p.requestCancel()`** asks the coroutine of a promise to end early and keeps the promise, whose `await` still gives what the
+  function gave, so work whose result cannot be dropped, such as an open `File`, can be stopped early.
 - **`PendingView.age(i)`** gives a shedding policy how long a queued message has waited.
 - **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`. The promise
   of a call that takes one at a `let` parameter stays in the scope that starts it (`E3212`).

@@ -25,6 +25,7 @@ enum HoldingUse
 	temporary
 	handedOn
 	cancelled
+	requested
 	constantLent
 	besideIterator
 end 'HoldingUse'
@@ -38,7 +39,8 @@ function formsOf(use HoldingUse) returns CallForms
 	return match use 'use'
 		changedBeforeAwait or
 		handedOn or
-		cancelled gives [CallForm.bound]
+		cancelled or
+		requested gives [CallForm.bound]
 		changedWhileHeld or
 		changedAfterScope or
 		returned or
@@ -88,6 +90,7 @@ type HoldingCall
 			temporary gives "given a temporary"
 			handedOn gives "its promise returned"
 			cancelled gives "its promise cancelled"
+			requested gives "its promise asked to end early"
 			constantLent gives "lent a constant"
 			besideIterator gives "given a temporary iterator beside its places"
 		end 'use'
@@ -192,16 +195,28 @@ end 'drawnPlace'
 
 // changedCase changes a place the call is lent: before the await of its bound promise, which is E3943; while what it gave
 // lives, which is E3186 for the whole scope of the local; or after that scope, which is accepted, as a calmed case is
-// written. A replacement of a place that the result lies in breaks where the result is read after it.
+// written. A replacement of a place that the result lies in breaks where the result is read after it. For requested the
+// promise is asked to end early first, which ends nothing it was lent: a change before the await is still E3943, and one
+// after that scope is accepted.
 function changedCase(d CaseDraw, call HoldingCall, use HoldingUse, mutates rng Rand, calm bool) returns CaseText
 	let changed = drawnPlace(rng, call: call)
 	let grows = rng.chance(halfTheTime)
-	let early = use == HoldingUse.changedBeforeAwait
-	let after = use == HoldingUse.changedAfterScope
+	let requested = use == HoldingUse.requested
+	let awaitedFirst = requested and rng.chance(halfTheTime)
+	let early = use == HoldingUse.changedBeforeAwait or (requested and not awaitedFirst)
+	let after = use == HoldingUse.changedAfterScope or awaitedFirst
 	let change = onlyIf(d.changes, line: tagsChange(changed, grows: grows))
 	let written = call.over(call.places())
 	var body = placeLines(call.places(), changed: changed, changes: d.changes)
-	var lived = call.kept(written, between: change.clone() if early and not calm else StringList.create(0))
+	var between = StringList.create(0)
+	var asked = ""
+	if requested 'asks'
+		let slept = rng.chance(halfTheTime)
+		between = endedLines(slept, ending: "requestCancel")
+		asked = ", asked {momentText(slept)}, the change {"after" if awaitedFirst else "before"} the await"
+	end 'asks'
+	if early and not calm then between.append(change.clone())
+	var lived = call.kept(written, between: between)
 	lived.push(call.read("got"))
 	if after or calm 'ended'
 		body.append(heldBlock(lived))
@@ -217,7 +232,7 @@ function changedCase(d CaseDraw, call HoldingCall, use HoldingUse, mutates rng R
 	let how = "grown" if grows else "replaced"
 	var facts = ", {lentOne} {how}" if d.changes else ", nothing changed"
 	if use == HoldingUse.changedWhileHeld then facts = "{facts}{writtenText(d.readsAfter, what: "read after it")}"
-	var out = CaseText.make(body, facts: facts)
+	var out = CaseText.make(body, facts: "{asked}{facts}")
 	let ruled = d.changes and not after
 	let breaks = ruled and not grows and call.reaches(changed) and (early or d.readsAfter)
 	out.judged(ruled, broken: breaks, code: diag.errLentToCoroutine if early else diag.errExclusivity, shown: holderKinds())
@@ -303,6 +318,18 @@ function temporaryCase(call HoldingCall, mutates rng Rand, calm bool) returns Ca
 	return out
 end 'temporaryCase'
 
+// endedLines ends the promise q by the method named ending, before its coroutine starts or after a sleep that lets it.
+function endedLines(slept bool, ending String) returns StringList
+	var lines = onlyIf(slept, line: "sleep(1)")
+	lines.push("q.{ending}()")
+	return lines
+end 'endedLines'
+
+function momentText(slept bool) returns String
+	if slept then return "after a sleep"
+	return "before the start"
+end 'momentText'
+
 // cancelledCase cancels the promise, before its coroutine starts or after a sleep that lets it, and changes a place it was
 // lent, which is accepted.
 function cancelledCase(call HoldingCall, mutates rng Rand) returns CaseText
@@ -311,12 +338,10 @@ function cancelledCase(call HoldingCall, mutates rng Rand) returns CaseText
 	let grows = rng.chance(halfTheTime)
 	var body = placeLines(call.places(), changed: changed, changes: true)
 	body.append(call.started(call.over(call.places())))
-	body.append(onlyIf(slept, line: "sleep(1)"))
-	body.push("q.cancel()")
+	body.append(endedLines(slept, ending: "cancel"))
 	body.push(tagsChange(changed, grows: grows))
 	body.push(readTags(changed))
-	let when = "after a sleep" if slept else "before the start"
-	var out = CaseText.make(body, facts: ", {when}")
+	var out = CaseText.make(body, facts: ", {momentText(slept)}")
 	out.judged(false, broken: false, code: diag.errLentToCoroutine, shown: holderKinds())
 	return out
 end 'cancelledCase'
@@ -347,7 +372,8 @@ function holderAwaitedCase(d CaseDraw, name String, calm bool) returns CaseText
 	var out = match use 'use'
 		changedBeforeAwait or
 		changedWhileHeld or
-		changedAfterScope gives changedCase(d, call: call, use: use, rng: rng, calm: calm)
+		changedAfterScope or
+		requested gives changedCase(d, call: call, use: use, rng: rng, calm: calm)
 		returned or
 		handedOn gives givingCase(call, use: use, rng: rng, name: name, calm: calm)
 		temporary gives temporaryCase(call, rng: rng, calm: calm)

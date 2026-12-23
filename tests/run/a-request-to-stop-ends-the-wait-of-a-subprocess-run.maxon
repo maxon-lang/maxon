@@ -1,0 +1,55 @@
+// requestCancel on a coroutine that runs a child with Subprocess.run ends the wait for the child, so the run fails with
+// ioFailed, which the await that follows reaches: whether the run is waiting when the request comes or has yet to be made.
+// The child runs on, and ends of itself.
+// native-only: foreignProgram
+#if os(Windows)
+	let napTool = "ping"
+
+	function napArguments() returns StringArray
+		return ["-n", "11", "127.0.0.1"]
+	end 'napArguments'
+#else
+	let napTool = "sleep"
+
+	function napArguments() returns StringArray
+		return ["10"]
+	end 'napArguments'
+#endif
+
+let runDeadlineMs = 60000 as WaitDeadlineMs
+
+function runsAChild() returns String
+	try 'run'
+		_ = try Subprocess.run(Executable.name(napTool), arguments: napArguments(), deadline: runDeadlineMs)
+	end 'run' otherwise (e) 'failed'
+		match e 'kind'
+			ioFailed then return "ioFailed"
+			executableNotFound then return "executableNotFound"
+			spawnFailed then return "spawnFailed"
+			busy then return "busy"
+			timeout then return "timeout"
+			treeNotEnded then return "treeNotEnded"
+			detachRefused then return "detachRefused"
+			inputTooLarge then return "inputTooLarge"
+			statusLost then return "statusLost"
+			outputHeld then return "outputHeld"
+		end 'kind'
+	end 'failed'
+	return "the run saw its child end"
+end 'runsAChild'
+
+function main() returns ExitCode
+	let waiting = async runsAChild()
+	Scheduler.yield()
+	waiting.requestCancel()
+	print("waiting: {await waiting}\n")
+	let unstarted = async runsAChild()
+	unstarted.requestCancel()
+	print("yet to run: {await unstarted}\n")
+	return 0
+end 'main'
+
+//> waiting: ioFailed
+//> yet to run: ioFailed
+
+// unsupported-targets: wasm32-wasi

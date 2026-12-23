@@ -4976,9 +4976,10 @@ end 'main'
 error E3017: specs/where-clauses/error.a-conformance-that-adds-a-condition-is-refused-at-an-instance-that-does-not-meet-it.maxon:37:2: 'Promise with Resp' must be Nameable for 'X', but the extension that says 'Promise' implements Nameable says it only where its type arguments meet its 'where', and those of 'Promise with Resp' do not: give it type arguments that do, or wrap it in a type of your own that implements Nameable
 ```
 
-<!-- test: error.an-interface-that-extends-the-one-a-cancel-request-would-meet-is-refused-too -->
-The request to cancel is the library's, and an interface that inherits the requirement meets no more of it than the
-interface that declares it.
+<!-- test: a-promises-request-cancel-meets-a-requirement-an-interface-inherits -->
+`requestCancel` takes no bound on the result, so a promise meets the requirement for any result, through an interface that
+inherits it as through the one that declares it. The request ends the hour that `make` would sleep, and the await gives
+the value.
 ```maxon
 typealias Digit = int(0 to 99)
 
@@ -4995,6 +4996,7 @@ type Resp
 end 'Resp'
 
 function make(code Digit) returns Resp
+	sleep(3600000)
 	print("made {code}\n")
 	return Resp.create(code)
 end 'make'
@@ -5021,8 +5023,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3185: specs/where-clauses/error.an-interface-that-extends-the-one-a-cancel-request-would-meet-is-refused-too.maxon:28:11: '.requestCancel()' read from outside the library tiers: a coroutine is asked to end early while its promise is kept only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — await the promise and end the value it gives
+```stdout
+made 1
+fin 1
+done
+```
+```exitcode
+0
 ```
 
 <!-- test: error.a-conformance-under-another-condition-does-not-give-the-bound-of-an-arrays-clear -->

@@ -1,0 +1,72 @@
+// Through a borrow a body only reads a promise, so a parallel loop may call a closure that borrows a holder of promises and
+// asks them isComplete() and requestCancel(), from several threads at once. The holder keeps them: each is awaited afterwards,
+// and the result, which has a destructor, is ended once. The coroutines sleep far past the test's time limit, so each ends
+// only because it was asked to stop.
+// schedules: 6
+//> 6 rounds, 48 tokens closed
+typealias Sleepers = Array with (Promise with Token)
+
+typealias Ask = function(ElementIndex)
+
+let Rounds = 6 as Count
+
+let SleepersPerRound = 8 as Count
+
+let AsksPerRound = 200 as Count
+
+let ForeverMs = 600000 as Milliseconds
+
+type Token
+	var marked as Count
+
+	static function make() returns Self
+		return Self{marked: 1}
+	end 'make'
+
+	function close(destructs self) returns Count
+		return self.marked
+	end 'close'
+end 'Token'
+
+function sleeper() returns Token
+	sleep(ForeverMs)
+	return Token.make()
+end 'sleeper'
+
+function askToStop(sleepers Sleepers, at ElementIndex)
+	let sleeping = try sleepers.get(at) otherwise panic("no sleeper at {at}")
+	if not sleeping.isComplete() then sleeping.requestCancel()
+end 'askToStop'
+
+// askAll makes the closure over the array it is lent, which the closure then borrows.
+function askAll(sleepers Sleepers)
+	callFromEveryThread(function(at ElementIndex) gives askToStop(sleepers, at: at), count: sleepers.count())
+end 'askAll'
+
+function callFromEveryThread(ask Ask, count Count)
+	parallel i in 0 upto AsksPerRound 'asks'
+		ask(try (i as ElementIndex) mod count otherwise panic("no sleepers to ask"))
+	end 'asks'
+end 'callFromEveryThread'
+
+function main() returns ExitCode
+	var closed = 0 as Count
+	for round in 0 upto Rounds 'rounds'
+		var sleepers = Sleepers.create(0)
+		for _ in 0 upto SleepersPerRound 'start'
+			sleepers.push(async sleeper())
+		end 'start'
+		// Every other round, the coroutines are asleep before they are asked.
+		if round mod 2 == 0 then Scheduler.yield()
+		askAll(sleepers)
+		while sleepers.count() > 0 'end'
+			let token = await sleepers.pop()
+			closed = try closed + token.close() otherwise panic("more tokens than a count")
+		end 'end'
+		sleepers.dropEmpty()
+	end 'rounds'
+	print("{Rounds} rounds, {closed} tokens closed\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -192,6 +192,7 @@ A program reaches the same facilities through the library:
 | A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
 | Terminal colour, raw standard input | `Console.stdoutWantsColor()`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
+| Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](/docs/language/async/#cancellation-and-dropped-promises) |
 | Driving or sampling another process | [Debuggee](/docs/stdlib/io/#debuggee), [Sampler](/docs/stdlib/io/#sampler) |
 
 ### The runtime tier

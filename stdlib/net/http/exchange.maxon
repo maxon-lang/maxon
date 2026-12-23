@@ -494,8 +494,9 @@ end 'HttpAnswered'
 
 /// The right to answer a request whose answer was deferred (`HttpExchange.respondLater`). It is linear: each of `respond`,
 /// `respondWith`, `fail` and `abandon` ends it, once, so dropping it unanswered is refused at compile time. An answer is a
-/// message to the connection that keeps no reply, so it never waits and is allowed in any message; the connection writes it,
-/// and a send that fails is the connection's, which closes. An answer to a connection that has ended goes nowhere.
+/// message to the connection that keeps no reply, so it never waits and is allowed in any message; it is sent too from a
+/// coroutine that was asked to stop or cancelled. The connection writes it, and a send that fails is the connection's, which
+/// closes. An answer to a connection that has ended goes nowhere.
 public type HttpResponder
 	let conn as Conn.handle
 
@@ -505,23 +506,29 @@ public type HttpResponder
 
 	/// Answer with `answer`, as `HttpExchange.respond` does.
 	public function respond(destructs self, answer HttpAnswer)
-		try self.conn.deliver(Deferred.answer(answer.clone())) otherwise ignore
+		self.send(Deferred.answer(answer.clone()))
 	end 'respond'
 
 	/// Answer with `code`, its reason phrase, and `body` of the type `contentType`, as `HttpExchange.respondWith` does.
 	public function respondWith(destructs self, code StatusCode, body String, contentType HttpFieldValue)
-		try self.conn.deliver(Deferred.bodied(code.clone(), body: body.clone(), contentType: contentType.clone())) otherwise ignore
+		self.send(Deferred.bodied(code.clone(), body: body.clone(), contentType: contentType.clone()))
 	end 'respondWith'
 
 	/// Answer with `code` and its reason phrase, and no body.
 	public function fail(destructs self, code StatusCode)
-		try self.conn.deliver(Deferred.failure(code.clone())) otherwise ignore
+		self.send(Deferred.failure(code.clone()))
 	end 'fail'
 
 	/// Close the connection with no answer.
 	public function abandon(destructs self)
-		try self.conn.deliver(Deferred.abandoned) otherwise ignore
+		self.send(Deferred.abandoned)
 	end 'abandon'
+
+	function send(destructs self, consumes answer Deferred)
+		try self.conn.deliver(answer) otherwise (failure) 'unsent'
+			requireReceiverEnded(failure)
+		end 'unsent'
+	end 'send'
 end 'HttpResponder'
 
 // A deferred answer, which a responder sends its connection.

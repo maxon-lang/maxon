@@ -1,0 +1,112 @@
+// requestCancel asks the work of a promise to stop and takes nothing: the await that follows gives what the function gave,
+// a value with a destructor or an error that holds one, which the program ends once. A function that has not started still
+// runs and its sleep ends at once, a sleep it is in ends, a second request changes nothing, and a request to a function
+// that has finished changes nothing. A function whose wait the request ended gives whatever outcome it chooses.
+//> made 1
+//> closed 1
+//> made 2
+//> closed 2
+//> made 3
+//> asked after the end
+//> closed 3
+//> made 4
+//> closed 4
+//> made 5
+//> cut short, holding a token
+//> closed 5
+//> made 7
+//> closed 7
+//> done
+typealias Digit = int(0 to 99)
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		print("made {id}\n")
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+typealias Opening = Promise with Token
+
+typealias Openings = Array with Opening
+
+union Cut implements Error
+	short(token Token)
+end 'Cut'
+
+// The hour that no run waits out: a request is all that ends a sleep of it.
+let hourMs = 3600000 as Milliseconds
+
+function open(id Digit, napMs Milliseconds) returns Token
+	sleep(napMs)
+	return Token.make(id)
+end 'open'
+
+function failsWith(id Digit) returns Digit throws Cut
+	sleep(hourMs)
+	throw Cut.short(Token.make(id))
+end 'failsWith'
+
+// choosesByItsSleep gives 7 where its sleep ended early and 8 where it ran its hour.
+function choosesByItsSleep() returns Token
+	let start = Clock.nowMs()
+	sleep(hourMs)
+	let took = try Clock.nowMs() - start otherwise 0
+	return Token.make(7 if took < hourMs else 8)
+end 'choosesByItsSleep'
+
+function closeCut(consumes token Token)
+	print("cut short, holding a token\n")
+	token.close()
+end 'closeCut'
+
+function endsFailure(consumes failing Promise with (Digit, Cut))
+	_ = try await failing otherwise (e) 'failed'
+		match consumes e 'e'
+			short(token) then closeCut(token)
+		end 'e'
+		return
+	end 'failed'
+	print("the function did not fail\n")
+end 'endsFailure'
+
+function main() returns ExitCode
+	let unstarted = async open(1, napMs: hourMs)
+	unstarted.requestCancel()
+	(await unstarted).close()
+	let asleep = async open(2, napMs: hourMs)
+	Scheduler.yield()
+	asleep.requestCancel()
+	(await asleep).close()
+	var finishing = Openings.create(0)
+	finishing.push(async open(3, napMs: 0))
+	_ = finishing.awaitAny()
+	let finished = finishing.remove(0)
+	finishing.dropEmpty()
+	finished.requestCancel()
+	print("asked after the end\n")
+	(await finished).close()
+	let twice = async open(4, napMs: hourMs)
+	Scheduler.yield()
+	twice.requestCancel()
+	twice.requestCancel()
+	(await twice).close()
+	let failing = async failsWith(5)
+	Scheduler.yield()
+	failing.requestCancel()
+	endsFailure(failing)
+	let choosing = async choosesByItsSleep()
+	Scheduler.yield()
+	choosing.requestCancel()
+	(await choosing).close()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

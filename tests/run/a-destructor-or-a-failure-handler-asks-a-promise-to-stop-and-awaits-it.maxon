@@ -1,0 +1,100 @@
+// A destructor of the value that holds a promise, and the handler of a failure beside one, ask the work to stop and then
+// await it, ending a result that only its destructor can end: alike where the work had finished before the request and
+// where the request is what ends its wait.
+//> made 1
+//> destructor, finished first
+//> closed 1
+//> destructor, stopped first
+//> made 2
+//> closed 2
+//> made 3
+//> handler, finished first
+//> closed 3
+//> handler, stopped first
+//> made 4
+//> closed 4
+typealias Digit = int(0 to 99)
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		print("made {id}\n")
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+typealias Opening = Promise with Token
+
+typealias Openings = Array with Opening
+
+enum Refused implements Error
+	always
+end 'Refused'
+
+type Holder
+	var p as Opening
+
+	static function make(consumes p Opening) returns Self
+		return Self{p: p}
+	end 'make'
+
+	function close(destructs self)
+		self.p.requestCancel()
+		(await self.p).close()
+	end 'close'
+end 'Holder'
+
+// The hour that no run waits out: a request is all that ends a sleep of it.
+let hourMs = 3600000 as Milliseconds
+
+function open(id Digit, napMs Milliseconds) returns Token
+	sleep(napMs)
+	return Token.make(id)
+end 'open'
+
+// finishedOne gives a promise whose function has finished.
+function finishedOne(id Digit) returns Opening
+	var opening = Openings.create(0)
+	opening.push(async open(id, napMs: 0))
+	_ = opening.awaitAny()
+	let done = opening.remove(0)
+	opening.dropEmpty()
+	return done
+end 'finishedOne'
+
+function refuses() returns Digit throws Refused
+	throw Refused.always
+end 'refuses'
+
+// stopsBesideAFailure asks for the work of p to stop where the work beside it failed.
+function stopsBesideAFailure(consumes p Opening, label String)
+	let beside = async refuses()
+	_ = try await beside otherwise 'failed'
+		p.requestCancel()
+		print("handler, {label}\n")
+		(await p).close()
+		return
+	end 'failed'
+	(await p).close()
+	print("nothing failed\n")
+end 'stopsBesideAFailure'
+
+function main() returns ExitCode
+	let finished = Holder.make(finishedOne(1))
+	print("destructor, finished first\n")
+	finished.close()
+	let sleeping = Holder.make(async open(2, napMs: hourMs))
+	Scheduler.yield()
+	print("destructor, stopped first\n")
+	sleeping.close()
+	stopsBesideAFailure(finishedOne(3), label: "finished first")
+	stopsBesideAFailure(async open(4, napMs: hourMs), label: "stopped first")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

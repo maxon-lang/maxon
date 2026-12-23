@@ -1,0 +1,187 @@
+// requestCancel reads a promise where it is, so its owner still awaits it: in a field (from outside and from a method), an
+// element of an array or of Slots, the variable of a for, the payload of a union or an Option, and through a let or a
+// mutates parameter. A promise tied to data it was lent keeps the data lent until its await. The request ends the waits of
+// all the work of the coroutine: of one it awaits, and of every iteration of a parallel loop it runs.
+// Coroutines that run at once print nothing, so only the order of the awaits shows.
+//> closed 1
+//> closed 2
+//> closed 3
+//> closed 4
+//> closed 5
+//> closed 6
+//> closed 7
+//> closed 8
+//> closed 9
+//> closed 10
+//> tied: 4, then 4 5
+//> closed 11
+//> parallel: 8 of 8 iterations ended their sleep early
+typealias Digit = int(0 to 99)
+
+typealias Digits = Array with Digit
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+typealias Opening = Promise with Token
+
+typealias Openings = Array with Opening
+
+typealias OpeningSlots = Slots with Opening
+
+typealias MaybeOpening = Option with Opening
+
+typealias Marks = Array with Count
+
+union Holder
+	one(p Opening)
+	none
+end 'Holder'
+
+type Box
+	var p as Opening
+
+	static function make(consumes p Opening) returns Self
+		return Self{p: p}
+	end 'make'
+
+	function ask()
+		self.p.requestCancel()
+	end 'ask'
+
+	function finish(consumes self)
+		(await self.p).close()
+	end 'finish'
+end 'Box'
+
+// The hour that no run waits out: a request is all that ends a sleep of it.
+let hourMs = 3600000 as Milliseconds
+
+function open(id Digit) returns Token
+	sleep(hourMs)
+	return Token.make(id)
+end 'open'
+
+function endIt(consumes p Opening)
+	(await p).close()
+end 'endIt'
+
+function askLet(p Opening)
+	p.requestCancel()
+end 'askLet'
+
+function askMutates(mutates p Opening)
+	p.requestCancel()
+end 'askMutates'
+
+function fill(mutates d Digits) returns Digit
+	sleep(hourMs)
+	d.push(4)
+	return 4
+end 'fill'
+
+function awaitsAnother() returns Token
+	let inner = async open(11)
+	return await inner
+end 'awaitsAnother'
+
+function napsInParallel() returns Count
+	var marks = Marks.filled(8, value: 0)
+	parallel mark in marks 'nap'
+		let start = Clock.nowMs()
+		sleep(hourMs)
+		let took = try Clock.nowMs() - start otherwise 0
+		mark = 1 if took < hourMs else 0
+	end 'nap'
+	var early = 0 as Count
+	for mark in marks 'count'
+		early = try early + mark otherwise panic("the marks pass a count")
+	end 'count'
+	return early
+end 'napsInParallel'
+
+function main() returns ExitCode
+	let box = Box.make(async open(1))
+	box.p.requestCancel()
+	box.ask()
+	box.finish()
+	var listed = Openings.create(0)
+	listed.push(async open(2))
+	listed.push(async open(3))
+	listed.get(0).requestCancel()
+	let second = listed.get(1)
+	second.requestCancel()
+	endIt(listed.remove(0))
+	endIt(listed.remove(0))
+	listed.dropEmpty()
+	var looped = Openings.create(0)
+	looped.push(async open(4))
+	looped.push(async open(5))
+	for p in looped 'each'
+		p.requestCancel()
+	end 'each'
+	endIt(looped.remove(0))
+	endIt(looped.remove(0))
+	looped.dropEmpty()
+	var seed = Openings.create(0)
+	seed.push(async open(6))
+	var slots = OpeningSlots.from(seed)
+	(try slots.get(0) otherwise panic("the slot is filled")).requestCancel()
+	endIt(try slots.take(0) otherwise panic("the slot is filled"))
+	slots.dropEmpty()
+	let holder = Holder.one(async open(7))
+	match holder 'peek'
+		one(p) then p.requestCancel()
+		none then print("none\n")
+	end 'peek'
+	match consumes holder 'take'
+		one(p) then endIt(p)
+		none then print("none\n")
+	end 'take'
+	let maybe = MaybeOpening.some(async open(8))
+	match maybe 'ask'
+		some(p) then p.requestCancel()
+		none then print("none\n")
+	end 'ask'
+	match consumes maybe 'end'
+		some(p) then endIt(p)
+		none then print("none\n")
+	end 'end'
+	let lent = async open(9)
+	askLet(lent)
+	endIt(lent)
+	var exclusive = async open(10)
+	askMutates(exclusive)
+	endIt(exclusive)
+	var digits = Digits.create(0)
+	let tied = async fill(digits)
+	Scheduler.yield()
+	tied.requestCancel()
+	let filled = await tied
+	digits.push(5)
+	print("tied: {filled}, then")
+	for digit in digits 'each'
+		print(" {digit}")
+	end 'each'
+	print("\n")
+	let chain = async awaitsAnother()
+	Scheduler.yield()
+	chain.requestCancel()
+	(await chain).close()
+	let looping = async napsInParallel()
+	Scheduler.yield()
+	looping.requestCancel()
+	print("parallel: {await looping} of 8 iterations ended their sleep early\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

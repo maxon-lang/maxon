@@ -3442,9 +3442,11 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   maxon's raw green-thread handle of a promise, which only the library tiers read (`E3185` elsewhere, in maxon's words,
   naming `isComplete()` and `await`): a `Count` that is never 0, one for each promise, and the same wherever the promise
   moves, its green thread's address (`rt.async.handle`, the promise's own word; the interpreter gives the promise's object).
-  It reads the promise in place, so it neither waits nor consumes it. `p.requestCancel()`, which only the library tiers call
-  (`E3185`), marks the coroutine as a cancelled one's await does, waits for nothing and leaves the promise to be awaited: the
-  library's dial ends its losing racer so, and closes the connection that the racer made all the same.
+  It reads the promise in place, so it neither waits nor consumes it. `p.requestCancel()` marks the coroutine as a cancelled one's
+  await does, waits for nothing and leaves the promise to be awaited. It reads the promise as `isComplete()` does and drops
+  nothing, so it has no bound, and what a tied promise was lent stays lent until the await. A second request, one to a
+  finished coroutine and one to a reply, whose message runs on, change nothing. The library's dial ends its losing racer so,
+  and closes the connection that the racer made all the same.
   So every coroutine ends before the frames that lent it anything do, and its borrows are those frames' own.
 - **In the IR** an async call is one instruction, `%p = async f(%a, %b)`, whose arguments are lowered as the call's
   would be; the backend makes the coroutine with the address of the function's thunk (`async <f>`, written in each unit

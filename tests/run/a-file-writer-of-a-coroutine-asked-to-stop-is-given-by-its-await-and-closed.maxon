@@ -1,0 +1,118 @@
+// A coroutine asked to stop gives its open FileWriter by its await, or by the error that holds it, and the program closes
+// it: whether the file was open when the request came, or the coroutine opens it after. A latch holds main until the file
+// of the first and the last is open.
+//> open before the request: got a writer
+//> requested before the open: got a writer
+//> open, then an error: the error holds a writer
+//> file: early;late;held;
+typealias Arrivals = Array with Reply with bool
+
+// Latch answers arrival() once arrive() has been sent, whichever of the two comes first.
+service Latch
+	var waiting as Arrivals
+	var arrived as bool
+
+	static function create() returns Self
+		return Self{waiting: Arrivals.create(0), arrived: false}
+	end 'create'
+
+	export function arrive(mutates self)
+		if self.waiting.count() == 0 'early'
+			self.arrived = true
+			return
+		end 'early'
+		let pending = self.waiting.pop()
+		pending.answer(true)
+	end 'arrive'
+
+	export function arrival(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		if self.arrived 'there'
+			self.arrived = false
+			pending.answer(true)
+			return
+		end 'there'
+		self.waiting.push(pending)
+		return
+	end 'arrival'
+end 'Latch'
+
+union Gone implements Error
+	held(writer FileWriter)
+	unopened
+end 'Gone'
+
+// The hour that no run waits out: a request is all that ends a sleep of it.
+let hourMs = 3600000 as Milliseconds
+
+function scratchPath() returns FilePath
+	return try FilePath.from("request_cancel_{Process.id()}.txt") otherwise panic("the scratch file's name is no path")
+end 'scratchPath'
+
+function append(text String) returns FileWriter throws Gone
+	var writer = try FileWriter.openAppend(scratchPath()) otherwise throw Gone.unopened
+	try writer.write(text.toByteArray()) otherwise panic("the scratch file takes no write")
+	return writer
+end 'append'
+
+function opensThenNaps(latch Latch.handle) returns FileWriter throws Gone
+	let writer = try append("early;")
+	try latch.arrive() otherwise panic("the latch takes no message")
+	sleep(hourMs)
+	return writer
+end 'opensThenNaps'
+
+function napsThenOpens() returns FileWriter throws Gone
+	sleep(hourMs)
+	return try append("late;")
+end 'napsThenOpens'
+
+function opensThenFails(latch Latch.handle) returns FileWriter throws Gone
+	var writer = try append("held;")
+	try latch.arrive() otherwise panic("the latch takes no message")
+	sleep(hourMs)
+	throw Gone.held(writer)
+end 'opensThenFails'
+
+function closeWriter(consumes writer FileWriter)
+	try writer.close() otherwise panic("the scratch file does not close")
+end 'closeWriter'
+
+function closeHeld(consumes writer FileWriter, label String)
+	print("{label}: the error holds a writer\n")
+	closeWriter(writer)
+end 'closeHeld'
+
+function ends(consumes opening Promise with (FileWriter, Gone), label String)
+	let writer = try await opening otherwise (e) 'failed'
+		match consumes e 'e'
+			held(kept) then closeHeld(kept, label: label)
+			unopened then print("{label}: unopened\n")
+		end 'e'
+		return
+	end 'failed'
+	print("{label}: got a writer\n")
+	closeWriter(writer)
+end 'ends'
+
+function main() returns ExitCode
+	let latch = spawn Latch.create()
+	let early = async opensThenNaps(latch.handle.clone())
+	_ = try await latch.arrival() otherwise panic("the latch stopped")
+	early.requestCancel()
+	ends(early, label: "open before the request")
+	let late = async napsThenOpens()
+	late.requestCancel()
+	ends(late, label: "requested before the open")
+	let failing = async opensThenFails(latch.handle.clone())
+	_ = try await latch.arrival() otherwise panic("the latch stopped")
+	failing.requestCancel()
+	ends(failing, label: "open, then an error")
+	latch.handle.shutdown()
+	latch.wait()
+	print("file: {try File.readText(scratchPath()) otherwise "unread"}\n")
+	try File.delete(scratchPath()) otherwise panic("the scratch file is not deleted")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
