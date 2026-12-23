@@ -58,11 +58,93 @@ end 'RangeFrame'
 
 typealias RangeFrameList = Array with RangeFrame
 
-export typealias NeedlessTries = table.IntMap with ast.NodeID
-
 export typealias ElementReads = table.IntMap with Count
 
 typealias ConstantUses = table.IntMap with ConstantUse
+
+// JudgedFails is how an operation, or where returned the conversion of a returned number, can fail at the node.
+type JudgedFails
+	export let node as ast.NodeID
+	export let fails as Byte
+	export let returned as bool
+
+	static function make(node ast.NodeID, fails Byte, returned bool) returns Self
+		return Self{node: node, fails: fails, returned: returned}
+	end 'make'
+end 'JudgedFails'
+
+typealias JudgedFailsList = Array with JudgedFails
+
+// JudgedAccess is the row that the call at the node, an access of a collection, runs: the checked one, or its twin that cannot fail.
+type JudgedAccess
+	export let node as ast.NodeID
+	export let fn as ast.FuncID
+	export let intrinsic as ast.Intrinsic
+
+	static function make(node ast.NodeID, fn ast.FuncID, intrinsic ast.Intrinsic) returns Self
+		return Self{node: node, fn: fn, intrinsic: intrinsic}
+	end 'make'
+end 'JudgedAccess'
+
+typealias JudgedAccessList = Array with JudgedAccess
+
+// NotedStore is a store of ast.Typing.genericStores and the body it is in.
+type NotedStore
+	export let body as Count
+	export let store as ast.GenericStore
+
+	static function make(body Count, consumes store ast.GenericStore) returns Self
+		return Self{body: body, store: store}
+	end 'make'
+end 'NotedStore'
+
+typealias NotedStoreList = Array with NotedStore
+
+// Findings are all that a walk of a function or a value tells anything after it. A walk writes nowhere else (Ranges.typing is a
+// let), so the findings of a walk that another supersedes go with it (rangeSettled).
+type Findings
+	export var errs as diag.ErrorList
+	// needless are the tries that cover only proven accesses, which are errors where nothing else is wrong.
+	export var needless as diag.ErrorList
+	export var fails as JudgedFailsList
+	export var accesses as JudgedAccessList
+	export var stores as NotedStoreList
+
+	static function none() returns Self
+		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0)}
+	end 'none'
+
+	// add adds what the walk of another function or value found. A body with an error is given to no pass that reads more of it
+	// than its errors.
+	function add(mutates self, consumes found Findings)
+		let refused = found.errs.count() > 0
+		errs.append(found.errs)
+		needless.append(found.needless)
+		if refused then return
+		fails.append(found.fails)
+		accesses.append(found.accesses)
+		stores.append(found.stores)
+	end 'add'
+
+	// record gives typing what the bodies' walks found.
+	function record(mutates typing ast.Typing)
+		for judged in fails 'fails'
+			if judged.returned 'number'
+				typing.returnedNumbers.expect(judged.node as Count, what: "returned number").fails = judged.fails
+			end 'number' else 'operation'
+				typing.arith.expect(judged.node as Count, what: "arithmetic").fails = judged.fails
+			end 'operation'
+		end 'fails'
+		for access in accesses 'accesses'
+			typing.calls.expect(access.node as Count, what: "call").fn = access.fn
+			typing.calls.expect(access.node as Count, what: "call").intrinsic = access.intrinsic
+		end 'accesses'
+		for noted in stores 'stores'
+			if not typing.genericStores.has(noted.body) then typing.genericStores.insert(noted.body, value: ast.GenericStoreList.create(0))
+			typing.genericStores.expect(noted.body, what: "generic store").push(noted.store.clone())
+		end 'stores'
+	end 'record'
+end 'Findings'
 
 // Ranges is the range analysis of the bodies: it follows the span of each integer local through the code, and of each
 // field that a condition narrows, and how places compare, and decides for each operator and cast how it can still fail
@@ -77,13 +159,16 @@ type Ranges
 	export var modIdx as Count
 	// reads are the checker's (Checker.reads), which the walk holds until it gives them back.
 	export var reads as ast.TargetReads
-	// typing is the module's, which the analysis holds while it runs and records the failures in.
-	export var typing as ast.Typing
-	export var errs as diag.ErrorList
-	// needless are the tries that cover only proven accesses, which are errors where nothing else is wrong.
-	export var needless as diag.ErrorList
-	// failed is whether the walk of the function or the value has met its error, which ends the walk.
+	// typing is the module's, which the analysis holds while it runs and reads alone: handBack records what the walks found.
+	export let typing as ast.Typing
+	// found is what the walk being made found, and settled what the last walk of each function and value before it did.
+	export var found as Findings
+	export var settled as Findings
+	// failed is whether the walk of the function or the value has met its error, after which it reports nothing and goes on as if
+	// what it refused held: a try it still judges to cover nothing may, with its handler, be all that the refusal rests on.
 	export var failed as bool
+	// stopped is whether that error leaves the walk nothing to go on with, which ends it.
+	export var stopped as bool
 	export var fn as ast.FuncID
 	// declared is the declared function whose body holds fn: fn itself, or the one a closure is written in, or noFunc for a
 	// value.
@@ -142,9 +227,12 @@ type Ranges
 	export var tables as bool
 	// declMembers are the checker's (Checker.declMembers), which the walk holds until it gives them back.
 	export var declMembers as ast.DeclMembersByDecl
-	// needlessTries holds by node each try that a walk judged to cover nothing that can fail (unwrapNeedless), with the proven
-	// access it covers, or 0.
-	export var needlessTries as NeedlessTries
+	// needlessTries holds by node each try that a walk judged to cover nothing that can fail (unwrapNeedless), and countedTries each
+	// of those whose handler a later walk reached all the same, which every walk since counts and none judges needless. judgements
+	// is how many times a walk changed either.
+	export var needlessTries as ast.NodeBoolMap
+	export var countedTries as ast.NodeBoolMap
+	export var judgements as Count
 	// steps and the expressions constantRuns looked at are this walk's part of ast.Typing.rangeSteps.
 	export var steps as Count
 	// constantRuns answers ast.constantRuns, which the walk asks at each level of a nest.
@@ -154,18 +242,17 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
-	// handBack gives c back what lentBy took, and into the errors the walk found.
-	function handBack(mutates self, mutates c Checker, mutates into diag.ErrorList)
-		typing.rangeSteps = try typing.rangeSteps + steps + constantRuns.looked otherwise panic("ranges: more steps than a count holds")
-		c.typing = exchange(typing, value: ast.Typing.new(c.modID))
-		c.reads = exchange(reads, value: ast.TargetReads.none())
-		c.declMembers = exchange(declMembers, value: ast.DeclMembersByDecl.new())
-		for i in 0 upto errs.count() 'each'
-			into.push(errs.get(i).clone())
-		end 'each'
+	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
+	function handBack(consumes self, mutates c Checker) returns Findings
+		c.typing = self.typing
+		c.reads = self.reads
+		c.declMembers = self.declMembers
+		c.typing.rangeSteps = try c.typing.rangeSteps + self.steps + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
+		self.settled.record(c.typing)
+		return self.settled
 	end 'handBack'
 
 	function boundAt(at Count) returns borrowed AccBound
@@ -186,6 +273,7 @@ end 'Ranges'
 // ownership pass after it (ast.Typing.unsoundBodies).
 function checkRanges(mutates c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, values bool, mutates errs diag.ErrorList, mutates needless diag.ErrorList)
 	var r = Ranges.lentBy(c)
+	var unsound = ast.FuncIDList.create(0)
 	if values 'values'
 		for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
 			let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
@@ -193,41 +281,52 @@ function checkRanges(mutates c Checker, p ast.Project, ms ast.ModuleState, funct
 		end 'decls'
 	end 'values'
 	for f in functions 'functions'
-		let before = r.errs.count()
-		r.failed = false
+		let before = r.settled.errs.count()
 		rangeParamValues(r, p: p, ms: ms, fid: f)
-		rangeSettled(r, p: p, ms: ms, fid: f)
-		if r.errs.count() > before then r.typing.unsoundBodies.insert(f as Count, value: true)
+		_ = rangeSettled(r, p: p, ms: ms, walked: Walked.body(f))
+		if r.settled.errs.count() > before then unsound.push(f)
 	end 'functions'
-	r.handBack(c, into: errs)
-	needless.append(r.needless)
+	let found = r.handBack(c)
+	for f in unsound 'unsound'
+		c.typing.unsoundBodies.insert(f as Count, value: true)
+	end 'unsound'
+	errs.append(found.errs)
+	needless.append(found.needless)
 end 'checkRanges'
 
-// rangeSettled analyses the body of f, and again for as long as a walk finds a try that covers nothing: the top of a loop and
-// the probe of its body are made before the walk judges the tries inside, so only a later walk reads through those there too.
-// The errors are those of the last walk.
-function rangeSettled(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
-	let mark = r.errs.count()
-	let tries = r.needless.count()
+// Walked is what a walk analyses: the body of a function, or an expression outside any function, a constant's value or a default.
+union Walked
+	body(fid ast.FuncID)
+	value(e ast.NodeID)
+end 'Walked'
+
+// rangeSettled analyses walked, and again for as long as a walk judges a try to cover nothing that none before it did: the top of
+// a loop and the probe of its body are made before the walk judges the tries inside, so only a later walk reads through those
+// there too. What is found is what the last walk found. What an earlier walk took for true where it was refused, the last one
+// proves or refuses, so a judgement of a try that rests on it holds wherever there is no error. It gives a value's span.
+function rangeSettled(mutates r Ranges, p ast.Project, ms ast.ModuleState, walked Walked) returns Span
 	while true 'walks'
-		let found = r.needlessTries.count()
+		let judged = r.judgements
+		r.found = Findings.none()
 		r.failed = false
-		rangeFunction(r, p: p, ms: ms, fid: fid, behaviour: false)
-		if r.needlessTries.count() == found then return
-		while r.errs.count() > mark 'superseded'
-			_ = r.errs.pop()
-		end 'superseded'
-		while r.needless.count() > tries 'judged'
-			_ = r.needless.pop()
-		end 'judged'
+		r.stopped = false
+		var span = anySpan()
+		match walked 'walked'
+			body(fid) then rangeFunction(r, p: p, ms: ms, fid: fid, behaviour: false)
+			value(e) then span = rangeValue(r, p: p, ms: ms, e: e)
+		end 'walked'
+		if r.judgements != judged then continue 'walks'
+		r.settled.add(exchange(r.found, value: Findings.none()))
+		return span
 	end 'walks'
 end 'rangeSettled'
 
 // rangeConstant analyses a constant's value and gives its span, which a name of the constant has wherever it is used.
 function rangeConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList) returns Span
 	var r = Ranges.lentBy(c)
-	let s = rangeValue(r, p: p, ms: ms, e: value)
-	r.handBack(c, into: errs)
+	let s = rangeSettled(r, p: p, ms: ms, walked: Walked.value(value))
+	let found = r.handBack(c)
+	errs.append(found.errs)
 	return s
 end 'rangeConstant'
 
@@ -236,8 +335,7 @@ function rangeParamValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, f
 	for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params 'params'
 		let e = param.defaultExpr
 		if e != 0 and param.callerLocation == ast.CallerLocation.none and not param.has(ast.ParamFlag.refused) 'default'
-			r.failed = false
-			_ = rangeValue(r, p: p, ms: ms, e: e)
+			_ = rangeSettled(r, p: p, ms: ms, walked: Walked.value(e))
 		end 'default'
 	end 'params'
 end 'rangeParamValues'
@@ -251,7 +349,7 @@ function rangeCheckValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, o
 		return
 	end 'raws'
 	match p.moduleAt(r.modIdx).declAt(ord as Count) 'constant'
-		constDecl(cd) then _ = rangeValue(r, p: p, ms: ms, e: cd.value)
+		constDecl(cd) then _ = rangeSettled(r, p: p, ms: ms, walked: Walked.value(cd.value))
 		funcDecl or
 		typeDecl or
 		unionDecl or
@@ -263,20 +361,14 @@ function rangeCheckValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, o
 	if p.moduleAt(r.modIdx).declAt(ord as Count).kind() != ast.DeclKind.typeDecl then return
 	let tid = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(r.modID, ordinal: ord))
 	for field in ast.typeEntry(ms.types, reads: p.types, t: tid).fields 'fields'
-		if field.hasDefault 'default'
-			r.failed = false
-			_ = rangeValue(r, p: p, ms: ms, e: field.defaultExpr)
-		end 'default'
+		if field.hasDefault then _ = rangeSettled(r, p: p, ms: ms, walked: Walked.value(field.defaultExpr))
 	end 'fields'
 end 'rangeCheckValues'
 
 function rangeRawValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, tid ast.TypeID)
 	for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'cases'
 		let e = case.rawExpr
-		if e != 0 'written'
-			r.failed = false
-			_ = rangeValue(r, p: p, ms: ms, e: e)
-		end 'written'
+		if e != 0 then _ = rangeSettled(r, p: p, ms: ms, walked: Walked.value(e))
 	end 'cases'
 end 'rangeRawValues'
 
@@ -410,12 +502,18 @@ function forgetWalked(mutates r Ranges, written Count, reads Count)
 	end 'unread'
 end 'forgetWalked'
 
-// rangeRaise reports the error that ends the walk of the function or the value.
+// rangeRaise reports the error of the walk of the function or the value, its last.
 function rangeRaise(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String)
 	if r.failed then return
 	r.failed = true
-	checkFail(r.modID, off: ms.tree().startOf(node), code: code, msg: msg, errs: r.errs)
+	checkFail(r.modID, off: ms.tree().startOf(node), code: code, msg: msg, errs: r.found.errs)
 end 'rangeRaise'
+
+// rangeStop is rangeRaise for an error that ends the walk.
+function rangeStop(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String)
+	rangeRaise(r, p: p, ms: ms, node: node, code: code, msg: msg)
+	r.stopped = true
+end 'rangeStop'
 
 // rangeRefuseKnown reports an operation or a cast whose operands the analysis knows and whose one value its type does not
 // hold, or a call whose precondition it does not prove, which does not end the walk: the walk goes on with the value as any
@@ -424,10 +522,10 @@ end 'rangeRaise'
 function rangeRefuseKnown(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String)
 	if r.failed then return
 	let off = ms.tree().startOf(node)
-	for e in r.errs 'said'
+	for e in r.found.errs 'said'
 		if e.site.offset == off and e.code == code and e.message == msg then return
 	end 'said'
-	checkFail(r.modID, off: off, code: code, msg: msg, errs: r.errs)
+	checkFail(r.modID, off: off, code: code, msg: msg, errs: r.found.errs)
 end 'rangeRefuseKnown'
 
 // rangeRaiseFixed is rangeRaise for an error whose message names the change that fix makes.
@@ -445,7 +543,7 @@ end 'rangeReportFixed'
 // rangeReportFixedAt is rangeReportFixed for a failure that is reported at off.
 function rangeReportFixedAt(mutates r Ranges, off diag.U32, consumes code String, consumes msg String, consumes fix diag.Fix)
 	if r.failed then return
-	checkFailFixed(r.modID, off: off, code: code, msg: msg, fix: fix, errs: r.errs)
+	checkFailFixed(r.modID, off: off, code: code, msg: msg, fix: fix, errs: r.found.errs)
 end 'rangeReportFixedAt'
 
 // typeOf is the type of the value that the code around the expression e takes: the type e has, or the type of the raw value
@@ -487,7 +585,7 @@ end 'rangeOwn'
 
 function rangeBlock(mutates r Ranges, p ast.Project, ms ast.ModuleState, body diag.U32)
 	for i in 0 upto ms.tree().listLen(body) 'each'
-		if r.failed then return
+		if r.stopped then return
 		rangeStmt(r, p: p, ms: ms, s: ms.tree().listAt(body, index: i) as ast.NodeID)
 	end 'each'
 end 'rangeBlock'
@@ -840,8 +938,9 @@ end 'rangeAssignPlace'
 function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID) returns Span
 	let bare = unwrapNeedless(r, ms: ms, e: value)
 	if givenByArms(p, ms: ms, bare: bare, t: t) 'arms'
-		rangePassTries(r, p: p, ms: ms, e: value)
-		return rangeCondValue(r, p: p, ms: ms, e: bare, target: Option.some(place.clone()), t: t)
+		let tries = rangeEnterNeedless(r, p: p, ms: ms, e: value)
+		let given = rangeCondValue(r, p: p, ms: ms, e: bare, target: Option.some(place.clone()), t: t)
+		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
 	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: value)
 	rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: value), v: v, t: t)
@@ -1022,6 +1121,7 @@ function rangeWhileStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	if invariant != 0 'entered'
 		if not rangeInvariantForm(r, p: p, ms: ms, e: invariant) 'form'
 			rangeRaiseFixed(r, p: p, ms: ms, node: invariant, code: diag.errLoopInvariant, msg: invariantFormText(ms.tree(), e: invariant), fix: unrequireFix(ms.tree(), s: s))
+			r.stopped = true
 			return
 		end 'form'
 		rangeRequireInvariant(r, p: p, ms: ms, loop: s, at: 0 as ast.NodeID, where: "where the loop is entered: establish it before the loop")
@@ -1252,7 +1352,7 @@ function rangeEnterTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 	var added = false
 	if handles or r.handlers.count() == 0 'own'
 		if not handles then rangeRequirePropagates(r, p: p, ms: ms, site: site)
-		if handles or not r.failed 'allowed'
+		if handles or not r.stopped 'allowed'
 			r.handlers.push(RangeHandler.make(not handles, takes: takes, adopts: adopts, site: site))
 			added = true
 		end 'allowed'
@@ -1273,30 +1373,46 @@ end 'rangeEnterTry'
 // error: the code would say a failure is possible where it is not. It does not end the walk, and it is reported only where
 // nothing else is wrong. Code the analysis proves unreachable has nothing judged, so it is left alone.
 function rangeCheckTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, entered RangeTry)
-	if r.failed or r.probing or not entered.reached then return
+	if r.stopped or r.probing or not entered.reached then return
 	let covering = table.predecessor(r.handlers.count())
 	if r.handlerAt(covering).failures != entered.failures then return
+	let site = entered.site
+	if r.countedTries.has(site as Count) then return
 	var access = 0 as ast.NodeID
 	if r.handlerAt(covering).proofs != entered.proofs then access = r.handlerAt(covering).proven
-	r.needlessTries.insert(entered.site as Count, value: access)
-	rangeReportNeedless(r, p: p, ms: ms, site: entered.site, access: access)
+	if not r.needlessTries.has(site as Count) 'judged'
+		r.needlessTries.insert(site as Count, value: true)
+		r.judgements = table.successor(r.judgements)
+	end 'judged'
+	checkFailFixed(r.modID, off: ms.tree().startOf(site), code: diag.errNeedlessTry, msg: needlessTryText(ms.tree(), site: site, access: access), fix: untryFix(ms, p: p, fn: r.declared, site: site), errs: r.found.needless)
 end 'rangeCheckTry'
 
-// rangeReportNeedless reports the try at site, which covers nothing that can fail, with the proven access it covers, or 0.
-function rangeReportNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID, access ast.NodeID)
-	checkFailFixed(r.modID, off: ms.tree().startOf(site), code: diag.errNeedlessTry, msg: needlessTryText(ms.tree(), site: site, access: access), fix: untryFix(ms, p: p, fn: r.declared, site: site), errs: r.needless)
-end 'rangeReportNeedless'
+typealias RangeTryList = Array with RangeTry
 
-// rangePassTries reports the tries that unwrapNeedless sees through at e, for a walk that goes on with what they cover and so never
-// ends them.
-function rangePassTries(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+// rangeEnterNeedless starts the tries that unwrapNeedless sees through at e, for a walk that goes on with what they cover:
+// code that the walk proves unreachable is still held to standing under a try, and these are its tries. rangeEndNeedless ends them.
+function rangeEnterNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns RangeTryList
 	let bare = unwrapNeedless(r, ms: ms, e: e)
+	var tries = RangeTryList.create(0)
 	var cur = e
 	while cur != bare 'down'
-		if rangeJudges(r) then rangeReportNeedless(r, p: p, ms: ms, site: cur, access: r.needlessTries.expect(cur as Count, what: "needless try"))
+		tries.push(rangeEnterTryExpr(r, p: p, ms: ms, e: cur))
 		cur = ast.tryExprE(ms.tree(), id: cur)
 	end 'down'
-end 'rangePassTries'
+	return tries
+end 'rangeEnterNeedless'
+
+// rangeEndNeedless ends the tries of rangeEnterNeedless, the innermost first, over a value of the span v, and gives the span of
+// the outermost.
+function rangeEndNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, consumes tries RangeTryList, v Span) returns Span
+	var left = tries
+	var given = v.clone()
+	while left.count() > 0 'up'
+		let entered = left.pop()
+		given = rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: given)
+	end 'up'
+	return given
+end 'rangeEndNeedless'
 
 // unwrapNeedless is e, or the expression that a try found to cover nothing covers. Whatever reads the shape of an
 // expression or the type of its value to narrow a state reads it so: the program that 'fix' leaves, without the try, is then
@@ -1310,9 +1426,20 @@ function unwrapNeedless(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.
 	return cur
 end 'unwrapNeedless'
 
-// rangeLeaveTry ends a try that rangeEnterTry added a handler for, and gives the handler.
+// rangeLeaveTry ends a try that rangeEnterTry added a handler for, and gives the handler. What the walk knows at the top of a loop
+// rests on the handler of a needless try never running, so where a path reaches it after all, the try is counted from then on. The
+// probe of a loop knows less than the walk that judged the try, and takes its word.
 function rangeLeaveTry(mutates r Ranges) returns RangeHandler
-	return try r.handlers.pop() otherwise panic("ranges: a try ended that was never begun")
+	var h = try r.handlers.pop() otherwise panic("ranges: a try ended that was never begun")
+	if handlerMayRun(r, site: h.site) or isDead(r, s: h.entry) then return h
+	if r.probing 'probed'
+		h.entry = deadState
+		return h
+	end 'probed'
+	_ = r.needlessTries.remove(h.site as Count)
+	r.countedTries.insert(h.site as Count, value: true)
+	r.judgements = table.successor(r.judgements)
+	return h
 end 'rangeLeaveTry'
 
 // fnErrorType is the error the function being walked throws, or none.
@@ -1325,21 +1452,21 @@ end 'fnErrorType'
 function rangeRequirePropagates(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID)
 	if r.probing then return
 	if r.fn == ast.noFunc 'value'
-		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and a constant or a default has none: give 'otherwise' the value to use")
+		rangeStop(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and a constant or a default has none: give 'otherwise' the value to use")
 		return
 	end 'value'
 	if r.behaviour 'behaviour'
-		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and nothing waits for a behaviour: give 'otherwise' what to do")
+		rangeStop(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and nothing waits for a behaviour: give 'otherwise' what to do")
 		return
 	end 'behaviour'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).isClosure and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).errTy == ast.noType 'closure'
 		// A function type has no throws clause, so the only fix a closure has is the otherwise, which maxon's parser names.
-		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errUnexpectedToken, msg: "try without otherwise requires the enclosing function to have 'throws'")
+		rangeStop(r, p: p, ms: ms, node: site, code: diag.errUnexpectedToken, msg: "try without otherwise requires the enclosing function to have 'throws'")
 		return
 	end 'closure'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).errTy == ast.noType 'noThrows'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).name.clone()
-		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, but '{name}' does not throw: give 'otherwise' what to do, or declare '{name}' 'throws' the error")
+		rangeStop(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, but '{name}' does not throw: give 'otherwise' what to do, or declare '{name}' 'throws' the error")
 	end 'noThrows'
 end 'rangeRequirePropagates'
 
@@ -1417,7 +1544,7 @@ function rangeReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, valu
 	if r.typing.returnedNumbers.has(value as Count) 'whole'
 		var unfit = ast.U32List.create(0)
 		var v as Span
-		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.failed 'arms'
+		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.stopped 'arms'
 			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: ret, unfit: unfit)
 		end 'arms' else 'one'
 			v = rangeEval(r, p: p, ms: ms, e: value)

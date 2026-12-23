@@ -741,6 +741,897 @@ end 'main'
 error E3944: <fragment>:18:10: 'c.bump()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
+<!-- test: error.the-handler-of-a-needless-try-changes-nothing-in-its-loop -->
+The handler of a `try` that covers nothing never runs, so the loop keeps what only the handler changes: `held` is never empty,
+the code under that test is unreachable, and the `try` around its access stays. Only the `try` block is refused.
+```maxon
+typealias Names = Array with String
+
+function show(names Names)
+	var held = Names.create(0)
+	held.push("a")
+	var turn = 0 as Count
+	while turn < 3 'turns'
+		turn = turn + 1
+		try 'covered'
+			print("turn\n")
+		end 'covered' otherwise 'never'
+			held.clear()
+		end 'never'
+	end 'turns'
+	if held.isEmpty() 'empty'
+		if names.count() > 0 'guard'
+			print(try names.get(0) otherwise panic("empty"))
+		end 'guard'
+	end 'empty'
+end 'show'
+
+function main() returns ExitCode
+	show(Names.filled(2, value: "x"))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: <fragment>:10:3: nothing in this 'try' block can fail, so its handler never runs; remove the 'try' and the 'end' around the body, and the handler
+```
+
+<!-- test: the-skipped-handler-of-a-needless-try-proves-a-bare-access-before-it -->
+Only the handler of the `try` under `opened > 0` empties `held` and opens that gate, and it never runs, so the bare
+`held.get(0)` at the top of the loop is proven, though the `try` stands after it.
+```maxon
+typealias Names = Array with String
+typealias Opening = int(0 to 10)
+
+function quiet()
+	print("never printed")
+end 'quiet'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise 0
+end 'plus'
+
+function heldBytes() returns Count
+	var held = Names.create(0)
+	held.push("a string of 27 bytes, or so")
+	var opened = 0 as Opening
+	var bytes = 0 as Count
+	for i in 0 upto 4 'turns'
+		let first = held.get(0)
+		bytes = plus(bytes, b: first.byteLength())
+		if opened > 0 'gate'
+			try quiet() otherwise 'never'
+				held.clear()
+				opened = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return plus(bytes, b: opened as Count)
+end 'heldBytes'
+
+function main() returns ExitCode
+	print("{heldBytes()} bytes in 4 turns\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+108 bytes in 4 turns
+```
+
+<!-- test: error.a-needless-try-whose-block-empties-the-array-proves-no-access -->
+The block of a needless `try` runs, so what it changes counts: a call in a loop inside it empties `held`, and the bare access
+at the top of the loop around it is refused.
+```maxon
+typealias Names = Array with String
+typealias Opening = int(0 to 10)
+
+function emptyThrough(mutates opened Opening, mutates held Names)
+	opened = 1
+	held.clear()
+end 'emptyThrough'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise 0
+end 'plus'
+
+function heldBytes() returns Count
+	var held = Names.create(0)
+	held.push("gone after the first turn")
+	var opened = 0 as Opening
+	var bytes = 0 as Count
+	for i in 0 upto 4 'turns'
+		let first = held.get(0)
+		bytes = plus(bytes, b: first.byteLength())
+		try 'runs'
+			for j in 0 upto 2 'inner'
+				if j == 1 then emptyThrough(opened, held: held)
+			end 'inner'
+		end 'runs' otherwise 'never'
+			opened = 10
+		end 'never'
+	end 'turns'
+	return plus(bytes, b: opened as Count)
+end 'heldBytes'
+
+function main() returns ExitCode
+	print("{heldBytes()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: <fragment>:20:23: 'held.get(0)' needs 0 < held.count(), which is not known here: guard it with 'if 0 < held.count()', or check it with 'try held.get(0) otherwise …'
+```
+
+<!-- test: a-loop-invariant-that-only-a-skipped-handler-would-break-is-proven -->
+The `try` under `opened > 0` covers a store that the invariant itself proves, and only its handler empties the array and opens
+the gate: the invariant holds at the end of every trip, and the bare `values.get(high)` with it.
+```maxon
+typealias Counts = Array with Count
+typealias Opening = int(0 to 10)
+
+function sum(mutates values Counts) returns Count
+	var high = values.count()
+	var opened = 0 as Opening
+	var total = 0 as Count
+	while high > 0 requires high <= values.count() 'down'
+		high = high - 1
+		total = try total + values.get(high) otherwise panic("a sum past a word")
+		if opened > 0 'gate'
+			try values.set(high, value: 1) otherwise 'never'
+				values.clear()
+				opened = 3
+			end 'never'
+		end 'gate'
+	end 'down'
+	return total
+end 'sum'
+
+function main() returns ExitCode
+	var values = Counts.filled(5, value: 7)
+	print("5 times 7 is {sum(values)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5 times 7 is 35
+```
+
+<!-- test: a-loop-invariant-asked-at-a-continue-before-the-needless-try-is-proven -->
+The `continue` asks the invariant before the `try` whose handler alone could break it: the `try` is judged all the same, and the
+invariant holds as it does without the `try`.
+```maxon
+typealias Counts = Array with Count
+typealias Opening = int(0 to 10)
+
+function quiet()
+	print("never printed")
+end 'quiet'
+
+function least(mutates values Counts) returns Count
+	var opened = 0 as Opening
+	let bound = values.count()
+	var turn = 0 as Count
+	while turn < 6 requires bound <= values.count() 'turns'
+		turn = turn + 1
+		if turn == 2 then values.push(1)
+		if opened > 5 then values.clear()
+		if turn == 3 then continue 'turns'
+		if opened > 0 'gate'
+			try quiet() otherwise 'never'
+				opened = 8
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return bound
+end 'least'
+
+function main() returns ExitCode
+	var values = Counts.filled(4, value: 7)
+	print("at least {least(values)}, now {values.count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+at least 4, now 5
+```
+
+<!-- test: a-second-error-type-that-only-a-skipped-handler-could-raise-is-none -->
+`values.get(at)` is outside the array only once the handler of the `try` after it has run, which it never does: the `try` around
+both calls covers the one error of `refusePastTen`.
+```maxon
+typealias Counts = Array with Count
+typealias Place = int(0 to 10)
+
+enum Refusal implements Error
+	pastTen
+end 'Refusal'
+
+function refusePastTen(n Count) returns Count throws Refusal
+	if n > 10 then throw Refusal.pastTen
+	return n
+end 'refusePastTen'
+
+function lower(a Count, b Count) returns Count
+	return a if a < b else b
+end 'lower'
+
+function quiet()
+	print("never printed")
+end 'quiet'
+
+function lowest(values Counts) returns Count
+	var at = 0 as Place
+	var found = 0 as Count
+	for i in 5 upto 8 'turns'
+		if values.count() > 0 'some'
+			found = try lower(refusePastTen(i), b: values.get(at as Count)) otherwise 99
+		end 'some'
+		if at > 0 'gate'
+			try quiet() otherwise 'never'
+				at = 8
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return found
+end 'lowest'
+
+function main() returns ExitCode
+	print("the lower of 7 and 6 is {lowest(Counts.filled(2, value: 6))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the lower of 7 and 6 is 6
+```
+
+<!-- test: error.a-second-error-type-enters-the-handler-of-its-try -->
+`emptyAndRefuse` fails with `held` empty, so the `try` in the handler does fail, and what its own handler assigns to `at` counts:
+the bare `values.get(at)` at the top of the loop is refused.
+```maxon
+typealias Counts = Array with Count
+typealias Place = int(0 to 10)
+
+enum Refusal implements Error
+	always
+end 'Refusal'
+
+function emptyAndRefuse(mutates held Counts) returns Count throws Refusal
+	held.clear()
+	throw Refusal.always
+end 'emptyAndRefuse'
+
+function lower(a Count, b Count) returns Count
+	return a if a < b else b
+end 'lower'
+
+function quiet()
+	print("never printed")
+end 'quiet'
+
+function lastRead(values Counts) returns Count
+	var opened = 0 as Place
+	var at = 0 as Place
+	var read = 0 as Count
+	for i in 0 upto 3 'turns'
+		if values.count() == 2 'two'
+			read = values.get(at as Count)
+			var held = Counts.create(0)
+			held.push(5)
+			read = try lower(values.get(opened as Count), b: emptyAndRefuse(held)) otherwise 'caught'
+				let kept = try held.get(0) otherwise 'runs'
+					at = 9
+					continue 'turns'
+				end 'runs'
+				print("{kept}")
+				continue 'turns'
+			end 'caught'
+		end 'two'
+		if opened > 0 'gate'
+			try quiet() otherwise 'never'
+				opened = 8
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return read
+end 'lastRead'
+
+function main() returns ExitCode
+	print("{lastRead(Counts.filled(2, value: 7))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: <fragment>:28:21: 'values.get(at as Count)' needs at as Count < values.count(), which is not known here: guard it with 'if at as Count < values.count()', or check it with 'try values.get(at as Count) otherwise …'
+```
+
+<!-- test: a-bare-cast-after-an-invariant-that-only-a-skipped-handler-would-break-is-proven -->
+Only the handler of the `try` after them, which never runs, raises `k`: the invariant holds at the `continue`, and so does the bare
+cast of `k` to `Tiny` after it, which needs no `try`.
+```maxon
+typealias Small = int(0 to 10)
+typealias Tiny = int(0 to 5)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(mutates values Counts) returns Tiny
+	var k = 1 as Small
+	let hi = values.count()
+	var i = 0 as Count
+	var out = 0 as Tiny
+	while i < 6 requires hi <= values.count() 'outer'
+		i = i + 1
+		if k > 5 then values.clear()
+		if i == 3 then continue 'outer'
+		out = k as Tiny
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 8
+			end 'never'
+		end 'gate'
+	end 'outer'
+	return out
+end 'run'
+
+function main() returns ExitCode
+	var values = Counts.filled(4, value: 7)
+	print("{run(values)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1
+```
+
+<!-- test: a-bare-sum-after-an-invariant-that-only-a-skipped-handler-would-break-is-proven -->
+The sum `k + 1` fits `Tiny`, as only the handler of a `try` that never fails raises `k`.
+```maxon
+typealias Small = int(0 to 10)
+typealias Tiny = int(0 to 5)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(mutates values Counts) returns Tiny
+	var k = 1 as Small
+	let hi = values.count()
+	var i = 0 as Count
+	var out = 0 as Tiny
+	while i < 6 requires hi <= values.count() 'outer'
+		i = i + 1
+		if k > 5 then values.clear()
+		if i == 3 then continue 'outer'
+		out = k + 1
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 8
+			end 'never'
+		end 'gate'
+	end 'outer'
+	return out
+end 'run'
+
+function main() returns ExitCode
+	var values = Counts.filled(4, value: 7)
+	print("{run(values)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2
+```
+
+<!-- test: a-bare-return-after-an-invariant-that-only-a-skipped-handler-would-break-is-proven -->
+The returned `k` fits the function's `Tiny`, as only the handler of a `try` that never fails raises it.
+```maxon
+typealias Small = int(0 to 10)
+typealias Tiny = int(0 to 5)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(mutates values Counts) returns Tiny
+	var k = 1 as Small
+	let hi = values.count()
+	var i = 0 as Count
+	while i < 6 requires hi <= values.count() 'outer'
+		i = i + 1
+		if k > 5 then values.clear()
+		if i == 3 then continue 'outer'
+		if i == 5 then return k
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 8
+			end 'never'
+		end 'gate'
+	end 'outer'
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	var values = Counts.filled(4, value: 7)
+	print("{run(values)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1
+```
+
+<!-- test: a-bare-divide-after-an-invariant-that-only-a-skipped-handler-would-break-is-proven -->
+The divisor `k` is never 0, as only the handler of a `try` that never fails makes it 0.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(mutates values Counts) returns Count
+	var k = 1 as Small
+	let hi = values.count()
+	var i = 0 as Count
+	var out = 0 as Count
+	while i < 6 requires hi <= values.count() 'outer'
+		i = i + 1
+		if k == 0 then values.clear()
+		if i == 3 then continue 'outer'
+		out = 100 / k
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 0
+			end 'never'
+		end 'gate'
+	end 'outer'
+	return out
+end 'run'
+
+function main() returns ExitCode
+	var values = Counts.filled(4, value: 7)
+	print("{run(values)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+100
+```
+
+<!-- test: a-bare-operation-that-only-a-skipped-handler-could-make-fail-is-proven -->
+In each of the four loops the handler alone, which never runs, gives `k` the value at which the bare operation before it fails.
+```maxon
+typealias Small = int(0 to 10)
+typealias Tiny = int(0 to 5)
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function bareSum() returns Small
+	var k = 0 as Small
+	var out = 0 as Small
+	for i in 0 upto 4 'turns'
+		out = k + 1
+		if k > 0 'gate'
+			try quiet() otherwise 'never'
+				k = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return out
+end 'bareSum'
+
+function bareDivide() returns Count
+	var k = 1 as Small
+	var out = 0 as Count
+	for i in 0 upto 4 'turns'
+		out = 100 / k
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 0
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return out
+end 'bareDivide'
+
+function bareCast() returns Tiny
+	var k = 1 as Small
+	var out = 0 as Tiny
+	for i in 0 upto 4 'turns'
+		out = k as Tiny
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 9
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return out
+end 'bareCast'
+
+function bareReturn() returns Tiny
+	var k = 1 as Small
+	for i in 0 upto 4 'turns'
+		if i == 2 then return k
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 9
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return 0
+end 'bareReturn'
+
+function main() returns ExitCode
+	print("{bareSum()} {bareDivide()} {bareCast()} {bareReturn()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 100 1 1
+```
+
+<!-- test: a-bare-cast-of-a-difference-that-only-a-skipped-handler-could-make-negative-is-proven -->
+`k - 1` is never below 0, as only the handler that never runs makes `k` 0.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 1 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		n = (k - 1) as Count
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 0
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+0
+```
+
+<!-- test: a-bare-cast-in-a-tuple-that-only-a-skipped-handler-could-make-fail-is-proven -->
+The element `k as Tiny` fits, as only the handler that never runs raises `k`.
+```maxon
+typealias Small = int(0 to 10)
+typealias Tiny = int(0 to 5)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 1 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		let t = (k as Tiny, 1 as Tiny)
+		n = t.0 as Count
+		if k > 1 'gate'
+			try quiet() otherwise 'never'
+				k = 9
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1
+```
+
+<!-- test: a-try-around-a-conditional-stands-in-code-that-a-skipped-handler-alone-would-reach -->
+The handler that never runs is all that opens the gate, so the code under it is unreachable, where an access needs its `try`: each arm
+has one, the `try` around the conditional expression.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 0 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		if k > 0 'gate'
+			n = try (values.get(i) if i > 1 else values.get(i)) otherwise 0
+			try quiet() otherwise 'never'
+				k = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+100
+```
+
+<!-- test: a-try-around-an-accumulation-stands-in-code-that-a-skipped-handler-alone-would-reach -->
+The access in the unreachable `n - values.get(i) mod 1` has its `try`, the one around the whole value given to `n`.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 0 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		if k > 0 'gate'
+			n = try n - values.get(i) mod 1 otherwise 0
+			try quiet() otherwise 'never'
+				k = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+100
+```
+
+<!-- test: a-try-around-an-argument-s-conditional-stands-in-code-that-a-skipped-handler-alone-would-reach -->
+Each arm of the argument in the unreachable call has its `try`, the one around the conditional expression.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 0 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		if k > 0 'gate'
+			n = Counts.filled(try (values.get(i) if i > 1 else values.get(i)) otherwise 0, value: 1).count()
+			try quiet() otherwise 'never'
+				k = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+100
+```
+
+<!-- test: a-try-that-panics-stands-in-code-that-a-skipped-handler-alone-would-reach -->
+The `try` around the conditional expression covers the accesses of its arms, whatever its `otherwise` does.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 0 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		if k > 0 'gate'
+			n = try (values.get(i) if i > 1 else values.get(i)) otherwise panic("never")
+			try quiet() otherwise 'never'
+				k = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+100
+```
+
+<!-- test: error.a-bare-access-in-the-otherwise-of-a-try-in-unreachable-code -->
+The `try` covers the accesses of the arms, and not the one in its own `otherwise`, which needs a `try` in unreachable code too.
+```maxon
+typealias Small = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("q")
+end 'quiet'
+
+function run(values Counts) returns Count
+	var k = 0 as Small
+	var n = 100 as Count
+	for i in 0 upto values.count() 'turns'
+		if k > 0 'gate'
+			n = try (values.get(i) if i > 1 else values.get(i)) otherwise values.get(i)
+			try quiet() otherwise 'never'
+				k = 10
+			end 'never'
+		end 'gate'
+	end 'turns'
+	return n
+end 'run'
+
+function main() returns ExitCode
+	print("{run(Counts.filled(4, value: 1))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: <fragment>:14:76: 'values.get(i)' needs i < values.count(), which is not known here: guard it with 'if i < values.count()', or check it with 'try values.get(i) otherwise …'
+```
+
+<!-- test: a-generic-store-that-a-skipped-handler-alone-would-reach-is-none-at-an-instance -->
+The loop over `s.slot()` changes a value that lies in the owner of a table, which the instance of `each` for `Own` may not do. Only the
+handler that never runs opens the gate around it, so the store is in unreachable code.
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias KeyOption = Option with NodeKey
+
+interface Slot uses Held
+	function slot(mutates self) returns borrowed Held
+end 'Slot'
+
+type Stepper implements Iterator with Tag
+	export var k as KeyOption
+
+	static function make() returns Self
+		return Self{k: Option.none}
+	end 'make'
+
+	function current() returns Tag
+		return 3
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		self.k = Option.some(4000 as NodeKey)
+		throw IterationError.exhausted
+	end 'advance'
+end 'Stepper'
+
+type Own implements Slot with Stepper
+	export var nodes as Nodes
+	export var step as Stepper
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), step: Stepper.make()}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Stepper
+		return self.step
+	end 'slot'
+end 'Own'
+
+function each(mutates s S, like T) uses S, T where S implements Slot with T, T implements Iterator with Tag
+	var gate = 0 as Tag
+	for i in 0 upto 3 'turns'
+		if gate > 0 'open'
+			for l in s.slot() 'l'
+				print("{l}\n")
+			end 'l'
+			try print("never") otherwise 'never'
+				gate = 9
+			end 'never'
+		end 'open'
+	end 'turns'
+end 'each'
+
+function main() returns ExitCode
+	var o = Own.make()
+	each(o, like: Stepper.make())
+	match o.step.k 'm'
+		some(k) then print("{o.nodes.get(k)}\n")
+		none then print("none\n")
+	end 'm'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+none
+```
+
 <!-- test: error.otherwise-without-try -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)

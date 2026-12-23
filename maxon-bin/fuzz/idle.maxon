@@ -1,0 +1,204 @@
+// The loops around a try that covers nothing, whose handler never runs, which the `idle` of one program in idleSeedsIn and the
+// functions it calls hold: the handler changes what the code of the loop and after it, or the loop's invariant, reads. The program
+// that `fix` leaves without the try is accepted, and so must this one be but for the try itself (E3944). It draws from a stream of
+// its own, so that the rest of a program is what its seed makes without it.
+
+// idleSeedOffset keeps the stream of the idle handlers apart from those of the program's other parts.
+let idleSeedOffset = 350377 as Count
+
+// idleSeedsIn is how many seeds have one program with such a loop: most seeds keep the program they have without it, and a few
+// hundred still meet each shape.
+let idleSeedsIn = 20 as Count
+
+// IdleShape is what the handler, or the block it is of, changes for the analysis.
+enum IdleShape
+	// emptied: the handler empties an array that is not empty after the loop.
+	emptied
+	// stepped: the block steps the loop's counter, which the loop's condition then bounds after it.
+	stepped
+	// gated: the handler alone opens the gate that the try itself is under, and the open gate breaks the loop's invariant.
+	gated
+end 'IdleShape'
+
+// IdleForm is how the try is written. fix leaves an 'if try' to the author, so only a try that the analysis proves unreachable,
+// which is not refused, is one.
+enum IdleForm
+	block
+	call
+	conditional
+end 'IdleForm'
+
+// IdleOperation is a bare operation that needs no try as long as the handler after it never runs.
+enum IdleOperation
+	sum
+	cast
+	divide
+	returned
+end 'IdleOperation'
+
+// IdleTaker is what takes a value written under a try whose shape the analysis reads through the try.
+enum IdleTaker
+	assigned
+	bound
+	accumulated
+	given
+end 'IdleTaker'
+
+// hasIdle is whether the program of the seed has an `idle`.
+function hasIdle(seed Count) returns bool
+	var rng = idleStream(seed)
+	return drawsIdle(rng)
+end 'hasIdle'
+
+function idleStream(seed Count) returns Rand
+	return Rand.new((seed mod maxWord) + idleSeedOffset)
+end 'idleStream'
+
+function drawsIdle(mutates rng Rand) returns bool
+	return rng.pick(idleSeedsIn) == 0
+end 'drawsIdle'
+
+// idleLines are the declarations of `idle`, none on a seed whose program has none.
+function idleLines(seed Count) returns StringList
+	var rng = idleStream(seed)
+	if not drawsIdle(rng) then return StringList.create(0)
+	var out = ["{kwTypealias} IdleCounts = Array {kwWith} Count", ""]
+	out.append(["{kwFunction} idleQuiet()", "{tabs(1)}{printedText("idle")}", "{kwEnd} 'idleQuiet'", ""])
+	idleOperated(out, rng: rng)
+	idleCovered(out, rng: rng)
+	out.append(idleStoreLines(rng))
+	out.append(["{kwFunction} idle()", "{tabs(1)}{kwVar} held = IdleCounts.create(0)", "{tabs(1)}held.push({rng.pick(10)})"])
+	let trips = rng.atLeast(2, extra: 3)
+	match chosen(rng, from: IdleShape.allCases) 'shape'
+		emptied then idleEmptied(out, rng: rng, trips: trips)
+		stepped then idleStepped(out, trips: trips)
+		gated then idleGated(out, rng: rng, trips: trips)
+	end 'shape'
+	out.append(["{tabs(1)}{printed("held.count()")}", "{tabs(1)}{printed("idleOperated()")}", "{tabs(1)}{printed("idleCovered(IdleCounts.filled(4, value: 1))")}"])
+	out.append(["{tabs(1)}{kwVar} shelf = IdleShelf.make()", "{tabs(1)}idleStored(shelf, like: IdleCursor.make())", "{kwEnd} 'idle'", ""])
+	return out
+end 'idleLines'
+
+// idleTry writes the try in the form given, whose handler runs the statement never.
+function idleTry(mutates out StringList, depth Count, form IdleForm, never String)
+	let handler = match form 'form'
+		block gives "{tabs(depth)}{kwEnd} 'covered' {kwOtherwise} 'never'"
+		call gives "{tabs(depth)}{kwTry} idleQuiet() {kwOtherwise} 'never'"
+		conditional gives "{tabs(depth)}{kwEnd} 'covered' {kwElse} 'never'"
+	end 'form'
+	let body = "{tabs(table.successor(depth))}idleQuiet()"
+	match form 'opening'
+		block then out.append(["{tabs(depth)}{kwTry} 'covered'", body])
+		call then break
+		conditional then out.append(["{tabs(depth)}{kwIf} {kwTry} idleQuiet() 'covered'", body])
+	end 'opening'
+	out.append([handler, "{tabs(table.successor(depth))}{never}", "{tabs(depth)}{kwEnd} 'never'"])
+end 'idleTry'
+
+// idleUnreached writes code under a condition that the loop before it leaves false: the try around its access stands in it as long
+// as the analysis proves it unreachable.
+function idleUnreached(mutates out StringList, condition String)
+	out.append(["{tabs(1)}{kwLet} read = IdleCounts.filled(2, value: 1)", "{tabs(1)}{kwIf} {condition} 'unreached'", "{tabs(2)}{kwIf} read.count() > 0 'guard'"])
+	out.append(["{tabs(3)}{kwLet} first = {kwTry} read.get(0) {kwOtherwise} 0", "{tabs(3)}{printed("first")}"])
+	out.append(["{tabs(2)}{kwEnd} 'guard'", "{tabs(1)}{kwEnd} 'unreached'"])
+end 'idleUnreached'
+
+function idleEmptied(mutates out StringList, mutates rng Rand, trips Count)
+	if rng.chance(50) 'counted'
+		out.push("{tabs(1)}{kwFor} i {kwIn} 0 {kwUpto} {trips} 'turns'")
+		out.push("{tabs(2)}{printed("i")}")
+	end 'counted' else 'conditioned'
+		idleWhile(out, trips: trips, invariant: "")
+		out.push("{tabs(2)}i = i + 1")
+	end 'conditioned'
+	idleTry(out, depth: 2, form: chosen(rng, from: [IdleForm.block, IdleForm.call]), never: "held.clear()")
+	out.push("{tabs(1)}{kwEnd} 'turns'")
+	idleUnreached(out, condition: "held.isEmpty()")
+end 'idleEmptied'
+
+function idleStepped(mutates out StringList, trips Count)
+	idleWhile(out, trips: trips, invariant: "")
+	out.append(["{tabs(2)}{kwTry} 'covered'", "{tabs(3)}i = i + 1", "{tabs(2)}{kwEnd} 'covered' {kwOtherwise} 'never'", "{tabs(3)}idleQuiet()", "{tabs(2)}{kwEnd} 'never'"])
+	out.push("{tabs(1)}{kwEnd} 'turns'")
+	idleUnreached(out, condition: "i > {trips}")
+end 'idleStepped'
+
+function idleGated(mutates out StringList, mutates rng Rand, trips Count)
+	out.append(["{tabs(1)}{kwVar} gate = 0 {kwAs} Count", "{tabs(1)}{kwLet} least = held.count()"])
+	idleWhile(out, trips: trips, invariant: "least <= held.count()")
+	out.append(["{tabs(2)}i = i + 1", "{tabs(2)}{kwIf} gate > 5 {kwThen} held.clear()"])
+	// Before the try, the walk refuses the invariant while the try is still to be judged.
+	let repeats = "{tabs(2)}{kwIf} i == 1 {kwThen} {kwContinue} 'turns'"
+	let before = rng.chance(50)
+	if before then out.push(repeats.clone())
+	out.push("{tabs(2)}{kwIf} gate > 0 'open'")
+	idleTry(out, depth: 3, form: chosen(rng, from: IdleForm.allCases), never: "gate = 8")
+	out.push("{tabs(2)}{kwEnd} 'open'")
+	if not before then out.push(repeats)
+	out.append(["{tabs(1)}{kwEnd} 'turns'", "{tabs(1)}{printed("least")}"])
+end 'idleGated'
+
+// idleWhile opens a loop of trips trips over the counter i, which states the invariant where there is one.
+function idleWhile(mutates out StringList, trips Count, invariant String)
+	let stated = "" if invariant == "" else " {kwRequires} {invariant}"
+	out.append(["{tabs(1)}{kwVar} i = 0 {kwAs} Count", "{tabs(1)}{kwWhile} i < {trips}{stated} 'turns'"])
+end 'idleWhile'
+
+// idleGate ends a loop with the try that only its own handler, which gives gate the value never, would open the way to.
+function idleGate(mutates out StringList, mutates rng Rand, open String, never Count)
+	out.push("{tabs(2)}{kwIf} {open} 'open'")
+	idleTry(out, depth: 3, form: chosen(rng, from: IdleForm.allCases), never: "gate = {never}")
+	out.append(["{tabs(2)}{kwEnd} 'open'", "{tabs(1)}{kwEnd} 'turns'"])
+end 'idleGate'
+
+// idleOperated writes a function whose loop makes a bare operation on gate, which only the handler after it could make fail.
+function idleOperated(mutates out StringList, mutates rng Rand)
+	out.append(["{kwTypealias} IdleSmall = int(0 {kwTo} 10)", "", "{kwTypealias} IdleTiny = int(0 {kwTo} 5)", ""])
+	out.append(["{kwFunction} idleOperated() {kwReturns} IdleTiny", "{tabs(1)}{kwVar} gate = 1 {kwAs} IdleSmall", "{tabs(1)}{kwVar} made = 0 {kwAs} IdleTiny"])
+	out.push("{tabs(1)}{kwFor} i {kwIn} 0 {kwUpto} {rng.atLeast(2, extra: 3)} 'turns'")
+	let operation = chosen(rng, from: IdleOperation.allCases)
+	let written = match operation 'operation'
+		sum gives "made = gate + {rng.pick(5)}"
+		cast gives "made = gate {kwAs} IdleTiny"
+		divide gives "made = 5 / gate"
+		returned gives "{kwIf} i == 1 {kwThen} {kwReturn} gate"
+	end 'operation'
+	out.push("{tabs(2)}{written}")
+	idleGate(out, rng: rng, open: "gate > 1", never: 0 if operation == IdleOperation.divide else 8)
+	out.append(["{tabs(1)}{kwReturn} made", "{kwEnd} 'idleOperated'", ""])
+end 'idleOperated'
+
+// idleCovered writes a function that reads elements under a try, in code that the handler after it alone would reach.
+function idleCovered(mutates out StringList, mutates rng Rand)
+	out.append(["{kwFunction} idleCovered(values IdleCounts) {kwReturns} Count", "{tabs(1)}{kwVar} gate = 0 {kwAs} IdleSmall", "{tabs(1)}{kwVar} read = 100 {kwAs} Count"])
+	out.append(["{tabs(1)}{kwFor} i {kwIn} 0 {kwUpto} values.count() 'turns'", "{tabs(2)}{kwIf} gate > 0 'reached'"])
+	let either = "{kwTry} (values.get(i) {kwIf} i > 1 {kwElse} values.get(i)) {kwOtherwise} 0"
+	match chosen(rng, from: IdleTaker.allCases) 'taker'
+		assigned then out.push("{tabs(3)}read = {either}")
+		bound then out.append(["{tabs(3)}{kwLet} one = {either}", "{tabs(3)}read = one"])
+		accumulated then out.push("{tabs(3)}read = {kwTry} read - values.get(i) mod 1 {kwOtherwise} 0")
+		given then out.push("{tabs(3)}read = IdleCounts.filled({either}, value: 1).count()")
+	end 'taker'
+	out.push("{tabs(2)}{kwEnd} 'reached'")
+	idleGate(out, rng: rng, open: "gate > 0", never: 8)
+	out.append(["{tabs(1)}{kwReturn} read", "{kwEnd} 'idleCovered'", ""])
+end 'idleCovered'
+
+// idleStoreLines are the declarations of a generic function that gives a value that its argument lends to a loop's cursor to change,
+// in code that the handler after it alone would reach: at the instance that idle calls, the value lies in the owner of a table, whose
+// keys no such change may store (ir.requireGenericStores).
+function idleStoreLines(mutates rng Rand) returns StringList
+	var out = ["{kwTypealias} IdleKey = int(0 {kwTo} i64.max) {kwImplements} TableKey", "", "{kwTypealias} IdleTable = Table {kwWith} (IdleKey, Count)", "", "{kwTypealias} IdleKeyOption = Option {kwWith} IdleKey", ""] as StringList
+	out.append(["{kwInterface} IdleSlot {kwUses} Held", "{tabs(1)}{kwFunction} slot({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} Held", "{kwEnd} 'IdleSlot'", ""])
+	out.append(["{kwType} IdleCursor {kwImplements} Iterator {kwWith} Count", "{tabs(1)}{kwExport} {kwVar} last {kwAs} IdleKeyOption", ""])
+	out.append(["{tabs(1)}{kwStatic} {kwFunction} make() {kwReturns} Self", "{tabs(2)}{kwReturn} Self\{last: Option.none\}", "{tabs(1)}{kwEnd} 'make'", ""])
+	out.append(["{tabs(1)}{kwFunction} current() {kwReturns} Count", "{tabs(2)}{kwReturn} 3", "{tabs(1)}{kwEnd} 'current'", ""])
+	out.append(["{tabs(1)}{kwFunction} advance({kwMutates} {kwSelf}) {kwThrows} IterationError", "{tabs(2)}{kwSelf}.last = Option.some(4000 {kwAs} IdleKey)", "{tabs(2)}{kwThrow} IterationError.exhausted", "{tabs(1)}{kwEnd} 'advance'", "{kwEnd} 'IdleCursor'", ""])
+	out.append(["{kwType} IdleShelf {kwImplements} IdleSlot {kwWith} IdleCursor", "{tabs(1)}{kwExport} {kwVar} table {kwAs} IdleTable", "{tabs(1)}{kwExport} {kwVar} cursor {kwAs} IdleCursor", ""])
+	out.append(["{tabs(1)}{kwStatic} {kwFunction} make() {kwReturns} Self", "{tabs(2)}{kwReturn} Self\{table: IdleTable.create(), cursor: IdleCursor.make()\}", "{tabs(1)}{kwEnd} 'make'", ""])
+	out.append(["{tabs(1)}{kwFunction} slot({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} IdleCursor", "{tabs(2)}{kwReturn} {kwSelf}.cursor", "{tabs(1)}{kwEnd} 'slot'", "{kwEnd} 'IdleShelf'", ""])
+	out.append(["{kwFunction} idleStored({kwMutates} shelf S, like T) {kwUses} S, T {kwWhere} S {kwImplements} IdleSlot {kwWith} T, T {kwImplements} Iterator {kwWith} Count", "{tabs(1)}{kwVar} gate = 0 {kwAs} IdleSmall", "{tabs(1)}{kwFor} i {kwIn} 0 {kwUpto} 3 'turns'", "{tabs(2)}{kwIf} gate > 0 'reached'", "{tabs(3)}{kwFor} held {kwIn} shelf.slot() 'each'", "{tabs(4)}{printed("held")}", "{tabs(3)}{kwEnd} 'each'", "{tabs(2)}{kwEnd} 'reached'"])
+	idleGate(out, rng: rng, open: "gate > 0", never: 8)
+	out.append(["{kwEnd} 'idleStored'", ""])
+	return out
+end 'idleStoreLines'

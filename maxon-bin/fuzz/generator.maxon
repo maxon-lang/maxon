@@ -275,6 +275,12 @@ type Generator
 	// tries is how many try blocks with a handler enclose the statement being written, in its own function, when a block is the
 	// nearest cover of what fails there: it is 0 while an operand of a try expression is written (ownedUnderTry).
 	var tries as Count
+	// zeros are the conditionals written whose branches are all a literal 0, which the checker reads as the constant it is.
+	var zeros as StringList
+	// lazily is set while the argument of a lazy parameter is written, which holds no try (E3984).
+	var lazily as bool
+	// idles is whether main calls the seed's `idle` (idleLines).
+	var idles as bool
 	// sinning is set while the statement that is a targeted program's one sin is written.
 	var sinning as bool
 	var recent as Count
@@ -286,7 +292,7 @@ type Generator
 		tys.push(Ty.make(Kind.kBool, name: "", args: project.CountList.create(0), src: "bool"))
 		tys.push(Ty.make(Kind.kString, name: "", args: project.CountList.create(0), src: "String"))
 		tys.push(Ty.make(Kind.kByte, name: "", args: project.CountList.create(0), src: "Small"))
-		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), pendingInit: project.CountList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, hasHolders: false, tries: 0, sinning: false, recent: 0, recentOK: false}
+		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), pendingInit: project.CountList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, hasHolders: false, tries: 0, zeros: StringList.create(0), lazily: false, idles: hasIdle(seed), sinning: false, recent: 0, recentOK: false}
 	end 'new'
 
 	function tyAt(t Count) returns borrowed Ty
@@ -1066,20 +1072,30 @@ type Generator
 	end 'countExpr'
 
 	// arithmetic is an operation on two counts. Inside a try block it may stand bare, its failure going to the block's handler;
-	// elsewhere a try gives the value it has when it fails. Its left operand is a count that is stored, cast to Count as a loop's
-	// variable needs, so the operation is on Count and not on constants or a loop's range, whose result would be a signed word.
+	// elsewhere a try gives the value it has when it fails, and a lazy argument, which holds none, has the left operand alone.
+	// The left operand is a count that is stored, cast to Count as a loop's variable needs, so the operation is on Count and not
+	// on constants or a loop's range, whose result would be a signed word.
 	function arithmetic(mutates self, depth Depth) returns String
 		let found = self.place(tCount, mutable: false)
 		if not found.isSome() then return literal(self.pick(10))
 		let p = found.unwrap()
-		let op = arithmeticOp(self.pick(5))
+		var op = arithmeticOp(self.pick(5))
 		let left = "({self.placeAt(p).src} {kwAs} Count)"
 		var right = self.countExpr(lower(depth))
-		if (op == "/" or op == "mod") and right == literal(0) then right = literal(1)
+		if op == "/" or op == "mod" 'divides'
+			// A divisor that is always 0 is refused (E3103). A conditional stays as it is written, since what its test names was
+			// moved or given its value for it.
+			if right == literal(0) 'zero'
+				right = literal(1)
+			end 'zero' else if zeros.contains(right) 'conditional'
+				op = "+"
+			end 'conditional'
+		end 'divides'
 		if tries > 0 'inTry'
 			if self.chance(50) then return "({left} {op} {right})"
 		end 'inTry'
 		let fallback = literal(self.pick(10))
+		if lazily then return left
 		return "({kwTry} {left} {op} {right} {kwOtherwise} {fallback})"
 	end 'arithmetic'
 
@@ -1376,6 +1392,7 @@ type Generator
 				let p = a.unwrap()
 				let typeText = self.typeExpr(t)
 				let value = self.owned(elem, depth: below)
+				if lazily then return "{typeText}.some({value})"
 				return "{typeText}.some({kwTry} {self.placeAt(p).src}.pop() {kwOtherwise} {value})"
 			end 'array'
 		end 'pop' else if n < 7 'first'
@@ -1425,8 +1442,15 @@ type Generator
 		let stateB = self.moveState()
 		self.mergeTwo(stateA, b: stateB)
 		let test = self.boolExpr(below)
-		return "({a} {kwIf} {test} {kwElse} {b})"
+		let text = "({a} {kwIf} {test} {kwElse} {b})"
+		if self.alwaysZero(a) and self.alwaysZero(b) then zeros.push(text.clone())
+		return text
 	end 'condExpr'
+
+	// alwaysZero is whether the expression is a constant 0: the literal, or a conditional between such.
+	function alwaysZero(text String) returns bool
+		return text == literal(0) or zeros.contains(text)
+	end 'alwaysZero'
 
 	// matchExpr is a match over a union or an option that gives a value of type t in each arm. It spans lines, so it is only the
 	// initial value of a binding.
@@ -1808,8 +1832,10 @@ type Generator
 	end 'elementOf'
 
 	// elementPlace is a place for an element of a collection variable, with the guard that the element exists among its guards.
-	// Nothing is written for it, so a caller that does not use the place leaves no guard behind.
+	// Nothing is written for it, so a caller that does not use the place leaves no guard behind. The read of one is a try, so a
+	// lazy argument has none.
 	function elementPlace(mutates self, v Count, mutable bool) returns Option with Count
+		if lazily then return Option.none
 		if self.varAt(v).moved or (mutable and (not self.varAt(v).mutable or self.varAt(v).frozen > 0)) then return Option.none
 		let name = self.varAt(v).name.clone()
 		let t = self.varAt(v).t
@@ -2916,6 +2942,7 @@ type Generator
 		self.line("crowd()")
 		self.line("folded()")
 		if hasHolders then self.line("{holdersName}()")
+		if idles then self.line("idle()")
 		self.preamble()
 		while budget > 0 'body'
 			self.stmt(3)
@@ -3415,7 +3442,9 @@ type Generator
 		var roots = project.CountList.create(0)
 		for param in f.params 'params'
 			if param.defaultText != "" and not self.chance(70) then continue 'params'
+			lazily = true
 			let arg = self.lazyArgument(param.t, roots: roots)
+			lazily = false
 			if not arg.isSome() then return false
 			parts.push("{param.name}: {arg.unwrap()}")
 		end 'params'

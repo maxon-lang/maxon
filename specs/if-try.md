@@ -588,6 +588,103 @@ end 'main'
 error E3944: <fragment>:7:2: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and write the block that follows, which 'fix' does not do for you
 ```
 
+<!-- test: error.the-else-of-a-needless-if-try-changes-nothing-in-its-loop -->
+The else of an `if try` whose call cannot fail never runs, so the loop keeps what only the else changes, and the code under
+`held.isEmpty()` is unreachable: the `try` around its access is not refused.
+
+```maxon
+typealias Names = Array with String
+
+function noThrow()
+	print("quiet\n")
+end 'noThrow'
+
+function show(names Names)
+	var held = Names.create(0)
+	held.push("a")
+	for i in 0 upto 3 'turns'
+		if try noThrow() 'check'
+			print("ran\n")
+		end 'check' else 'never'
+			held.clear()
+		end 'never'
+	end 'turns'
+	if held.isEmpty() 'empty'
+		if names.count() > 0 'guard'
+			print(try names.get(0) otherwise panic("empty"))
+		end 'guard'
+	end 'empty'
+end 'show'
+
+function main() returns ExitCode
+	show(Names.filled(2, value: "x"))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: <fragment>:12:3: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and write the block that follows, which 'fix' does not do for you
+```
+
+<!-- test: skipped-handlers-that-leave-nested-loops-prove-what-they-would-change -->
+The else of the `if try` and the handler of the `try` after it would empty the array, move `step` and leave the inner loop by a
+`continue` and a `break` of the outer one. Neither runs, so the invariant, the bare `values.get(high)` and the bare `step + 9`
+are proven.
+
+```maxon
+typealias Step = int(0 to 10)
+typealias Counts = Array with Count
+
+function quiet()
+	print("never printed")
+end 'quiet'
+
+function weighted(mutates values Counts) returns Count
+	var opened = 0 as Step
+	var step = 1 as Step
+	var high = values.count()
+	var total = 0 as Count
+	while high > 0 requires high <= values.count() 'outer'
+		high = high - 1
+		var turn = 0 as Count
+		while turn < 3 'inner'
+			turn = turn + 1
+			let ten = step + 9
+			let one = values.get(high)
+			total = try total + one * (ten as Count) otherwise panic("a sum past a word")
+			if opened > 0 'gate'
+				if try quiet() 'fine'
+					print("never printed")
+				end 'fine' else 'never'
+					values.clear()
+					step = 10
+					opened = 3
+					continue 'outer'
+				end 'never'
+				try quiet() otherwise 'neverEither'
+					opened = 4
+					values.clear()
+					break 'outer'
+				end 'neverEither'
+			end 'gate'
+		end 'inner'
+		values.set(high, value: step as Count)
+	end 'outer'
+	return total
+end 'weighted'
+
+function main() returns ExitCode
+	var values = Counts.filled(4, value: 7)
+	print("4 values, 3 turns, 7 times 10: {weighted(values)}, still {values.count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4 values, 3 turns, 7 times 10: 840, still 4
+```
+
 <!-- test: if-try-binding-struct-multiple-managed-fields -->
 When using if-let with a struct that has multiple managed fields (like Array and String fields),
 all managed fields must be properly cleaned up when the binding goes out of scope.

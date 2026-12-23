@@ -189,7 +189,7 @@ end 'effectsOfIf'
 function effectsOfIfTry(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
 	effectsOfExpr(r, p: p, ms: ms, e: ast.ifTryStmtCall(ms.tree(), id: s), scans: scans)
 	effectsOfBlock(r, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), scans: scans)
-	if ast.ifTryStmtHasElse(ms.tree(), id: s) 'else'
+	if ast.ifTryStmtHasElse(ms.tree(), id: s) and handlerMayRun(r, site: s) 'else'
 		effectsOfBlock(r, p: p, ms: ms, body: ast.ifTryStmtElseRef(ms.tree(), id: s), scans: scans)
 	end 'else'
 end 'effectsOfIfTry'
@@ -212,9 +212,15 @@ function effectsOfCalls(r Ranges, p ast.Project, ms ast.ModuleState, calls ast.C
 	end 'calls'
 end 'effectsOfCalls'
 
+// handlerMayRun is whether the try at site covers something that can fail, as far as the walks before this one judged it: the
+// handler of one that covers nothing changes no place, so the loop's top is the one of the program that 'fix' leaves.
+function handlerMayRun(r Ranges, site ast.NodeID) returns bool
+	return not r.needlessTries.has(site as Count)
+end 'handlerMayRun'
+
 function effectsOfTryStmt(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
 	effectsOfBlock(r, p: p, ms: ms, body: ast.tryStmtBodyRef(ms.tree(), id: s), scans: scans)
-	if ast.tryStmtHasOtherwise(ms.tree(), id: s) 'handler'
+	if ast.tryStmtHasOtherwise(ms.tree(), id: s) and handlerMayRun(r, site: s) 'handler'
 		effectsOfBlock(r, p: p, ms: ms, body: ast.tryStmtHandlerRef(ms.tree(), id: s), scans: scans)
 	end 'handler'
 end 'effectsOfTryStmt'
@@ -415,6 +421,7 @@ end 'effectsOfCond'
 // effectsOfTry notes what a try covers and what its handler runs, whichever form the handler has.
 function effectsOfTry(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
 	effectsOfExpr(r, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), scans: scans)
+	if not handlerMayRun(r, site: e) then return
 	match ast.tryFailure(ms.tree(), e: e) 'failure'
 		value(fallback) then effectsOfExpr(r, p: p, ms: ms, e: fallback, scans: scans)
 		panics(call) then effectsOfExpr(r, p: p, ms: ms, e: call, scans: scans)
@@ -644,8 +651,9 @@ type CounterSteps
 	end 'new'
 end 'CounterSteps'
 
-// counterSteps walks the statements of a body, and of the ifs in it, for the steps of the counter. A loop inside is not
-// walked, so a step there is left out of the count, which then differs from the scan's.
+// counterSteps walks the statements of a body, of the ifs in it and of the tries that cover nothing, for the steps of the
+// counter. A loop inside is not walked, nor what a try that may fail covers, so a step there is left out of the count, which
+// then differs from the scan's.
 function counterSteps(mutates r Ranges, p ast.Project, ms ast.ModuleState, body diag.U32, counter LoopCounter, mutates steps CounterSteps)
 	for i in 0 upto ms.tree().listLen(body) 'each'
 		let st = ms.tree().listAt(body, index: i) as ast.NodeID
@@ -655,7 +663,11 @@ function counterSteps(mutates r Ranges, p ast.Project, ms ast.ModuleState, body 
 			if ast.ifStmtHasElse(ms.tree(), id: st) then counterSteps(r, p: p, ms: ms, body: ast.ifStmtElseRef(ms.tree(), id: st), counter: counter, steps: steps)
 		end 'if' else if k == ast.NodeKind.assignStmt 'assign'
 			counterStep(r, p: p, ms: ms, s: st, counter: counter, steps: steps)
-		end 'assign'
+		end 'assign' else if k == ast.NodeKind.tryStmt and not handlerMayRun(r, site: st) 'needless'
+			counterSteps(r, p: p, ms: ms, body: ast.tryStmtBodyRef(ms.tree(), id: st), counter: counter, steps: steps)
+		end 'needless' else if k == ast.NodeKind.ifTryStmt and not handlerMayRun(r, site: st) 'needlessIf'
+			counterSteps(r, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: st), counter: counter, steps: steps)
+		end 'needlessIf'
 	end 'each'
 end 'counterSteps'
 

@@ -525,7 +525,8 @@ end 'sums'
   block (nothing in its body can fail), an `if try` (its call cannot), and a `try` with no `otherwise` that passes on
   nothing. A `try` inside another that covers something that can fail does not excuse the outer one: each is judged by
   what it covers itself, a `try` with an `otherwise` taking what is inside it. What the analysis learns from a condition
-  or from an operand it learns as if a `try` that covers nothing were not there, at the top of a loop too, so removing
+  or from an operand it learns as if a `try` that covers nothing, and its handler, were not there, at the top of a loop too
+  and in what it refuses before the `try` (a loop's invariant at a `continue` that only that handler would break holds), so removing
   one makes no code unreachable that was not, but where an operation on the value of the `try` has a wider type for its
   handler's value (`(try n mod 1 otherwise 8) + 1`). It is refused in the value of a constant, a static `let`, a raw value
   or a field's default as in a body. `fix` removes the `try` and its handler

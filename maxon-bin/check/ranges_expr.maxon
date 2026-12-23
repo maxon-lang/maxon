@@ -416,7 +416,7 @@ end 'constSpan'
 // rangeEval walks an expression and gives its span. An expression whose walk knows nothing of its value has the span of its
 // type, so the walk of a kind of node says what it knows and no more.
 function rangeEval(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	if r.failed then return anySpan()
+	if r.stopped then return anySpan()
 	r.steps = table.successor(r.steps)
 	let since = r.written.count()
 	let span = rangeExprSpan(r, p: p, ms: ms, e: e)
@@ -825,11 +825,8 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	let keyed = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.tableOrigin
 	let proven = not isDead(r, s: r.st) and (provesCall(info, proof: proof) or keyed and provesStoredKey(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver))
 	if not r.probing 'record'
-		var chosen = info.clone()
-		chosen.fn = checked
-		if proven then chosen.fn = twin
-		chosen.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: chosen.fn).intrinsic
-		r.typing.calls.insert(e as Count, value: chosen)
+		let row = twin if proven else checked
+		r.found.accesses.push(JudgedAccess.make(e, fn: row, intrinsic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).intrinsic))
 	end 'record'
 	if proven 'inside'
 		rangeProvenCovered(r, e: e)
@@ -854,7 +851,6 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 		let last = ast.I128.fromCount(count).sub(ast.I128.one())
 		if index.lo.eq(index.hi) and index.lo.gt(last) and not r.probing 'constant'
 			rangeRaise(r, p: p, ms: ms, node: info.orderedAt(0), code: diag.errTypeMismatch, msg: "Value {index.lo.toString()} is outside the range of the indices of 'FixedArray with {count}' (int(0 to {last.toString()}))")
-			return checkedIntrinsic
 		end 'constant'
 		rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.arrayErrorTy, why: Unchecked.index(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).name.clone(), count: count))
 		return checkedIntrinsic
@@ -1243,8 +1239,9 @@ function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.N
 	if not target.isSome() then return rangeEval(r, p: p, ms: ms, e: arm)
 	let bare = unwrapNeedless(r, ms: ms, e: arm)
 	if ms.tree().kindOf(bare) == ast.NodeKind.condExpr 'arms'
-		rangePassTries(r, p: p, ms: ms, e: arm)
-		return rangeCondValue(r, p: p, ms: ms, e: bare, target: target, t: t)
+		let tries = rangeEnterNeedless(r, p: p, ms: ms, e: arm)
+		let given = rangeCondValue(r, p: p, ms: ms, e: bare, target: target, t: t)
+		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
 	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: arm)
 	match target 'place'
@@ -1274,13 +1271,22 @@ end 'rangeCondValue'
 // rangeTryExpr covers the failures of its expression: a try with 'otherwise' catches them, and one without passes them to
 // the caller.
 function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	let failure = ast.tryFailure(ms.tree(), e: e)
-	let entered = rangeEnterTry(r, p: p, ms: ms, site: e, handles: failure.handles(), binder: e)
+	let entered = rangeEnterTryExpr(r, p: p, ms: ms, e: e)
 	let v = rangeEval(r, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e))
+	return rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: v)
+end 'rangeTryExpr'
+
+function rangeEnterTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns RangeTry
+	return rangeEnterTry(r, p: p, ms: ms, site: e, handles: ast.tryFailure(ms.tree(), e: e).handles(), binder: e)
+end 'rangeEnterTryExpr'
+
+// rangeEndTryExpr ends the try expression entered, whose expression has been walked and has the span v, and gives its span.
+function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, entered RangeTry, v Span) returns Span
+	let failure = ast.tryFailure(ms.tree(), e: entered.site)
 	rangeCheckTry(r, p: p, ms: ms, entered: entered)
-	if not entered.added then return v
+	if not entered.added then return v.clone()
 	let h = rangeLeaveTry(r)
-	if h.propagates then return v
+	if h.propagates then return v.clone()
 	let ended = rangeKeep(r)
 	let written = r.written.count()
 	let reads = r.readOrder.count()
@@ -1302,11 +1308,11 @@ function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	if isDead(r, s: failed) 'left'
 		// What a failure that leaves changed is not changed where the value is used.
 		forgetWalked(r, written: written, reads: reads)
-		return v
+		return v.clone()
 	end 'left'
 	if isDead(r, s: ended) then return other
 	return v.unionWith(other)
-end 'rangeTryExpr'
+end 'rangeEndTryExpr'
 
 // rangeBinaryExpr walks an operator and the operators nested in its left operand, innermost first, so that a long chain
 // takes no stack. An operator is an 'and' or an 'or' that evaluates its right operand only when the left one allows it,
@@ -1682,10 +1688,11 @@ end 'namesHandleSurface'
 // uncheckedFix is the change the error for why names: a try around the operation that passes the failure on (passes) or
 // panics, or a cast that a try covers around the conversion that a return makes, which no fix writes to a range that no
 // alias names.
-function uncheckedFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID, passes bool) returns diag.Fix
-	let throwing = throwingCalls(typing, p: p, ms: ms)
+function uncheckedFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID, passes bool) returns diag.Fix
+	let proven = provenAccesses(r, p: p, ms: ms)
+	let throwing = throwingCalls(r.typing, p: p, ms: ms, proven: proven)
 	return match why 'why'
-		returned(ty, value) gives integerReturnFix(typing, p: p, ms: ms, fn: fn, e: value, target: ty)
+		returned(ty, value) gives integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: value, target: ty, proven: proven)
 		operation(_, _, _, _) gives tryFix(ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, throwing: throwing)
 		cast(_) gives tryFix(ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, throwing: throwing)
 		call(_) gives tryFix(ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
@@ -1715,17 +1722,27 @@ function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked,
 	let passes = passable and fnErrorType(r, p: p, ms: ms) == err
 	if not passes and r.unfitArms.count() > 0 'arms'
 		// The arms are known only while the conversion that a return makes of a match is checked.
-		return armsReturnFix(r.typing, p: p, ms: ms, fn: r.declared, arms: r.unfitArms, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy)
+		return armsReturnFix(r, p: p, ms: ms, fn: r.declared, arms: r.unfitArms, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy)
 	end 'arms'
-	return uncheckedFix(r.typing, p: p, ms: ms, fn: r.declared, why: why, site: site, passes: passes)
+	return uncheckedFix(r, p: p, ms: ms, fn: r.declared, why: why, site: site, passes: passes)
 end 'coveringFix'
+
+// provenAccesses are the accesses that the walk has proven so far, which run the twin that does not throw.
+function provenAccesses(r Ranges, p ast.Project, ms ast.ModuleState) returns ast.NodeBoolMap
+	var proven = ast.NodeBoolMap.new()
+	for access in r.found.accesses 'accesses'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: access.fn).errTy == ast.noType then proven.insert(access.node as Count, value: true)
+	end 'accesses'
+	return proven
+end 'provenAccesses'
 
 // armsReturnFix converts each of the values of a match's arms that may not fit the type ty that a return converts the match
 // to, as returnFix converts the value of a return.
-function armsReturnFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, fn ast.FuncID, arms ast.U32List, ty ast.TypeID) returns diag.Fix
+function armsReturnFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, arms ast.U32List, ty ast.TypeID) returns diag.Fix
+	let proven = provenAccesses(r, p: p, ms: ms)
 	var edits = diag.FixEdits.create(0)
 	for i in 0 upto arms.count() 'arms'
-		let one = integerReturnFix(typing, p: p, ms: ms, fn: fn, e: arms.get(i) as ast.NodeID, target: ty)
+		let one = integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: arms.get(i) as ast.NodeID, target: ty, proven: proven)
 		if not one.isSome() then return diag.Fix.none()
 		edits.append(one.edits)
 	end 'arms'
@@ -1736,17 +1753,17 @@ end 'armsReturnFix'
 // that takes another error: a try of its own that panics, as one that no try covers gets. Only a failure of the
 // operation's range is such a fault of the program, as maxon's check of a value at a parameter or a cast panics; a
 // call's error, or a throw, is the program's to handle, so it gets no fix.
-function ownTryFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID) returns diag.Fix
+function ownTryFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID) returns diag.Fix
 	return match why 'why'
 		call(_) gives diag.Fix.none()
 		thrown gives diag.Fix.none()
-		index(_, _) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		access(_, _, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		run(_, _, _, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		operation(_, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		cast(_) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		recovered(_, _) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		returned(_, _) gives uncheckedFix(typing, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		index(_, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		access(_, _, _, _, _, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		run(_, _, _, _, _, _, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		operation(_, _, _, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		cast(_) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		recovered(_, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		returned(_, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
 	end 'why'
 end 'ownTryFix'
 
@@ -1871,23 +1888,9 @@ end 'provenText'
 function rangeFail(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, fails ConversionFails, why Unchecked)
 	if fails.anywhere == ast.failNone or isDead(r, s: r.st) then return
 	if fails.here == ast.failNone and r.handlers.count() == 0 then return
-	if not r.probing and fails.here != ast.failNone then setFails(r, e: e, fails: fails.here, returned: why.isReturned())
+	if not r.probing and fails.here != ast.failNone then r.found.fails.push(JudgedFails.make(e, fails: fails.here, returned: why.isReturned()))
 	rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.arithmeticErrorTy, why: why)
 end 'rangeFail'
-
-// setFails records how an operation, or the conversion of a returned number, can fail, for the lowering, which checks only
-// that.
-function setFails(mutates r Ranges, e ast.NodeID, fails Byte, returned bool)
-	if returned 'number'
-		var number = r.typing.returnedNumbers.expect(e as Count, what: "returned number").clone()
-		number.fails = fails
-		r.typing.returnedNumbers.insert(e as Count, value: number)
-		return
-	end 'number'
-	var info = arithOf(r, e: e).clone()
-	info.fails = fails
-	r.typing.arith.insert(e as Count, value: info)
-end 'setFails'
 
 // rangeFallible is an operation that can fail with the error err: the innermost try covers it, and its handler can start
 // in the state here. No try is an error, which why says, and so is a try whose handler or caller takes another error.
@@ -1910,10 +1913,10 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 		let thrown = fnErrorType(r, p: p, ms: ms)
 		if propagates and thrown != err 'otherError'
 			let names = clashTypes(p, ms: ms, a: err, b: thrown)
-			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: ownTryFix(r.typing, p: p, ms: ms, fn: r.declared, why: why, site: site))
+			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: ownTryFix(r, p: p, ms: ms, fn: r.declared, why: why, site: site))
 			return
 		end 'otherError'
-		if not propagates and not rangeOneError(r, p: p, ms: ms, at: last, site: site, err: err) then return
+		if not propagates then rangeRequireOneError(r, p: p, ms: ms, at: last, site: site, err: err)
 	end 'judged'
 	if not propagates and not isDead(r, s: r.st) 'caught'
 		let kept = rangeKeep(r)
@@ -1923,19 +1926,20 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 	end 'caught'
 end 'rangeFallible'
 
-// rangeOneError holds the failures that the handler at 'at' catches to one error type, and says whether site, which fails
-// with err, is caught. The handler's type is fixed before this failure, by its binder or by the first failure it adopted, so
-// the refusal is at the second failure. A handler that binds the merged error of an awaited send takes both of its errors.
-function rangeOneError(mutates r Ranges, p ast.Project, ms ast.ModuleState, at Count, site ast.NodeID, err ast.TypeID) returns bool
+// rangeRequireOneError holds the failures that the handler at 'at' catches to one error type, site failing with err. The
+// handler's type is fixed before this failure, by its binder or by the first failure it adopted, so the refusal is at the second
+// failure. A handler that binds the merged error of an awaited send takes both of its errors. A failure it refuses still
+// enters the handler, whose tries the walk judges.
+function rangeRequireOneError(mutates r Ranges, p ast.Project, ms ast.ModuleState, at Count, site ast.NodeID, err ast.TypeID)
 	let handlerSite = r.handlerAt(at).site
-	if oneWithSend(r, ms: ms, at: at, site: site) then return true
+	if oneWithSend(r, ms: ms, at: at, site: site) then return
 	if r.handlerAt(at).adopts and r.handlerAt(at).takes == ast.noType then (try r.handlers.get(at) otherwise panic("ranges: no element {at} in handlers")).takes = err
 	let takes = r.handlerAt(at).takes
-	if takes == ast.noType then return true
+	if takes == ast.noType then return
 	let first = r.handlerAt(at).first
 	if takes == err 'same'
 		if first == 0 then (try r.handlers.get(at) otherwise panic("ranges: no element {at} in handlers")).first = site
-		return true
+		return
 	end 'same'
 	let t = ms.tree()
 	let names = clashTypes(p, ms: ms, a: takes, b: err)
@@ -1946,8 +1950,7 @@ function rangeOneError(mutates r Ranges, p ast.Project, ms ast.ModuleState, at C
 	if t.kindOf(handlerSite) == ast.NodeKind.tryStmt and ast.typeKind(ms.types, reads: p.types, t: takes) == ast.TypeKind.enumTy then droppable = ast.tryStmtBinding(t, id: handlerSite).clone()
 	let remedy = partedRemedy(t, first: first, second: site)
 	rangeRaise(r, p: p, ms: ms, node: site, code: diag.errTryCoversTwoErrors, msg: twoErrorsText(firstText, second: caughtText(t, source: site, err: names.second), remedy: remedy, droppable: droppable))
-	return false
-end 'rangeOneError'
+end 'rangeRequireOneError'
 
 // oneWithSend is whether the failure at site is one side of an awaited send that the handler at 'at' takes as one failure
 // with the other: the send and its await fail with the send's error or the reply's, which a handler that names the error
