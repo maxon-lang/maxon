@@ -1157,7 +1157,10 @@ files that its flags name (`--record-passed`, `--save-results`, `--update-errors
 verdict: a panic, a fault, a stack overflow or an exit. The cases that the dead worker had begun and not finished then each run
 alone in a worker of their own; the one whose worker dies too is a `FAIL` with the death's text (`the compiler died (exit 2)`,
 then what the runtime wrote) and the command that runs it again, with the run's flags and its file, a spec test by its
-`--filter=`, and the cases that are left go on in a new worker. The results that came before a death are kept. A death that no
+`--filter=`, and the cases that are left go on in a new worker. The results that came before a death are kept. The run says each
+of these steps on standard error as it takes it (`corpus: running <case> alone`, `corpus: the compiler died again on <case>`,
+`corpus: going on with the <n> cases left`), since the results print in the order of the cases: one case that is not done yet, as
+one that says `// runs: alone` is until every other has ended, holds back the lines of all the cases after it. A death that no
 case repeats alone fails the run all the same: the summary lists it with the cases that were open and counts it (`1 death of the
 compiler that no case repeats`), and where a death with no case open leaves nothing done, the cases left are counted as not run,
 their rows of the list kept as they were. A death before the list is in fails the run with its text. A run without a death

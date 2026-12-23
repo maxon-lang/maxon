@@ -163,6 +163,7 @@ type Supervisor uses R where R implements SupervisedRun
 				refused(code) then return Option.some(code)
 			end 'next'
 			if left.count() == 0 then break 'workers'
+			self.say("going on with the {run.countedCases(left.count())} left")
 			ended = self.workerEnd(self.startOver(left))
 		end 'workers'
 		return Option.none
@@ -204,9 +205,10 @@ type Supervisor uses R where R implements SupervisedRun
 			if self.unreportedOf(left).count() == left.count() then return RunNext.stops
 			return RunNext.goesOn
 		end 'noneOpen'
-		printError("{run.command()}: the compiler died with {run.countedCases(death.open.count())} open; running each alone\n")
+		self.say("the compiler died with {run.countedCases(death.open.count())} open; running each alone")
 		var repeated = false
 		for serial in death.open 'alone'
+			self.say("running {run.caseName(serial)} alone")
 			var one = project.CountList.create(0)
 			one.push(serial)
 			var code = 0 as ExitCode
@@ -223,12 +225,19 @@ type Supervisor uses R where R implements SupervisedRun
 		return RunNext.goesOn
 	end 'afterDeath'
 
+	// say writes on standard error what the run does after a death, as it does it: the results of the cases print in the run's order, so
+	// one that waits behind a case that is not done yet, as one that runs alone is until the end, says nothing of the run meanwhile.
+	function say(text String)
+		printError("{run.command()}: {text}\n")
+	end 'say'
+
 	// diedAlone takes in the death of the worker that ran the case of serial alone, and is whether the case fails with it.
 	function diedAlone(mutates self, death WorkerDeath, serial Count) returns bool
 		if run.holds(serial) 'reported'
 			self.noteUnrepeated(death)
 			return false
 		end 'reported'
+		self.say("the compiler died again on {run.caseName(serial)}")
 		run.takeDeath(serial, death: death)
 		return true
 	end 'diedAlone'

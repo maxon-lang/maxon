@@ -2,8 +2,8 @@
 
 let WasmCompileFlags = ["--target=wasm32-wasi", "--compile-only"]
 
-function compiledWithDeaths(caseDirName String, programs StringArray, deaths String) returns MxCollectedOutput
-	return ranWithDeaths(caseDirName, tier: "run", programs: programs, flags: WasmCompileFlags, deaths: deaths, lanes: "1")
+function compiledWithDeaths(caseDirName String, programs StringArray, deaths String, alone StringArray = StringArray.create(0)) returns MxCollectedOutput
+	return ranWithDeaths(caseDirName, tier: "run", programs: programs, flags: WasmCompileFlags, deaths: deaths, lanes: "1", alone: alone)
 end 'compiledWithDeaths'
 
 test 'a case on which the compiler panics fails with the panic and its rerun line, and every other case is run and reported'
@@ -15,6 +15,14 @@ test 'a case on which the compiler overflows its stack fails with the trace'
 	let ran = compiledWithDeaths("cli-corpus-death-overflow", programs: ["a", "b", "c"], deaths: "run/b.maxon=overflow")
 	expectRun(ran, verdicts: "PASS  run/a.maxon, FAIL  run/b.maxon, PASS  run/c.maxon", holding: ["panic: stack overflow", "\n2 passed, 1 failed, 0 unsupported on this target\n"])
 end 'a case on which the compiler overflows its stack fails with the trace'
+
+// The result of a, which runs alone and so last, holds back every other line of the run's output until the end.
+test 'a run says what it does after a death as it does it, and names the case that ended the compiler, while a case before it is not done'
+	let ran = compiledWithDeaths("cli-corpus-death-said", programs: ["a", "b"], deaths: "run/b.maxon=panic", alone: ["a"])
+	expectRun(ran, verdicts: "PASS  run/a.maxon, FAIL  run/b.maxon", holding: ["\n1 passed, 1 failed, 0 unsupported on this target\n"])
+	let said = "corpus: the compiler died with 1 case open; running each alone\ncorpus: running run/b.maxon alone\ncorpus: the compiler died again on run/b.maxon\ncorpus: going on with the 1 case left\n"
+	if FilePath.toSlash(harness.withoutCarriageReturns(ran.stderr)) != said then panic("the run does not say what it does after a death, and no more: {ran.stderr}")
+end 'a run says what it does after a death as it does it, and names the case that ended the compiler, while a case before it is not done'
 
 test 'a death with several cases open runs each of them alone'
 	let ran = compiledWithDeaths("cli-corpus-death-open", programs: ["a", "b"], deaths: "run/b.maxon=panic+held")
