@@ -1336,6 +1336,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 05:45:03 | 68d23408 | A program holds only the parts of the runtime it can reach | 370194 | 7075 | 8019 | 8061 | 16824996 | 1512.3 | 1578.9 | eric-pc x64-windows | busy machine | 4827 | 90332 | 24.7 | 2.8 | 1.9 | 18195 | — |
 | 2026-12-23 06:24:47 | 707661a1 | A cached build reads the stored code of another module's declaration past its first line | 370267 | 7284 | 7550 | 7571 | 16827172 | 1510.9 | 1578.4 | eric-pc x64-windows | C2 +16.0% since a255eb91, Cached +27.6% since c1b215c0, Peak MB +2.7% since 9fc50c13, Lint +11.1% since 110dad17 | 4833 | 90332 | 5.4 | 0.6 | 1.7 | 17830 | — |
 | 2026-12-23 06:33:43 | a84154f6 | Exclude power-limited measurements from self-compile comparisons | 370267 | 6365 | 7211 | 7225 | 16827172 | 1524.6 | 1592.8 | eric-pc x64-windows | C2 +10.7% since a255eb91, Cached +28.1% since c1b215c0, Peak MB +3.7% since 9fc50c13, Lint +9.2% since 110dad17 | 4853 | 90332 | 0.7 | 1.1 | 2.2 | 17518 | — |
+| 2026-12-23 06:55:30 | 6bbe74e7 | A handler that throws to a try around it leaves the values in flight to the call that takes them | 370285 | 7176 | 7530 | 7308 | 16827620 | 1515.4 | 1580.5 | eric-pc x64-windows | C2 +12.0% since a255eb91, Cached +26.0% since c1b215c0, Peak MB +3.0% since 9fc50c13, Lint +12.5% since 110dad17 | 4772 | 90332 | 1.9 | 0.7 | 1.8 | 18052 | — |
 
 ## Accepted rises
 
@@ -1843,6 +1844,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 05:45:03 | 68d23408 | eric-pc x64-windows | 6 | 81439414 | 11175.8 | 13812 | 1207.3 | 2.022 | 2.31 | 1.88 | — | 59801857 | 2.027 |
 | 2026-12-23 06:24:47 | 707661a1 | eric-pc x64-windows | 6 | 81445341 | 11176.1 | 14218 | 1205.6 | 2.022 | 1.87 | 1.81 | — | 59807700 | 2.027 |
 | 2026-12-23 06:33:43 | a84154f6 | eric-pc x64-windows | 6 | 81445341 | 11176.1 | 13718 | 1207.3 | 2.022 | 1.86 | 1.77 | — | 59807700 | 2.027 |
+| 2026-12-23 06:55:30 | 6bbe74e7 | eric-pc x64-windows | 6 | 81445125 | 11176.3 | 13406 | 1207.3 | 2.022 | 2.02 | 1.82 | — | 59807610 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
