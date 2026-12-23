@@ -263,6 +263,23 @@ function declareDefault(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'held'
 end 'declareDefault'
 
+// requireGivenDefault refuses, at at, a call at site that gives away the default of the let parameter at place, to the coroutine of an
+// async call (ownedLets) or to the service that a spawn or a send runs on, where the default lends a value that nothing can copy
+// for them. A parameter that consumes its argument was held to it where its default was checked.
+function requireGivenDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, at diag.U32, place Count)
+	let info = ownCall(o, node: site).clone()
+	let ty = info.paramSpecAt(place).ty
+	if info.fn == ast.noFunc or not ast.isManagedType(ms.types, reads: p.types, t: ty) or ast.ownsValue(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramAt(place).conv) then return
+	let omitted = omittedValue(o, p: p, ms: ms, site: site, place: place)
+	if omitted.expr == 0 or omitted.unsound then return
+	let home = ast.modIndex(omitted.home)
+	let given = ast.makesOwn(ms.tree(), typing: o.c.typing, e: omitted.expr) if omitted.home == o.c.modID else ast.makesOwn(p.moduleAt(home).tree, typing: p.typingAt(home), e: omitted.expr)
+	if given or canCopy(o, p: p, ms: ms, t: ty) then return
+	let param = paramNameAt(o, site: site, place: place)
+	let advice = copyAdviceText(o.c, p: p, ms: ms, t: ty, ifCopyable: "the call copies the place", otherwiseText: "pass '{param}' a value made for the call")
+	fail(o, p: p, site: at, code: diag.errMoveOutOfField, msg: "the default of '{param}', which this call leaves out, lends a place and gives no value of its own, so it cannot be moved into parameter '{param}', which the coroutine or the service that this call starts or sends to owns; {advice}")
+end 'requireGivenDefault'
+
 // defaultLocals are the locals that stand for what the site holds or keeps of the default at place.
 function defaultLocals(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns ast.LocalIDList
 	var out = ast.LocalIDList.create(0)

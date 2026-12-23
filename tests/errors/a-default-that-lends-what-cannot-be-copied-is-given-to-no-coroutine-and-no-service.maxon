@@ -1,0 +1,135 @@
+// The coroutine of an async call that outlives its statement, and a service, own the default that the call leaves out. One that
+// lends a value that cannot be copied has none to give them, as the same value written there has none. An awaited start keeps what
+// it lends to the end of the await. Generic code copies what a bound says can be copied.
+// unsupported-targets: wasm32-wasi
+// expect-error: E3901 at 79:10 containing the default of 't', which this call leaves out, lends a place and gives no value of its own
+// expect-error: E3901 at 84:10 containing 'Shape' cannot be copied (a 'Shape' value holds a value of any type that implements 'Shape', which need not be Copyable), so pass 's' a value made for the call
+// expect-error: E3901 at 89:24 containing the default of 't'
+// expect-error: E3901 at 95:24 containing the default of 't'
+// expect-error: E3901 at 115:11 containing add the bound 'where T implements Copyable', then the call copies the place
+typealias Tag = int(0 to 100000)
+
+type Token is noncopyable
+	export var n as Tag
+
+	static function of(n Tag) returns Self
+		return Self{n: n}
+	end 'of'
+end 'Token'
+
+interface Shape
+	function size() returns Tag
+end 'Shape'
+
+type Dot implements Shape
+	export var r as Tag
+
+	static function of(r Tag) returns Self
+		return Self{r: r}
+	end 'of'
+
+	function size() returns Tag
+		return r
+	end 'size'
+end 'Dot'
+
+function pick(a Token, b Token) returns borrowed Token
+	if a.n > b.n then return a
+	return b
+end 'pick'
+
+function either(a Shape, b Shape) returns borrowed Shape
+	if a.size() > b.size() then return a
+	return b
+end 'either'
+
+function lent(t Token = pick(Token.of(1), b: Token.of(2))) returns Tag
+	return t.n
+end 'lent'
+
+function shaped(s Shape = either(Dot.of(1), b: Dot.of(2))) returns Tag
+	return s.size()
+end 'shaped'
+
+function given(t Token = Token.of(3)) returns Tag
+	return t.n
+end 'given'
+
+function copied(n String = "a text of the executable") returns String
+	return n.clone()
+end 'copied'
+
+service Keep
+	var n as Tag
+
+	static function create(t Token = pick(Token.of(1), b: Token.of(2))) returns Self
+		return Self{n: t.n}
+	end 'create'
+
+	export function ask(t Token = pick(Token.of(1), b: Token.of(2))) returns Tag
+		return n
+	end 'ask'
+
+	static function plain() returns Self
+		return Self{n: 1}
+	end 'plain'
+end 'Keep'
+
+function toCoroutine() returns Tag
+	let p = async lent()
+	return await p
+end 'toCoroutine'
+
+function shapeToCoroutine() returns Tag
+	let q = async shaped()
+	return await q
+end 'shapeToCoroutine'
+
+function toService()
+	let keep = spawn Keep.create()
+	keep.handle.shutdown()
+	keep.wait()
+end 'toService'
+
+function inMessage(keep Keep.handle) returns Tag
+	return try await keep.ask() otherwise 0
+end 'inMessage'
+
+type Bag uses T where T implements Droppable
+	export var items as Array with T
+
+	static function of(consumes items Array with T) returns Self
+		return Self{items: items}
+	end 'of'
+
+	static function longer(a Array with T, b Array with T) returns borrowed Array with T
+		if a.count() > b.count() then return a
+		return b
+	end 'longer'
+
+	static function size(xs Array with T = Self.longer(Array.create(0), b: Array.create(0))) returns Count
+		return xs.count()
+	end 'size'
+
+	function start() returns Count
+		let p = async Self.size()
+		return await p
+	end 'start'
+end 'Bag'
+
+typealias DotBag = Bag with Dot
+
+function main() returns ExitCode
+	print("{await async lent()} {await async shaped()}\n")
+	let g = async given()
+	let c = async copied()
+	print("{await g} {await c}\n")
+	print("{toCoroutine()} {shapeToCoroutine()}\n")
+	print("{DotBag.of([Dot.of(1)]).start()}\n")
+	toService()
+	let keep = spawn Keep.plain()
+	print("{inMessage(keep.handle)}\n")
+	keep.handle.shutdown()
+	keep.wait()
+	return 0
+end 'main'

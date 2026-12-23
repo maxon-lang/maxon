@@ -4610,7 +4610,7 @@ written there: a constant of the data written as the argument is no place of the
 returned borrowed. The module that declares the default judges it
 (`ast.DefaultLends`), a field's too, which a record literal leaves out. The coroutine of an `async` call that its statement does not
 await, a message and the factory of a service own the default they are given for a `let` parameter: the value it makes, or a copy of
-the place it lends. It is typed against the parameter's type where
+the place it lends, which is `E3901` at the call where the type has none (`check.requireGivenDefault`). It is typed against the parameter's type where
 the function is checked (ownership and ranges too, as the argument of a call), so one that makes a value which cannot be
 dropped, the owner of a service or what holds one among them, is `E3919` (a promise `E3213`) unless its parameter is
 `consumes`, and so is one that leaves such a value within what it computes, a field's too (`check.checkHeldValue`). The call keeps `0` in

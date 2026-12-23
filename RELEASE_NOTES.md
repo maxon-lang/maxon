@@ -135,7 +135,11 @@ release's version as its heading when the release is cut.
 - A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
   changed a copy, and the element kept its value.
   Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
-
+- In generic code, a call that leaves out an argument whose default lends a value of a type parameter's type, or one that holds
+  such a value, and gives it to a coroutine that its statement does not await, a message or the factory of a service, needs that
+  type to be `Copyable` (`E3901`), as any copy there does. 0.7.0 copied the value at an instance that could, and at any other the
+  compiler panicked.
+  Fix: add the bound `where T implements Copyable`, or pass the argument.
 - A default that makes the owner of a service, or a value that holds one, and gives it to nothing that ends it is `E3919`, as
   the same value written as an argument or in a statement is: `function lentKeep(keep Keep.owner = spawn Keep.create(5))`,
   `n Num = lentKeep(spawn Keep.create(5))`, and the default of a field that computes with one so. 0.7.0 compiled these, and
@@ -384,7 +388,8 @@ release's version as its heading when the release is cut.
   not end in 20 seconds. The build of such a chain still doubles at every link.
 - A default of a `consumes` parameter written with a cast to its own type, `consumes items Tags = made(1) as Tags`, leaked its value.
 - An interface value, or a value that is `is noncopyable`, that a default gives a coroutine that its statement does not await, a
-  message or the factory of a service ended the build with a panic.
+  message or the factory of a service ended the build with a panic. So did one that such a default only lends there, as a
+  parameter `t Token = pick(a(), b: b())` of a function `pick` that `returns borrowed Token` does: that is `E3901` at the call.
 - A service that stopped itself just as a message of another ended it as its owner could corrupt memory or hang the program.
 - A value that a `var` bound to a borrowed result was given in a loop (`x = try rows.get(9) otherwise lent()`, where `lent`
   lends its own default) leaked where a later pass left by a `return`, a `throw`, a `break` or a `continue` written above
