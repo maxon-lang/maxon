@@ -27,6 +27,11 @@ it, so its first build with this release reports none of the changes below. `max
 - A directive is the whole of its `#` word: `#ifos(Windows)`, which 0.6.0 could read as `#if os(Windows)`, is the unknown
   directive `#ifos` (`E1009`), as is any word that runs on past `#if`, `#else` or `#endif`.
   Fix: write a space after the directive, `#if os(Windows)`.
+- Every line of an `#if` branch is indented deeper than its `#if`, and `#else` and `#endif` are no deeper than it
+  (`E2010`). 0.6.0 compiled some programs that broke this, such as one whose taken branch held the `end` of its function
+  at the margin.
+  Fix: indent the branch a tab deeper than its `#if`, put the directives at the depth of the `#if`, and move an `end` that
+  closes a block opened before the `#if` below the `#endif`.
 - A raw newline inside a byte string `b"..."` is `E1002` (unterminated), as in a string.
   Fix: write `\n`, and keep the literal on one line.
 - `extension` takes a type's name or `int` alone: `extension Array with Integer`, whose arguments 0.6.0 ignored, is `E2010`,
@@ -117,6 +122,18 @@ it, so its first build with this release reports none of the changes below. `max
   of different ranges, only a literal, or a `let` bound to one, is built as the joined array; a variable, a clone, a tuple
   element or a call's result of another range is `E2028`, `E3005` or `E3059`.
   Fix: give every value one written element type, as `Nums from [300]` beside a variable made as `Nums from [1, 2]`.
+- A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
+  `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
+  of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound
+  by destructuring a call's result, by a `for` over `enumerated()`, a cursor or tuples, and by `if try`; a payload of
+  `T.request`, or of the error of a send that gives its arguments back, and a case of one made of another brand; what a
+  `match` expression gives, or a `try` from its fallback; and a typealias of a generic service's body (`IntPool.Idx`) that
+  comes through its handle, so handles and owners of a service that declares one, spawned through two typealiases of one
+  instance, no longer meet in a variable, a conditional or a `match`. A `var`, a collection or a `Promise with Ys` written
+  as a type takes no promise of an `Xs`, a cast to a written tuple or promise type has that type's brands, and a message
+  that defers its reply meets an interface's requirement only with the requirement's brands (`E3016`).
+  Fix: re-brand the value with `as` (`(await reply) as Ys`, `reply as Promise with Ys`, `h as Pool.handle with Count`),
+  which `maxon fix` writes for most of these, or declare the place with the type the value has.
 
 #### Enums and unions
 

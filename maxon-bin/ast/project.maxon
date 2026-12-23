@@ -473,17 +473,17 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).elemBrands.insert(ord as Count, value: b)
 	end 'setElemBrand'
 
-	export function tupleItemBrand(node NodeID, index Count) returns Brand
+	export function partBrand(node NodeID, index Count) returns Brand
 		let key = nodeWideKey(node as Count, low: index)
 		var k = partCount()
 		while k > 0 'parts'
 			k = k - 1
-			if part(k).tupleBrands.isEmpty() then continue 'parts'
+			if part(k).partBrands.isEmpty() then continue 'parts'
 			var slot as Count
-			if part(k).tupleBrands.find(key, slot: slot) then return part(k).tupleBrands.valueAt(slot)
+			if part(k).partBrands.find(key, slot: slot) then return part(k).partBrands.valueAt(slot)
 		end 'parts'
 		return noBrand
-	end 'tupleItemBrand'
+	end 'partBrand'
 
 	// refuseExtension files what an extension of the module that an error refused may have given.
 	export function refuseExtension(mutates self, consumes refused RefusedExtension)
@@ -491,10 +491,10 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).refusedExtensions.push(refused)
 	end 'refuseExtension'
 
-	export function setTupleItemBrand(mutates self, node NodeID, index Count, b Brand)
+	export function setPartBrand(mutates self, node NodeID, index Count, b Brand)
 		let k = written()
-		(try open.get(k) otherwise panic("open: index out of range")).tupleBrands.insert(nodeWideKey(node as Count, low: index), value: b)
-	end 'setTupleItemBrand'
+		(try open.get(k) otherwise panic("open: index out of range")).partBrands.insert(nodeWideKey(node as Count, low: index), value: b)
+	end 'setPartBrand'
 
 	export function pushExtMethod(mutates self, consumes e ExtMethod)
 		let k = written()
@@ -701,10 +701,10 @@ type TablesPart
 	// typealias, `typealias Rows = Array with Row`, by the typealias's ordinal: the brand of a value read out of or stored
 	// into a value of the typealias, which the instance cannot hold, as brands share instances.
 	var elemBrands as OrdinalBrandMap
-	// tupleBrands are the brands of the items of the tuple types written in the module's declarations whose items carry one,
-	// `(Xs, Item)`, by nodeWideKey of the node of the tuple type and the item's index: brands share the tuple type as they
-	// share an instance.
-	var tupleBrands as OrdinalBrandMap
+	// partBrands are the brands of the parts, of a tuple's items and of what a promise gives, that carry one: of the types
+	// written `(Xs, Item)` or `Promise with Xs`, the typealiases of them and the promises the module's sends and `async`
+	// calls make, by nodeWideKey of the node and the part's index: brands share the type as they share an instance.
+	var partBrands as OrdinalBrandMap
 	// refusedDecls are the declarations, by their ordinal, whose type or value the stage refused, which reported why: a
 	// typealias left without a type, a constant without a value. A read of what such a declaration lacks is a consequence of
 	// that refusal, and a read of what one lacks that is not here is a read before the stage that declares it.
@@ -719,7 +719,7 @@ type TablesPart
 	var refusedExtensions as RefusedExtensionList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), partBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0)}
 	end 'new'
 
 	function pushMemberBound(mutates self, consumes b MemberRegionBound)
@@ -803,23 +803,22 @@ end 'sendErrorIsGeneric'
 
 // elemBrandOf is the brand of the elements of a value of brand b (ModuleTables.elemBrands), noBrand where they carry none.
 export function elemBrandOf(p Project, ms ModuleState, b Brand) returns Brand
-	if b == noBrand or isTupleBrand(b) then return noBrand
+	if b == noBrand or isPartsBrand(b) then return noBrand
 	let ref = brandDecl(b)
 	return tablesOf(p, ms: ms, module: ref.module).elemBrand(ref.ordinal)
 end 'elemBrandOf'
 
-// tupleItemBrandOf is the brand of the item at index of a value of the tuple brand b (isTupleBrand), as the tuple type its
-// module wrote records it (ModuleTables.tupleBrands), and noBrand where the item carries none.
-export function tupleItemBrandOf(p Project, ms ModuleState, b Brand, index Count) returns Brand
-	if not isTupleBrand(b) then return noBrand
-	return recordedTupleItemBrand(p, ms: ms, module: tupleBrandModule(b), node: tupleBrandNode(b), index: index)
-end 'tupleItemBrandOf'
+// partBrandOf is the brand of the part at index of a value of the parts brand b (isPartsBrand), as its module records it
+// (ModuleTables.partBrands), and noBrand where the part carries none.
+export function partBrandOf(p Project, ms ModuleState, b Brand, index Count) returns Brand
+	if not isPartsBrand(b) then return noBrand
+	return recordedPartBrand(p, ms: ms, module: partsBrandModule(b), node: partsBrandNode(b), index: index)
+end 'partBrandOf'
 
-// recordedTupleItemBrand is the brand that module recorded for the item at index of the tuple at node: a tuple type written
-// in a declaration, or the declaration of a typealias of a tuple (ModuleTables.tupleBrands).
-export function recordedTupleItemBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand
-	return tablesOf(p, ms: ms, module: module).tupleItemBrand(node, index: index)
-end 'recordedTupleItemBrand'
+// recordedPartBrand is the brand that module recorded for the part at index at node (ModuleTables.partBrands).
+export function recordedPartBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand
+	return tablesOf(p, ms: ms, module: module).partBrand(node, index: index)
+end 'recordedPartBrand'
 
 export function setDeclType(mutates ms ModuleState, ref DeclRef, t TypeID)
 	requireOwn(ms, module: ref.module)

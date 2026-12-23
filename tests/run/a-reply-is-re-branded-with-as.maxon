@@ -1,0 +1,134 @@
+// What an await gives keeps the brand that the reply's header writes, so it goes where that brand is wanted as it is, and
+// where another brand of the instance is wanted through `as`, of the value or of the promise that gives it.
+//> 2
+//> 2 2
+//> 3
+//> 1 5
+//> 2
+//> 2
+//> 2
+//> 4
+//> 1 1
+//> fed 0
+//> 3
+//> used 3
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias XsPromise = Promise with Xs
+
+typealias YsPromise = Promise with Ys
+
+service Parker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function park() returns Xs
+		return Xs from [1, 2]
+	end 'park'
+
+	export function later() returns Xs throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(Xs from [1, 2, 3])
+		return
+	end 'later'
+
+	export function pair() returns (Xs, Count)
+		return (Xs from [1], 5)
+	end 'pair'
+
+	export function feed(items Xs)
+		print("fed {items.count()}\n")
+	end 'feed'
+end 'Parker'
+
+service Pool uses Element
+	export typealias Idx = int(0 to 15)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pick() returns Idx
+		return 3
+	end 'pick'
+
+	export function use(index Idx)
+		print("used {index}\n")
+	end 'use'
+end 'Pool'
+
+typealias IntPool = Pool with Count
+
+typealias NamePool = Pool with String
+
+typealias Total = int(0 to 1000)
+
+function asXs(xs Xs) returns Count
+	return xs.count()
+end 'asXs'
+
+function asYs(ys Ys) returns Count
+	return ys.count()
+end 'asYs'
+
+function asNameIndex(index NamePool.Idx) returns Total
+	return index as Total
+end 'asNameIndex'
+
+function make() returns Xs
+	return Xs from [1, 2, 3, 4]
+end 'make'
+
+function waits(consumes reply XsPromise) returns Count
+	return asXs(await reply)
+end 'waits'
+
+function waitsOther(consumes reply YsPromise) returns Count
+	return asYs(await reply)
+end 'waitsOther'
+
+function main() returns ExitCode
+	let parker = spawn Parker.create()
+	let h = parker.handle
+	let reply = try h.park() otherwise panic("sent")
+	let xs = await reply
+	let ys = xs as Ys
+	print("{asYs(ys)}\n")
+	let parked = try await h.park() otherwise panic("sent")
+	print("{asXs(parked)} {asYs(parked as Ys)}\n")
+	let later = try h.later() otherwise panic("sent")
+	let deferred = try await later otherwise panic("stopped")
+	print("{asYs(deferred as Ys)}\n")
+	let (items, n) = try await h.pair() otherwise panic("sent")
+	print("{asXs(items)} {n}\n")
+	print("{waits(try h.park() otherwise panic("sent"))}\n")
+	print("{waitsOther((try h.park() otherwise panic("sent")) as YsPromise)}\n")
+	let cast = (try h.park() otherwise panic("sent")) as Promise with Ys
+	print("{asYs(await cast)}\n")
+	let made = async make()
+	print("{asYs((await made) as Ys)}\n")
+	let request = Parker.request.feed(Xs from [1])
+	match request 'request'
+		park then print("park\n")
+		later then print("later\n")
+		pair then print("pair\n")
+		feed(fed) then print("{asXs(fed)} {asYs(fed as Ys)}\n")
+	end 'request'
+	let mine = Ys.create(0)
+	try h.feed(mine as Xs) otherwise panic("sent")
+	parker.handle.shutdown()
+	parker.wait()
+	let ints = spawn IntPool.create()
+	let picked = try await ints.pick() otherwise panic("sent")
+	print("{asNameIndex(picked as NamePool.Idx)}\n")
+	try ints.use(picked) otherwise panic("sent")
+	ints.handle.shutdown()
+	ints.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

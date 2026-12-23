@@ -352,6 +352,19 @@ no cost, and `return` re-brands implicitly.
   same instance are two brands in the same way.
 - A call's result wears the alias its callee's `returns` clause names, bare or directory-qualified, as the
   file that declares the callee resolves it: a caller's own declaration of that name is another brand.
+- An `await` gives what the call would: the reply of a message carries the brand that its `returns` clause names,
+  and the result of an [`async` call](/docs/language/async/#starting-a-coroutine) the brand of the call's. The promise keeps it in a local, a tuple,
+  a collection, a field or a payload, so it does not go where a `Promise with Ys` of another brand is wanted without
+  `as`: `(await reply) as Ys` re-brands the value, and `reply as Promise with Ys` the promise.
+- The payloads of a service's `request` and `Message` unions, and of the error of a send that gives its arguments
+  back, carry the brands of the message's parameters.
+- A handle and an owner of a generic service that declares a typealias in its body are of the typealias it was spawned
+  through (`IntPool`), so a [typealias of the service's body](#typealiases-in-generic-types) that a message gives or
+  takes is `IntPool.Idx`, as a method's is. Those spawned through two typealiases of one instance do not merge: a
+  conditional of them is **E2028**, a `match`'s arms or a store **E3005**, until `h as Pool.handle with Count` writes the
+  type of neither. A service that declares no typealias has nothing to tell apart, so its handles are one, whichever
+  typealias they were spawned through. A typealias that names a handle (`typealias AHandle = Pool.handle with Count`) is a
+  brand like any other, which a spawned handle fits.
 - A field read and a `match` payload binding wear the alias the field or payload was declared with, as its declaring file resolves it: with `held(v Xs)`, the
   binding `v` in `held(v) then …` is an `Xs`.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or

@@ -1,0 +1,115 @@
+// The payloads of `T.request`, of `T.Message` and of the error of a send that gives its arguments back carry the brands that
+// the message's header writes, at a generic service too, and what a case of them is made of is held to those brands.
+// expect-error: E3005 at 60:21 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 68:21 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 75:29 containing argument type mismatch for 'items': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 76:29 containing argument type mismatch for 'items': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 83:46 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 92:20 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 99:20 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+type Token
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function spend(destructs self) returns Count
+		return self.n
+	end 'spend'
+end 'Token'
+
+service Sink
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function feed(items Xs)
+		print("{items.count()}\n")
+	end 'feed'
+
+	export function keep(items Xs, consumes token Token)
+		print("{items.count()} {token.spend()}\n")
+	end 'keep'
+end 'Sink'
+
+service Box uses Element
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function put(items Xs)
+		print("{items.count()}\n")
+	end 'put'
+end 'Box'
+
+typealias CountBox = Box with Count
+
+function takes(ys Ys) returns Count
+	return ys.count()
+end 'takes'
+
+function ofRequest() returns Count
+	let request = Sink.request.feed(Xs from [1])
+	return match request 'request'
+		feed(items) gives takes(items)
+		keep gives 0
+	end 'request'
+end 'ofRequest'
+
+function ofMessage() returns Count
+	let message = Sink.Message.feed(Xs from [1])
+	return match message 'message'
+		feed(items) gives takes(items)
+		keep gives 0
+	end 'message'
+end 'ofMessage'
+
+function madeOfAnother() returns String
+	let ys = Ys.create(0)
+	let request = Sink.request.feed(ys)
+	let message = Sink.Message.feed(ys)
+	return "{request.name} {message.name}"
+end 'madeOfAnother'
+
+function givenBack(h Sink.handle)
+	try h.keep(Xs from [1], token: Token.create()) otherwise (e) 'back'
+		match consumes e 'why'
+			serviceStopped(items, token) then print("{takes(items)} {token.spend()}\n")
+			cancelled(items, token) then print("{items.count()} {token.spend()}\n")
+		end 'why'
+	end 'back'
+end 'givenBack'
+
+function ofGenericRequest() returns Count
+	let request = CountBox.request.put(Xs from [1])
+	return match request 'request'
+		put(items) gives takes(items)
+	end 'request'
+end 'ofGenericRequest'
+
+function ofGenericMessage() returns Count
+	let message = CountBox.Message.put(Xs from [1])
+	return match message 'message'
+		put(items) gives takes(items)
+	end 'message'
+end 'ofGenericMessage'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let box = spawn CountBox.create()
+	print("{ofRequest()} {ofMessage()} {madeOfAnother()} {ofGenericRequest()} {ofGenericMessage()}\n")
+	givenBack(sink.handle)
+	sink.handle.shutdown()
+	sink.wait()
+	box.handle.shutdown()
+	box.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

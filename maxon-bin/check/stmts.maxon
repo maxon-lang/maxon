@@ -633,7 +633,7 @@ function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var local = ast.noLocal
 	var bound = ast.NodeIDList.create(0)
 	if destructures 'tuples'
-		local = declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, bound: bound, errs: errs)
+		local = declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, brand: brand, bound: bound, errs: errs)
 	end 'tuples' else 'single'
 		let name = ast.forStmtVar(ms.tree(), id: s)
 		local = declareLocal(c, p: p, ms: ms, name: name, t: varType, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
@@ -789,8 +789,18 @@ function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var lent as bool
 	let elem = forElement(c, p: p, ms: ms, s: s, source: source, lent: lent, errs: errs)
 	if elem == ast.noType then return
-	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: elemBrand(c, p: p, ms: ms, collection: source, elem: elem), errs: errs)
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: walkedBrand(c, p: p, ms: ms, s: s, collection: source, elem: elem), errs: errs)
 end 'checkForEach'
+
+// walkedBrand is the brand of the elements, of type elem, that the for s walks collection for: the one the current() of
+// the cursor it walks through declares, and else the collection's elements' (elemBrand).
+function walkedBrand(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, collection ast.NodeID, elem ast.TypeID) returns ast.Brand
+	if c.typing.iterations.has(s as Count) 'cursor'
+		let current = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: iterationOf(c, s: s).current.signature()).retBrand
+		if current != ast.noBrand then return current
+	end 'cursor'
+	return elemBrand(c, p: p, ms: ms, collection: collection, elem: elem)
+end 'walkedBrand'
 
 // forElement types the collection source that the for s walks and gives the type of the element each pass binds, or none,
 // with an error, where the for cannot walk it. It sets lent where the element is lent to the variable rather than owned by
@@ -911,7 +921,10 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'unnamed' else 'named'
 		element = declareLocal(c, p: p, ms: ms, name: elementName, t: elem, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: elementAt), errs: errs)
 	end 'named'
-	if element != ast.noLocal then checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
+	if element != ast.noLocal 'declared'
+		c.typing.localAt(element as Count).brand = walkedBrand(c, p: p, ms: ms, s: s, collection: receiver, elem: elem)
+		checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
+	end 'declared'
 	leaveForBody(c)
 end 'checkEnumerated'
 
@@ -1642,7 +1655,9 @@ function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.
 		if not isVar 'fn'
 			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = functionOfValue(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
 		end 'fn'
-	end 'let'
+	end 'let' else if ms.tree().kindOf(s) == ast.NodeKind.ifTryStmt 'ifTry'
+		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.ifTryStmtCall(ms.tree(), id: s))
+	end 'ifTry'
 	return local
 end 'declareLet'
 

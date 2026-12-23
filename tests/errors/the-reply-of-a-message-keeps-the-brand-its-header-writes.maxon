@@ -1,0 +1,190 @@
+// What an await gives of a message's reply carries the brand that the reply's header writes, as the result of a call does:
+// through a deferral, a tuple, an array, an interface handle, and a promise held in a local, a collection, a payload or a
+// place whose written type names what it gives. Only `as` re-brands it.
+// expect-error: E3005 at 90:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 95:10 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 102:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 107:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 112:9 containing argument type mismatch for 'pair': expected '(Ys, Count)', got '(Xs, Count)'
+// expect-error: E3005 at 119:11 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 126:9 containing argument type mismatch for 'rows': expected 'OtherRows', got 'Rows'
+// expect-error: E3005 at 131:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 135:9 containing argument type mismatch for 'reply': expected 'Promise with Ys', got 'Promise with Xs'
+// expect-error: E3005 at 139:9 containing argument type mismatch for 'reply': expected 'YsPromise', got 'Promise with Xs'
+// expect-error: E3005 at 144:7 containing argument type mismatch for 'value': expected 'Promise with Ys', got 'Promise with Xs'
+// expect-error: E3005 at 156:2 containing cannot assign a value of type 'Promise with Xs' to variable 'others', which holds 'Promise with Ys'
+// expect-error: E3005 at 167:21 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 176:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Rows = Array with Xs
+
+typealias OtherRows = Array with Xs
+
+typealias XsPromise = Promise with Xs
+
+typealias YsPromise = Promise with Ys
+
+typealias Kept = Array with Promise with Ys
+
+interface Parks
+	function park() returns Xs
+end 'Parks'
+
+union Waiting
+	held(reply Promise with Xs)
+	idle
+end 'Waiting'
+
+service Parker implements Parks
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function park() returns Xs
+		return Xs from [1]
+	end 'park'
+
+	export function later() returns Xs throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(Xs from [1])
+		return
+	end 'later'
+
+	export function pair() returns (Xs, Count)
+		return (Xs from [1], 2)
+	end 'pair'
+
+	export function rows() returns Rows
+		return Rows from [Xs from [1]]
+	end 'rows'
+end 'Parker'
+
+function takes(ys Ys) returns Count
+	return ys.count()
+end 'takes'
+
+function takesPair(pair (Ys, Count)) returns Count
+	return pair.1
+end 'takesPair'
+
+function takesRows(rows OtherRows) returns Count
+	return rows.count()
+end 'takesRows'
+
+function waits(consumes reply Promise with Ys) returns Count
+	let ys = await reply
+	return ys.count()
+end 'waits'
+
+function waitsNamed(consumes reply YsPromise) returns Count
+	let ys = await reply
+	return ys.count()
+end 'waitsNamed'
+
+function plain(h Parker.handle) returns Count
+	let xs = try await h.park() otherwise panic("sent")
+	return takes(xs)
+end 'plain'
+
+function held(h Parker.handle) returns Count
+	let reply = try h.park() otherwise panic("sent")
+	print("{takes(await reply)}\n")
+	return 0
+end 'held'
+
+function deferred(h Parker.handle) returns Count
+	let reply = try h.later() otherwise panic("sent")
+	let xs = try await reply otherwise panic("stopped")
+	return takes(xs)
+end 'deferred'
+
+function destructured(h Parker.handle) returns Count
+	let (xs, n) = try await h.pair() otherwise panic("sent")
+	return takes(xs) if n > 0 else 0
+end 'destructured'
+
+function wholeTuple(h Parker.handle) returns Count
+	let pair = try await h.pair() otherwise panic("sent")
+	return takesPair(pair)
+end 'wholeTuple'
+
+function element(h Parker.handle) returns Count
+	var total = 0 as Count
+	let rows = try await h.rows() otherwise panic("sent")
+	for xs in rows 'each'
+		total = takes(xs)
+	end 'each'
+	return total
+end 'element'
+
+function wholeArray(h Parker.handle) returns Count
+	let rows = try await h.rows() otherwise panic("sent")
+	return takesRows(rows)
+end 'wholeArray'
+
+function throughInterface(h Parks.handle) returns Count
+	let xs = try await h.park() otherwise panic("sent")
+	return takes(xs)
+end 'throughInterface'
+
+function intoWritten(h Parker.handle) returns Count
+	return waits(try h.park() otherwise panic("sent"))
+end 'intoWritten'
+
+function intoNamed(h Parker.handle) returns Count
+	return waitsNamed(try h.park() otherwise panic("sent"))
+end 'intoNamed'
+
+function intoArray(h Parker.handle)
+	var kept = Kept.create(0)
+	kept.push(try h.park() otherwise panic("sent"))
+	for reply in kept.drain() 'each'
+		_ = await reply
+	end 'each'
+	kept.dropEmpty()
+end 'intoArray'
+
+function reassigned(h Parker.handle) returns Count
+	var reply = try h.park() otherwise panic("sent")
+	_ = await reply
+	var others = async others()
+	reply = try h.park() otherwise panic("sent")
+	others = reply
+	return takes(await others)
+end 'reassigned'
+
+function others() returns Ys
+	return Ys from [1]
+end 'others'
+
+function fromPayload(h Parker.handle) returns Count
+	let waiting = Waiting.held(try h.park() otherwise panic("sent"))
+	return match consumes waiting 'waiting'
+		held(reply) gives takes(await reply)
+		idle gives 0
+	end 'waiting'
+end 'fromPayload'
+
+function castAway(h Parker.handle) returns Count
+	let reply = (try h.park() otherwise panic("sent")) as YsPromise
+	let ys = await reply
+	let xs = ys as Xs
+	return takes(xs)
+end 'castAway'
+
+function main() returns ExitCode
+	let parker = spawn Parker.create()
+	let h = parker.handle
+	print("{plain(h)} {held(h)} {deferred(h)} {destructured(h)} {wholeTuple(h)} {element(h)} {wholeArray(h)}\n")
+	print("{throughInterface(h)} {intoWritten(h)} {intoNamed(h)} {reassigned(h)} {fromPayload(h)} {castAway(h)}\n")
+	intoArray(h)
+	parker.handle.shutdown()
+	parker.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

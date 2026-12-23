@@ -15,13 +15,15 @@ type MatchState
 	export var at as diag.U32
 	// clashed is whether two arms gave types that do not join, so the match gives no type.
 	export var clashed as bool
+	// refusedValue is whether an arm gave a value that was refused, so a match of no result gave values all the same.
+	export var refusedValue as bool
 	// brand is the brand of the arms joined so far (ast.Brand), which an arm of another brand does not join.
 	export var brand as ast.Brand
 	// subject is the brand of the value matched on, which a message names it by.
 	export var subject as ast.Brand
 
 	static function make(at diag.U32, subject ast.Brand) returns MatchState
-		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, brand: ast.noBrand, subject: subject}
+		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, refusedValue: false, brand: ast.noBrand, subject: subject}
 	end 'make'
 end 'MatchState'
 
@@ -161,6 +163,7 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not isExpr then return p.builtins.voidTy
 	if state.clashed then return ast.noType
 	if state.result == ast.noType 'noArm'
+		if state.refusedValue then return ast.noType
 		failAt(c, p: p, ms: ms, node: core, code: diag.errUnsupportedFeature, msg: diag.matchExprWithoutValue(), errs: errs)
 		return ast.noType
 	end 'noArm'
@@ -362,6 +365,7 @@ function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, v
 	if t == ast.noType 'none'
 		// A value that cannot be what is needed leaves the match no type to join or build at.
 		if given != ast.noType then state.clashed = true
+		state.refusedValue = true
 		return
 	end 'none'
 	if refusesJoinedBrand(c, p: p, ms: ms, joined: state.brand, value: value, clash: Clash.arms, off: state.at, errs: errs) 'brands'

@@ -1,8 +1,7 @@
 // Conditional compilation: the lines `#if condition`, `#elseif condition`, `#else` and `#endif` include or leave out the
-// code between them, by the target the program is compiled for. A branch is indented one tab deeper than its directives,
-// so that the lexer's indent and dedent tokens stay balanced inside it; resolveDirectives takes the directive lines and
-// the indentation of their branches out of the tokens, and a branch that is left out with them. What the parser reads is
-// the tokens of the program as if the directives had never been written.
+// code between them, by the target the program is compiled for. A branch is indented one tab deeper than its directives.
+// resolveDirectives takes the directive lines and the indentation of their branches out of the tokens, and a branch that
+// is left out with them. What the parser reads is the tokens of the program as if the directives had never been written.
 
 // The names a condition may call, which the message of E2064 lists.
 let predicateOs = "os"
@@ -102,19 +101,25 @@ type Cut
 end 'Cut'
 
 // DirectiveFrame is a `#if` that is open: whether the branch being read is part of the program, which includes every `#if`
-// around it, whether a branch of it has been taken, and where the file is cut if nothing closes it.
+// around it, whether a branch of it has been taken, where the file is cut if nothing closes it, the number of indented
+// blocks its branches are held inside (requireBranchLine), and whether it has been found that no `#endif` closes it.
 type DirectiveFrame
 	var live as bool
 	var taken as bool
 	var parentLive as bool
 	var opened as Cut
+	var depth as Count
+	var unclosed as bool
 
-	static function make(live bool, taken bool, parentLive bool, consumes opened Cut) returns DirectiveFrame
-		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened}
+	static function make(live bool, taken bool, parentLive bool, consumes opened Cut, depth Count) returns DirectiveFrame
+		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened, depth: depth, unclosed: false}
 	end 'make'
 end 'DirectiveFrame'
 
 typealias DirectiveFrames = Array with DirectiveFrame
+
+// PassedIndents says of each Indent of the file that no Dedent has closed yet whether it was passed on.
+typealias PassedIndents = Array with bool
 
 // isDirective is whether a token of kind is a directive.
 export function isDirective(kind TokenKind) returns bool
@@ -164,6 +169,8 @@ type DirectiveWalker
 	var leftOut as ast.Extents
 	var conditionalOtherwise as ast.TargetSet
 	var frames as DirectiveFrames
+	// A Dedent is passed on exactly when its Indent was, so the tokens passed on are balanced whatever is taken out.
+	var indents as PassedIndents
 	var pos as Count
 	var file as Count
 	var conditions as BuildConditions
@@ -178,7 +185,7 @@ type DirectiveWalker
 	var fileFirst as Count
 
 	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool, recovers bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -220,20 +227,80 @@ type DirectiveWalker
 		let kind = self.kindAt(at)
 		if kind == TokenKind.dedent and out.count() > 0 and (try out.get(table.predecessor(out.count())) otherwise panic("out: index out of range")).kind == TokenKind.indent 'empty'
 			_ = out.pop()
+			self.forgetEmptyBlock()
 			return
 		end 'empty'
 		out.push((try raw.get(at) otherwise panic("raw: index out of range")).clone())
 	end 'keep'
 
-	// atLineStart is whether the directive at a starts its line.
+	// forgetEmptyBlock takes the Indent just dropped from the passed tokens out of what each open `#if` counted before it.
+	// A formatting walk also holds no branch inside that block, which a directive line written too deep opened.
+	function forgetEmptyBlock(mutates self)
+		for i in 0 upto frames.count() 'open'
+			var frame = frames.get(i).clone()
+			if frame.opened.kept > out.count() then frame.opened.kept = out.count()
+			if formatting and frame.depth > indents.count() then frame.depth = indents.count()
+			frames.set(i, value: frame)
+		end 'open'
+	end 'forgetEmptyBlock'
+
+	// openIndent reads the Indent at pos, and closeIndent the Dedent there.
+	function openIndent(mutates self, passedOn bool)
+		if passedOn then self.keep(pos)
+		indents.push(passedOn)
+		pos = table.successor(pos)
+	end 'openIndent'
+
+	function closeIndent(mutates self)
+		let passedOn = try indents.pop() otherwise panic("a Dedent of the token stream has no Indent")
+		if passedOn then self.keep(pos)
+		pos = table.successor(pos)
+	end 'closeIndent'
+
+	// requireBranchLine refuses a line of a branch, which starts at the token at at, that falls back to its `#if`: one not
+	// indented deeper than the `#if` line, or in a formatting walk, which takes a branch that is not indented, one that
+	// closes a block the `#if` stands in. A branch holds whole declarations, members or statements. Where no `#endif`
+	// closes the `#if`, the lines after it are no branch's, and the end of the file says so.
+	function requireBranchLine(mutates self, at Count) throws SyntaxError
+		if frames.count() == 0 or not self.atLineStart(at) or self.lineRefused(at) then return
+		let kind = self.kindAt(at)
+		if kind == TokenKind.fileEnd or kind == TokenKind.eof then return
+		let innermost = table.predecessor(frames.count())
+		let depth = (try frames.get(innermost) otherwise panic("frames: index out of range")).depth
+		if indents.count() > depth or (formatting and indents.count() == depth) then return
+		if (try frames.get(innermost) otherwise panic("frames: index out of range")).unclosed then return
+		if self.closedAfter(at) 'closed'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(at)), at: at)
+		end 'closed'
+		var frame = frames.pop()
+		frame.unclosed = true
+		frames.push(frame)
+	end 'requireBranchLine'
+
+	// closedAfter is whether an `#endif` of the file, at or after the token at at, closes the `#if` open there.
+	function closedAfter(at Count) returns bool
+		var nested = 0 as Count
+		for i in at upto raw.count() 'file'
+			let kind = self.kindAt(i)
+			if kind == TokenKind.fileEnd then return false
+			if kind == TokenKind.hashIf 'open'
+				nested = table.successor(nested)
+			end 'open' else if kind == TokenKind.hashEndif 'close'
+				if nested == 0 then return true
+				nested = table.predecessor(nested)
+			end 'close'
+		end 'file'
+		return false
+	end 'closedAfter'
+
+	// atLineStart is whether the token at a starts its line.
 	function atLineStart(a Count) returns bool
 		if a == 0 then return true
 		return startsLine(self.kindAt(a - 1))
 	end 'atLineStart'
 
 	// endLine leaves the directive line that starts at the token first and ends at the newline at pos, and records its
-	// text for the formatter. After a line that opens a branch, its code is one tab deeper, which the indent token says; a
-	// formatting walk takes code that is not, as the formatter puts the tab there.
+	// text for the formatter. The indentation of a branch that the line opens is left out with it.
 	function endLine(mutates self, first Count, opens bool) throws SyntaxError
 		let newline = pos
 		if self.kindAt(newline) != TokenKind.newline 'text'
@@ -242,27 +309,13 @@ type DirectiveWalker
 		if formatting then lines.push(self.lineText(first, until: newline))
 		self.leaveOut(first, until: newline)
 		pos = table.successor(newline)
-		if not opens then return
-		if self.kindAt(pos) == TokenKind.indent 'branch'
-			pos = table.successor(pos)
-			return
-		end 'branch'
-		let here = pos
-		if not formatting and self.kindAt(here) != TokenKind.refused and not self.endsBranch(here) 'flat'
-			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(here)), at: here)
-		end 'flat'
+		if opens and self.kindAt(pos) == TokenKind.indent then self.openIndent(false)
 	end 'endLine'
 
 	// leaveOut records that the program holds none of the text from the token at first until the one at until starts.
 	function leaveOut(mutates self, first Count, until Count)
 		leftOut.push(ast.Extent.make((try raw.get(first) otherwise panic("raw: index out of range")).start, until: (try raw.get(until) otherwise panic("raw: index out of range")).start))
 	end 'leaveOut'
-
-	// endsBranch is whether the token at at ends a branch that holds no code, which an opening directive line is followed by.
-	function endsBranch(at Count) returns bool
-		let kind = self.kindAt(at)
-		return continuesOrCloses(kind) or kind == TokenKind.dedent or kind == TokenKind.fileEnd or kind == TokenKind.eof
-	end 'endsBranch'
 
 	function describeAt(at Count) returns String
 		let kind = self.kindAt(at)
@@ -308,15 +361,6 @@ type DirectiveWalker
 		end 'tokens'
 	end 'walk'
 
-	// endsBranchLines is whether the token after the one at pos ends a branch, so that a dedent at pos is the end of the
-	// branch's indentation: a directive that goes on or closes, or a refused line that may be one.
-	function endsBranchLines() returns bool
-		let next = table.successor(pos)
-		if next >= raw.count() then return false
-		let kind = self.kindAt(next)
-		return continuesOrCloses(kind) or (recovers and self.atRefusedDirective(next))
-	end 'endsBranchLines'
-
 	// atRefusedDirective is whether the line that the token at at refused may be a conditional's, which leaves the
 	// branches of the file unknown: a `#` line that begins as a directive does, as `#ifos` does, or any inside an `#if`, as a
 	// misspelled `#endif` is; and a comment that runs to the end of the file, past any `#endif` there was.
@@ -337,6 +381,7 @@ type DirectiveWalker
 			fileEndAt = table.successor(fileEndAt)
 		end 'rest'
 		out.truncate(cut.kept)
+		indents.truncate(0)
 		var depth = 0 as Count
 		for i in fileFirst upto out.count() 'blocks'
 			depth = depthAfter(depth, kind: out.get(i).kind)
@@ -366,13 +411,17 @@ type DirectiveWalker
 	function walkToken(mutates self) throws SyntaxError
 		let kind = self.kindAt(pos)
 		if kind == TokenKind.hashIf 'open'
+			try self.requireBranchLine(pos)
 			try self.open()
 		end 'open' else if continuesOrCloses(kind) 'arm'
 			try self.continueOrClose()
-		end 'arm' else if kind == TokenKind.dedent and self.endsBranchLines() 'branchEnd'
-			pos = table.successor(pos)
-		end 'branchEnd' else 'token'
+		end 'arm' else if kind == TokenKind.indent 'deeper'
+			self.openIndent(self.live())
+		end 'deeper' else if kind == TokenKind.dedent 'shallower'
+			self.closeIndent()
+		end 'shallower' else 'token'
 			let here = pos
+			try self.requireBranchLine(here)
 			if self.live() 'live'
 				self.keep(here)
 			end 'live' else 'inactive'
@@ -432,7 +481,7 @@ type DirectiveWalker
 		let parentLive = self.live()
 		pos = table.successor(pos)
 		let holds = try self.armCondition(parentLive)
-		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone()))
+		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: indents.count()))
 		try self.endLine(at, opens: true)
 	end 'open'
 
@@ -465,6 +514,10 @@ type DirectiveWalker
 		if not self.atLineStart(at) 'inLine'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: text), at: at)
 		end 'inLine'
+		// A directive deeper than its `#if` stands inside the branch's indentation, which has not ended.
+		if not formatting and indents.count() > (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).depth 'deeper'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the indented lines", got: text), at: at)
+		end 'deeper'
 		pos = table.successor(pos)
 		var frame = frames.pop()
 		let closes = kind == TokenKind.hashEndif

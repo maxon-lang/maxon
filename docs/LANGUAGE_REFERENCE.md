@@ -133,9 +133,11 @@ Conditions combine with `not`, `and` and `or` (in increasing looseness) and pare
 is **E2064**.
 
 Directives may surround top-level declarations, statements inside a function body, and members inside a
-`type`, `enum`, `union`, `interface` or `extension` body. `#if` blocks nest. An `#if` with no `#endif`, or an
-`#elseif`, `#else` or `#endif` with no `#if`, is **E2063**. A directive is the whole of its `#` word:
-`#ifos(Windows)` is the unknown directive `#ifos`, **E1009**.
+`type`, `enum`, `union`, `interface` or `extension` body. Every line of a branch is indented deeper than its
+`#if`, by one tab where it opens, so a branch cannot hold the `end` of a block that opened before it, and an
+`#elseif`, `#else` or `#endif` is no deeper than its `#if`; either is **E2010** where it is not so. `#if`
+blocks nest. An `#if` with no `#endif`, or an `#elseif`, `#else` or `#endif` with no `#if`, is **E2063**. A
+directive is the whole of its `#` word: `#ifos(Windows)` is the unknown directive `#ifos`, **E1009**.
 
 ---
 
@@ -1112,6 +1114,19 @@ no cost, and `return` re-brands implicitly.
   same instance are two brands in the same way.
 - A call's result wears the alias its callee's `returns` clause names, bare or directory-qualified, as the
   file that declares the callee resolves it: a caller's own declaration of that name is another brand.
+- An `await` gives what the call would: the reply of a message carries the brand that its `returns` clause names,
+  and the result of an [`async` call](#starting-a-coroutine) the brand of the call's. The promise keeps it in a local, a tuple,
+  a collection, a field or a payload, so it does not go where a `Promise with Ys` of another brand is wanted without
+  `as`: `(await reply) as Ys` re-brands the value, and `reply as Promise with Ys` the promise.
+- The payloads of a service's `request` and `Message` unions, and of the error of a send that gives its arguments
+  back, carry the brands of the message's parameters.
+- A handle and an owner of a generic service that declares a typealias in its body are of the typealias it was spawned
+  through (`IntPool`), so a [typealias of the service's body](#typealiases-in-generic-types) that a message gives or
+  takes is `IntPool.Idx`, as a method's is. Those spawned through two typealiases of one instance do not merge: a
+  conditional of them is **E2028**, a `match`'s arms or a store **E3005**, until `h as Pool.handle with Count` writes the
+  type of neither. A service that declares no typealias has nothing to tell apart, so its handles are one, whichever
+  typealias they were spawned through. A typealias that names a handle (`typealias AHandle = Pool.handle with Count`) is a
+  brand like any other, which a spawned handle fits.
 - A field read and a `match` payload binding wear the alias the field or payload was declared with, as its declaring file resolves it: with `held(v Xs)`, the
   binding `v` in `held(v) then …` is an `Xs`.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or

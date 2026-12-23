@@ -138,9 +138,11 @@ Conditions combine with `not`, `and` and `or` (in increasing looseness) and pare
 is **E2064**.
 
 Directives may surround top-level declarations, statements inside a function body, and members inside a
-`type`, `enum`, `union`, `interface` or `extension` body. `#if` blocks nest. An `#if` with no `#endif`, or an
-`#elseif`, `#else` or `#endif` with no `#if`, is **E2063**. A directive is the whole of its `#` word:
-`#ifos(Windows)` is the unknown directive `#ifos`, **E1009**.
+`type`, `enum`, `union`, `interface` or `extension` body. Every line of a branch is indented deeper than its
+`#if`, by one tab where it opens, so a branch cannot hold the `end` of a block that opened before it, and an
+`#elseif`, `#else` or `#endif` is no deeper than its `#if`; either is **E2010** where it is not so. `#if`
+blocks nest. An `#if` with no `#endif`, or an `#elseif`, `#else` or `#endif` with no `#if`, is **E2063**. A
+directive is the whole of its `#` word: `#ifos(Windows)` is the unknown directive `#ifos`, **E1009**.
 
 ## Lexical Elements
 

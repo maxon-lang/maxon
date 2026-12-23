@@ -230,6 +230,12 @@ export type CaseFieldInfo
 	export static function make(consumes name String, ty TypeID) returns CaseFieldInfo
 		return CaseFieldInfo{name: name, ty: ty, brand: noBrand}
 	end 'make'
+
+	// ofParam is the payload that holds the argument of the parameter spec, of its type and brand, in a union that the compiler
+	// makes of a message's parameters.
+	export static function ofParam(spec ParamSpec) returns CaseFieldInfo
+		return CaseFieldInfo{name: spec.name.clone(), ty: spec.ty, brand: spec.brand}
+	end 'ofParam'
 end 'CaseFieldInfo'
 
 export typealias CaseFieldList = Array with CaseFieldInfo
@@ -2593,41 +2599,70 @@ export function isViewBrand(b Brand) returns bool
 	return (b as Count) >= viewSpan
 end 'isViewBrand'
 
-// tupleSpan sets the bit that tells the brand of a tuple whose items carry brands, which names the tuple type written in a
-// declaration of its module (tupleBrandOf), from the brand of a typealias.
-let tupleSpan = 2305843009213693952 as Count
+// isBrandBetween is whether b is one of the brands of a kind, which are those from the bit of its span up to the next's.
+function isBrandBetween(b Brand, low Count, high Count) returns bool
+	return (b as Count) >= low and (b as Count) < high
+end 'isBrandBetween'
 
-// tupleBrandOf is the brand of the tuple type written at node in module, whose items' brands the module records.
-export function tupleBrandOf(module diag.ModuleID, node NodeID) returns Brand
+// partsSpan sets the bit that tells the brand of parts that carry brands, a tuple's items or what a promise gives, which
+// names the node of its module that records them (partsBrandOf), from the brand of a typealias.
+let partsSpan = 2305843009213693952 as Count
+
+// partsBrandOf is the brand of the parts that module records at node: of a tuple or promise type written there, of a tuple
+// literal, or of the promise that a send or an `async` call makes there.
+export function partsBrandOf(module diag.ModuleID, node NodeID) returns Brand
 	let shifted = (module + 2) as Count
-	return (tupleSpan + (shifted * brandSpan) + (node as Count)) as Brand
-end 'tupleBrandOf'
+	return (partsSpan + (shifted * brandSpan) + (node as Count)) as Brand
+end 'partsBrandOf'
 
-// isTupleBrand is whether b is the brand of a tuple (tupleBrandOf).
-export function isTupleBrand(b Brand) returns bool
-	return (b as Count) >= tupleSpan and (b as Count) < viewSpan
-end 'isTupleBrand'
+// isPartsBrand is whether b is the brand of parts (partsBrandOf).
+export function isPartsBrand(b Brand) returns bool
+	return isBrandBetween(b, low: partsSpan, high: viewSpan)
+end 'isPartsBrand'
 
-// tupleBrandModule is the module whose declaration wrote the tuple type of the tuple brand b.
-export function tupleBrandModule(b Brand) returns diag.ModuleID
-	let shifted = ((try (b as Count) - tupleSpan otherwise panic("ast: the brand {b} is of no tuple")) / brandSpan) as FullRangeInt
-	return try (shifted - 2) as diag.ModuleID otherwise panic("ast: the tuple brand {b} is of no module")
-end 'tupleBrandModule'
+// partsBrandModule is the module of the node that the parts brand b names.
+export function partsBrandModule(b Brand) returns diag.ModuleID
+	let shifted = ((try (b as Count) - partsSpan otherwise panic("ast: the brand {b} is of no parts")) / brandSpan) as FullRangeInt
+	return try (shifted - 2) as diag.ModuleID otherwise panic("ast: the parts brand {b} is of no module")
+end 'partsBrandModule'
 
-// tupleBrandNode is the node of the tuple type of the tuple brand b in its module.
-export function tupleBrandNode(b Brand) returns NodeID
+// partsBrandNode is the node of the parts brand b in its module.
+export function partsBrandNode(b Brand) returns NodeID
 	return ((b as Count) mod brandSpan) as NodeID
-end 'tupleBrandNode'
+end 'partsBrandNode'
+
+// handleSpan sets the bit that tells the brand of a handle or an owner of a service (handleBrandOf) from that of the
+// typealias of the instance it was spawned through, which it names.
+let handleSpan = 576460752303423488 as Count
 
 // memberSpan sets the bit that tells the brand of a value of a typealias that every instance of a generic type has of its own
 // (isInstanceMember) from the brand of the typealias of the instance it came through, which it names.
 let memberSpan = 1152921504606846976 as Count
 
-// isDeclBrand is whether b is the brand of a typealias of an instance, as brandOfDecl gives it: no view's, no tuple's and no
-// member's.
+// isDeclBrand is whether b is the brand of a typealias, as brandOfDecl gives it: no view's, no parts', no member's and no
+// handle's.
 export function isDeclBrand(b Brand) returns bool
-	return b != noBrand and (b as Count) < memberSpan
+	return b != noBrand and (b as Count) < handleSpan
 end 'isDeclBrand'
+
+// handleBrandOf is the brand of a handle or an owner of a service spawned through the typealias of the brand instance. It
+// is no name of the handle's type, as the brand of a typealias of a handle is: it says which instance the handle is of.
+export function handleBrandOf(instance Brand) returns Brand
+	if not isDeclBrand(instance) then panic("ast: the brand {instance} is no typealias of an instance")
+	return try ((instance as Count) + handleSpan) as Brand otherwise panic("ast: the brand {instance} has no handle")
+end 'handleBrandOf'
+
+// isHandleBrand is whether b is the brand of a handle or an owner of a spawned service (handleBrandOf).
+export function isHandleBrand(b Brand) returns bool
+	return isBrandBetween(b, low: handleSpan, high: memberSpan)
+end 'isHandleBrand'
+
+// handleInstanceBrand is the brand of the typealias that the handle of the brand b was spawned through, and b itself where
+// it is no handle's.
+export function handleInstanceBrand(b Brand) returns Brand
+	if not isHandleBrand(b) then return b
+	return try ((b as Count) - handleSpan) as Brand otherwise panic("ast: the brand {b} is no handle's")
+end 'handleInstanceBrand'
 
 // memberBrandOf is the brand of a value of a typealias of a generic type's body that it has through the instance whose
 // typealias is of the brand owner: another brand of the owner, which only a value through the same typealias meets.
@@ -2638,7 +2673,7 @@ end 'memberBrandOf'
 
 // isMemberBrand is whether b is the brand of a value of a typealias that each instance has of its own (memberBrandOf).
 export function isMemberBrand(b Brand) returns bool
-	return (b as Count) >= memberSpan and (b as Count) < tupleSpan
+	return isBrandBetween(b, low: memberSpan, high: partsSpan)
 end 'isMemberBrand'
 
 // memberOwnerBrand is the brand of the typealias of the instance that the member brand b was reached through.
@@ -2647,10 +2682,11 @@ export function memberOwnerBrand(b Brand) returns Brand
 	return owner as Brand
 end 'memberOwnerBrand'
 
-// brandDecl is the declaration of the typealias that b names: the typealias of the instance, for a member's brand.
+// brandDecl is the declaration of the typealias that b names: the typealias of the instance, for a member's brand and a
+// handle's.
 export function brandDecl(b Brand) returns DeclRef
-	if isTupleBrand(b) then panic("ast: the brand of a tuple names no typealias")
-	let shifted = (((b as Count) mod memberSpan) / brandSpan) as FullRangeInt
+	if isPartsBrand(b) then panic("ast: a brand of parts names no typealias")
+	let shifted = (((b as Count) mod handleSpan) / brandSpan) as FullRangeInt
 	let module = try (shifted - 2) as diag.ModuleID otherwise panic("ast: the brand {b} is of no module")
 	let ordinal = ((b as Count) mod brandSpan) as DeclOrdinal
 	return DeclRef.make(module, ordinal: ordinal)
@@ -3512,6 +3548,12 @@ end 'isServiceName'
 function serviceMemberOf(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	return serviceHandleMember if typeKind(tt, reads: reads, t: t) == TypeKind.builtinService else serviceOwnerMember
 end 'serviceMemberOf'
+
+// memberNamed is how the typealias t, which each instance of a generic type has, is named through owner, the name of that
+// instance's typealias: `IntWrapper.Idx`.
+export function memberNamed(tt TypeSlot, reads TypeTable, owner String, t TypeID) returns String
+	return "{owner}.{nestedAliasMember(typeEntry(tt, reads: reads, t: t).name)}"
+end 'memberNamed'
 
 // isSharedInstance is whether t is the one instance of a message union that no type argument tells apart (TypeEntry.sharedArg).
 function isSharedInstance(tt TypeSlot, reads TypeTable, t TypeID) returns bool

@@ -1,0 +1,59 @@
+// A handle is told apart by the typealias it was spawned through only for the typealiases that the service declares, which
+// each instance has of its own. A service that declares none has nothing to tell apart, so handles and owners of two
+// typealiases of one instance of it are used as one, in a variable, a conditional, a match and a collection.
+//> 3 3 3
+//> 3
+//> 3
+
+service Pool uses Element
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pick() returns Count
+		return 3
+	end 'pick'
+end 'Pool'
+
+typealias APool = Pool with Count
+
+typealias BPool = Pool with Count
+
+typealias Owners = Array with Pool.owner with Count
+
+function picked(h Pool.handle with Count) returns Count
+	return try await h.pick() otherwise 0
+end 'picked'
+
+function main() returns ExitCode
+	let a = spawn APool.create()
+	let b = spawn BPool.create()
+	var d = a.handle
+	d = b.handle
+	let c = a.handle if d.isStopRequested() else b.handle
+	let m = match d.isStopRequested() 'stopping'
+		true gives a.handle
+		false gives b.handle
+	end 'stopping'
+	print("{picked(d)} {picked(c)} {picked(m)}\n")
+	var owners = Owners.create(0)
+	var o = spawn APool.create()
+	o.handle.shutdown()
+	o.wait()
+	o = spawn BPool.create()
+	owners.push(o)
+	owners.push(spawn APool.create())
+	for owner in owners.drain() 'each'
+		print("{picked(owner.handle)}\n")
+		owner.handle.shutdown()
+		owner.wait()
+	end 'each'
+	owners.dropEmpty()
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,79 @@
+// A value that is one of several carries the brand they join to: what a `match` gives, of calls and of awaited replies, and
+// what a `try` gives where only its fallback has a brand.
+// expect-error: E3005 at 43:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 51:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 59:10 containing match arms give incompatible types: 'Xs' vs 'Ys'
+// expect-error: E3005 at 68:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+union Missing implements Error
+	gone
+end 'Missing'
+
+service Parker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function park() returns Xs
+		return Xs from [1, 2]
+	end 'park'
+end 'Parker'
+
+function takes(ys Ys) returns Count
+	return ys.count()
+end 'takes'
+
+function make() returns Xs
+	return Xs from [1]
+end 'make'
+
+function maybe() returns Array with Count throws Missing
+	return [1]
+end 'maybe'
+
+function matchedCalls(n Count) returns Count
+	let v = match n 'n'
+		0 gives make()
+		default gives [2 as Count]
+	end 'n'
+	return takes(v)
+end 'matchedCalls'
+
+function matchedReplies(h Parker.handle, n Count) returns Count
+	let v = match n 'n'
+		0 gives try await h.park() otherwise panic("sent")
+		default gives try await h.park() otherwise panic("sent")
+	end 'n'
+	return takes(v)
+end 'matchedReplies'
+
+function matchedOfTwo(n Count) returns Count
+	let v = match n 'n'
+		0 gives [3 as Count]
+		default gives Ys.create(0)
+	end 'n'
+	let w = match n 'n'
+		0 gives v.clone()
+		default gives make()
+	end 'n'
+	return w.count()
+end 'matchedOfTwo'
+
+function fallenBack() returns Count
+	let v = try maybe() otherwise make()
+	return takes(v)
+end 'fallenBack'
+
+function main() returns ExitCode
+	let p = spawn Parker.create()
+	print("{matchedCalls(0)} {matchedReplies(p.handle, n: 0)} {matchedOfTwo(0)} {fallenBack()}\n")
+	p.handle.shutdown()
+	p.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

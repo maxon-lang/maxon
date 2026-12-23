@@ -12,9 +12,9 @@ function declareMessageCases(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		// The type of a typealias is an instance, of this module's service or another's: the unions are the service's.
 		if not ast.typeEntry(ms.types, reads: p.types, t: t).isService or ast.originOf(ms.types, reads: p.types, t: t) != t then continue 'types'
 		let request = ast.typeEntry(ms.types, reads: p.types, t: t).requestTy
-		if request != ast.noType then declareCasesOf(p, ms: ms, service: t, made: request, branded: false)
+		if request != ast.noType then declareCasesOf(p, ms: ms, service: t, made: request)
 		let messages = ast.messageUnionOf(p, ms: ms, nt: t)
-		if messages != ast.noType then declareCasesOf(p, ms: ms, service: t, made: messages, branded: true)
+		if messages != ast.noType then declareCasesOf(p, ms: ms, service: t, made: messages)
 		c.caps.forget()
 	end 'types'
 end 'declareMessageCases'
@@ -22,8 +22,8 @@ end 'declareMessageCases'
 // declareCasesOf gives made, a union that the compiler makes for the service, a case for each of its message kinds, with the
 // parameters that the message's header declared, and marks the union refused where one of them names no type. The header is
 // where a parameter's type is read, held to its surface and refused: no rule for a union that a source writes is asked of
-// these cases, which no source wrote. branded is whether a payload keeps the typealias its parameter is written with.
-function declareCasesOf(p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, made ast.TypeID, branded bool)
+// these cases, which no source wrote.
+function declareCasesOf(p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, made ast.TypeID)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: service).decl.clone()
 	for m in serviceDeclOf(p, decl: decl).methods 'methods'
 		if not ast.isMessageKind(m) then continue 'methods'
@@ -33,11 +33,7 @@ function declareCasesOf(p ast.Project, mutates ms ast.ModuleState, service ast.T
 		let whole = fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count() == m.params.count()
 		for (j, param) in m.params.enumerated() 'params'
 			var field = ast.CaseFieldInfo.make(param.name.clone(), ty: ast.noType)
-			if whole 'declared'
-				let spec = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(j as Count).clone()
-				field.ty = spec.ty
-				if branded then field.brand = spec.brand
-			end 'declared'
+			if whole then field = ast.CaseFieldInfo.ofParam(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(j as Count))
 			if field.ty == ast.noType then ms.types.openEntry(made).refused = true
 			payload.push(field)
 		end 'params'

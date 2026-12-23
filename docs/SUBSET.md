@@ -1143,16 +1143,27 @@ through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
 What carries one: a parameter, a field, a payload and a result as declared, a local as its value, a match binding as its
 payload, a `Self` result as its receiver (or the typealias of its static call), a `Self` parameter (`equals`' operand, the
-right side of `==`) as its receiver, and a cast as its target. A literal, an instance written out, a call of a function that
+right side of `==`) as its receiver, a cast as its target, and a name bound from any of these, by a `let`, a
+for, a destructuring or an `if try`. A promise carries what its `await` gives: the send of a message the brand its header, or
+the requirement it is sent by, writes for the reply, and an `async` call that of the call's result. A handle and an owner of
+a generic service that declares a typealias in its body carry a brand of the typealias it was spawned through, of a kind
+of its own (`ast.isHandleBrand`), by which a typealias of the body (`IntPool.Idx`) that a message gives or takes is told
+apart. Two of one instance spawned through two typealiases do not merge, and a message names each by its type with
+`(of APool)`, since no type spells it; either fits a typealias of the handle (`AHandle`), which is a brand as of any
+instance. A handle of a service that declares no typealias carries none. The payloads of `T.request`, `T.Message` and the error of a
+send that gives its arguments back carry their parameters' brands. A literal, an instance written out, a call of a function that
 declares no typealias and a merge of values of no brand carry none, and fit any brand; any value fits a place of no brand. An
 array literal at a place of a brand (an argument, `Rows from [b]`) has each element judged against the brand of the place's
 elements, as `push` judges it, but for an element written from a literal itself (`B from [1]`), which carries none there. A
-tuple keeps the brands of its items: a parameter, a field or a result written `(Xs, Item)` records them in declare
-(`ast.ModuleTables.tupleBrands`, `ast.tupleBrandOf`), a tuple literal carries those of its items, an item read out of one or
-bound by a destructuring carries its brand, and a tuple of other brands does not go where one is declared (`E3005`, naming
-both tuples, `'(Xs, Item)'`). A typealias of a tuple is a brand of its own, named by it in messages (`XPair` for
-`typealias XPair = (Xs, Item)`, `PX` for `typealias PX = ((int, int), int)`), whose items' brands its declaration records;
-two tuple brands meet only through their items' brands, so one whose items carry none refuses no value. A
+tuple and a promise keep the brands of their parts: a parameter, a field, a result or a cast's target written `(Xs, Item)` or
+`Promise with Xs` records them (`ast.ModuleTables.partBrands`, `ast.partsBrandOf`), as the send or the `async` call that
+makes a promise records what it gives. A tuple literal carries those of its items, an item read out of a tuple or bound by a
+destructuring carries its brand, and a tuple or a promise of other brands does not go where one is declared (`E3005`, naming
+both, `'(Xs, Item)'`, `'Promise with Xs'`). A typealias of a tuple is a brand of its own, named by it in messages (`XPair`
+for `typealias XPair = (Xs, Item)`, `PX` for `typealias PX = ((int, int), int)`), whose items' brands its declaration records;
+two tuple brands meet only through their items' brands, so one whose items carry none refuses no value. A typealias of a
+promise records what it gives too, and is a brand as of any instance: two of one promise do not meet, and a promise of no
+typealias meets one by what it gives. A
 `var` of no brand takes the brand of its first branded store and keeps it; where that first store is of another `var` of no
 brand yet, it takes the brand that `var` settles on, settled at the end of the function in the order of the first stores (a
 `var` whose source is the one being settled takes the brand of its own first branded store). `return` re-brands as it
@@ -4714,7 +4725,9 @@ of it exists. A condition inside such a branch is not read at all. The lexer giv
 its own, and the branch's own indent and dedent tokens go with them; a body whose every line was in a branch that is left
 out has no body.
 
-A directive starts its line, and the code of a branch is indented one tab deeper than the `#if` (`E2010` where it is not).
+A directive starts its line, and the code of a branch is indented one tab deeper than the `#if`: every line of it, so a
+branch cannot hold the `end` of a block that opened before it, and an `#elseif`, an `#else` or an `#endif` is no deeper
+than the `#if` (`E2010` where either is not so). `fmt` indents a branch that is written without its tab.
 `fmt` writes the lines of a directive at the indentation of the code around the `#if`; no blank line after an `#if`, an
 `#elseif` or an `#else` or before an `#elseif`, an `#else` or an `#endif`; and the blank lines before an `#if` and after an
 `#endif` those the line the `#if` stands for would have (one between top-level declarations, one before a function of a

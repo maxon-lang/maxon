@@ -1,0 +1,88 @@
+// Where a service declares a typealias of its own, a handle and an owner are of the typealias they were spawned through, so
+// those of two do not merge. A message names each by the type that can be written and says which it was spawned through; a
+// typealias that names a handle is named by itself.
+// expect-error: E2028 at 31:12 containing ternary expression type mismatch: true branch is 'AHandle' but false branch is 'BHandle'
+// expect-error: E2028 at 38:19 containing ternary expression type mismatch: true branch is 'Pool.handle with Count (of APool)' but false branch is 'Pool.handle with Count (of BPool)'
+// expect-error: E3005 at 50:10 containing match arms give incompatible types: 'Pool.handle with Count (of BPool)' vs 'Pool.handle with Count (of APool)'
+// expect-error: E2028 at 63:33 containing ternary expression type mismatch: true branch is 'Pool.owner with Count (of APool)' but false branch is 'Pool.owner with Count (of BPool)'
+// expect-error: E3005 at 72:2 containing cannot assign a value of type 'Pool.handle with Count (of BPool)' to variable 'd', which holds 'Pool.handle with Count (of APool)'
+
+service Pool uses Element
+	export typealias Idx = int(0 to 15)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pick() returns Idx
+		return 3
+	end 'pick'
+end 'Pool'
+
+typealias APool = Pool with Count
+
+typealias BPool = Pool with Count
+
+typealias AHandle = Pool.handle with Count
+
+typealias BHandle = Pool.handle with Count
+
+function eitherWritten(which bool, a AHandle, b BHandle) returns Count
+	let c = a if which else b
+	return try await c.pick() otherwise 0
+end 'eitherWritten'
+
+function eitherHandle(which bool) returns Count
+	let a = spawn APool.create()
+	let b = spawn BPool.create()
+	let c = a.handle if which else b.handle
+	let n = try await c.pick() otherwise 0
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
+	return n as Count
+end 'eitherHandle'
+
+function matchedHandle(which bool) returns Count
+	let a = spawn APool.create()
+	let b = spawn BPool.create()
+	let c = match which 'which'
+		true gives a.handle
+		false gives b.handle
+	end 'which'
+	let n = try await c.pick() otherwise 0
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
+	return n as Count
+end 'matchedHandle'
+
+function eitherOwner(which bool)
+	let o = (spawn APool.create()) if which else (spawn BPool.create())
+	o.handle.shutdown()
+	o.wait()
+end 'eitherOwner'
+
+function reassigned()
+	let a = spawn APool.create()
+	let b = spawn BPool.create()
+	var d = a.handle
+	d = b.handle
+	let n = try await d.pick() otherwise 0
+	print("{n}\n")
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
+end 'reassigned'
+
+function main() returns ExitCode
+	print("{eitherHandle(true)} {matchedHandle(true)}\n")
+	eitherOwner(true)
+	reassigned()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

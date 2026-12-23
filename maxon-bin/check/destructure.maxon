@@ -30,8 +30,9 @@ end 'nameRefAt'
 
 // declareHidden makes a local that no name reaches, named by what the program wrote where it stands (the names a tuple is
 // taken apart into, the fallback a lent try holds), which every message that names the local gives.
-function declareHidden(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
-	let entry = newLocalEntry(c, name: name, t: t, isVar: false, definedAt: definedAt)
+function declareHidden(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID, brand ast.Brand = ast.noBrand) returns ast.LocalID
+	var entry = newLocalEntry(c, name: name, t: t, isVar: false, definedAt: definedAt)
+	entry.brand = brand
 	let id = c.typing.allocLocal(entry)
 	c.nextSlot = table.successor(c.nextSlot)
 	c.fnLocals.push(id)
@@ -164,7 +165,7 @@ function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let hold = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(s))
 	ast.setLetStmtNameRef(ms.ownTree, id: hold, ref: nameRefAt(ms.tree().startOf(s)))
 	ast.setLetStmtInit(ms.ownTree, id: hold, value: value)
-	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: t, definedAt: hold)
+	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: t, definedAt: hold, brand: brandOf(c, p: p, ms: ms, e: value))
 	let lends = lendsResult(c, tree: ms.tree(), e: value)
 	c.typing.localAt(local as Count).projected = lends
 	c.typing.nodeLocals.insert(hold as Count, value: local)
@@ -323,11 +324,11 @@ end 'assignElements'
 // declareTupleVariable declares the variable of a for over tuples, which no name reaches, and the lets that bind each element
 // of what it holds to the names of the loop. It gives none after it reported why the elements are no tuple of as many
 // elements as there are names.
-function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, lends bool, mutates bound ast.NodeIDList, mutates errs diag.ErrorList) returns ast.LocalID
+function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, lends bool, brand ast.Brand, mutates bound ast.NodeIDList, mutates errs diag.ErrorList) returns ast.LocalID
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(namesRef)
 	if not requireTupleOf(c, p: p, ms: ms, s: s, t: varType, names: count, site: DestructureSite.looped, errs: errs) then return ast.noLocal
-	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: varType, definedAt: s)
+	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: varType, definedAt: s, brand: brand)
 	let name = localNameExpr(c, ms: ms, start: ms.tree().startOf(s), refAt: ms.tree().startOf(s), local: local, t: varType)
 	let source = TupleSource.make(name, ty: varType, lends: lends)
 	bindNamedElements(c, p: p, ms: ms, source: source, namesRef: namesRef, isVar: false, syn: bound, errs: errs)
