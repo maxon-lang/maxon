@@ -80,6 +80,9 @@ let modelGapPrefix = "// model-gap:"
 // modelJobSuffix is what a test of the runtime's job that runs it on the machine model adds to the name of the program's own.
 let modelJobSuffix = " [model]"
 
+// modelHarnessPrefix marks a test of the runtime that the scheduler lane runs (ModelHarness says what its value holds).
+let modelHarnessPrefix = "// model-harness:"
+
 let schedulesPrefix = "// schedules:"
 
 // A program may say whether its link gives it the scheduler (maxon-bin/backend/start.maxon), which nothing it does can show: a
@@ -216,6 +219,8 @@ type Expectation
 	var modelGap as Option with model.GapKind
 	// modelled is whether the job runs the program on the machine model, as the job of its own name runs it natively.
 	var modelled as bool
+	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix), none where it is no harness.
+	var modelHarness as Option with ModelHarness
 	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
 	var hosts as HostCapabilities
 	// reachesNetwork is whether the program reaches a real external host (networkPrefix).
@@ -233,7 +238,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -484,7 +489,9 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 			some(kind) then expect.modelGap = Option.some(kind)
 			none then panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
 		end 'kind'
-	end 'modelGap' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
+	end 'modelGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
+		applyModelHarness(expect, line: line, file: file)
+	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
 		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
 			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
@@ -1286,7 +1293,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 			expect.runtimeTier = true
 			refuseRuntimeMarkers(expect, file: file)
 		end 'runtimeTier' else 'ordinary'
-			refuseModelGap(expect, file: file)
+			refuseModelDirectives(expect, file: file)
 		end 'ordinary'
 		expect.irTier = file.startsWith(tierPrefix(entry.root, tier: irTierDir))
 		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)

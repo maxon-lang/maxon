@@ -4,9 +4,8 @@
 
 // ModelPlan is the inputs of the runs of one test of the runtime on the machine model: its arguments, its environment, its
 // standard input, the schedule that decides which of its threads runs and the steps a run may take before it ends as a livelock:
-// those of the test's harness where it is one of the scheduler lane's (harnessStepLimit), so that a seed of the lane and its
-// replay end at the same step. The run's seed is the one input a plan leaves to each run, which a search draws its change
-// points from.
+// those of the test's model-harness directive (ModelHarness), so that a seed of the scheduler lane and its replay end at the
+// same step. The run's seed is the one input a plan leaves to each run, which a search draws its change points from.
 type ModelPlan
 	var args as ast.StringList
 	var env as ast.StringList
@@ -17,8 +16,8 @@ type ModelPlan
 	// of is the plan of the test of the runtime at file, whose directives are expect, run as the run of pins. The program's one
 	// argument is file, as the command that replays the run gives it, and not the temporary path of an executable, whose
 	// length would move the stack that a program starts on. Its standard input is the text of its `// stdin:` directive. Its
-	// schedule is round robin, or, where searched, the search that a seed draws over the switch points of its calibration run.
-	// It is none where the environment cannot be read.
+	// schedule is round robin, or, where searched, the search that a seed draws over the switch points of its calibration run,
+	// with a harness's processors. It is none where the environment cannot be read.
 	static function of(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns Option with ModelPlan
 		let args = [file.clone()] as ast.StringList
 		var env = ast.StringList.create(0)
@@ -26,9 +25,15 @@ type ModelPlan
 			some(entries) then env = entries
 			none then return Option.none
 		end 'environment'
-		let steps = harnessStepLimit(file)
+		var steps = model.stepBound
+		var processors = model.ProcessorChoices.every()
+		if expect.modelHarness.isSome() 'harness'
+			let harness = expect.modelHarness.clone().unwrap()
+			steps = harness.stepLimit()
+			processors = harness.processors.clone()
+		end 'harness'
 		var schedule = model.Schedule.roundRobin
-		if searched then schedule = model.Schedule.searched(program.calibrated(args, env: env, input: expect.stdin.toByteArray(), steps: steps))
+		if searched then schedule = model.Schedule.searched(program.calibrated(args, env: env, input: expect.stdin.toByteArray(), steps: steps), processors: processors)
 		return Option.some(ModelPlan{args: args, env: env, stdin: expect.stdin.clone(), schedule: schedule, steps: steps})
 	end 'of'
 
@@ -45,13 +50,14 @@ type ModelTest
 	var program as ModelProgram
 	var expect as Expectation
 
-	// load is the test at file compiled for the model with its directives read, or none where either has errors, which errs holds.
-	static function load(file String, given Options, mutates errs diag.ErrorList) returns Option with ModelTest
+	// load is the test at file compiled for the model with its directives read.
+	static function load(file String, given Options, mutates errs diag.ErrorList) returns ModelTestRead
 		let compiled = compileForModel(file, given: given, errs: errs)
-		if not compiled.isSome() then return Option.none
+		if not compiled.isSome() then return ModelTestRead.broken
 		let expect = readExpectation(file, errs: errs)
-		if errs.count() > 0 then return Option.none
-		return Option.some(ModelTest{file: file.clone(), program: compiled.unwrap(), expect: expect})
+		if errs.count() > 0 then return ModelTestRead.broken
+		if expect.refusals.count() > 0 then return ModelTestRead.refused(expect.refusals.joined(separator: newlineText))
+		return ModelTestRead.loaded(ModelTest{file: file.clone(), program: compiled.unwrap(), expect: expect})
 	end 'load'
 
 	// planned is the plan of the runs of the test as the run of pins (ModelPlan.of), none where the environment cannot be read.
@@ -59,6 +65,116 @@ type ModelTest
 		return ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
 	end 'planned'
 end 'ModelTest'
+
+// ModelTestRead is how loading a test for the machine model went: the test, errors of its compile, which the list given to the
+// load holds, or the refusal of its directives.
+union ModelTestRead
+	loaded(test ModelTest)
+	broken
+	refused(reason String)
+end 'ModelTestRead'
+
+// livelockMultiple is how many times the steps of the longest run of a harness's baseline its limit allows. The baseline is a few
+// hundred seeds, so a run of another seed may take more than any of theirs: a livelock is a run that takes many times the most a
+// run of the harness takes, never one that takes a little more.
+let livelockMultiple = 4 as Count
+
+// PercentShare is a harness's share of the seeds of a run of the scheduler lane.
+typealias PercentShare = int(1 to 100)
+
+// ModelHarness is what a test's model-harness directive (modelHarnessPrefix) says: the counts of processors that the search of
+// a seed draws from, the most steps one run of the test took over its baseline (the lane prints it as the largest run of the
+// harness), and its share of the seeds, none for a harness that has an equal part of those that no share takes.
+type ModelHarness
+	var processors as model.ProcessorChoices
+	var largestSteps as Option with Count
+	var share as Option with PercentShare
+
+	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare) returns ModelHarness
+		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), share: share.clone()}
+	end 'make'
+
+	// stepLimit is the steps a run of the test may take before it ends as a livelock.
+	function stepLimit() returns Count
+		return match largestSteps 'baseline'
+			some(steps) gives try steps * livelockMultiple otherwise panic("model harness: the step limit of a harness passes a word")
+			none gives model.stepBound
+		end 'baseline'
+	end 'stepLimit'
+end 'ModelHarness'
+
+// ModelHarnessRead is what the value of a model-harness directive says, or why it says nothing.
+union ModelHarnessRead
+	read(harness ModelHarness)
+	refused(reason String)
+end 'ModelHarnessRead'
+
+let harnessProcessorsWord = "processors"
+
+let harnessStepsWord = "steps"
+
+let harnessShareWord = "share"
+
+// readModelHarness reads value, the text of a model-harness directive after modelHarnessPrefix: the processors, then the steps
+// and the share, each after a comma and at most once.
+function readModelHarness(value String) returns ModelHarnessRead
+	var processors = model.ProcessorChoices.empty()
+	var largestSteps = Option.none as Option with Count
+	var share = Option.none as Option with PercentShare
+	for (at, clause) in value.split(commaText).enumerated() 'clauses'
+		let words = clauseWords(clause)
+		if at == 0 'first'
+			if words.count() < 2 or words.first() != harnessProcessorsWord then return ModelHarnessRead.refused("it starts with `{harnessProcessorsWord}` and at least one count")
+			for i in 1 upto words.count() 'counts'
+				let word = words.get(i)
+				let count = parseCount(word)
+				if not count.isSome() or not processors.add(count.unwrap()) then return ModelHarnessRead.refused("`{word}` is no count of processors that the machine model runs, or is listed twice")
+			end 'counts'
+			continue 'clauses'
+		end 'first'
+		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is neither `{harnessStepsWord} <n>` nor `{harnessShareWord} <percent>`")
+		let name = words.get(0)
+		let number = parseCount(words.get(1))
+		if name == harnessStepsWord and not largestSteps.isSome() and not share.isSome() 'steps'
+			if not number.isSome() or not isBaseline(number.clone().unwrap()) then return ModelHarnessRead.refused("`{harnessStepsWord}` takes a number of steps from 1, of which {livelockMultiple} times is a number a word holds")
+			largestSteps = number
+		end 'steps' else if name == harnessShareWord and not share.isSome() 'share'
+			if not number.isSome() or number.clone().unwrap() < 1 or number.clone().unwrap() > wholePercent then return ModelHarnessRead.refused("`{harnessShareWord}` takes a percent from 1 to {wholePercent}")
+			share = Option.some(try number.clone().unwrap() as PercentShare otherwise panic("model harness: a share past the whole"))
+		end 'share' else 'other'
+			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, then `{harnessShareWord}`")
+		end 'other'
+	end 'clauses'
+	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share))
+end 'readModelHarness'
+
+// clauseWords are the words of a clause of a directive, which spaces separate.
+function clauseWords(clause String) returns ast.StringList
+	var words = ast.StringList.create(0)
+	for piece in trimSpace(clause).split(spaceText) 'pieces'
+		if not piece.isEmpty() then words.push(piece.clone())
+	end 'pieces'
+	return words
+end 'clauseWords'
+
+// isBaseline is whether steps may be the most steps of a harness's baseline: at least one, with a limit that a word holds.
+function isBaseline(steps Count) returns bool
+	let limit = try steps * livelockMultiple otherwise return false
+	return limit >= livelockMultiple
+end 'isBaseline'
+
+// applyModelHarness adds what a line of the model-harness directive says to the expectation, or the refusal of it, which fails
+// the program's test.
+function applyModelHarness(mutates expect Expectation, line String, file String)
+	if expect.modelHarness.isSome() 'second'
+		expect.refusals.push("{file}: malformed `{line}`: a program has one {modelHarnessPrefix} line: remove one")
+		return
+	end 'second'
+	match consumes readModelHarness(trimSpace(afterPrefix(line, prefix: modelHarnessPrefix))) 'read'
+		read(harness) then expect.modelHarness = Option.some(harness)
+		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>]`")
+	end 'read'
+end 'applyModelHarness'
 
 // modelCommand is the command words that run a test of the runtime on the machine model, under the search of seed where there is
 // one, which `interp` reads as the run of a plan that searched.

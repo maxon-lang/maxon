@@ -677,7 +677,7 @@ end 'the scheduler lane refuses --native, --sanitize and --dump, each refusal na
 
 test 'a failing seed of the scheduler lane is one line with its seed, harness, end, search and the command that replays it'
 	let path = "tests/runtime/scheduler.maxon"
-	let search = model.Schedule.searched(100).text(interp.seedOf(7))
+	let search = model.Schedule.searched(100, processors: model.ProcessorChoices.every()).text(interp.seedOf(7))
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
 	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count))
 	let line = schedulerFailureLine(7, harness: "scheduler", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
@@ -710,24 +710,151 @@ test 'the tally of a harness counts a gap apart from a failure, fails for either
 	if tally.largestSteps != 250 then panic("fuzz: the largest run of a harness is {tally.largestSteps}")
 end 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps and the mean milliseconds of a run'
 
-test 'the limit of a run of a harness of the scheduler lane is its largest baseline run times the multiple, and any other test has the flat bound'
-	let rows = schedulerHarnesses()
-	let take = "a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one"
-	var named = ast.StringList.create(0)
-	for row in rows 'rows'
-		named.push(row.name.clone())
-		if row.largestSteps == 0 or row.stepLimit() != row.largestSteps * livelockMultiple then panic("fuzz: the limit of {row.name} is {row.stepLimit()}, not {livelockMultiple} times {row.largestSteps}")
-		let path = harnessPath("tests", name: row.name)
-		if harnessStepLimit(path) != row.stepLimit() then panic("fuzz: the run of {path} has the limit {harnessStepLimit(path)}, not its harness's {row.stepLimit()}")
-		if harnessStepLimit("/elsewhere/checkout/{path}") != row.stepLimit() then panic("fuzz: the limit of {row.name} depends on the directories above the corpus")
-	end 'rows'
-	if not named.contains(take) then panic("fuzz: the lane does not run the take test")
-	if not named.contains("a-deadline-on-an-event-wait-is-never-lost") then panic("fuzz: the lane does not run the deadline test")
-	if not named.contains("a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop") then panic("fuzz: the lane does not run the nested cancel test")
-	if not named.contains("green-timers") or not named.contains("scheduler") or not named.contains("green-events") then panic("fuzz: the lane lost one of its first harnesses")
-	if harnessStepLimit("tests/runtime/green-events-pipe.maxon") != model.stepBound then panic("fuzz: a test of the runtime that is no harness has no flat bound")
-	if harnessStepLimit("tests/run/scheduler.maxon") != model.stepBound then panic("fuzz: a test outside tests/runtime named as a harness has its limit")
-end 'the limit of a run of a harness of the scheduler lane is its largest baseline run times the multiple, and any other test has the flat bound'
+// harnessRead is the harness that the value of a model-harness directive names, which must read.
+function harnessRead(value String) returns ModelHarness
+	return match consumes readModelHarness(value) 'read'
+		read(harness) gives harness
+		refused(reason) gives panic("fuzz: `{value}` is refused: {reason}")
+	end 'read'
+end 'harnessRead'
+
+// processorsDrawn is which of the counts from 1 to 4 the searches of the seeds draw for a harness, as text.
+function processorsDrawn(harness ModelHarness) returns String
+	let schedule = model.Schedule.searched(100, processors: harness.processors.clone())
+	var drawn = ""
+	for count in 1 to 4 'counts'
+		for seed in 0 upto 64 'seeds'
+			if schedule.text(interp.seedOf(seed)).contains("processors {count},") 'found'
+				drawn = "{drawn}{count}"
+				break 'seeds'
+			end 'found'
+		end 'seeds'
+	end 'counts'
+	return drawn
+end 'processorsDrawn'
+
+test 'a model-harness directive names the processors of its seeds, the steps of its baseline and its share of the seeds'
+	let whole = harnessRead("processors 2 3, steps 250, share 7")
+	if whole.stepLimit() != 250 * livelockMultiple then panic("fuzz: the limit of a harness is {whole.stepLimit()}")
+	if processorsDrawn(whole) != "23" then panic("fuzz: a harness of 2 and 3 processors draws {processorsDrawn(whole)}")
+	if not whole.share.isSome() or whole.share.clone().unwrap() as Count != 7 then panic("fuzz: the share of a harness is not read")
+	let bare = harnessRead("processors 1 2 3 4")
+	if bare.stepLimit() != model.stepBound or bare.share.isSome() then panic("fuzz: a harness that says neither steps nor share has one")
+	if processorsDrawn(bare) != "1234" then panic("fuzz: a harness of every processor draws {processorsDrawn(bare)}")
+	if harnessRead("processors 4, share 100").stepLimit() != model.stepBound then panic("fuzz: a share is read as steps")
+	let marked = expectationOfLine("// model-harness: processors 2, steps 9")
+	if marked.refusals.count() != 0 or not marked.modelHarness.isSome() then panic("fuzz: the directive line is not read")
+	if expectationOfLine("//> one").modelHarness.isSome() then panic("fuzz: a program with no directive is a harness")
+end 'a model-harness directive names the processors of its seeds, the steps of its baseline and its share of the seeds'
+
+test 'a malformed model-harness directive is a refusal that names its line, and never a panic'
+	for value in ["", "processors", "1 2", "processors 0", "processors 5", "processors 2 2", "processors two", "processors -1", "processors 1,", "processors 1, steps", "processors 1, steps 0", "processors 1, steps x", "processors 1, steps 18446744073709551615", "processors 1, steps 5 6", "processors 1, steps 5, steps 6", "processors 1, share 0", "processors 1, share 101", "processors 1, share 5, steps 6", "processors 1, share 5, share 6", "processors 1, seeds 5", "steps 5, processors 1"] 'values'
+		let line = "// model-harness: {value}"
+		let expect = expectationOfLine(line)
+		if expect.modelHarness.isSome() then panic("fuzz: `{line}` is read as a harness")
+		requireRefusal(expect, fragments: fragmentsOf("p.maxon: malformed `{line}`", second: "write `// model-harness: processors"), what: line)
+	end 'values'
+	let twice = twoLines("// model-harness: processors 1", second: "// model-harness: processors 2")
+	requireRefusal(twice, fragments: fragmentsOf("// model-harness: processors 2", second: "one"), what: "a second model-harness line")
+end 'a malformed model-harness directive is a refusal that names its line, and never a panic'
+
+// harnessNamed is the harness of a set that name and the value of its directive make.
+function harnessNamed(name String, value String) returns SchedulerHarness
+	return SchedulerHarness.make(name.clone(), file: "{name}.maxon", directive: harnessRead(value))
+end 'harnessNamed'
+
+function harnessesWith(values StringArray) returns SchedulerHarnesses
+	var harnesses = SchedulerHarnesses.create(0)
+	for (i, value) in values.enumerated() 'values'
+		harnesses.push(harnessNamed("h{i}", value: value))
+	end 'values'
+	return harnesses
+end 'harnessesWith'
+
+test 'a set of harnesses whose shares leave a seed no harness, or a harness no seed, is refused'
+	let fine = [["processors 1"], ["processors 1, share 1", "processors 1"], ["processors 1, share 60", "processors 1, share 40"]]
+	for values in fine 'fine'
+		let fault = harnessSetFault(harnessesWith(values))
+		if fault.isSome() then panic("fuzz: a whole set of harnesses is refused: {fault.unwrap()}")
+	end 'fine'
+	let past = harnessSetFault(harnessesWith(["processors 1, share 60", "processors 1, share 41", "processors 1"]))
+	if not past.isSome() then panic("fuzz: shares past 100 percent are not refused")
+	let why = past.unwrap()
+	if not why.contains("101 percent") or not why.contains("h0 (share 60)") or not why.contains("h1 (share 41)") then panic("fuzz: the refusal of shares past the whole does not name them: {why}")
+	if not harnessSetFault(harnessesWith(["processors 1, share 60", "processors 1, share 40", "processors 1"])).isSome() then panic("fuzz: a harness that no seed is left to is not refused")
+	if not harnessSetFault(harnessesWith(["processors 1, share 60"])).isSome() then panic("fuzz: seeds that no harness takes are not refused")
+	if not harnessSetFault(SchedulerHarnesses.create(0)).isSome() then panic("fuzz: a set with no harness is not refused")
+end 'a set of harnesses whose shares leave a seed no harness, or a harness no seed, is refused'
+
+test 'a seed draws the same harness each time, and each harness has its share of many seeds'
+	let harnesses = harnessesWith(["processors 1", "processors 1, share 1", "processors 1", "processors 1, share 30", "processors 1"])
+	var drawn = project.CountList.filled(5, value: 0)
+	let seeds = 20000 as Count
+	for seed in 0 upto seeds 'seeds'
+		let at = drawnHarness(harnesses, seed: seed)
+		if drawnHarness(harnesses, seed: seed) != at then panic("fuzz: seed {seed} draws two harnesses")
+		table.countUp(drawn, at: at)
+	end 'seeds'
+	// A percent of 20000 seeds is 200: each unshared harness has 23 percent.
+	let wanted = [4600 as Count, 200 as Count, 4600 as Count, 6000 as Count, 4600 as Count]
+	for (i, count) in drawn.enumerated() 'harnesses'
+		let want = wanted.get(i)
+		if count * 10 < want * 9 or count * 10 > want * 11 then panic("fuzz: harness {i} has {count} of {seeds} seeds, not about {want}")
+	end 'harnesses'
+end 'a seed draws the same harness each time, and each harness has its share of many seeds'
+
+// writeHarnessCase writes a program of a scratch tests directory, at its path below tests/runtime.
+function writeHarnessCase(tests String, below StringArray, file String, text String)
+	var dir = FilePath.joinedSpelling(tests, name: project.runtimeDirName)
+	for name in below 'below'
+		dir = FilePath.joinedSpelling(dir, name: name)
+	end 'below'
+	makeTestDirectory(dir)
+	writeTestFile(FilePath.joinedSpelling(dir, name: file), text: text)
+end 'writeHarnessCase'
+
+// harnessNamesBelow are the names of the harnesses that the lane finds below tests, separated by spaces, which the lane must
+// not refuse.
+function harnessNamesBelow(tests String) returns String
+	var harnesses as SchedulerHarnesses
+	match consumes foundHarnesses(tests) 'found'
+		found(read) then harnesses = read
+		refused(reason) then panic("fuzz: the harnesses of {tests} are refused: {reason}")
+	end 'found'
+	var names = ast.StringList.create(0)
+	for harness in harnesses 'names'
+		names.push(harness.name.clone())
+	end 'names'
+	return names.joined(separator: " ")
+end 'harnessNamesBelow'
+
+test 'the harnesses of the lane are the programs at and below tests/runtime that carry the directive, in the order of their names'
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("fuzz: the test runs under no maxon test")
+	let tests = scratch.join("harness-walk").path.clone()
+	writeHarnessCase(tests, below: ["model"], file: "nested.maxon", text: "// model-harness: processors 2, steps 10\n")
+	writeHarnessCase(tests, below: StringArray.create(0), file: "zed.maxon", text: "//> one\n// model-harness: processors 1, steps 10, share 5\n")
+	writeHarnessCase(tests, below: StringArray.create(0), file: "plain.maxon", text: "//> one\n")
+	writeHarnessCase(tests, below: StringArray.create(0), file: "alpha.maxon", text: "// model-harness: processors 3, steps 10\n")
+	let names = harnessNamesBelow(tests)
+	if names != "alpha model/nested zed" then panic("fuzz: the harnesses are {names}")
+	writeHarnessCase(tests, below: ["model"], file: "broken.maxon", text: "// model-harness: processors 9\n")
+	var why = ""
+	match consumes foundHarnesses(tests) 'refusedWalk'
+		found then panic("fuzz: a malformed directive below tests/runtime is not refused")
+		refused(reason) then why = reason
+	end 'refusedWalk'
+	if not why.contains("broken.maxon") or not why.contains("// model-harness: processors 9") then panic("fuzz: the refusal does not name the file and its line: {why}")
+	_ = Directory.removeTree(try FilePath.from(tests) otherwise panic("fuzz: {tests} is not a path"))
+end 'the harnesses of the lane are the programs at and below tests/runtime that carry the directive, in the order of their names'
+
+test 'the lane of the checkout runs its tests of the scheduler'
+	let tests = checkoutHome().tests.clone()
+	if not tests.isSome() then panic("fuzz: the checkout has no tests")
+	let names = " {harnessNamesBelow(tests.unwrap())} "
+	for name in ["green-timers", "scheduler", "green-events", "a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", "a-deadline-on-an-event-wait-is-never-lost", "a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop", "a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race", "the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again"] 'wanted'
+		if not names.contains(" {name} ") then panic("fuzz: the lane does not run {name}")
+	end 'wanted'
+end 'the lane of the checkout runs its tests of the scheduler'
 
 // needlessTrySeed is the first seed whose program is refused as its generator writes it, for a try that the analysis proves
 // needless.

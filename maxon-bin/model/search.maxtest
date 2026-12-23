@@ -80,8 +80,8 @@ end 'pctOf'
 test 'a seed names the same picks every time, and seeds pick differently'
 	var distinct = PickLists.create(0)
 	for seed in 0 upto 64 'seeds'
-		var a = Search.drawn(interp.seedOf(seed), calibrated: fakePoints)
-		var b = Search.drawn(interp.seedOf(seed), calibrated: fakePoints)
+		var a = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: ProcessorChoices.every())
+		var b = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: ProcessorChoices.every())
 		let picks = picksOf(a, threads: 3, points: fakePoints, ticks: false)
 		Expect.isTrue(samePicks(picks, b: picksOf(b, threads: 3, points: fakePoints, ticks: false)))
 		var seen = false
@@ -136,7 +136,7 @@ end 'PCT stops the running thread at its change points, the later level above th
 test 'the change points a seed draws lie within the calibrated switch points, and the switches land on them'
 	var drawnPct = 0 as Count
 	for seed in 0 upto 256 'seeds'
-		var s = Search.drawn(interp.seedOf(seed), calibrated: fakePoints)
+		var s = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: ProcessorChoices.every())
 		var wanted = Counts.create(0)
 		match s.strategy 'strategy'
 			pct(depth, changes) then wanted = sortedSteps(changes)
@@ -514,14 +514,58 @@ test 'a search describes its strategy, its processors and the knobs it turns on 
 	Expect.equal(random.describe(), expected: "random p=0, processors {random.processors()}, knobs on: none")
 	let preempting = Search.make(interp.seedOf(4), strategy: Strategy.random(37), knobs: allKnobs())
 	Expect.equal(preempting.describe(), expected: "random p=1/37, processors {preempting.processors()}, knobs on: clock jumps, spurious futex, spurious epoll, signal delay, preemption")
-	Expect.equal(Schedule.searched(fakePoints).text(interp.seedOf(4)), expected: Search.drawn(interp.seedOf(4), calibrated: fakePoints).describe())
+	Expect.equal(Schedule.searched(fakePoints, processors: ProcessorChoices.every()).text(interp.seedOf(4)), expected: Search.drawn(interp.seedOf(4), calibrated: fakePoints, processors: ProcessorChoices.every()).describe())
 end 'a search describes its strategy, its processors and the knobs it turns on in a line'
 
 test 'a seed draws the processors from 1 to 4, each of them'
 	var drawn = Flags.filled(5, value: false)
 	for seed in 0 upto 64 'seeds'
-		let s = Search.drawn(interp.seedOf(seed), calibrated: fakePoints)
+		let s = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: ProcessorChoices.every())
 		table.setItemAt(drawn, at: s.processors() as Count, value: true)
 	end 'seeds'
 	Expect.isTrue(table.itemAt(drawn, at: 1) and table.itemAt(drawn, at: 2) and table.itemAt(drawn, at: 3) and table.itemAt(drawn, at: 4))
 end 'a seed draws the processors from 1 to 4, each of them'
+
+// choicesOf is the choices of the counts, each of which the model runs a process on.
+function choicesOf(counts Counts) returns ProcessorChoices
+	var choices = ProcessorChoices.empty()
+	for count in counts 'counts'
+		if not choices.add(count) then panic("search: {count} processors is no choice")
+	end 'counts'
+	return choices
+end 'choicesOf'
+
+test 'a seed draws the processors from the choices it is given, each of them, and nothing else of its search moves'
+	var drawn = Flags.filled(5, value: false)
+	let few = choicesOf([2 as Count, 3 as Count])
+	for seed in 0 upto 64 'seeds'
+		let narrowed = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: few)
+		let whole = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: ProcessorChoices.every())
+		table.setItemAt(drawn, at: narrowed.processors() as Count, value: true)
+		Expect.equal(narrowed.strategy.text(narrowed.knobs.preemption), expected: whole.strategy.text(whole.knobs.preemption))
+		Expect.equal(narrowed.knobs.text(), expected: whole.knobs.text())
+	end 'seeds'
+	Expect.isTrue(table.itemAt(drawn, at: 2) and table.itemAt(drawn, at: 3))
+	Expect.isFalse(table.itemAt(drawn, at: 1) or table.itemAt(drawn, at: 4))
+end 'a seed draws the processors from the choices it is given, each of them, and nothing else of its search moves'
+
+test 'a choice of processors is a count the model runs a process on, once'
+	var choices = ProcessorChoices.empty()
+	Expect.isTrue(choices.isEmpty())
+	Expect.isFalse(choices.add(0))
+	Expect.isFalse(choices.add(mostProcessors as Count + 1))
+	Expect.isTrue(choices.isEmpty())
+	Expect.isTrue(choices.add(4))
+	Expect.isFalse(choices.add(4))
+	Expect.isFalse(choices.isEmpty())
+end 'a choice of processors is a count the model runs a process on, once'
+
+test 'the harness of a seed is drawn from a stream apart from every stream of its search'
+	let streams = [strategyStream, scheduleStream, knobStream, clockStream, spuriousStream, signalDelayStream, processorStream]
+	Expect.isFalse(streams.contains(harnessStream))
+	for seed in 0 upto 64 'seeds'
+		var draws = harnessDraws(interp.seedOf(seed))
+		var again = interp.Rng.stream(interp.seedOf(seed), lo: harnessStream)
+		Expect.equal(draws.uint64(), expected: again.uint64())
+	end 'seeds'
+end 'the harness of a seed is drawn from a stream apart from every stream of its search'

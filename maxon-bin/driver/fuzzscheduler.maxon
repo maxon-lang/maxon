@@ -1,58 +1,12 @@
-// The scheduler lane of fuzz (`fuzz --scheduler`): the tests of the runtime that exercise its scheduler, run on the machine model
-// under the search that each seed of the run draws (model/search.maxon), and judged as the corpus judges its job of the model
-// (judgedModelRun, which counts any gap as a gap here). Each harness is built once for the run, and its calibration run, which
-// the search draws its change points over, made once, as `interp --model` makes it; each seed then runs the harness as the
-// ModelPlan that `interp --model --seed=N` makes runs it, under the run's hash pins, which the line of a failing seed
-// (modelReplayCommand) sets, so that line replays the run exactly. A run that is not over after its harness's steps ends as a
-// livelock, a finding of the search (ModelEnd.found) that fails the seed as a hang does.
-
-// livelockMultiple is how many times the steps of the longest run of a harness's baseline its limit allows. The baseline is a few
-// hundred seeds, so a run of another seed may take more than any of theirs: a livelock is a run that takes many times the most a
-// run of the harness takes, never one that takes a little more.
-let livelockMultiple = 4 as Count
-
-// SchedulerHarnessRow is a test of the runtime, below tests/runtime, that the lane runs, with the most steps that one run of it
-// took over its baseline, the seeds from 0 up of `fuzz --scheduler --count=200` (the lane prints it as the largest run of the
-// harness): the limit of its runs follows.
-type SchedulerHarnessRow
-	var name as String
-	var largestSteps as Count
-
-	static function make(name String, largestSteps Count) returns SchedulerHarnessRow
-		return SchedulerHarnessRow{name: name.clone(), largestSteps: largestSteps}
-	end 'make'
-
-	// stepLimit is the steps a run of the harness may take before it ends as a livelock.
-	function stepLimit() returns Count
-		return try largestSteps * livelockMultiple otherwise panic("fuzz: the step limit of a harness passes a word")
-	end 'stepLimit'
-end 'SchedulerHarnessRow'
-
-typealias SchedulerHarnessRows = Array with SchedulerHarnessRow
-
-// schedulerHarnesses are the tests of the runtime that the lane runs: the timers, the scheduler's queues, the event queue of the
-// green threads, the take of a green thread by the thread that idles the last processor, the deadline of an event wait, the cancel of a
-// loop's helpers, the semaphores and the close of a record that has users. A harness decides its verdict from the runtime's state and never
-// from an upper bound on elapsed time: a search's clock jumps and its starved threads make any such bound fail a run in which nothing was
-// lost.
-function schedulerHarnesses() returns SchedulerHarnessRows
-	return [SchedulerHarnessRow.make("green-timers", largestSteps: 632309), SchedulerHarnessRow.make("scheduler", largestSteps: 542089435), SchedulerHarnessRow.make("green-events", largestSteps: 206005), SchedulerHarnessRow.make("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", largestSteps: 103532), SchedulerHarnessRow.make("a-deadline-on-an-event-wait-is-never-lost", largestSteps: 11246079), SchedulerHarnessRow.make("a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop", largestSteps: 249567), SchedulerHarnessRow.make("a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race", largestSteps: 4096517), SchedulerHarnessRow.make("the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again", largestSteps: 1566493)] as SchedulerHarnessRows
-end 'schedulerHarnesses'
-
-let harnessFileSuffix = ".maxon"
-
-// harnessStepLimit is the steps that a run of the test of the runtime at file may take before it ends as a livelock: the limit of
-// its harness where it is one of the lane's, which `interp --model` has too, so that the replay of a seed of the lane ends where
-// the seed did; model.stepBound for any other test.
-function harnessStepLimit(file String) returns Count
-	if ast.lastComponent(project.parentDir(file)) == project.runtimeDirName 'runtime'
-		let name = ast.lastComponent(file)
-		for row in schedulerHarnesses() 'rows'
-			if name == "{row.name}{harnessFileSuffix}" then return row.stepLimit()
-		end 'rows'
-	end 'runtime'
-	return model.stepBound
-end 'harnessStepLimit'
+// The scheduler lane of fuzz (`fuzz --scheduler`): the tests of the runtime that exercise its scheduler, its harnesses, run on
+// the machine model under the search that each seed of the run draws (model/search.maxon), and judged as the corpus judges its job
+// of the model (judgedModelRun, which counts any gap as a gap here). The harnesses are the programs below tests/runtime that
+// carry the model-harness directive (ModelHarness), and each seed runs the one that it draws (drawnHarness). A harness is built
+// once for the run, and its calibration run, which the search draws its change points over, made once, as `interp --model` makes
+// it, when a seed first draws it; a seed then runs it as the ModelPlan that `interp --model --seed=N` makes runs it, under the
+// run's hash pins, which the line of a failing seed (modelReplayCommand) sets, so that line replays the run exactly. A run that is
+// not over after its harness's steps ends as a livelock, a finding of the search (ModelEnd.found) that fails the seed as a hang
+// does.
 
 // HarnessTally is what the runs of one harness came to.
 type HarnessTally
@@ -104,15 +58,6 @@ function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind,
 	return "seed {seed}: {harness}: {word}: {ended.replace("\n", with: " ")}; {schedule}; replay: {replay}{runtimeNote}"
 end 'schedulerFailureLine'
 
-// harnessPath is the path of the harness name of the lane in the corpus below tests.
-function harnessPath(tests String, name String) returns String
-	return FilePath.joinedSpelling(FilePath.joinedSpelling(tests, name: project.runtimeDirName), name: "{name}{harnessFileSuffix}")
-end 'harnessPath'
-
-// seedsPerBatch is how many seeds of a harness run at once, on as many processors as the process has: their lines and counts
-// are taken in the order of their seeds when the batch ends.
-let seedsPerBatch = 16 as Count
-
 // SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, and how it ended.
 type SeedRun
 	var kind as ModelVerdictKind
@@ -131,32 +76,35 @@ end 'SeedRun'
 
 typealias SeedRuns = Array with SeedRun
 
-// SchedulerHarness is a test of the runtime of the lane, built for the machine model once, with what every run of it shares.
-type SchedulerHarness
-	var name as String
+// unrunnable says why the harness at file cannot be run on the machine model, and is no harness.
+function unrunnable(file String, why String) returns Option with BuiltHarness
+	printError("fuzz: {file} cannot be run on the machine model: {why}\n")
+	return Option.none
+end 'unrunnable'
+
+// BuiltHarness is a harness built for the machine model once, with what every run of it shares.
+type BuiltHarness
 	var test as ModelTest
 	var plan as ModelPlan
-	var pins as HashPins
 
-	// built is the harness at path for the machine model and its calibration run, or none where it cannot be run at all, which
-	// it has said.
-	static function built(name String, path String, options FuzzOptions) returns Option with SchedulerHarness
+	// of is the harness at file built for the machine model and its calibration run, or none where it cannot be run at all,
+	// which it has said.
+	static function of(file String, options FuzzOptions) returns Option with BuiltHarness
 		var errs = diag.ErrorList.create(0)
-		let loaded = ModelTest.load(path, given: nativeBase(options), errs: errs)
-		if not loaded.isSome() 'unloaded'
-			printError("fuzz: {path} cannot be run on the machine model: {joinErrors(errs)}\n")
-			return Option.none
-		end 'unloaded'
-		let test = loaded.unwrap()
+		var test as ModelTest
+		match consumes ModelTest.load(file, given: nativeBase(options), errs: errs) 'loaded'
+			loaded(read) then test = read
+			broken then return unrunnable(file, why: joinErrors(errs))
+			refused(reason) then return unrunnable(file, why: reason)
+		end 'loaded'
 		let plan = test.planned(options.pins, searched: true)
 		if not plan.isSome() 'unplanned'
-			printError("fuzz: the environment of {path} cannot be read\n")
+			printError("fuzz: the environment of {file} cannot be read\n")
 			return Option.none
 		end 'unplanned'
-		return Option.some(SchedulerHarness{name: name.clone(), test: test, plan: plan.unwrap(), pins: options.pins.clone()})
-	end 'built'
+		return Option.some(BuiltHarness{test: test, plan: plan.unwrap()})
+	end 'of'
 
-	// run is the run of the harness under the search of seed, judged: a gap fails it, whatever its directives say.
 	function run(seed Count) returns SeedRun
 		let started = Clock.nowNanos() as Count
 		let outcome = plan.run(test.program, seed: seed)
@@ -166,39 +114,172 @@ type SchedulerHarness
 		if verdict.kind == ModelVerdictKind.failed and modelStatusOf(outcome.ending).isSome() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
 		return SeedRun.make(verdict.kind, steps: outcome.steps, nanos: nanos, ended: ended)
 	end 'run'
+end 'BuiltHarness'
+
+// SchedulerHarness is a test of the runtime that the lane runs, named by its place below tests/runtime without its extension,
+// with what its directive says; built once a seed has drawn it; and the counts of its runs.
+type SchedulerHarness
+	var name as String
+	var file as String
+	var directive as ModelHarness
+	var built as Option with BuiltHarness
+	var tally as HarnessTally
+
+	static function make(consumes name String, consumes file String, consumes directive ModelHarness) returns SchedulerHarness
+		return SchedulerHarness{name: name, file: file, directive: directive, built: Option.none, tally: HarnessTally.new()}
+	end 'make'
+
+	// run is the run of the harness under the search of seed, judged: a gap fails it, whatever its directives say.
+	function run(seed Count) returns SeedRun
+		return match built 'built'
+			some(ready) gives ready.run(seed)
+			none gives panic("fuzz: {name} runs a seed before it is built")
+		end 'built'
+	end 'run'
 
 	// failureLine is the line of the seed whose run was run, with runtimeNote at its end.
-	function failureLine(seed Count, run SeedRun, runtimeNote String) returns String
-		return schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: plan.schedule.text(interp.seedOf(seed)), replay: modelReplayCommand(test.file, pins: pins, seed: Option.some(seed)), runtimeNote: runtimeNote)
+	function failureLine(seed Count, run SeedRun, pins HashPins, runtimeNote String) returns String
+		return match built 'built'
+			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: modelReplayCommand(ready.test.file, pins: pins, seed: Option.some(seed)), runtimeNote: runtimeNote)
+			none gives panic("fuzz: {name} failed a seed before it was built")
+		end 'built'
 	end 'failureLine'
 end 'SchedulerHarness'
 
-// searchedHarness runs the harness under the search of each seed from the options' first, count of them, a batch at a time, and
-// prints the line of each seed whose run did not pass, in the order of the seeds, each ending with runtimeNote.
-function searchedHarness(harness SchedulerHarness, options FuzzOptions, runtimeNote String) returns HarnessTally
-	var tally = HarnessTally.new()
+typealias SchedulerHarnesses = Array with SchedulerHarness
+
+// wholePercent is the share that the harnesses of the lane have between them.
+let wholePercent = 100 as Count
+
+// harnessSetFault is why the shares of harnesses leave a seed no harness or a harness no seed, or none.
+function harnessSetFault(harnesses SchedulerHarnesses) returns Option with String
+	if harnesses.isEmpty() then return Option.some("no program below {project.testsDirName}/{project.runtimeDirName} carries a `{modelHarnessPrefix}` line, so the lane has nothing to run: mark a test of the runtime")
+	var shared = 0 as Count
+	var sharing = ast.StringList.create(0)
+	var unshared = ast.StringList.create(0)
+	for harness in harnesses 'harnesses'
+		if harness.directive.share.isSome() 'taken'
+			let share = harness.directive.share.clone().unwrap()
+			shared = try shared + share as Count otherwise panic("fuzz: the shares pass a word")
+			sharing.push("{harness.name} (share {share})")
+		end 'taken' else 'rest'
+			unshared.push(harness.name.clone())
+		end 'rest'
+	end 'harnesses'
+	let listed = sharing.joined(separator: ", ")
+	if shared > wholePercent then return Option.some("the shares of the harnesses sum to {shared} percent, past {wholePercent}: lower one of {listed}")
+	if unshared.isEmpty() and shared < wholePercent then return Option.some("every harness has a share and they sum to {shared} percent, short of {wholePercent}: raise one of {listed}, or take the share off one")
+	if not unshared.isEmpty() and shared == wholePercent then return Option.some("the shares sum to {wholePercent} percent, which leaves no seed for {unshared.joined(separator: ", ")}: lower one of {listed}")
+	return Option.none
+end 'harnessSetFault'
+
+// drawnHarness is the place in harnesses, which have no harnessSetFault, of the one that seed runs: a harness with a share has
+// that percent of the seeds, and those without one have the rest in equal parts.
+function drawnHarness(harnesses SchedulerHarnesses, seed Count) returns Count
+	var draws = model.harnessDraws(interp.seedOf(seed))
+	var at = draws.intN(wholePercent)
+	var unshared = project.CountList.create(0)
+	var place = 0 as Count
+	for harness in harnesses 'harnesses'
+		if harness.directive.share.isSome() 'taken'
+			let share = harness.directive.share.clone().unwrap() as Count
+			if at < share then return place
+			at = at - share
+		end 'taken' else 'rest'
+			unshared.push(place)
+		end 'rest'
+		place = table.successor(place)
+	end 'harnesses'
+	if unshared.isEmpty() then panic("fuzz: seed {seed} draws no harness of a set whose shares are short of the whole")
+	return table.itemAt(unshared, at: draws.intN(unshared.count()))
+end 'drawnHarness'
+
+// FoundHarnesses are the harnesses of a checkout's tests, or why the lane cannot take them.
+union FoundHarnesses
+	found(harnesses SchedulerHarnesses)
+	refused(reason String)
+end 'FoundHarnesses'
+
+// foundHarnesses are the programs that the corpus walks below the runtime directory of tests and that carry the model-harness
+// directive, in the order of their names, which no host's spelling of a path changes. A program whose directives are refused
+// refuses them all: it may be a harness.
+function foundHarnesses(tests String) returns FoundHarnesses
+	let runtimeDir = FilePath.joinedSpelling(tests, name: project.runtimeDirName)
+	var errs = diag.ErrorList.create(0)
+	var files = corpusProgramsOf(runtimeDir, root: tests, includesBenchmarks: false, errs: errs)
+	if errs.count() > 0 then return FoundHarnesses.refused(joinErrors(errs))
+	files.sort()
+	var harnesses = SchedulerHarnesses.create(0)
+	var refusals = ast.StringList.create(0)
+	for file in files 'files'
+		if not project.endsWithMaxon(file) then continue 'files'
+		let expect = readExpectation(file, errs: errs)
+		if errs.count() > 0 then return FoundHarnesses.refused(joinErrors(errs))
+		refusals.append(expect.refusals.clone())
+		if not expect.modelHarness.isSome() then continue 'files'
+		let below = match consumes project.placeBelow(file, dir: runtimeDir) 'below'
+			some(rest) gives rest
+			none gives panic("fuzz: the walk of {runtimeDir} gave {file}, which is not below it")
+		end 'below'
+		harnesses.push(SchedulerHarness.make(withoutSuffix(FilePath.toSlash(below), suffix: sourceExtension).clone(), file: file.clone(), directive: expect.modelHarness.clone().unwrap()))
+	end 'files'
+	if not refusals.isEmpty() then return FoundHarnesses.refused(refusals.joined(separator: newlineText))
+	let fault = harnessSetFault(harnesses)
+	if fault.isSome() then return FoundHarnesses.refused(fault.unwrap())
+	harnesses.sortBy(function(a SchedulerHarness, b SchedulerHarness) gives a.name.compare(b.name))
+	return FoundHarnesses.found(harnesses)
+end 'foundHarnesses'
+
+// seedsPerBatch is how many seeds run at once, on as many processors as the process has: their lines and counts are taken in the
+// order of their seeds when the batch ends. A batch ends when its last run does, and a run of one harness takes a thousand times
+// that of another, so it holds many more seeds than there are processors.
+let seedsPerBatch = 256 as Count
+
+// searchedSeeds runs each seed of the options', a batch at a time, on the harness it draws, building a harness when a seed first
+// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with runtimeNote. It
+// is false where a harness cannot be built, which it has said.
+function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, runtimeNote String) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var first = options.first
 	while first < last 'batches'
 		var size = seedsPerBatch
 		if last - first < size then size = last - first
+		var drawn = project.CountList.create(0)
+		for i in 0 upto size 'draws'
+			drawn.push(drawnHarness(harnesses, seed: try first + i otherwise panic("fuzz: the seeds pass the largest number")))
+		end 'draws'
+		var place = 0 as Count
+		for mutates harness in harnesses 'builds'
+			if drawn.contains(place) and not harness.built.isSome() 'first'
+				harness.built = BuiltHarness.of(harness.file, options: options)
+				if not harness.built.isSome() then return false
+			end 'first'
+			place = table.successor(place)
+		end 'builds'
 		var runs = SeedRuns.filled(size, value: SeedRun.waiting())
 		parallel (i, out) in runs.enumerated() 'seeds'
+			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
 			out = harness.run(try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number"))
 		end 'seeds'
-		var seed = first
-		for run in runs 'runs'
-			tally.add(run.kind, steps: run.steps, nanos: run.nanos)
-			if run.kind != ModelVerdictKind.passed then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
-			seed = table.successor(seed)
+		for (i, run) in runs.enumerated() 'runs'
+			if run.kind == ModelVerdictKind.passed then continue 'runs'
+			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
+			print("{harness.failureLine(try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number"), run: run, pins: options.pins, runtimeNote: runtimeNote)}\n")
 		end 'runs'
+		var tallied = 0 as Count
+		for mutates harness in harnesses 'tallies'
+			for (i, run) in runs.enumerated() 'own'
+				if table.itemAt(drawn, at: i as Count) == tallied then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos)
+			end 'own'
+			tallied = table.successor(tallied)
+		end 'tallies'
 		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
 	end 'batches'
-	return tally
-end 'searchedHarness'
+	return true
+end 'searchedSeeds'
 
-// schedulerLane runs every harness of the lane under the search of each seed and prints each harness's counts. It fails when any
-// run of any harness is a failure or a gap, and with fuzzFailedExitCode where a harness cannot be run at all.
+// schedulerLane runs each seed on the harness it draws, under the search of the seed, and prints each harness's counts. It fails
+// when any run is a failure or a gap, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
 function schedulerLane(options FuzzOptions) returns ExitCode
 	let tests = options.base.home.tests.clone()
 	if not tests.isSome() 'untested'
@@ -206,13 +287,16 @@ function schedulerLane(options FuzzOptions) returns ExitCode
 		return fuzzFailedExitCode
 	end 'untested'
 	let runtimeNote = runtimeNoteSuffix(options.base.home)
+	var harnesses as SchedulerHarnesses
+	match consumes foundHarnesses(tests.unwrap()) 'found'
+		found(read) then harnesses = read
+		refused(reason) then return printedRefusal(reason, code: fuzzFailedExitCode)
+	end 'found'
+	if not searchedSeeds(harnesses, options: options, runtimeNote: runtimeNote) then return fuzzFailedExitCode
 	var failed = false
-	for row in schedulerHarnesses() 'harnesses'
-		let built = SchedulerHarness.built(row.name, path: harnessPath(tests.clone().unwrap(), name: row.name), options: options)
-		if not built.isSome() then return fuzzFailedExitCode
-		let tally = searchedHarness(built.unwrap(), options: options, runtimeNote: runtimeNote)
-		print("{tally.summary(row.name, limit: row.stepLimit())}\n")
-		if tally.failed() then failed = true
+	for harness in harnesses 'harnesses'
+		print("{harness.tally.summary(harness.name, limit: harness.directive.stepLimit())}\n")
+		if harness.tally.failed() then failed = true
 	end 'harnesses'
 	if failed then return diagnosticsExitCode
 	return 0

@@ -27,9 +27,15 @@ end 'a model-gap directive names the kind of gap that the run on the machine mod
 
 test 'a model-gap directive is refused in a program that is no test of the runtime'
 	var expect = expectationOfLine("// model-gap: files")
-	refuseModelGap(expect, file: "tests/run/p.maxon")
+	refuseModelDirectives(expect, file: "tests/run/p.maxon")
 	requireRefusal(expect, fragments: fragmentsOf("tests/run/p.maxon", second: "directive of the tests of the runtime"), what: "a model-gap in another tier")
 end 'a model-gap directive is refused in a program that is no test of the runtime'
+
+test 'a model-harness directive is refused in a program that is no test of the runtime'
+	var expect = expectationOfLine("// model-harness: processors 1 2")
+	refuseModelDirectives(expect, file: "tests/run/p.maxon")
+	requireRefusal(expect, fragments: fragmentsOf("tests/run/p.maxon: // model-harness:", second: "directive of the tests of the runtime"), what: "a model-harness in another tier")
+end 'a model-harness directive is refused in a program that is no test of the runtime'
 
 test 'a run on the machine model is judged as the native run is, by its output and its exit code'
 	let expect = expectationOfLine("//> one")
@@ -122,6 +128,25 @@ test 'the plan of a run on the machine model gives the program the file as its a
 	let searched = ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: true)
 	if not searched.isSome() or searched.unwrap().args.get(0) != file then panic("modelcorpus: the plan of a searched run differs in its arguments")
 end 'the plan of a run on the machine model gives the program the file as its argument, the text of its stdin directive and the environment of the pins'
+
+test 'the plan of a run on the machine model takes its step limit and its processors from the model-harness directive'
+	let file = runtimeTestFile(schedulerFreeTest)
+	let expect = expectationOfLine("// model-harness: processors 3, steps 500000")
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let program = modelProgramAt(file)
+	for searched in [false, true] 'both'
+		let planned = ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
+		if not planned.isSome() then panic("modelcorpus: the environment of the test's process cannot be read")
+		let plan = planned.unwrap()
+		if plan.steps != 500000 * livelockMultiple then panic("modelcorpus: the steps of a run of a harness are {plan.steps}")
+		if searched 'search'
+			for seed in 0 upto 32 'seeds'
+				let search = plan.schedule.text(interp.seedOf(seed))
+				if not search.contains("processors 3,") then panic("modelcorpus: a harness of 3 processors runs under {search}")
+			end 'seeds'
+		end 'search'
+	end 'both'
+end 'the plan of a run on the machine model takes its step limit and its processors from the model-harness directive'
 
 test 'the environment of a run on the machine model is the process own with the run pins set, as a native run gives it'
 	let inherited = ["PATH=/bin", "MAXON_HASH_SEED=old", "HOME=/h"]
