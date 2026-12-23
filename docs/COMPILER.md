@@ -3548,7 +3548,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   has no span, so it is the code of the statement around it, maxon's rule: in a block that no code falls into, the code of the
   block's first span, or in a block with none, such as the copies on an edge, of the statement whose branch enters it.
 - **Rows.** The encoders note a row where the span of the code changes (`CodeUnit.noteSpan`); the function's first row is at
-  its start, so its prologue is its first statement's code. The link places each unit's rows with its live sections
+  its start, so its prologue is its first statement's code; where the first code is an inlined copy, a row of the call that
+  the copy stands for covers what comes before it, so a copy begins no earlier than its own code. The link places each
+  unit's rows with its live sections
   (`describeLines`), and the sidecar writer places each span in its file by the module's line starts (`sidecarBytes`). A row
   whose span is not its own code's but that of the statement whose branch enters it (the copies of an edge, or code after a
   jump table with no span) continues that statement (`CodeUnit.lineContinues`) and is no line entry, so a breakpoint on the
@@ -3861,7 +3863,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     `main`, `*0x<offset>` or a function's name (its symbol, the symbol past its module such as `Pair.make`, its last name, or a
     prefix, the first that answers; several are `ambiguous` with the candidates, none `no-match`); a line arms its
     `line-entry` rows, past the prologue of a function whose first row it is, and a function the inliner copied into its
-    callers every copy's start; code of the runtime or that the compiler synthesized is refused `inside-runtime-symbol`.
+    callers every copy's start, where the first code of the copy or of one inside it is; code of the runtime or that the
+    compiler synthesized is refused `inside-runtime-symbol`.
     Every refused breakpoint is a `breakpoint` event with `action` `refused` and a `reason`. An address outside the code is
     `out-of-text`; one that does not start an instruction is `not-an-instruction-start`, one in the jump table after an
     indexed jump `inside-jump-table`, and one whose instruction cannot be decoded `unclassified`, each with the
@@ -3898,7 +3901,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     frame. A motion clears the selection, and DAP's `stepOut`, which names a thread, selects frame 0 before its `finish`. A stop where inlined copies begin may hide their frames: it carries how many it hides (`hidden`), and
     shows the call line, in the frame of the caller, of the innermost copy it does not hide; the backtrace, `frame` numbering,
     `locals`, `print`, a condition's scope and a walk's start all go by the frames it shows. A breakpoint on a line hides the
-    copies that its row's call begins (the fewest of those that fired), a function breakpoint, a pause and a fault none, and a
+    copies that its row's call begins, one moved past a function's prologue and a function breakpoint the copies that begin
+    where it is armed, and a breakpoint on a copy's function those inside that copy (the fewest of those that fired), so each
+    stop shows the function or line it names; a pause and a fault hide none, and a
     walk that lands in its own frame hides the copies deeper than its start, one that lands in another frame every copy that
     begins there. `step` where frames are hidden shows the innermost of them without running the program, a stop of reason
     `step` (gdb's way into an inlined call), or, where that copy is the runtime's, runs over it as `next`; `next` and `until`

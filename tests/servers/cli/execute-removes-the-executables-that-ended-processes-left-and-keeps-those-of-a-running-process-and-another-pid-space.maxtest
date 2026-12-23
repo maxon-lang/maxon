@@ -2,9 +2,41 @@ let ExecuteSweepCaseDirName = "cli-execute-removes-the-executables-that-ended-pr
 
 let ExecutablePrefix = "minimaxon-execute-"
 
+// The compiler's folder of the temporary area, where `execute` builds.
+let ExecuteTemporaryFolderName = "minimaxon"
+
+// plantedStaged makes an entry of the staging directory of output as the process with id pid left it in a delivery that never
+// ended, holding a staged file, and is that file.
+function plantedStaged(entry FilePath) returns FilePath
+	try Directory.createAll(entry) otherwise panic("the gate could not run — could not make {entry.path}.")
+	let file = entry.join("staged")
+	harness.writeStagedFile(file, content: "staged by a delivery")
+	return file
+end 'plantedStaged'
+
 test 'an execute removes the executables that ended processes left and keeps those of a running process and of another pid space'
 	let staged = harness.CommandCase.stagedProgram(ExecuteSweepCaseDirName, program: harness.helloProgram())
 	let ran = try staged.runBesideLeftEntries([harness.ExecuteCommandName, harness.StagedProgramFileName], prefix: ExecutablePrefix, tail: "-left{harness.executableSuffix()}", what: "executable")
 	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{harness.HelloGreeting}\n", message: "`maxon execute {harness.StagedProgramFileName}` did not run its program. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
 	staged.discard()
 end 'an execute removes the executables that ended processes left and keeps those of a running process and of another pid space'
+
+test 'an execute removes what the deliveries of ended processes left staged, and keeps that of a running process and of another pid space'
+	let staged = harness.CommandCase.stagedProgram("{ExecuteSweepCaseDirName}-staged", program: harness.helloProgram())
+	let folder = harness.stagingDir("{staged.temporaryArea.join(ExecuteTemporaryFolderName).path}")
+	let shared = folder.join("{ExecutablePrefix}shared")
+	let alone = folder.join("{ExecutablePrefix}alone")
+	let gone = plantedStaged(harness.stagingEntryOf(shared, pid: harness.EndedProcessId))
+	let running = plantedStaged(harness.stagingEntryOf(shared, pid: Process.id()))
+	let foreign = plantedStaged(harness.foreignStagingEntryOf(shared, pid: harness.EndedProcessId))
+	_ = plantedStaged(harness.stagingEntryOf(alone, pid: harness.EndedProcessId))
+	let ran = staged.run([harness.ExecuteCommandName, harness.StagedProgramFileName])
+	let command = "`maxon execute {harness.StagedProgramFileName}`"
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{command} did not succeed. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: "", message: "{command} wrote on standard error")
+	try Expect.isFalse(File.exists(gone), message: "{command} left {gone.path}, which the delivery of an ended process staged")
+	try Expect.isFalse(Directory.isDirectory(harness.stagingDirectoryOf(alone)), message: "{command} left the staging directory {harness.stagingDirectoryOf(alone).path}, which held what ended processes staged alone")
+	try Expect.isTrue(File.exists(running), message: "{command} removed {running.path}, which a process that runs staged")
+	try Expect.isTrue(File.exists(foreign), message: "{command} removed {foreign.path}, which a process of another pid space staged")
+	staged.discard()
+end 'an execute removes what the deliveries of ended processes left staged, and keeps that of a running process and of another pid space'

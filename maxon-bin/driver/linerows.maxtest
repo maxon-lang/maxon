@@ -66,6 +66,33 @@ test 'a parallel loop s chunk shows a local of the function around it past a blo
 	panic("held is in no place at the chunk's statement after its block, at {at}")
 end 'a parallel loop s chunk shows a local of the function around it past a block of its body'
 
+// framedProgram keeps a body for fingerprint, which is called through a value. It has a frame, and its first statement is
+// a copy of the library's String.hash.
+let framedProgram = "typealias Fingerprint = function(String) returns HashValue\n\nfunction fingerprint(s String) returns HashValue\n\treturn s.hash()\nend 'fingerprint'\n\nfunction applied(op Fingerprint, s String) returns HashValue\n\treturn op(s)\nend 'applied'\n\nfunction main() returns ExitCode\n\tfor arg in CommandLine.args() 'args'\n\t\tprint(\"\{applied(fingerprint, s: arg)\}\\n\")\n\tend 'args'\n\treturn 0\nend 'main'\n"
+
+test 'the prologue of a function that begins with an inlined call is in no copy'
+	let reader = builtSidecar(framedProgram, of: "framed", coverage: false, target: ast.Target.linuxX64())
+	let (f, start) = sidecarFunction(reader, name: "export::fingerprint")
+	let finish = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
+	let prologue = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
+	if prologue == 0 then panic("the program no longer shows the case: fingerprint has no prologue")
+	for r in 0 upto reader.rangeCount() 'ranges'
+		let from = reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeCodeStart) as Count
+		if from < start or from >= finish then continue 'ranges'
+		if from < start + prologue then panic("the prologue of fingerprint is in an inlined call, which nothing has made there: a copy's code starts at {from}, and the function at {start}")
+		return
+	end 'ranges'
+	panic("the program no longer shows the case: fingerprint holds no inlined code")
+end 'the prologue of a function that begins with an inlined call is in no copy'
+
+// sidecarFunction is the index of the function of the sidecar whose link name is name, and where its code starts.
+function sidecarFunction(reader mxdbg.MxdbgReader, name String) returns (Count, Count)
+	for f in 0 upto reader.functionCount() 'functions'
+		if reader.nameOf(reader.funcs, i: f) == name then return (f, reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+	end 'functions'
+	panic("the sidecar has no function {name}")
+end 'sidecarFunction'
+
 // lineEntries is how many places of program, built as of, a breakpoint on line plants at: the line entry rows of the line.
 function lineEntries(reader mxdbg.MxdbgReader, of String, line Count) returns Count
 	var entries = 0 as Count

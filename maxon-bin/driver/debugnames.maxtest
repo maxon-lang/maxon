@@ -31,3 +31,20 @@ test 'a name of the debug stream is no longer than its table counts'
 	end 'longer'
 	requireUncounted("long.maxon", names: [name], said: "a name has at most 65535")
 end 'a name of the debug stream is no longer than its table counts'
+
+// firstCodeInlinedProgram keeps a body for number, which is called through a value. It has no parameter and no frame, so
+// its first byte is code of the copy of the library's hash.
+let firstCodeInlinedProgram = "typealias Count = int(0 to 100)\n\ntypealias Made = function() returns HashValue\n\nfunction number() returns HashValue\n\tlet held = 3 as Count\n\treturn held.hash()\nend 'number'\n\nfunction applied(op Made) returns HashValue\n\treturn op()\nend 'applied'\n\nfunction main() returns ExitCode\n\tfor arg in CommandLine.args() 'args'\n\t\tprint(\"\{arg\} \{applied(number)\}\\n\")\n\tend 'args'\n\treturn 0\nend 'main'\n"
+
+test 'a function that begins with an inlined call of the library is the program s own'
+	let reader = builtSidecar(firstCodeInlinedProgram, of: "firstinlined", coverage: false, target: ast.Target.linuxX64())
+	let (f, start) = sidecarFunction(reader, name: "export::number")
+	let site = match consumes reader.siteAt(start) 'site'
+		some(s) gives s
+		none gives panic("the program no longer shows the case: number does not begin in inlined code")
+	end 'site'
+	let copied = mxdbg.mxdbgOriginName(reader.word(reader.sites, i: site, field: mxdbg.MxdbgInlineSiteOrigin))
+	if copied != "library" then panic("the program no longer shows the case: number begins in code of origin {copied}")
+	let origin = mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin))
+	if origin != "authored" then panic("number, the program's own function, has the origin {origin}")
+end 'a function that begins with an inlined call of the library is the program s own'

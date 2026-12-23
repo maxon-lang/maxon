@@ -1,0 +1,38 @@
+let InlinedEntryCaseDirName = "cli-debug-a-function-that-begins-with-an-inlined-call"
+
+// same and number keep no frame and fingerprint keeps one, all reached through a value. number takes nothing, so the copy of
+// hash is its first byte. spoken takes nothing and keeps a frame, so the copy starts right past its prologue. wrapper is
+// copied into main with no code of its own around its copy of hash.
+let InlinedEntryProgramSource = "typealias Count = int(0 to 100)\n\ntypealias Hashed = function(Count) returns HashValue\n\ntypealias Fingerprint = function(String) returns HashValue\n\ntypealias Made = function() returns HashValue\n\nfunction number() returns HashValue\n\tlet held = 3 as Count\n\treturn held.hash()\nend 'number'\n\nfunction made(op Made) returns HashValue\n\treturn op()\nend 'made'\n\nfunction spoken() returns HashValue\n\tlet kept = 4 as Count\n\tlet digest = kept.hash()\n\tprint(\"spoken\\n\")\n\treturn digest\nend 'spoken'\n\nfunction same(c Count) returns HashValue\n\treturn c.hash()\nend 'same'\n\nfunction fingerprint(s String) returns HashValue\n\treturn s.hash()\nend 'fingerprint'\n\nfunction wrapper(text String) returns HashValue\n\treturn text.hash()\nend 'wrapper'\n\nfunction applied(op Fingerprint, s String) returns HashValue\n\treturn op(s)\nend 'applied'\n\nfunction counted(op Hashed, c Count) returns HashValue\n\treturn op(c)\nend 'counted'\n\nfunction main() returns ExitCode\n\tlet word = \"word \{CommandLine.args().count()\}\"\n\tlet first = applied(fingerprint, s: word)\n\tlet second = counted(same, c: 3)\n\tlet third = wrapper(word)\n\tlet fourth = made(number)\n\tlet fifth = made(spoken)\n\tprint(\"\{first\} \{second\} \{third\} \{fourth\} \{fifth\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a breakpoint or a step into a function that begins with an inlined call stops at its own line'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(InlinedEntryCaseDirName, source: InlinedEntryProgramSource)
+	let fingerprinted = sourceLineStarting(InlinedEntryProgramSource, text: "return s.hash()")
+	let samed = sourceLineStarting(InlinedEntryProgramSource, text: "return c.hash()")
+	let wrapped = sourceLineStarting(InlinedEntryProgramSource, text: "return text.hash()")
+	let numbered = sourceLineStarting(InlinedEntryProgramSource, text: "return held.hash()")
+	let spokenAt = sourceLineStarting(InlinedEntryProgramSource, text: "kept.hash()")
+	let named = inlinedEntrySession(executable, commands: "break fingerprint;break same;break wrapper;break number;break spoken;run;continue;continue;continue;continue")
+	for (name, line) in [("fingerprint", fingerprinted), ("same", samed), ("wrapper", wrapped), ("number", numbered), ("spoken", spokenAt)] 'functions'
+		let place = "\"function\":\"export::{name}\",\"file\":\"main.maxon\",\"line\":{line},"
+		try Expect.isTrue(named.contains("\"action\":\"set\",{place}"), message: "`break {name}` is set at line {line} of its own: {named}")
+		try Expect.isTrue(named.contains("\"reason\":\"breakpoint\",{place}"), message: "the program stops in {name} at line {line}: {named}")
+	end 'functions'
+	for (name, line) in [("fingerprint", fingerprinted), ("spoken", spokenAt)] 'lines'
+		let byLine = inlinedEntrySession(executable, commands: "break main.maxon:{line};run")
+		let lined = "\"function\":\"export::{name}\",\"file\":\"main.maxon\",\"line\":{line},"
+		try Expect.isTrue(byLine.contains("\"action\":\"set\",{lined}"), message: "a breakpoint on line {line} is in {name}: {byLine}")
+		try Expect.isTrue(byLine.contains("\"reason\":\"breakpoint\",{lined}"), message: "the program stops on line {line}, in {name}: {byLine}")
+	end 'lines'
+	let stepped = inlinedEntrySession(executable, commands: "break applied;run;step")
+	try Expect.isTrue(stepped.contains("\"reason\":\"step\",\"function\":\"export::fingerprint\",\"file\":\"main.maxon\",\"line\":{fingerprinted},"), message: "`step` enters fingerprint at its own line: {stepped}")
+	harness.discardStagedDir(harness.testScratchDir().join(InlinedEntryCaseDirName))
+end 'a breakpoint or a step into a function that begins with an inlined call stops at its own line'
+
+// inlinedEntrySession is what a batch session of commands over executable writes.
+function inlinedEntrySession(executable FilePath, commands String) returns String throws TestFailure
+	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()].clone(), staged: harness.testScratchDir())
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	return ran.stdout.clone()
+end 'inlinedEntrySession'
