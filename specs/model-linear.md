@@ -26879,7 +26879,7 @@ end 'Cell'
 function main() returns ExitCode
 	let c = spawn Cell.create(spawn Quiet.create())
 	try c.ping() otherwise ignore
-	c.shutdown()
+	c.stop()
 	sleep(20)
 	print("done\n")
 	return 0
@@ -26932,7 +26932,7 @@ type Crew
 	end 'make'
 
 	function done(consumes self)
-		self.worker.shutdown()
+		self.worker.stop()
 	end 'done'
 end 'Crew'
 
@@ -27005,7 +27005,7 @@ type Crew
 	end 'make'
 
 	function done(consumes self)
-		self.worker.shutdown()
+		self.worker.stop()
 	end 'done'
 end 'Crew'
 
@@ -27111,7 +27111,7 @@ type Crew
 	end 'make'
 
 	function done(consumes self)
-		self.worker.shutdown()
+		self.worker.stop()
 	end 'done'
 end 'Crew'
 
@@ -27198,7 +27198,7 @@ function main() returns ExitCode
 	let q = spawn Quiet.create()
 	let f = function() gives q.handle
 	let h = f()
-	h.shutdown()
+	h.requestStop()
 	print("done\n")
 	return 0
 end 'main'
@@ -27241,7 +27241,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.an-owner-is-not-discarded-by-an-underscore.maxon:26:2: '_ =' would drop this 'Quiet.owner', which is or holds the owner of a service, and an owner ends its service and is never dropped; only a spawn discarded itself, '_ = spawn W.f()', is ended so, by a shutdown once it has run what it was sent: bind the value and end the owner with 'wait()', 'shutdown()' or 'stopNow()'
+error E3919: specs/model-linear/error.an-owner-is-not-discarded-by-an-underscore.maxon:26:2: '_ =' would drop this 'Quiet.owner', which is or holds the owner of a service, and an owner ends its service and is never dropped; a one-shot discards the spawn itself, '_ = spawn W.f()', which stops the service as soon as it is made: bind the value and end the owner with 'stop()'
 ```
 
 <!-- test: error.a-call-that-returns-an-owner-as-a-statement-is-refused -->
@@ -27278,7 +27278,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.a-call-that-returns-an-owner-as-a-statement-is-refused.maxon:26:2: this value is dropped when the statement ends, because nothing takes it, but 'Quiet.owner' cannot be dropped ('Quiet.owner' is the owner of a service, the one value that ends it); end the owner with 'wait()', 'shutdown()' or 'stopNow()', or move it on
+error E3919: specs/model-linear/error.a-call-that-returns-an-owner-as-a-statement-is-refused.maxon:26:2: this value is dropped when the statement ends, because nothing takes it, but 'Quiet.owner' cannot be dropped ('Quiet.owner' is the owner of a service, the one value that ends it); end the owner with 'stop()', or move it on
 ```
 
 <!-- test: error.a-tuple-pattern-that-discards-an-owner-is-refused -->
@@ -27449,7 +27449,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused.maxon:23:3: 'self' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-linear/error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused.maxon:23:3: 'self' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused -->
@@ -27489,7 +27489,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused.maxon:22:11: 'self' still holds the owner of a service when its scope ends, which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-linear/error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused.maxon:22:11: 'self' still holds the owner of a service when its scope ends, which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: error.a-message-that-throws-an-error-holding-an-owner-is-refused -->
@@ -27585,7 +27585,7 @@ typealias Cells = Cell with Quiet.owner
 function main() returns ExitCode
 	let c = spawn Cells.create()
 	try c.ping() otherwise ignore
-	c.shutdown()
+	c.stop()
 	sleep(20)
 	print("done\n")
 	return 0

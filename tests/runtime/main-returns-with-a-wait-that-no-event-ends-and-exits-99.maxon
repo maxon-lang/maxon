@@ -1,0 +1,31 @@
+// The drain's end, case (b): a one-shot service's factory waits for an event that never comes, and main returns without waiting for
+// it: a green thread that main starts makes the one-shot and waits for its end. The end is decided at once with both live, the
+// same way every time, and the executable names two live behaviours or green threads on standard error and exits with 99, as a
+// leak does.
+// with: runtime/calls
+// with: runtime/drains
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 2
+service Waiter drains
+	static function acceptNobody(entry Count) returns Self
+		_ = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
+		panic("the wait ended with no event")
+	end 'acceptNobody'
+end 'Waiter'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = startParty(__Raw.codeAddress("waitsForWaiter"), argument: eventUserNew())
+	// The thread that waits in the event queue.
+	awaitPlaced(scheduler, watching: 1)
+	return 0
+end 'main'
+
+// waitsForWaiter is the task that makes the one-shot and waits for its end.
+function waitsForWaiter(g Count) returns Count
+	_ = spawn Waiter.acceptNobody(greenArgument(g, index: 0))
+	return 0
+end 'waitsForWaiter'
+
+// unsupported-targets: wasm32-wasi

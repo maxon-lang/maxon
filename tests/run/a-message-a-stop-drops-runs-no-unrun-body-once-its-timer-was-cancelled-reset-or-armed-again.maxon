@@ -1,0 +1,68 @@
+// Fires of four timers queue behind a message that cancels, resets and arms again three of them, which the stop drops: its
+// unrun body runs first, so those three fires are taken back and run no body, and the fourth runs its own.
+//> taken back
+//> tick unrun 4
+//> finish
+//> main: end
+typealias Ids = int(0 to 1000)
+
+typealias Timers = Array with Timer
+
+let LongMs = 10000
+
+service Ticker discards implements Ends
+	var timers as Timers
+
+	static function create() returns Self
+		return Self{timers: Timers.create(0)}
+	end 'create'
+
+	export function block(mutates self) returns bool
+		try self.handle.takeBack() otherwise panic("a running service takes the send")
+		for k in 0 upto 4 'arm'
+			let id = (4 - k) as Ids
+			self.timers.push(Timer.notifyAfter(1, message: self.handle.post(Ticker.Message.tick(id))))
+		end 'arm'
+		sleep(100)
+		self.handle.requestStop()
+		return true
+	end 'block'
+
+	// takeBack is queued ahead of the fires: its unrun body cancels the first timer, resets the second and arms the third again.
+	export function takeBack(mutates self)
+		print("handled\n")
+	end 'takeBack' unrun 'taken'
+		let first = try self.timers.pop() otherwise panic("four timers are armed")
+		first.cancel()
+		if (try self.timers.get(2) otherwise panic("three timers are left")).reset(LongMs) then print("the second had not fired\n")
+		(try self.timers.get(1) otherwise panic("three timers are left")).rearm(LongMs, message: self.handle.post(Ticker.Message.tick(5)))
+		print("taken back\n")
+	end 'taken'
+
+	export function tick(id Ids)
+		print("tick {id}\n")
+	end 'tick' unrun 'ticked'
+		print("tick unrun {id}\n")
+	end 'ticked'
+
+	function finish(consumes self)
+		var held = self.timers
+		while not held.isEmpty() 'cancel'
+			let t = held.pop()
+			t.cancel()
+		end 'cancel'
+		held.dropEmpty()
+		print("finish\n")
+	end 'finish'
+end 'Ticker'
+
+function main() returns ExitCode
+	let ticker = spawn Ticker.create()
+	let armed = try ticker.block() otherwise panic("a running service takes the send")
+	_ = try await armed otherwise panic("the message that runs as its service stops answers")
+	ticker.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

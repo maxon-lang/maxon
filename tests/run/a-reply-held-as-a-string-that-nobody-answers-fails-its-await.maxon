@@ -30,14 +30,20 @@ service Parker discards
 		self.tags.push(pending)
 		return
 	end 'tag'
+
+	export function held() returns Count
+		return self.tags.count()
+	end 'held'
 end 'Parker'
 
 function main() returns ExitCode
 	let parker = spawn Parker.create()
 	let letter = try parker.letter() otherwise panic("a running service takes the send")
 	let tag = try parker.tag() otherwise panic("a running service takes the send")
-	parker.handle.shutdown()
-	parker.wait()
+	// Answered once both messages before it have run, so the service holds both Replies where it stops.
+	let held = try parker.held() otherwise panic("a running service takes the send")
+	_ = try await held otherwise panic("a running service answers")
+	parker.stop()
 	var first = "answered"
 	try await letter otherwise (e) 'unanswered'
 		match e 'why'

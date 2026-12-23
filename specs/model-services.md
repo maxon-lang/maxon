@@ -499,7 +499,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3919: specs/model-services/model-hand-ad-d-spawn-in-factory-chain.maxon:34:3: 'qq' still holds the owner of a service at this 'return', which would drop it, and a handle of it is kept where it was handed on: move the owner itself there, into a holder that ends it, and keep its handle where it is needed
-error E3919: specs/model-services/model-hand-ad-d-spawn-in-factory-chain.maxon:41:2: 'p' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ad-d-spawn-in-factory-chain.maxon:41:2: 'p' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-ae-f-plain -->
@@ -681,7 +681,7 @@ end 'main'
 ```maxoncstderr
 error E2013: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:29:21: 'self.h' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:29:25: 'q' is borrowed, not owned, so it cannot be moved into field 'h'; use 'q.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3919: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:37:2: 'f' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:37:2: 'f' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-ag-u1-none -->
@@ -898,7 +898,7 @@ error E2013: specs/model-services/model-hand-ag-u2-none.maxon:56:18: 'tV' borrow
 error E2013: specs/model-services/model-hand-ag-u2-none.maxon:63:18: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-none.maxon:70:17: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-none.maxon:75:3: 'tV.n' cannot be changed because 'tV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
-error E3919: specs/model-services/model-hand-ag-u2-none.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ag-u2-none.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-ag-u3-none -->
@@ -1221,7 +1221,7 @@ error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:56:18: 'tV' borrow
 error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:63:18: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:70:17: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:75:3: 'tV.n' cannot be changed because 'tV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
-error E3919: specs/model-services/model-hand-ag-u2-copy.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ag-u2-copy.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-ag-u1-call -->
@@ -1454,7 +1454,7 @@ error E2013: specs/model-services/model-hand-ag-u2-call.maxon:63:18: 'tV' borrow
 error E2013: specs/model-services/model-hand-ag-u2-call.maxon:70:17: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-call.maxon:75:3: 'tV.n' cannot be changed because 'tV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 error E2013: specs/model-services/model-hand-ag-u2-call.maxon:86:17: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3919: specs/model-services/model-hand-ag-u2-call.maxon:102:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ag-u2-call.maxon:102:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-ag-u3-call -->
@@ -4765,7 +4765,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-services/model-hand-aj-send-closure.maxon:49:17: use of moved value 't': its ownership moved to parameter 't'
+error E3102: specs/model-services/model-hand-aj-send-closure.maxon:48:17: use of moved value 't': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ap-a1-param-idcall-send -->
@@ -4823,7 +4823,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-services/model-hand-ap-a1-param-idcall-send.maxon:49:13: use of moved value 'u': its ownership moved to parameter 'x'
+error E3102: specs/model-services/model-hand-ap-a1-param-idcall-send.maxon:48:13: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-ap-a1-param-idcall-send-tk -->
@@ -4872,7 +4872,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-services/model-hand-ap-a1-param-idcall-send-tk.maxon:40:8: use of moved value 't': its ownership moved to parameter 'x'
+error E3102: specs/model-services/model-hand-ap-a1-param-idcall-send-tk.maxon:39:8: use of moved value 't': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-ap-a1-pick-send -->
@@ -5703,7 +5703,7 @@ service Bp drains
 	export function go(consumes x UT)
 		let s = spawn Sy.create(0)
 		try s.take(x) otherwise ignore
-		s.shutdown()
+		s.stop()
 	end 'go'
 end 'Bp'
 
@@ -5759,7 +5759,7 @@ service Bp drains
 		let s = spawn Sy.create(0)
 		let y = idUT(x)
 		try s.take(y) otherwise ignore
-		s.shutdown()
+		s.stop()
 	end 'go'
 end 'Bp'
 
@@ -6628,7 +6628,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-services/model-hand-ar-m10-cond-arm-twice-in-arm.maxon:32:9: 'x' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
-error E3919: specs/model-services/model-hand-ar-m10-cond-arm-twice-in-arm.maxon:39:2: 's' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ar-m10-cond-arm-twice-in-arm.maxon:39:2: 's' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-ar-m11-cond-read-then-arm -->
@@ -6988,7 +6988,7 @@ end 'main'
 ```maxoncstderr
 error E3900: specs/model-services/model-hand-fa15-e10-message-twice.maxon:27:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: specs/model-services/model-hand-fa15-e10-message-twice.maxon:31:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3919: specs/model-services/model-hand-fa15-e10-message-twice.maxon:47:2: 'k' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-fa15-e10-message-twice.maxon:47:2: 'k' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'stop()', or move it on
 ```
 
 <!-- test: model-hand-fa15-c21-unique-spawn -->

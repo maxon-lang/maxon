@@ -1242,7 +1242,7 @@ test 'a try with an owner and a pin'
 	let pin = MachinePin.acquire()
 	try risky(true)
 	pin.release()
-	meter.shutdown()
+	meter.stop()
 end 'a try with an owner and a pin'
 
 test 'a throw with an owner and a pin'
@@ -1251,7 +1251,7 @@ test 'a throw with an owner and a pin'
 	let fail = true
 	if fail then throw Boom.bang
 	pin.release()
-	meter.shutdown()
+	meter.stop()
 end 'a throw with an owner and a pin'
 
 test 'a try with an array of owners'
@@ -1259,7 +1259,7 @@ test 'a try with an array of owners'
 	meters.push(spawn Meter.create())
 	try risky(true)
 	for meter in meters.drain() 'each'
-		meter.shutdown()
+		meter.stop()
 	end 'each'
 end 'a try with an array of owners'
 
@@ -1272,7 +1272,7 @@ test 'a throw of an error that holds an owner'
 	let meter = spawn Meter.create()
 	let fail = true
 	if fail then throw Held.owned(spawn Meter.create())
-	meter.shutdown()
+	meter.stop()
 end 'a throw of an error that holds an owner'
 
 // --- file: main.maxon
@@ -2621,8 +2621,8 @@ end 'a bare call'
 test 'a send'
 	let clerk = spawn Clerk.create()
 	let desk = clerk.handle
-	desk.shutdown()
-	clerk.wait()
+	desk.requestStop()
+	clerk.stop()
 	parallel order in 0 upto 2 'orders'
 		if order == 0 then sleep(50)
 		desk.file(hold())
@@ -2924,8 +2924,8 @@ end 'a handler that ends the lock of the error it names'
 test 'a handler that ends the lock a send gives back'
 	let clerk = spawn Clerk.create()
 	let desk = clerk.handle
-	desk.shutdown()
-	clerk.wait()
+	desk.requestStop()
+	clerk.stop()
 	parallel _ in 0 upto 2 'orders'
 		try desk.file(hold()) otherwise (e) 'refused'
 			match consumes e 'why'
@@ -2957,7 +2957,7 @@ test 'a token, a promise, an owner and a drain from before the loop'
 		held.end()
 	end 'walk'
 	tokens.dropEmpty()
-	meter.shutdown()
+	meter.stop()
 	print("{await pending}\n")
 	t.end()
 end 'a token, a promise, an owner and a drain from before the loop'

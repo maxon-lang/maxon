@@ -4,9 +4,11 @@
 // - the receiver's message waits in a call meanwhile, so the sender's send to it, behind a turn's worth, lists and mutes the sender;
 // - the receiver, listed, drains on and lets no sender go at a start, until it is in the last message, the sender's;
 // - the sink is let run, which lets the receiver go, and main returns: the end of that last message empties the receiver's queue.
-// A shutdown of the receiver lets go the services muted on it, so the receiver is the keeper's, whose message holds it open past main
-// and shuts it down only once its catching up has let the sender go.
+// A stop of the receiver lets go the services muted on it, so the receiver is the keeper's, whose message holds it open past main
+// and stops it only once its catching up has let the sender go. A green thread that main starts holds the sink and the keeper and
+// waits for their ends, so that main returns while the keeper's message runs.
 // with: runtime/calls
+// with: runtime/drains
 //> the receiver's last message ended
 
 service Sink drains
@@ -65,15 +67,23 @@ service Keeper drains
 		end 'receiver'
 		let sender = spawn Sender.create()
 		try sender.sends(receiver.handle, called: last, names: names) otherwise panic("a live service takes the send")
-		sender.shutdown()
+		sender.stop()
 		inCallUntilLetGo(placed, names: names)
 		free(names)
-		receiver.shutdown()
+		receiver.stop()
 	end 'keeps'
 end 'Keeper'
 
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let staged = newWord()
+	_ = startParty(__Raw.codeAddress("stages"), argument: staged)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: staged)
+	free(staged)
+	return 0
+end 'main'
+
+function stages(g Count) returns Count
 	let sinkHeld = newWord()
 	let sinkGoes = newWord()
 	let sink = spawn Sink.create()
@@ -104,9 +114,10 @@ function main() returns ExitCode
 	free(receiverGoes)
 	free(keeperPlaced)
 	if not isMuted(senderWord) then panic("the sender is not muted as main returns")
-	keeper.shutdown()
+	setWord(greenArgument(g, index: 0))
+	keeper.stop()
 	return 0
-end 'main'
+end 'stages'
 
 // inCallUntilLetGo keeps the running green thread in a blocking call until the drain's end has been asked, as inCallUntilAsked does, and
 // then until the sender whose record the word at names holds is muted no more. It sets the word at called in the call. The ask ends every

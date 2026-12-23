@@ -425,7 +425,7 @@ end 'Counter'
 function main() returns ExitCode
 	let h = spawn Counter.create()
 	try h.add(1) otherwise ignore
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -453,7 +453,7 @@ end 'Counter'
 function main() returns ExitCode
 	var seed = 4 as Count
 	let h = spawn Counter.create(seed)
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```

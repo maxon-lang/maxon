@@ -1,0 +1,84 @@
+// Two listeners, each with a connection to accept, post their readiness while their service handles a message, behind one whose
+// unrun body closes the first. The stop drops all three: the first listener's message was taken back by the close and runs no
+// body, and the second's runs its own.
+// with: spins
+//> closed the first
+//> second unrun
+//> finish
+//> main: end
+typealias Listeners = Array with TcpListener
+
+typealias Clients = Array with TcpClient
+
+service Acceptor discards implements Ends
+	var listeners as Listeners
+	var clients as Clients
+
+	static function create() returns Self
+		var listeners = Listeners.create(0)
+		var clients = Clients.create(0)
+		for i in 0 upto 2 'each'
+			let listener = lineListener()
+			let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("no loopback")
+			listeners.push(listener)
+			clients.push(client)
+		end 'each'
+		return Self{listeners: listeners, clients: clients}
+	end 'create'
+
+	export function block(mutates self) returns bool
+		try self.handle.closeFirst() otherwise panic("a running service takes the send")
+		(try self.listeners.get(1) otherwise panic("two listeners")).notifyAcceptable(self.handle.post(Acceptor.Message.first))
+		(try self.listeners.get(0) otherwise panic("two listeners")).notifyAcceptable(self.handle.post(Acceptor.Message.second))
+		sleep(200)
+		self.handle.requestStop()
+		return true
+	end 'block'
+
+	export function closeFirst(mutates self)
+		print("handled\n")
+	end 'closeFirst' unrun 'closed'
+		let listener = try self.listeners.pop() otherwise panic("two listeners")
+		try listener.close() otherwise ignore
+		print("closed the first\n")
+	end 'closed'
+
+	export function first()
+		print("first\n")
+	end 'first' unrun 'firstDropped'
+		print("first unrun\n")
+	end 'firstDropped'
+
+	export function second()
+		print("second\n")
+	end 'second' unrun 'secondDropped'
+		print("second unrun\n")
+	end 'secondDropped'
+
+	function finish(consumes self)
+		var held = self.listeners
+		while not held.isEmpty() 'closing'
+			let listener = held.pop()
+			try listener.close() otherwise ignore
+		end 'closing'
+		held.dropEmpty()
+		var connected = self.clients
+		while not connected.isEmpty() 'hanging'
+			let client = connected.pop()
+			try client.close() otherwise ignore
+		end 'hanging'
+		connected.dropEmpty()
+		print("finish\n")
+	end 'finish'
+end 'Acceptor'
+
+function main() returns ExitCode
+	let acceptor = spawn Acceptor.create()
+	let blocked = try acceptor.block() otherwise panic("a running service takes the send")
+	_ = try await blocked otherwise panic("the message that runs as its service stops answers")
+	acceptor.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

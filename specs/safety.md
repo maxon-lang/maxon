@@ -1648,7 +1648,7 @@ function main() returns ExitCode
 	print("before\n")
 	let q = try await h.divideBy(try one - one otherwise panic("out of range")) otherwise 0
 	print("{q}\n")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```

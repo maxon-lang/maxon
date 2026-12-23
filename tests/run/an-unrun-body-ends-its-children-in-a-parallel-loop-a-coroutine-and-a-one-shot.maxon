@@ -1,0 +1,93 @@
+// An unrun body ends children in a parallel loop, in a coroutine it awaits and as a one-shot: each stop adopts, and the stopped
+// service completes only once they have, so no service is left as main returns (the interpreter's oracle).
+// schedules: 4
+//> unrun: token 1 ended
+//> unrun: token 2 ended
+//> finished
+//> main: end
+typealias Ids = int(0 to 1000)
+
+type Token
+	let id as Ids
+
+	static function make(id Ids) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+service Kid drains implements Ends
+	var name as String
+
+	static function create(consumes name String) returns Self
+		return Self{name: name}
+	end 'create'
+
+	@policy Keep
+	export function work()
+		sleep(3)
+	end 'work'
+
+	export function ping() returns bool
+		return true
+	end 'ping'
+
+	function finish(consumes self)
+		sleep(3)
+	end 'finish'
+end 'Kid'
+
+function busy(consumes name String) returns Kid.owner
+	let kid = spawn Kid.create(name)
+	try kid.work() otherwise panic("running")
+	return kid
+end 'busy'
+
+function quit(consumes name String)
+	let kid = busy(name)
+	kid.stop()
+end 'quit'
+
+service S discards implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go() returns bool
+		for i in 1 to 2 'l'
+			try self.handle.take(Token.make(i)) otherwise panic("r")
+		end 'l'
+		self.handle.requestStop()
+		return true
+	end 'go'
+
+	export function take(consumes t Token)
+		t.end("handler")
+	end 'take' unrun 'dropped'
+		parallel i in 0 upto 3 'each'
+			quit("p")
+		end 'each'
+		let p = async quit("c")
+		await p
+		_ = spawn Kid.create("shot")
+		t.end("unrun")
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finished\n")
+	end 'finish'
+end 'S'
+
+function main() returns ExitCode
+	let s = spawn S.create()
+	let p = try s.go() otherwise panic("r")
+	_ = try await p otherwise false
+	s.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

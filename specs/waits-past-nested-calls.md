@@ -44,7 +44,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -80,7 +80,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -111,7 +111,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -148,7 +148,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -178,7 +178,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -218,7 +218,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -249,7 +249,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -291,7 +291,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -321,7 +321,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -379,7 +379,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -410,7 +410,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -469,7 +469,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -499,7 +499,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -537,7 +537,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -568,7 +568,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -607,7 +607,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -637,7 +637,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -673,7 +673,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -704,7 +704,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -741,7 +741,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -771,7 +771,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -819,8 +819,8 @@ function main() returns ExitCode
 	let sup = spawn Sup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -856,7 +856,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -905,8 +905,8 @@ function main() returns ExitCode
 	let sup = spawn Sup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -941,7 +941,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -1032,7 +1032,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -1063,7 +1063,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -1155,7 +1155,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -1185,7 +1185,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -1269,8 +1269,8 @@ function main() returns ExitCode
 	let sup = spawn Sup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -1306,7 +1306,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -1391,8 +1391,8 @@ function main() returns ExitCode
 	let sup = spawn Sup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -1537,7 +1537,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -1614,7 +1614,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -1712,7 +1712,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -1766,7 +1766,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -1817,7 +1817,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -1870,7 +1870,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -1900,7 +1900,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -1979,7 +1979,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2033,7 +2033,7 @@ end 'Peer'
 export function awaits() returns lib.Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2090,7 +2090,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2120,7 +2120,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2199,7 +2199,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2253,7 +2253,7 @@ end 'Peer'
 export function awaits() returns lib.Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2310,7 +2310,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2340,7 +2340,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2480,7 +2480,7 @@ end 'Peer'
 export function awaits() returns lib.Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2574,7 +2574,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2674,7 +2674,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2771,7 +2771,7 @@ end 'Peer'
 export function awaits() returns lib.Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2806,7 +2806,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2836,7 +2836,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -2922,7 +2922,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -2953,7 +2953,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3040,7 +3040,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3070,7 +3070,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3130,7 +3130,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3161,7 +3161,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3222,7 +3222,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3252,7 +3252,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3318,7 +3318,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3349,7 +3349,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3416,7 +3416,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3446,7 +3446,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3513,7 +3513,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3544,7 +3544,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3612,7 +3612,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3642,7 +3642,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3692,7 +3692,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3723,7 +3723,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3774,7 +3774,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3804,7 +3804,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3864,7 +3864,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3895,7 +3895,7 @@ end 'Peer'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -3956,7 +3956,7 @@ end 'Asker'
 function main() returns ExitCode
 	let asker = spawn Asker.create()
 	print("{try await asker.ask() otherwise 0}\n")
-	asker.shutdown()
+	asker.stop()
 	return 0
 end 'main'
 ```
@@ -3994,7 +3994,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4031,7 +4031,7 @@ typealias TagHolder = Holder with Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.other() otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4069,7 +4069,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4106,7 +4106,7 @@ typealias TagHolder = Holder with Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.other() otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4145,7 +4145,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4183,7 +4183,7 @@ typealias TagHolder = Holder with lib.Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.other() otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4221,7 +4221,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4263,7 +4263,7 @@ typealias TagHolder = Holder with Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.ask(2) otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4301,7 +4301,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4343,7 +4343,7 @@ typealias TagHolder = Holder with Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.ask(2) otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4382,7 +4382,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4425,7 +4425,7 @@ typealias TagHolder = Holder with lib.Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.ask(2) otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4463,7 +4463,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4500,7 +4500,7 @@ typealias TagHolder = Holder with Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.ask(2) otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4538,7 +4538,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4575,7 +4575,7 @@ typealias TagHolder = Holder with Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.ask(2) otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -4614,7 +4614,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -4652,7 +4652,7 @@ typealias TagHolder = Holder with lib.Tag
 function main() returns ExitCode
 	let holder = spawn TagHolder.create()
 	print("{try await holder.ask(2) otherwise 0}\n")
-	holder.shutdown()
+	holder.stop()
 	return 0
 end 'main'
 ```
@@ -5488,7 +5488,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -5568,7 +5568,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -5649,7 +5649,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -5730,7 +5730,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -5809,7 +5809,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -5889,7 +5889,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -5969,7 +5969,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -6028,8 +6028,8 @@ function main() returns ExitCode
 	let sup = spawn TagSup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -6064,7 +6064,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -6123,8 +6123,8 @@ function main() returns ExitCode
 	let sup = spawn TagSup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -6160,7 +6160,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -6220,8 +6220,8 @@ function main() returns ExitCode
 	let sup = spawn TagSup.create()
 	let child = spawn Child.create(1)
 	try sup.watch(child.handle) otherwise ignore
-	sup.shutdown()
-	child.shutdown()
+	sup.stop()
+	child.stop()
 	return 0
 end 'main'
 ```
@@ -6264,7 +6264,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -6354,7 +6354,7 @@ end 'stepFactory'
 
 export function byFactory(consumes x T) uses T returns Tag where T implements Droppable
 	let late = try spawn Late.create(1) otherwise return 0
-	late.shutdown()
+	late.stop()
 	return 1
 end 'byFactory'
 
@@ -6609,7 +6609,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -6699,7 +6699,7 @@ end 'stepFactory'
 
 export function byFactory(consumes x T) uses T returns Tag where T implements Droppable
 	let late = try spawn Late.create(1) otherwise return 0
-	late.shutdown()
+	late.stop()
 	return 1
 end 'byFactory'
 
@@ -6955,7 +6955,7 @@ end 'Wrap'
 export function awaits() returns Tag
 	let peer = spawn Peer.create()
 	let n = try await peer.value() otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return n
 end 'awaits'
 
@@ -7045,7 +7045,7 @@ end 'stepFactory'
 
 export function byFactory(consumes x T) uses T returns Tag where T implements Droppable
 	let late = try spawn Late.create(1) otherwise return 0
-	late.shutdown()
+	late.stop()
 	return 1
 end 'byFactory'
 
@@ -7293,7 +7293,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7312,7 +7312,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -7439,7 +7439,7 @@ end 'Wrap'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -7458,7 +7458,7 @@ end 'Notes'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7514,7 +7514,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7533,7 +7533,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -7625,7 +7625,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7644,7 +7644,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -7771,7 +7771,7 @@ end 'Wrap'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -7790,7 +7790,7 @@ end 'Notes'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7846,7 +7846,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7865,7 +7865,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -7957,7 +7957,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -7976,7 +7976,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -8113,7 +8113,7 @@ end 'Wrap'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -8132,7 +8132,7 @@ end 'Notes'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -8188,7 +8188,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -8207,7 +8207,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -8304,7 +8304,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -8323,7 +8323,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -8498,7 +8498,7 @@ end 'Wrap'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 
@@ -8517,7 +8517,7 @@ end 'Notes'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -8573,7 +8573,7 @@ end 'Log'
 export function sends() returns Tag
 	let log = spawn Log.create()
 	try log.record(1) otherwise ignore
-	log.shutdown()
+	log.stop()
 	return 1
 end 'sends'
 
@@ -8592,7 +8592,7 @@ end 'Notes'
 export function jots() returns Tag
 	let note = spawn Notes.create()
 	try note.record(1) otherwise ignore
-	note.shutdown()
+	note.stop()
 	return 1
 end 'jots'
 

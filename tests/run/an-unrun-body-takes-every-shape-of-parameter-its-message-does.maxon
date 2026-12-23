@@ -1,0 +1,88 @@
+// An unrun body takes the arguments its message would have: values held in words and in place, a tuple, an array it may
+// consume, a union and a String, and reads the state. The body of a message that defers its reply runs too, with no reply
+// to answer.
+// schedules: 4
+//> unrun values: 1,2 p3 true green held 0
+//> unrun boxes: 2 dot 4 1.5
+//> unrun answer: q
+typealias Ids = int(0 to 1000)
+
+typealias Ratio = float(0.0 to 10.0)
+
+type Point
+	var x as Ids
+	var y as Ids
+
+	static function make(x Ids, y Ids) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+typealias Names = Array with String
+
+enum Color
+	red
+	green
+end 'Color'
+
+union Shape
+	dot(at Ids)
+	none
+end 'Shape'
+
+service Sink discards
+	var held as Ids
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function go() returns bool
+		try self.handle.values(Point.make(1, y: 2), pair: ("p", 3), flag: true, color: Color.green) otherwise panic("its own service is running")
+		var names = Names.create(0)
+		names.push("n")
+		try self.handle.boxes(names, shape: Shape.dot(4), ratio: 1.5) otherwise panic("its own service is running")
+		_ = try self.handle.answer("q") otherwise panic("its own service is running")
+		self.handle.requestStop()
+		return true
+	end 'go'
+
+	export function values(point Point, pair (String, Ids), flag bool, color Color)
+		print("values ran {point.x} {pair.0} {flag} {color.name}\n")
+	end 'values' unrun 'dropped'
+		print("unrun values: {point.x},{point.y} {pair.0}{pair.1} {flag} {color.name} held {self.held}\n")
+	end 'dropped'
+
+	export function boxes(mutates self, consumes names Names, shape Shape, ratio Ratio)
+		self.held = 1
+		var kept = names
+		kept.push("x")
+		print("boxes ran {shape} {ratio}\n")
+	end 'boxes' unrun 'dropped'
+		var mine = names
+		mine.push("m")
+		match shape 'kind'
+			dot(at) then print("unrun boxes: {mine.count()} dot {at} {ratio}\n")
+			none then print("unrun boxes: none\n")
+		end 'kind'
+	end 'dropped'
+
+	export function answer(mutates self, question String) returns Ids throws ReplyStopped
+		let later = reply.later()
+		later.answer(5)
+		print("answered {question}\n")
+		return
+	end 'answer' unrun 'dropped'
+		print("unrun answer: {question}\n")
+	end 'dropped'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let sent = try sink.go() otherwise panic("a running service takes the send")
+	_ = try await sent otherwise panic("the first message runs before the stop it asks for")
+	sink.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

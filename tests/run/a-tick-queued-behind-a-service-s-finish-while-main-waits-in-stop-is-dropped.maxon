@@ -1,0 +1,41 @@
+// A ticker's tick comes while the finish of its service runs, while main waits in stop(): the tick, queued behind the finish, is only
+// dropped.
+// with: spins
+//> finished
+
+service Holder drains implements Ends
+	var ticker as Ticker
+
+	static function create() returns Self
+		return Self{ticker: Ticker.notifyEvery(3600000, message: self.handle.post(Holder.Message.due))}
+	end 'create'
+
+	export function due(mutates self)
+		print("due\n")
+	end 'due'
+
+	// arms returns once main has stopped the service, whose finish is then ahead of what the ticker posts.
+	export function arms(mutates self, port NetworkPort)
+		spinUntilClosed(port)
+		self.ticker.reset(1, message: self.handle.post(Holder.Message.due))
+	end 'arms'
+
+	function finish(consumes self)
+		spin(50)
+		self.ticker.cancel()
+		print("finished\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let listener = lineListener()
+	let h = spawn Holder.create()
+	try h.arms(listener.port()) otherwise panic("open")
+	var line = lineTaken(listener)
+	h.requestStop()
+	try line.close() otherwise ignore
+	h.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -9,8 +9,8 @@ category: memory-safety
 
 ## Documentation
 
-A service has one owner, and its handles own nothing: the scope that holds the owner ends the service (`shutdown()` and
-`wait()`), and a handle sent to an ended service fails with `serviceStopped`. A service whose state holds a handle to itself,
+A service has one owner, and its handles own nothing: the scope that holds the owner ends the service
+(`stop()`), and a handle sent to an ended service fails with `serviceStopped`. A service whose state holds a handle to itself,
 directly, in a union payload or a container element, through the handles of other services, or through an interface handle
 whose conformers include it, therefore keeps nothing alive that its owner has not ended: it runs, sends through the held
 handle, and is ended like any other. `E4014` is only a type no value of which can exist, since making one needs another
@@ -331,7 +331,7 @@ error E3184: <fragment>:8:11: field 'x' of generic type 'Rec' is declared 'Rec.W
 
 <!-- test: a-service-keeping-a-closure-that-captures-its-own-handle-is-ended-by-its-owner -->
 A function value holds what its closure captured: `attach` stores a closure that captures `Echo`'s own handle. The
-service ends with `main`'s `shutdown` and the closure is freed with its state.
+service ends with `main`'s `stop()` and the closure is freed with its state.
 
 ```maxon
 typealias Tally = int(0 to u64.max)

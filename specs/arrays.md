@@ -4639,8 +4639,7 @@ function main() returns ExitCode
 	let reply = try await picked.ping() otherwise 9
 	let result = 0 if reply == 3 and handles.count() == 2 else 1
 	for worker in handles.drain() 'handlesDrained'
-		worker.handle.shutdown()
-		worker.wait()
+		worker.stop()
 	end 'handlesDrained'
 	return result
 end 'main'

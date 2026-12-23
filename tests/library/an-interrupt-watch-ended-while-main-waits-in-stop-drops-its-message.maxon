@@ -1,0 +1,73 @@
+// Two services are armed with a message for an interrupt that never comes, and main waits in stop(): the finish of one service cancels its
+// own, and another holds the watch that tells a third, so that the end of that service takes the arm back. Each message is only dropped.
+// with: spins
+//> finished
+//> finished
+
+service Holder drains implements Ends
+	var watch as InterruptWatch
+
+	static function create() returns Self
+		return Self{watch: try InterruptWatch.notify([Signal.interrupt], message: self.handle.post(Holder.Message.due)) otherwise panic("an interrupt is watched")}
+	end 'create'
+
+	export function due(mutates self)
+		print("due\n")
+	end 'due'
+
+	export function ready() returns bool
+		return true
+	end 'ready'
+
+	function finish(consumes self)
+		self.watch.cancel()
+		print("finished\n")
+	end 'finish'
+end 'Holder'
+
+// Told is what a watch held by another service tells.
+service Told drains
+	// create goes on until main has taken the line, so the service is still there as its watcher's finish stops it.
+	static function create(port NetworkPort) returns Self
+		spinUntilClosed(port)
+		return Self{}
+	end 'create'
+
+	export function due()
+		print("due\n")
+	end 'due'
+end 'Told'
+
+service Keeper drains implements Ends
+	var watch as InterruptWatch
+	var told as Told.owner
+
+	static function create(port NetworkPort) returns Self
+		let told = spawn Told.create(port)
+		return Self{watch: try InterruptWatch.notify([Signal.interrupt], message: told.post(Told.Message.due)) otherwise panic("an interrupt is watched"), told: told}
+	end 'create'
+
+	function finish(consumes self)
+		self.told.stop()
+		spin(50)
+		self.watch.cancel()
+		print("finished\n")
+	end 'finish'
+end 'Keeper'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let r = try h.ready() otherwise panic("open")
+	_ = await r
+	let listener = lineListener()
+	let k = spawn Keeper.create(listener.port())
+	var line = lineTaken(listener)
+	h.requestStop()
+	k.requestStop()
+	try line.close() otherwise ignore
+	h.stop()
+	k.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

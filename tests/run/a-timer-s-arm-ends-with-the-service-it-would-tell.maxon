@@ -1,6 +1,6 @@
-// The end of a service takes back the arm of each timer that would post to it, by a shutdown or by stopNow, and a finish that
-// cancels an armed timer drops its message too. Whether a timer fires before the end or the end takes its arm back is a race
-// that a slow host may lose either way, and both orders are correct, so each case asserts only what holds once the end is
+// The end of a service takes back the arm of each timer that would post to it, whether it drains or discards, and a finish
+// that cancels an armed timer drops its message too. Whether a timer fires before the end or the end takes its arm back is a
+// race that a slow host may lose either way, and both orders are correct, so each case asserts only what holds once the end is
 // done: the timer is spent, whether it fired or was taken back, so its reset says false (for a timer kept in another
 // service's state, asked of that service), and once a finish has cancelled a timer no message of it is handled after. The
 // program ends with no timer armed and nothing left.
@@ -9,7 +9,7 @@
 //> cancelled by a finish while armed: nothing told after the finish
 export typealias Amount = int(0 to 1000000)
 
-service Ticker discards
+service Ticker drains
 	var tickCount as Amount
 
 	static function create() returns Self
@@ -24,6 +24,18 @@ service Ticker discards
 		return self.tickCount
 	end 'ticks'
 end 'Ticker'
+
+service Dropper discards
+	var tickCount as Amount
+
+	static function create() returns Self
+		return Self{tickCount: 0}
+	end 'create'
+
+	export function tick(mutates self)
+		self.tickCount = try self.tickCount + 1 otherwise 0
+	end 'tick'
+end 'Dropper'
 
 // A Holder keeps a timer in its state, which its finish cancels.
 service Holder drains implements Ends
@@ -48,18 +60,16 @@ function main() returns ExitCode
 	let firstDone = first.stopped()
 	let firstHolder = spawn Holder.create(Timer.notifyAfter(30, message: first.post(Ticker.Message.tick)))
 	let firstHolderDone = firstHolder.stopped()
-	first.handle.shutdown()
-	first.wait()
+	first.stop()
 	await firstDone
 	let said = try firstHolder.resetSays() otherwise panic("a send to a service that runs")
 	print("shut down while armed: spent, its reset says {await said}\n")
 	firstHolder.stop()
 	await firstHolderDone
-	let second = spawn Ticker.create()
+	let second = spawn Dropper.create()
 	let secondDone = second.stopped()
-	var mine = Timer.notifyAfter(30, message: second.post(Ticker.Message.tick))
-	second.handle.stopNow()
-	second.wait()
+	var mine = Timer.notifyAfter(30, message: second.post(Dropper.Message.tick))
+	second.stop()
 	await secondDone
 	print("stopped at once while armed: spent, its reset says {mine.reset(10)}\n")
 	mine.cancel()
@@ -70,14 +80,13 @@ function main() returns ExitCode
 	thirdHolder.stop()
 	await thirdHolderDone
 	let before = try third.ticks() otherwise panic("a send to a service that runs")
-	let atTheFinish = try await before otherwise 2
+	let atTheFinish = await before
 	sleep(60)
 	let after = try third.ticks() otherwise panic("a send to a service that runs")
-	if (try await after otherwise 3) == atTheFinish 'same'
+	if (await after) == atTheFinish 'same'
 		print("cancelled by a finish while armed: nothing told after the finish\n")
 	end 'same'
-	third.handle.shutdown()
-	third.wait()
+	third.stop()
 	await thirdDone
 	return 0
 end 'main'

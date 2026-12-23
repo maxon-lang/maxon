@@ -1,11 +1,12 @@
 // A behaviour that an event readies after main has returned, while a blocking call lasts, goes on to its end, and so does a green thread that
-// it starts; a message that it sends to a live service never starts, and is counted as live at the end.
+// it starts; a message that it sends to a live service never starts, and is counted as live at the end, with the green thread
+// that waits for the one-shot's end.
 // with: runtime/calls
 // with: runtime/drains
 // with: runtime/outlasting
 // with: runtime/threads
 // expect-exit: 99
-// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 2
 //> the behaviour that waited for the event ran
 //> the green thread started
 //> the blocking call ended
@@ -28,7 +29,7 @@ service Waiter drains
 		_ = greenAwait(startParty(__Raw.codeAddress("starts"), argument: 0))
 		try listener.hears() otherwise panic("a live service takes the send")
 		endCall(note)
-		listener.shutdown()
+		listener.stop()
 		return Self{}
 	end 'waits'
 end 'Waiter'
@@ -44,7 +45,7 @@ function main() returns ExitCode
 	claimQueue(scheduler)
 	let note = newWord()
 	let entry = eventUserNew()
-	_ = spawn Waiter.waits(entry, note: note)
+	_ = startParty(__Raw.codeAddress("waitsForWaiter"), argument: entry, second: note)
 	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
 	_ = startTestThread(scheduler, code: __Raw.codeAddress("signalsAfterAsk"), argument: entry)
 	// No thread waits in the event queue as main returns.
@@ -52,5 +53,11 @@ function main() returns ExitCode
 	giveClaimBack(scheduler)
 	return 0
 end 'main'
+
+// waitsForWaiter is the task that makes the one-shot and waits for its end, so that main returns while the one-shot waits.
+function waitsForWaiter(g Count) returns Count
+	_ = spawn Waiter.waits(greenArgument(g, index: 0), note: greenArgument(g, index: 1))
+	return 0
+end 'waitsForWaiter'
 
 // unsupported-targets: wasm32-wasi

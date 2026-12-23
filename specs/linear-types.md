@@ -3391,7 +3391,7 @@ error E3919: <fragment>:19:11: 'self' still holds its value when its scope ends,
 
 <!-- test: a-linear-message-queued-when-the-service-shuts-down-is-consumed-by-the-service -->
 <!-- procs: 1 -->
-One processor and no yield in `main` keep the service from running while two sends queue behind its start. `shutdown()` closes the mailbox once it has drained, so both queued messages still reach `take`, which consumes each, and a send after the shutdown hands its value back in `serviceStopped`. The refused send is consumed first because the service has not run yet.
+One processor and no yield in `main` keep the service from running while two sends queue behind its start. `requestStop()` closes the mailbox of a service that `drains`, so both queued messages still reach `take`, which consumes each, and a send after the request hands its value back in `serviceStopped`. The refused send is consumed first because the service has not run yet.
 ```maxon
 typealias Code = int(0 to 999)
 
@@ -3438,7 +3438,7 @@ function main() returns ExitCode
 	let s = spawn Sink.create()
 	sendOne(s, code: 1)
 	sendOne(s, code: 2)
-	s.handle.shutdown()
+	s.handle.requestStop()
 	sendOne(s, code: 3)
 	s.stop()
 	return 0

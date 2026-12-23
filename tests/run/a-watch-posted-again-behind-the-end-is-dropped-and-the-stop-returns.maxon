@@ -1,0 +1,65 @@
+// A service watches an ended service, which posts at once, and asks for its own end behind the message. Each handling of it,
+// and each unrun body, watches again: what that posts comes behind the end and is dropped, so the stop returns.
+//> drained
+//> gone unrun
+//> main: end
+service Kid drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Kid'
+
+service Draining drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function watch(k Kid.handle) returns bool
+		k.notifyStopped(self.handle.post(Draining.Message.gone(k.clone())))
+		self.handle.requestStop()
+		return true
+	end 'watch'
+
+	export function gone(k Kid.handle)
+		k.notifyStopped(self.handle.post(Draining.Message.gone(k.clone())))
+	end 'gone'
+end 'Draining'
+
+service Discarding discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function watch(k Kid.handle) returns bool
+		k.notifyStopped(self.handle.post(Discarding.Message.gone(k.clone())))
+		self.handle.requestStop()
+		return true
+	end 'watch'
+
+	export function gone(k Kid.handle)
+		print("gone\n")
+		k.notifyStopped(self.handle.post(Discarding.Message.gone(k.clone())))
+	end 'gone' unrun 'dropped'
+		print("gone unrun\n")
+		k.notifyStopped(self.handle.post(Discarding.Message.gone(k.clone())))
+	end 'dropped'
+end 'Discarding'
+
+function main() returns ExitCode
+	let k = spawn Kid.create()
+	let dead = k.handle
+	k.stop()
+	let draining = spawn Draining.create()
+	let drainingReply = try draining.watch(dead.clone()) otherwise panic("a running service takes the send")
+	_ = await drainingReply
+	draining.stop()
+	print("drained\n")
+	let discarding = spawn Discarding.create()
+	let discardingReply = try discarding.watch(dead.clone()) otherwise panic("a running service takes the send")
+	_ = try await discardingReply otherwise panic("the message that runs as its service stops answers")
+	discarding.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

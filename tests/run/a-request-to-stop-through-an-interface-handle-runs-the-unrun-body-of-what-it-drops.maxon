@@ -1,0 +1,72 @@
+// requestStop() through an interface handle asks for the end the service behind it declares: a `discards` service drops
+// what waits, and a message sent through the handle runs its unrun body, as one sent through the service's own handle does.
+// A send the closed service refuses gives its value back through the handle too.
+// schedules: 4
+//> unrun: token 1 ended
+//> unrun: token 2 ended
+//> refused: token 3 ended
+typealias Ids = int(0 to 1000)
+
+type Token
+	let id as Ids
+
+	static function make(id Ids) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+service Sink discards implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go(me Taker.handle) returns bool
+		try me.take(Token.make(1)) otherwise (e) 'first'
+			match consumes e 'why'
+				serviceStopped(token) then token.end("refused")
+				cancelled(token) then token.end("refused")
+			end 'why'
+		end 'first'
+		try self.handle.take(Token.make(2)) otherwise (e) 'second'
+			match consumes e 'why'
+				serviceStopped(token) then token.end("refused")
+				cancelled(token) then token.end("refused")
+			end 'why'
+		end 'second'
+		me.requestStop()
+		return true
+	end 'go'
+
+	export function take(consumes token Token)
+		token.end("handler")
+	end 'take' unrun 'dropped'
+		token.end("unrun")
+	end 'dropped'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let taker = sink.handle as Taker.handle
+	let sent = try sink.go(taker.clone()) otherwise panic("a running service takes the send")
+	_ = try await sent otherwise panic("the first message runs before the stop it asks for")
+	let stopped = sink.stopped()
+	await stopped
+	try taker.take(Token.make(3)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("refused")
+			cancelled(token) then token.end("refused")
+		end 'why'
+	end 'refused'
+	sink.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

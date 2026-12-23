@@ -1,5 +1,5 @@
-// A service whose type implements StopsNow may be ended at once by stopNow(), from one of its messages or by the owner of its
-// handle: the message that runs as it stops ends as it would, and the messages queued are not handled, so they drop what they
+// A service that discards is ended at once by a stop, asked by one of its messages with self.handle.requestStop() or by its
+// owner with stop(): the message that runs as it stops ends as it would, and the messages queued are not handled, so they drop what they
 // hold and the await of each of their replies fails with serviceStopped, which the compiler adds to the error of that await
 // after the handler's own cases. A send after the stop fails with serviceStopped. Every reply is answered once.
 // schedules: 6
@@ -24,7 +24,7 @@ service Worker discards
 	end 'work'
 
 	export function halt() returns Amount
-		self.stopNow()
+		self.handle.requestStop()
 		return self.done
 	end 'halt'
 end 'Worker'
@@ -36,8 +36,7 @@ function main() returns ExitCode
 		replies.push(try w.work(i, note: "before {i}") otherwise panic("a running service takes the send"))
 	end 'before'
 	let h = try w.halt() otherwise 'wEnded'
-		w.handle.shutdown()
-		w.wait()
+		w.stop()
 		return 1
 	end 'wEnded'
 	var stopped = 0 as Amount
@@ -69,8 +68,7 @@ function main() returns ExitCode
 	for i in 2 to 5 'queue'
 		queued.push(try o.work(i, note: "queued {i}") otherwise panic("a running service takes the send"))
 	end 'queue'
-	o.handle.stopNow()
-	o.wait()
+	o.stop()
 	var answered = 0 as Amount
 	for p in queued.drain() 'owner'
 		_ = try await p otherwise (e) 'failed'
@@ -83,8 +81,7 @@ function main() returns ExitCode
 		answered = try answered + 1 otherwise 0
 	end 'owner'
 	print("before the stop: {zero} refused, {handled} handled, halted after {halted}; after it: {stopped} stopped; the owner's stop: {answered} answered\n")
-	w.handle.shutdown()
-	w.wait()
+	w.stop()
 	return 0
 end 'main'
 

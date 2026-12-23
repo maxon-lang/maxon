@@ -1,8 +1,9 @@
 // A message queued behind one that is in a blocking call as main returns never starts: the running one goes on to its end, and the
-// service's next message is work that main left.
+// service's next message is work that main left, with the green thread that waits for the service's end.
 // with: runtime/calls
+// with: runtime/drains
 // expect-exit: 99
-// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 2
 //> the running message ended
 
 service Worker drains
@@ -24,12 +25,18 @@ end 'Worker'
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
 	let called = newWord()
-	let worker = spawn Worker.create()
-	try worker.first(called) otherwise panic("a live service takes the send")
-	try worker.second() otherwise panic("a live service takes the send")
+	_ = startParty(__Raw.codeAddress("sendsBoth"), argument: called)
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-	worker.shutdown()
 	return 0
 end 'main'
+
+// sendsBoth is the task that owns the service and waits for its end, so that main returns while the first message runs.
+function sendsBoth(g Count) returns Count
+	let worker = spawn Worker.create()
+	try worker.first(greenArgument(g, index: 0)) otherwise panic("a live service takes the send")
+	try worker.second() otherwise panic("a live service takes the send")
+	worker.stop()
+	return 0
+end 'sendsBoth'
 
 // unsupported-targets: wasm32-wasi

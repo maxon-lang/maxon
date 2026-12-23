@@ -1364,7 +1364,7 @@ let ComparesPerItemBound = 96
 
 let RunBreakerStride = 8
 
-service Adversary
+service Adversary drains
 	var values as IntArray
 	var solid as Integer
 	var candidate as Integer
@@ -1451,8 +1451,7 @@ function main() returns ExitCode
 		print("unordered={unordered} compares={calls} perItem={calls / Items}\n")
 	end 'overTheBound'
 
-	adversary.handle.shutdown()
-	adversary.wait()
+	adversary.stop()
 	return 0
 end 'main'
 ```

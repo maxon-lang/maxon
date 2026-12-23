@@ -1,0 +1,41 @@
+// A one-shot's factory cancels a timer of its service while main waits in stop(): the message that the cancel drops is ahead of the
+// end of the state, which the factory's return queues. A message makes the one-shot, so its service adopts it and main goes on.
+// with: spins
+//> worked
+
+service Holder drains
+	static function runs(port NetworkPort) returns Self
+		let timer = Timer.notifyAfter(3600000, message: self.handle.post(Holder.Message.due))
+		spinUntilClosed(port)
+		spin(20)
+		timer.cancel()
+		print("worked\n")
+		return Self{}
+	end 'runs'
+
+	export function due()
+		print("due\n")
+	end 'due'
+end 'Holder'
+
+service Launcher drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function launch(port NetworkPort)
+		_ = spawn Holder.runs(port)
+	end 'launch'
+end 'Launcher'
+
+function main() returns ExitCode
+	let listener = lineListener()
+	let launcher = spawn Launcher.create()
+	try launcher.launch(listener.port()) otherwise panic("open")
+	var line = lineTaken(listener)
+	try line.close() otherwise ignore
+	launcher.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

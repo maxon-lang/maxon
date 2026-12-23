@@ -1046,7 +1046,7 @@ end 'Counter'
 // --- file: main.maxon
 function main() returns ExitCode
 	let c = spawn its.Counter.create()
-	c.stopNow()
+	c.stop()
 	return 0
 end 'main'
 ```
@@ -1410,7 +1410,7 @@ end 'ask'
 export function use()
 	let b = spawn Mine.create()
 	print("{ask(b.handle)}")
-	b.shutdown()
+	b.stop()
 end 'use'
 
 function main() returns ExitCode
@@ -1418,7 +1418,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: specs/refused-names/error.a-handle-of-a-service-whose-interface-is-refused-is-no-second-error.maxon:10:25: module low declares no 'Nope'
+error E2073: specs/refused-names/error.a-handle-of-a-service-whose-interface-is-refused-is-no-second-error.maxon:10:32: module low declares no 'Nope'
 ```
 
 <!-- test: error.a-function-that-ends-in-a-refused-call-is-not-judged-to-come-back -->

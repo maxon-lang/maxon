@@ -278,7 +278,7 @@ end 'Readers'
 
 function readRoots(mutates bundle ByteArray, readers Readers.handle) returns Count
 	let last = try await readers.arrive() otherwise panic("read after the roots settled")
-	if last then readers.shutdown()
+	if last then readers.requestStop()
 	await readers.stopped()
 	let text = try Pem.encode("CERTIFICATE", data: fromHex(rootHex)) otherwise panic("the root was not encoded")
 	tlsAppendCertificates(bundle, text: text)
@@ -326,7 +326,7 @@ function main() returns ExitCode
 	let fourth = async settled(readers.handle.clone())
 	print("settlers: {await first} {await second} {await third} {await fourth}\n")
 	let kept = readers.handle
-	readers.wait()
+	readers.stop()
 	print("cached: {settled(kept)}\n")
 	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
 	let port = listener.port()

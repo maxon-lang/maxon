@@ -153,7 +153,7 @@ end 'main'
 ```
 
 <!-- test: compare-against-a-literal-keeps-the-operand-width -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ⚠ **A WINDOWS-LANE READING.** `return 4000000000` is E3005 on every other target —
 `ExitCode` is `int(0 to 255)` there — so those lanes cannot express this program, which is what the
 `unsupported-targets:` restriction says.

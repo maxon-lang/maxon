@@ -376,8 +376,7 @@ function main() returns ExitCode
 		verdict = 5
 	end 'theCountersDisagreeWithTheLevel'
 	for churn2 in handles.drain() 'handlesDrained'
-		churn2.handle.shutdown()
-		churn2.wait()
+		churn2.stop()
 	end 'handlesDrained'
 	return verdict
 end 'main'

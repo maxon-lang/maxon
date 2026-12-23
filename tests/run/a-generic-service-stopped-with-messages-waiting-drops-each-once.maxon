@@ -1,6 +1,6 @@
 // A generic service stopped with messages waiting, among them ones that wait in a pending word or that a shed marks, drops what
-// each holds at the service's instance: by shutdown, stopNow and self.stop() of either kind, by its owner and through an
-// interface handle, and as a one-shot. A type argument that only a destructor ends is held by no message that may be thrown
+// each holds at the service's instance: a service that drains and one that discards, each stopped by its owner, by its own
+// message and through an interface handle, and the one that drains as a one-shot too. A type argument that only a destructor ends is held by no message that may be thrown
 // away, and a send that fails gives its arguments back.
 // schedules: 6
 //> finish
@@ -68,7 +68,7 @@ type Token
 	end 'end'
 end 'Token'
 
-interface Sink extends StopsNow
+interface Sink
 	function take(mutates self, consumes label String, extra String)
 	function last(mutates self, consumes label String)
 end 'Sink'
@@ -88,6 +88,65 @@ service Keeper discards uses T implements Ends, Sink
 	var seen as Tally
 	var held as Option with (frozen with (Array with T))
 	var fair as PerClientFair with (Keeper.Message, Single)
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{seen: 0, held: Option.none, fair: PerClientFair.create(Single.make())}
+	end 'create'
+
+	function bump(mutates self)
+		self.seen = try self.seen + 1 otherwise 0
+	end 'bump'
+
+	@policy Latest
+	export function take(mutates self, consumes label String, extra String)
+		self.bump()
+	end 'take'
+
+	@policy self.fair
+	export function last(mutates self, consumes label String)
+		self.bump()
+	end 'last'
+
+	export function keep(mutates self, items frozen with (Array with T))
+		self.held = Option.some(share(items))
+		self.bump()
+	end 'keep'
+
+	@policy Latest
+	export function latest(mutates self, consumes crate Crate with T, consumes name String)
+		self.bump()
+	end 'latest'
+
+	@policy DropOldest
+	export function oldest(mutates self, consumes crate Crate with T, items frozen with (Array with T)) returns frozen with (Array with T)
+		self.bump()
+		return share(items)
+	end 'oldest'
+
+	export function ask(consumes crate Crate with T) returns String
+		return "{crate.label} of {crate.count()}"
+	end 'ask'
+
+	export function count() returns Tally
+		return self.seen
+	end 'count'
+
+	export function stopSelf(mutates self, items frozen with (Array with T))
+		try self.handle.keep(share(items)) otherwise ignore
+		try self.handle.latest(Crate.make(share(items), label: "self"), name: "self") otherwise ignore
+		self.handle.requestStop()
+	end 'stopSelf'
+
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Keeper'
+
+service Drainer drains uses T implements Ends, Sink
+	typealias Single = OneClient with Drainer.Message
+	var seen as Tally
+	var held as Option with (frozen with (Array with T))
+	var fair as PerClientFair with (Drainer.Message, Single)
 
 	static function create(consumes like Tag with T) returns Self
 		return Self{seen: 0, held: Option.none, fair: PerClientFair.create(Single.make())}
@@ -139,19 +198,13 @@ service Keeper discards uses T implements Ends, Sink
 	export function stopSelf(mutates self, items frozen with (Array with T))
 		try self.handle.keep(share(items)) otherwise ignore
 		try self.handle.latest(Crate.make(share(items), label: "self"), name: "self") otherwise ignore
-		self.stop()
+		self.handle.requestStop()
 	end 'stopSelf'
-
-	export function stopSelfNow(mutates self, items frozen with (Array with T))
-		try self.handle.keep(share(items)) otherwise ignore
-		try self.handle.latest(Crate.make(share(items), label: "self"), name: "self") otherwise ignore
-		self.stopNow()
-	end 'stopSelfNow'
 
 	function finish(consumes self)
 		print("finish\n")
 	end 'finish'
-end 'Keeper'
+end 'Drainer'
 
 function flood(h Keeper.handle with T, items frozen with (Array with T)) uses T
 	for i in 0 upto 300 'n'
@@ -163,24 +216,34 @@ function flood(h Keeper.handle with T, items frozen with (Array with T)) uses T
 	end 'n'
 end 'flood'
 
+function floodDrainer(h Drainer.handle with T, items frozen with (Array with T)) uses T
+	for i in 0 upto 300 'n'
+		try h.keep(share(items)) otherwise ignore
+		try h.latest(Crate.make(share(items), label: "l{i}"), name: "latest {i}") otherwise ignore
+		_ = try h.oldest(Crate.make(share(items), label: "o{i}"), items: share(items)) otherwise (e) 'shed'
+			continue 'n'
+		end 'shed'
+	end 'n'
+end 'floodDrainer'
+
 function stoppedAtOnce(consumes like Tag with T, items frozen with (Array with T)) uses T
 	let g = spawn Keeper.create(like)
 	flood(g.handle, items: share(items))
 	let p = try g.ask(Crate.make(share(items), label: "asked")) otherwise panic("a send to a service that runs")
-	g.handle.stopNow()
+	g.requestStop()
 	_ = try await p otherwise "stopped"
-	g.wait()
+	g.stop()
 	print("answered or stopped\n")
 end 'stoppedAtOnce'
 
 function shut(consumes like Tag with T, items frozen with (Array with T)) uses T
-	let g = spawn Keeper.create(like)
-	flood(g.handle, items: share(items))
+	let g = spawn Drainer.create(like)
+	floodDrainer(g.handle, items: share(items))
 	let p = try g.ask(Crate.make(share(items), label: "asked")) otherwise panic("a send to a service that runs")
-	g.handle.shutdown()
-	let said = try await p otherwise "stopped"
+	g.requestStop()
+	let said = await p
 	let h = g.handle
-	g.wait()
+	g.stop()
 	print("said {said}\n")
 	try h.keep(share(items)) otherwise 'kept'
 		print("refused after the end\n")
@@ -190,21 +253,25 @@ function shut(consumes like Tag with T, items frozen with (Array with T)) uses T
 	end 'latest'
 end 'shut'
 
-function stopsItself(consumes like Tag with T, items frozen with (Array with T), atOnce bool) uses T
-	let g = spawn Keeper.create(like)
-	if atOnce 'now'
-		try g.stopSelfNow(share(items)) otherwise ignore
-	end 'now' else 'later'
-		try g.stopSelf(share(items)) otherwise ignore
-	end 'later'
-	g.wait()
+function stopsItself(consumes like Tag with T, items frozen with (Array with T)) uses T
+	let g = spawn Drainer.create(like)
+	try g.stopSelf(share(items)) otherwise ignore
+	await g.stopped()
+	g.stop()
 end 'stopsItself'
+
+function stopsItselfAtOnce(consumes like Tag with T, items frozen with (Array with T)) uses T
+	let g = spawn Keeper.create(like)
+	try g.stopSelf(share(items)) otherwise ignore
+	await g.stopped()
+	g.stop()
+end 'stopsItselfAtOnce'
 
 function ownerStops(consumes like Tag with T, items frozen with (Array with T)) uses T
 	let g = spawn Keeper.create(like)
 	flood(g.handle, items: share(items))
 	let done = g.handle.stopped()
-	g.stopNow()
+	g.stop()
 	await done
 end 'ownerStops'
 
@@ -215,8 +282,8 @@ typealias StringTag = Tag with String
 function ends(items frozen with (Array with T), consumes first Tag with T, consumes second Tag with T, consumes third Tag with T, consumes fourth Tag with T, consumes fifth Tag with T) uses T
 	stoppedAtOnce(first, items: share(items))
 	shut(second, items: share(items))
-	stopsItself(third, items: share(items), atOnce: false)
-	stopsItself(fourth, items: share(items), atOnce: true)
+	stopsItself(third, items: share(items))
+	stopsItselfAtOnce(fourth, items: share(items))
 	ownerStops(fifth, items: share(items))
 end 'ends'
 
@@ -226,7 +293,7 @@ service Launcher drains
 	end 'create'
 
 	export function launch(consumes like Tag with String)
-		_ = spawn Keeper.once(like, items: freeze(["o"]))
+		_ = spawn Drainer.once(like, items: freeze(["o"]))
 	end 'launch'
 end 'Launcher'
 
@@ -237,7 +304,19 @@ function floodSink(h Sink.handle)
 	end 'n'
 end 'floodSink'
 
-function throughInterface(atOnce bool)
+function throughInterface()
+	let g = spawn Drainer.create(StringTag.make(1))
+	try g.keep(freeze(["x", "y"])) otherwise ignore
+	floodSink(g.handle as Sink.handle)
+	let n = try await g.count() otherwise 0
+	print("handled some: {n > 0}\n")
+	let h = g.handle as Sink.handle
+	floodSink(g.handle as Sink.handle)
+	h.requestStop()
+	g.stop()
+end 'throughInterface'
+
+function throughInterfaceAtOnce()
 	let g = spawn Keeper.create(StringTag.make(1))
 	try g.keep(freeze(["x", "y"])) otherwise ignore
 	floodSink(g.handle as Sink.handle)
@@ -245,13 +324,9 @@ function throughInterface(atOnce bool)
 	print("handled some: {n > 0}\n")
 	let h = g.handle as Sink.handle
 	floodSink(g.handle as Sink.handle)
-	if atOnce 'now'
-		h.stopNow()
-	end 'now' else 'later'
-		h.shutdown()
-	end 'later'
-	g.wait()
-end 'throughInterface'
+	h.requestStop()
+	g.stop()
+end 'throughInterfaceAtOnce'
 
 // Holder's type argument is a type that only a destructor ends, so no message it takes may hold one that a policy throws away.
 service Holder drains uses T
@@ -310,8 +385,8 @@ function main() returns ExitCode
 	let launcher = spawn Launcher.create()
 	try launcher.launch(StringTag.make(1)) otherwise ignore
 	launcher.stop()
-	throughInterface(false)
-	throughInterface(true)
+	throughInterface()
+	throughInterfaceAtOnce()
 	holds(TokenTag.make(3), one: TokenTag.make(4), two: TokenTag.make(5))
 	print("done\n")
 	return 0

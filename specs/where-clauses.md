@@ -608,7 +608,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-exitcode-return-high -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 This case runs on Windows alone: `return 4000000000` is E3005 on every other target, where `ExitCode` is `int(0 to 255)`, so those targets cannot express this program, which is what the `unsupported-targets:` restriction says. The reason no other type can stand in for it is stated once, in `exit-code-range.md`'s "What the narrowing costs the other lanes".
 
 An `ExitCode` returned through the bound, above 2^31: a result that wide must come back as the number it is, so every case in this file that returns a small number cannot show it.

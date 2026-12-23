@@ -405,7 +405,7 @@ function main() returns ExitCode
 	print("{await p} {give()}\n")
 	let k = spawn Keeper.create()
 	print("{try await k.keep('a' + 1) otherwise 0}\n")
-	k.shutdown()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -1167,7 +1167,7 @@ function main() returns ExitCode
 	held.push(async nap('a' + 1))
 	let k = spawn Keeper.create(1)
 	k.keep('a' + 1)
-	k.shutdown()
+	k.stop()
 	var s = Steps.create(1)
 	for x in Steps.create('a' + 1) 'each'
 		print("{x}\n")
@@ -4395,7 +4395,7 @@ end 'Keeper'
 function main() returns ExitCode
 	let k = spawn Keeper.create(1)
 	print("{try await k.keep(98) otherwise 0}\n")
-	k.shutdown()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -4452,7 +4452,7 @@ end 'Keeper'
 function main() returns ExitCode
 	let k = spawn Keeper.create('a' - 95)
 	print("{try await k.keep('a' - 94) otherwise 0}\n")
-	k.shutdown()
+	k.stop()
 	return 0
 end 'main'
 ```

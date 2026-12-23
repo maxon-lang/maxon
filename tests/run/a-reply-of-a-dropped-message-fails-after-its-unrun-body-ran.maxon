@@ -1,0 +1,85 @@
+// A message that its service's end drops and that its sender awaits runs its unrun body first, and then its reply fails with
+// serviceStopped. The first message is held until a coroutine of main lets it go, which runs only once main waits in
+// stop(), so the second waits at the stop.
+// with: rendezvous
+// schedules: 8
+//> the first message was let go
+//> unrun: token 7 ended
+//> the reply failed
+typealias Ids = int(0 to 1000)
+
+// StepMs bounds each wait for a message, inside the runner's deadline.
+let StepMs = 8000
+
+type Token
+	let id as Ids
+
+	static function make(id Ids) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+service Worker discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(port String)
+		tellTest(port, line: "started")
+		heldByTest(port, line: "held")
+		print("the first message was let go\n")
+	end 'hold'
+
+	export function take(consumes token Token) returns Ids
+		token.end("handler")
+		return 1
+	end 'take' unrun 'dropped'
+		token.end("unrun")
+	end 'dropped'
+end 'Worker'
+
+function sendHold(worker Worker.handle, port String)
+	try worker.hold(port.clone()) otherwise panic("a running service takes the send")
+end 'sendHold'
+
+function takeDropped(worker Worker.handle)
+	let reply = try worker.take(Token.make(7)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("refused")
+			cancelled(token) then token.end("refused")
+		end 'why'
+		return
+	end 'refused'
+	_ = try await reply otherwise (e) 'failed'
+		match e 'why'
+			serviceStopped then print("the reply failed\n")
+		end 'why'
+		return
+	end 'failed'
+	print("the reply was answered\n")
+end 'takeDropped'
+
+function release(mutates gate Rendezvous)
+	gate.met("the first message is held").letGo()
+end 'release'
+
+function main() returns ExitCode
+	var gate = Rendezvous.open(StepMs)
+	let worker = spawn Worker.create()
+	var holding = async sendHold(worker.handle, port: gate.port())
+	var taking = async takeDropped(worker.handle)
+	_ = gate.told("the first message starts")
+	var released = async release(gate)
+	worker.stop()
+	await released
+	await holding
+	await taking
+	gate.close()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

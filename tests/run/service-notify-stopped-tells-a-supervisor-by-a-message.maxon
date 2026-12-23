@@ -1,11 +1,11 @@
 // h.notifyStopped(watcher.post(m)) posts m, a value of the watcher's message union that carries a key, to the watcher once
-// the service of h has ended: by a shutdown, by stopNow, by an end of its owner in a function it moved into, or before the
-// watch, which is told at once. A watcher that ends first is told nothing: its watch is dropped, and the program ends with
+// the service of h has ended: one that drains, one that discards, by an end of its owner in a function it moved into, or before
+// the watch, which is told at once. A watcher that ends first is told nothing: its watch is dropped, and the program ends with
 // nothing left. A posted message that no source takes is cancelled, and never handled.
 //> told of 4 children, their ids summing to 10
 export typealias Amount = int(0 to 1000000)
 
-service Child discards
+service Child drains
 	var id as Amount
 
 	static function create(id Amount) returns Self
@@ -16,6 +16,18 @@ service Child discards
 		self.id = self.id
 	end 'work'
 end 'Child'
+
+service Dropped discards
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+
+	export function work(mutates self)
+		self.id = self.id
+	end 'work'
+end 'Dropped'
 
 service Sup drains
 	var told as Amount
@@ -30,30 +42,33 @@ service Sup drains
 		child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))
 	end 'watch'
 
+	export function watchDropped(mutates self, child Dropped.handle, id Amount)
+		child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))
+	end 'watchDropped'
+
 	export function childStopped(mutates self, id Amount)
 		self.told = try self.told + 1 otherwise 0
 		self.sum = try self.sum + id otherwise 0
 		if self.told == self.expect 'all'
 			print("told of {self.told} children, their ids summing to {self.sum}\n")
-			self.stop()
+			self.handle.requestStop()
 		end 'all'
 	end 'childStopped'
 end 'Sup'
 
 // release takes the owner of a child and ends it.
 function release(consumes child Child.owner)
-	child.handle.shutdown()
-	child.wait()
+	child.stop()
 end 'release'
 
 function main() returns ExitCode
 	let c1 = spawn Child.create(1)
-	let c2 = spawn Child.create(2)
+	let c2 = spawn Dropped.create(2)
 	let c3 = spawn Child.create(3)
 	let c4 = spawn Child.create(4)
 	let gone = c4.stopped()
 	try c4.work() otherwise panic("a send to a service that runs")
-	c4.handle.shutdown()
+	c4.handle.requestStop()
 	await gone
 	let sup = spawn Sup.create(4)
 	let done = sup.stopped()
@@ -61,7 +76,7 @@ function main() returns ExitCode
 	unposted.cancel()
 	try sup.watch(c4.handle, id: 4) otherwise panic("a send to a service that runs")
 	try sup.watch(c1.handle, id: 1) otherwise panic("a send to a service that runs")
-	try sup.watch(c2.handle, id: 2) otherwise panic("a send to a service that runs")
+	try sup.watchDropped(c2.handle, id: 2) otherwise panic("a send to a service that runs")
 	try sup.watch(c3.handle, id: 3) otherwise panic("a send to a service that runs")
 	release(c3)
 	let early = spawn Sup.create(1)
@@ -70,15 +85,12 @@ function main() returns ExitCode
 	early.stop()
 	await earlyDone
 	try c1.work() otherwise panic("a send to a service that runs")
-	c1.handle.shutdown()
-	c1.wait()
+	c1.stop()
 	try c2.work() otherwise panic("a send to a service that runs")
-	c2.handle.stopNow()
-	c2.wait()
+	c2.stop()
 	await done
 	sup.stop()
-	c4.handle.shutdown()
-	c4.wait()
+	c4.stop()
 	return 0
 end 'main'
 

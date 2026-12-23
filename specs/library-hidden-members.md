@@ -613,7 +613,7 @@ public type OverlayTank implements OverlayFills
 	function fill() returns String
 		let clock = spawn OverlayClock.create()
 		let ticks = try await clock.tick() otherwise 0 as Count
-		clock.shutdown()
+		clock.stop()
 		return "library fill {ticks}"
 	end 'fill'
 end 'OverlayTank'

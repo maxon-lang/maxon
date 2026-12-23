@@ -1,0 +1,104 @@
+// A service that sends while another is stopping loses nothing and ends nothing twice: each value is taken by the handler,
+// taken by the unrun body, or given back by a refused send, and by one of them alone. The service asks for its own end once
+// it has taken a few, while the sender goes on, so the three happen in every order a schedule has. Every value is counted
+// with its number, so one ended twice and another lost would show.
+// schedules: 12
+//> ended 300 of 300, their numbers adding to 45150
+typealias Ids = int(0 to 100000)
+
+let Tokens = 300
+
+// How many the sink handles before it asks for its end.
+let HandledBeforeStop = 5
+
+type Token
+	let id as Ids
+
+	static function make(id Ids) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self) returns Ids
+		return self.id
+	end 'end'
+end 'Token'
+
+service Tally drains
+	var values as Ids
+	var numbers as Ids
+
+	static function create() returns Self
+		return Self{values: 0, numbers: 0}
+	end 'create'
+
+	export function add(mutates self, count Ids, sum Ids)
+		self.values = try self.values + count otherwise panic("more values than were made")
+		self.numbers = try self.numbers + sum otherwise panic("a sum past the numbers made")
+	end 'add'
+
+	export function report() returns String
+		return "ended {self.values} of {Tokens}, their numbers adding to {self.numbers}"
+	end 'report'
+end 'Tally'
+
+service Sink discards implements Ends
+	var tally as Tally.handle
+	var handled as Ids
+	var count as Ids
+	var sum as Ids
+
+	static function create(tally Tally.handle) returns Self
+		return Self{tally: tally.clone(), handled: 0, count: 0, sum: 0}
+	end 'create'
+
+	export function take(mutates self, consumes token Token)
+		self.count = try self.count + 1 otherwise panic("a count past the values")
+		self.sum = try self.sum + token.end() otherwise panic("a sum past the numbers made")
+		self.handled = try self.handled + 1 otherwise panic("a count past the values")
+		if self.handled == HandledBeforeStop then self.handle.requestStop()
+	end 'take' unrun 'dropped'
+		self.count = try self.count + 1 otherwise panic("a count past the values")
+		self.sum = try self.sum + token.end() otherwise panic("a sum past the numbers made")
+	end 'dropped'
+
+	function finish(consumes self)
+		try self.tally.add(self.count, sum: self.sum) otherwise panic("main stops the tally after the sink")
+	end 'finish'
+end 'Sink'
+
+service Sender drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function send(sink Sink.handle, tally Tally.handle)
+		var count = 0 as Ids
+		var sum = 0 as Ids
+		for i in 1 to Tokens 'each'
+			try sink.take(Token.make(i)) otherwise (e) 'refused'
+				count = try count + 1 otherwise panic("a count past the values")
+				match consumes e 'why'
+					serviceStopped(token) then sum = try sum + token.end() otherwise panic("a sum past the numbers made")
+					cancelled(token) then sum = try sum + token.end() otherwise panic("a sum past the numbers made")
+				end 'why'
+			end 'refused'
+		end 'each'
+		try tally.add(count, sum: sum) otherwise panic("main stops the tally after the sender")
+	end 'send'
+end 'Sender'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	let sink = spawn Sink.create(tally.handle)
+	let sender = spawn Sender.create()
+	try sender.send(sink.handle, tally: tally.handle) otherwise panic("a running service takes the send")
+	sender.stop()
+	sink.stop()
+	let report = try tally.report() otherwise panic("a running service takes the send")
+	let text = await report
+	print("{text}\n")
+	tally.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,29 @@
+let CompileOnlyCaseDirName = "cli-spec-test-compile-only-holds-a-case-the-host-does-not-run-to-its-target"
+
+let CompileOnlySpecName = "scoped"
+
+// A target that is no host's, so a case that only it runs is another target's case on every host.
+let ForeignTarget = "wasm32-wasi"
+
+let ForeignOnlyDirective = "unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos"
+
+let UndefinedCall = "error E3004: <fragment>:3:9: call to undefined function 'nowhere'"
+
+let StaleBlock = "error E3004: <fragment>:3:9: a text that no compile writes"
+
+// wrongCase is a case of a program that no target compiles, whose block is stale.
+function wrongCase(name String, directives StringArray) returns String
+	return harness.specCase(name, directives: directives, source: harness.functionSource("main", statements: ["return nowhere()"]), blocks: [harness.compileErrorBlock(StaleBlock)])
+end 'wrongCase'
+
+function compileOnlyCases() returns StringArray
+	let right = harness.specCase("foreign.right-block", directives: [ForeignOnlyDirective], source: harness.functionSource("main", statements: ["return nowhere()"]), blocks: [harness.compileErrorBlock(UndefinedCall)])
+	return [wrongCase("foreign.stale-block", directives: [ForeignOnlyDirective]), right, wrongCase("hosted.stale-block", directives: StringArray.create(0))]
+end 'compileOnlyCases'
+
+// A case that the host runs is failed by the host's own run, so a compile for another target says no more of it. One that the
+// host does not run has no other verdict here than its target's.
+test 'a compile for a target fails a case that the host does not run and skips one that the host fails too'
+	let stdout = "FAIL {CompileOnlySpecName}.md: foreign.stale-block: wrong compile error: line 1: expected `{StaleBlock}`, got `{UndefinedCall}`\n\n1 passed, 1 failed, 1 skipped\nskipped by reason:\n1  does not compile as its blocks say for the host either\n"
+	harness.specRunEnds(CompileOnlyCaseDirName, files: [harness.specFile(CompileOnlySpecName, cases: compileOnlyCases())], arguments: ["--target={ForeignTarget}", "--compile-only"], exitCode: SpecTestRefusedExitCode, stdout: stdout)
+end 'a compile for a target fails a case that the host does not run and skips one that the host fails too'

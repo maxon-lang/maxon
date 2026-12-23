@@ -1,0 +1,95 @@
+// requestStop() through an interface handle asks for the end that the service behind it declares, and waits for nothing: the
+// message that waits at a `discards` service is dropped, and the one at a `drains` service runs. Each service's first message
+// is held until the request is made. Each message is sent by a coroutine of its own, since a service that is behind slows its
+// sender once the message is queued.
+// with: rendezvous
+// schedules: 8
+//> drains: handled 2
+//> discards: handled 1
+//> main: both have ended
+export typealias Jobs = int(0 to 1000)
+
+// StepMs bounds each wait for a message, inside the runner's deadline.
+let StepMs = 8000
+
+interface Worker
+	function hold(mutates self, port String)
+	function job(mutates self)
+end 'Worker'
+
+service Drainer drains implements Worker, Ends
+	var jobs as Jobs
+
+	static function create() returns Self
+		return Self{jobs: 0}
+	end 'create'
+
+	export function hold(mutates self, port String)
+		tellTest(port, line: "started")
+		heldByTest(port, line: "held")
+		self.jobs = try self.jobs + 1 otherwise 0
+	end 'hold'
+
+	export function job(mutates self)
+		self.jobs = try self.jobs + 1 otherwise 0
+	end 'job'
+
+	function finish(consumes self)
+		print("drains: handled {self.jobs}\n")
+	end 'finish'
+end 'Drainer'
+
+service Discarder discards implements Worker, Ends
+	var jobs as Jobs
+
+	static function create() returns Self
+		return Self{jobs: 0}
+	end 'create'
+
+	export function hold(mutates self, port String)
+		tellTest(port, line: "started")
+		heldByTest(port, line: "held")
+		self.jobs = try self.jobs + 1 otherwise 0
+	end 'hold'
+
+	export function job(mutates self)
+		self.jobs = try self.jobs + 1 otherwise 0
+	end 'job'
+
+	function finish(consumes self)
+		print("discards: handled {self.jobs}\n")
+	end 'finish'
+end 'Discarder'
+
+function sendHold(worker Worker.handle, port String)
+	try worker.hold(port.clone()) otherwise panic("a running service takes the send")
+end 'sendHold'
+
+function sendJob(worker Worker.handle)
+	try worker.job() otherwise panic("a running service takes the send")
+end 'sendJob'
+
+function sendAndAsk(worker Worker.handle, mutates gate Rendezvous)
+	var holding = async sendHold(worker, port: gate.port())
+	var job = async sendJob(worker)
+	_ = gate.told("the first message starts")
+	worker.requestStop()
+	gate.met("the first message is held").letGo()
+	await holding
+	await job
+end 'sendAndAsk'
+
+function main() returns ExitCode
+	var gate = Rendezvous.open(StepMs)
+	let drainer = spawn Drainer.create()
+	sendAndAsk(drainer.handle, gate: gate)
+	drainer.stop()
+	let discarder = spawn Discarder.create()
+	sendAndAsk(discarder.handle, gate: gate)
+	discarder.stop()
+	print("main: both have ended\n")
+	gate.close()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

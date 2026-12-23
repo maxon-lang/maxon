@@ -5796,8 +5796,7 @@ function main() returns ExitCode
 	let (adder, n) = pairOf(spawn Adder.create(5), n: 2) as (Adder.owner, Wide)
 	let total = try await adder.handle.total() otherwise 0
 	print("{total} {n}\n")
-	adder.handle.shutdown()
-	adder.wait()
+	adder.stop()
 	return 0
 end 'main'
 ```

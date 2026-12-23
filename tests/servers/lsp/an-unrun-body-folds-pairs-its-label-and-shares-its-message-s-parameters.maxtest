@@ -1,0 +1,71 @@
+// An unrun body is a block of its own beside its message's: it folds, its label pairs with its end label, and its names are
+// the message's parameters, which a jump reaches and a rename renames in both bodies. No completion offers it as a method,
+// and the word `unrun` is coloured as any contextual word is, not as a function's name.
+
+test 'foldingRange folds a message and its unrun body apart'
+	var client = LspClient.start()
+	if let ranges = try unrunFoldingRanges(client) 'answered'
+		client.release()
+		Expect.isTrue(unrunFoldingCovers(ranges, startLine: 5, endLine: 7), message: "the message did not fold from line 5 to line 7.")
+		Expect.isTrue(unrunFoldingCovers(ranges, startLine: 7, endLine: 9), message: "the unrun body did not fold from line 7 to line 9.")
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the folding-range request did not complete")
+	end 'failed'
+end 'foldingRange folds a message and its unrun body apart'
+
+test 'linkedEditingRange pairs the label of an unrun body with its end label'
+	var client = LspClient.start()
+	if let ranges = try linkedEditRangesAt(client, source: unrunFixture(), line: 7, character: 20) 'linked'
+		client.release()
+		assertLinkedEditPair(ranges, subject: "the label of an unrun body")
+		Expect.isTrue(linkedEditSpans(ranges, startLine: 7, startCharacter: 19, endLine: 7, endCharacter: 26), message: "the label after `unrun` did not cover `dropped` at line 7.")
+		Expect.isTrue(linkedEditSpans(ranges, startLine: 9, startCharacter: 6, endLine: 9, endCharacter: 13), message: "the end label did not cover `dropped` at line 9.")
+	end 'linked' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "linked editing on the label of an unrun body did not complete")
+	end 'failed'
+end 'linkedEditingRange pairs the label of an unrun body with its end label'
+
+test 'definition of a parameter used in an unrun body lands on the parameter of its message'
+	expectDefinitionRangeAt(unrunFixture(), line: 8, character: 12, startLine: 5, startCharacter: 22, endCharacter: 27, note: "an unrun body's parameters are its message's.")
+end 'definition of a parameter used in an unrun body lands on the parameter of its message'
+
+test 'renaming a parameter from the message renames its uses in the unrun body too'
+	let text = try renamedDocument(unrunFixture(), line: 6, character: 12, newName: "number")
+	try Expect.equal(text, expected: unrunFixture().replace("value", with: "number"), message: "a parameter is one name over both bodies.")
+end 'renaming a parameter from the message renames its uses in the unrun body too'
+
+test 'completion offers no unrun body as a method of its service'
+	let offered = completionLabelsFor(unrunFixture(), line: 12, character: 7, after: "`self.` in a message")
+	Expect.isTrue(completionOffersLabel(offered, label: "helper"), message: "completion after `self.` did not offer `helper`, so the check below would pass on an empty list.")
+	Expect.isFalse(completionOffersLabel(offered, label: "take.unrun"), message: "completion after `self.` offered the unrun body, which nothing can call.")
+end 'completion offers no unrun body as a method of its service'
+
+test 'semantic tokens do not colour the word unrun as the name of a function'
+	var client = LspClient.start()
+	if let coloured = try colouredDocumentOf(client, uri: TestDocumentUri, source: unrunFixture()) 'tokens'
+		client.release()
+		try requireSemanticTokenType(coloured, source: unrunFixture(), line: 7, word: "unrun", expected: VariableTokenType, what: "the word that opens an unrun body")
+	end 'tokens' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: IncompleteSemanticTokensDoing)
+	end 'failed'
+end 'semantic tokens do not colour the word unrun as the name of a function'
+
+function unrunFoldingRanges(mutates client LspClient) returns FoldingRangeArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: unrunFixture())
+	let folded = try client.foldingRange(TestDocumentUri)
+	return folded.ranges
+end 'unrunFoldingRanges'
+
+function unrunFoldingCovers(ranges FoldingRangeArray, startLine LspCoordinate, endLine LspCoordinate) returns bool
+	for range in ranges 'eachRange'
+		if range.startLine == startLine and range.endLine == endLine then return true
+	end 'eachRange'
+	return false
+end 'unrunFoldingCovers'
+
+// ⚠ A `b"…"` byte literal: byte-exact, so every line and column above is counted against these bytes.
+function unrunFixture() returns String
+	return String.from(b"service Sink discards\n	static function create() returns Self\n		return Self{}\n	end 'create'\n\n	export function take(value Count)\n		print(\"{value}\\n\")\n	end 'take' unrun 'dropped'\n		print(\"{value}\\n\")\n	end 'dropped'\n\n	export function other()\n		self.helper()\n	end 'other'\n\n	function helper()\n		print(\"h\\n\")\n	end 'helper'\nend 'Sink'\n\nfunction main() returns ExitCode\n	let sink = spawn Sink.create()\n	sink.stop()\n	return 0\nend 'main'\n")
+end 'unrunFixture'

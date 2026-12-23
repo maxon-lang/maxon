@@ -7182,8 +7182,8 @@ end 'shelve'
 function main() returns ExitCode
 	let s = spawn Sink.create()
 	let h = s.handle
-	h.shutdown()
-	s.wait()
+	h.requestStop()
+	s.stop()
 	let r = Resp.create(2)
 	try h.take(r) otherwise (e) 'refused'
 		match consumes e 'first'

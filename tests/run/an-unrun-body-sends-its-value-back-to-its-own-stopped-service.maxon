@@ -1,0 +1,70 @@
+// An unrun body sends the value it was given on to its own service, which is stopped: the send gives it back, and the body ends
+// it. A request to stop from the body changes nothing.
+//> refused: token 3 ended
+//> refused in unrun: token 1 ended
+//> refused in unrun: token 2 ended
+//> finished
+//> main: end
+typealias Ids = int(0 to 1000)
+
+type Token
+	let id as Ids
+
+	static function make(id Ids) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+service S discards implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go() returns bool
+		pass(self.handle, id: 1)
+		pass(self.handle, id: 2)
+		self.handle.requestStop()
+		pass(self.handle, id: 3)
+		return true
+	end 'go'
+
+	export function take(consumes t Token)
+		t.end("handler")
+	end 'take' unrun 'dropped'
+		try self.handle.take(t) otherwise (e) 'x'
+			match consumes e 'w'
+				serviceStopped(back) then back.end("refused in unrun")
+				cancelled(back) then back.end("refused in unrun")
+			end 'w'
+		end 'x'
+		self.handle.requestStop()
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finished\n")
+	end 'finish'
+end 'S'
+
+function pass(to S.handle, id Ids)
+	try to.take(Token.make(id)) otherwise (e) 'x'
+		match consumes e 'w'
+			serviceStopped(t) then t.end("refused")
+			cancelled(t) then t.end("refused")
+		end 'w'
+	end 'x'
+end 'pass'
+
+function main() returns ExitCode
+	let s = spawn S.create()
+	let p = try s.go() otherwise panic("r")
+	_ = try await p otherwise false
+	s.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,194 @@
+// Trees of services that drain and services that discard, which end one another as they are asked to stop, at any point: a
+// factory or a message asks for its own end, a coroutine, the part of a loop or an unrun body makes and ends more of them, and
+// each message holds a token that only its destructor ends. When an owner's stop() returns in a task, every token of the tree
+// under it has ended and every service of it has finished.
+// schedules: 3
+//> each of 60 trees ended every token and service
+let seeds = 60 as N
+
+let deepest = 4 as N
+
+typealias N = int(0 to 1000000000)
+
+service Tally drains
+	var made as N
+	var ended as N
+	var born as N
+	var dead as N
+
+	static function create() returns Self
+		return Self{made: 0, ended: 0, born: 0, dead: 0}
+	end 'create'
+
+	export function made1(mutates self)
+		self.made = try self.made + 1 otherwise 0
+	end 'made1'
+
+	export function ended1(mutates self)
+		self.ended = try self.ended + 1 otherwise 0
+	end 'ended1'
+
+	export function born1(mutates self)
+		self.born = try self.born + 1 otherwise 0
+	end 'born1'
+
+	export function dead1(mutates self)
+		self.dead = try self.dead + 1 otherwise 0
+	end 'dead1'
+
+	export function report() returns String
+		if self.made == self.ended and self.born == self.dead then return "even {self.made} {self.born}"
+		return "ODD tokens {self.made} {self.ended} nodes {self.born} {self.dead}"
+	end 'report'
+end 'Tally'
+
+type Tok
+	let t as Tally.handle
+
+	static function make(t Tally.handle) returns Self
+		try t.made1() otherwise panic("tally")
+		return Self{t: t.clone()}
+	end 'make'
+
+	function end(destructs self)
+		try self.t.ended1() otherwise panic("tally")
+	end 'end'
+end 'Tok'
+
+function mix(a N, b N) returns N
+	return ((a * 31 + b * 17 + 7) mod 1000003) as N
+end 'mix'
+
+function sendD(h Disc.handle, t Tally.handle, s N, d N)
+	try h.work(Tok.make(t), s: s, d: d) otherwise (e) 'x'
+		match consumes e 'w'
+			serviceStopped(k, a, b) then k.end()
+			cancelled(k, a, b) then k.end()
+		end 'w'
+	end 'x'
+end 'sendD'
+
+function sendR(h Drn.handle, t Tally.handle, s N, d N)
+	try h.work(Tok.make(t), s: s, d: d) otherwise (e) 'x'
+		match consumes e 'w'
+			serviceStopped(k, a, b) then k.end()
+			cancelled(k, a, b) then k.end()
+		end 'w'
+	end 'x'
+end 'sendR'
+
+function tree(t Tally.handle, s N, d N)
+	if d == 0 then return
+	let e = (d - 1) as N
+	if s mod 2 == 0 'disc'
+		let c = spawn Disc.create(t.clone(), s: mix(s, b: 1), d: e)
+		for i in 0 upto (s mod 5) 'l'
+			sendD(c.handle, t: t, s: mix(s, b: i as N), d: e)
+		end 'l'
+		if s mod 7 == 0 then c.handle.requestStop()
+		if s mod 11 == 0 then Scheduler.yield()
+		c.stop()
+	end 'disc' else 'drn'
+		let c = spawn Drn.create(t.clone(), s: mix(s, b: 1), d: e)
+		for i in 0 upto (s mod 5) 'l'
+			sendR(c.handle, t: t, s: mix(s, b: i as N), d: e)
+		end 'l'
+		if s mod 7 == 0 then c.handle.requestStop()
+		if s mod 11 == 0 then Scheduler.yield()
+		c.stop()
+	end 'drn'
+end 'tree'
+
+function act(t Tally.handle, s N, d N)
+	let k = s mod 6
+	if k == 0 'a'
+		tree(t, s: s, d: d)
+	end 'a' else if k == 1 'b'
+		let p = async tree(t, s: s, d: d)
+		tree(t, s: mix(s, b: 3), d: d)
+		await p
+	end 'b' else if k == 2 'c'
+		parallel i in 0 upto 3 'l'
+			tree(t, s: mix(s, b: i as N), d: d)
+		end 'l'
+	end 'c' else if k == 3 'd'
+		if d > 0 'e'
+			_ = spawn Disc.create(t.clone(), s: mix(s, b: 5), d: (d - 1) as N)
+			_ = spawn Drn.create(t.clone(), s: mix(s, b: 6), d: (d - 1) as N)
+		end 'e'
+	end 'd' else if k == 4 'f'
+		let p = async tree(t, s: s, d: d)
+		p.requestCancel()
+		p.cancel()
+	end 'f'
+end 'act'
+
+service Disc discards implements Ends
+	let t as Tally.handle
+	let sd as N
+	let dp as N
+
+	static function create(consumes t Tally.handle, s N, d N) returns Self
+		try t.born1() otherwise panic("tally")
+		if s mod 3 == 0 'send'
+			sendD(self.handle, t: t, s: mix(s, b: 9), d: d)
+			sendD(self.handle, t: t, s: mix(s, b: 8), d: d)
+		end 'send'
+		if s mod 4 == 0 then act(t, s: mix(s, b: 4), d: d)
+		if s mod 17 == 0 then self.handle.requestStop()
+		return Self{t: t, sd: s, dp: d}
+	end 'create'
+
+	export function work(consumes k Tok, s N, d N)
+		if s mod 9 == 0 then self.handle.requestStop()
+		act(self.t, s: s, d: d)
+		k.end()
+	end 'work' unrun 'dropped'
+		if s mod 5 == 0 then act(self.t, s: s, d: d)
+		k.end()
+	end 'dropped'
+
+	function finish(consumes self)
+		if self.sd mod 2 == 0 then act(self.t, s: mix(self.sd, b: 2), d: self.dp)
+		try self.t.dead1() otherwise panic("tally")
+	end 'finish'
+end 'Disc'
+
+service Drn drains implements Ends
+	let t as Tally.handle
+	let sd as N
+	let dp as N
+
+	static function create(consumes t Tally.handle, s N, d N) returns Self
+		try t.born1() otherwise panic("tally")
+		if s mod 3 == 0 then sendR(self.handle, t: t, s: mix(s, b: 9), d: d)
+		if s mod 4 == 0 then act(t, s: mix(s, b: 4), d: d)
+		return Self{t: t, sd: s, dp: d}
+	end 'create'
+
+	export function work(consumes k Tok, s N, d N)
+		if s mod 9 == 0 then self.handle.requestStop()
+		act(self.t, s: s, d: d)
+		k.end()
+	end 'work'
+
+	function finish(consumes self)
+		if self.sd mod 2 == 0 then act(self.t, s: mix(self.sd, b: 2), d: self.dp)
+		try self.t.dead1() otherwise panic("tally")
+	end 'finish'
+end 'Drn'
+
+function main() returns ExitCode
+	for seed in 0 upto seeds 'seeds'
+		let tally = spawn Tally.create()
+		act(tally.handle, s: (seed * 7919) as N, d: deepest)
+		let p = try tally.report() otherwise panic("tally")
+		let r = await p
+		if not r.startsWith("even ") then panic("seed {seed}: {r}")
+		tally.stop()
+	end 'seeds'
+	print("each of {seeds} trees ended every token and service\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

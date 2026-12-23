@@ -1,0 +1,153 @@
+// A reply that a stop of a `discards` service drops fails through an interface handle with the case serviceStopped of the error
+// its requirement throws, wherever that case stands among the others and whatever raw values they have; a case the handler
+// throws after it arrives as itself, and a service that drains behind the same interface is awaited by the same function.
+//> 4 worse
+//> serviceStopped
+//> 4 worse
+//> serviceStopped
+//> 4 worse
+//> serviceStopped
+//> 7
+typealias Ids = int(0 to 1000)
+
+enum FirstFailure implements Error
+	serviceStopped = 10
+	bad = 11
+	worse = 12
+end 'FirstFailure'
+
+interface FirstAsked
+	function q(n Ids) returns Ids throws FirstFailure
+end 'FirstAsked'
+
+service First discards implements FirstAsked
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function block() returns bool
+		sleep(100)
+		self.handle.requestStop()
+		return true
+	end 'block'
+
+	export function q(n Ids) returns Ids throws FirstFailure
+		if n == 0 then throw FirstFailure.worse
+		return n
+	end 'q'
+end 'First'
+
+function askFirst(h FirstAsked.handle, n Ids) returns String
+	let reply = try h.q(n) otherwise return "refused"
+	let answer = try await reply otherwise (e) 'failed'
+		return "{e.name}"
+	end 'failed'
+	return "{answer}"
+end 'askFirst'
+
+enum MiddleFailure implements Error
+	bad = 20
+	serviceStopped = 21
+	worse = 22
+end 'MiddleFailure'
+
+interface MiddleAsked
+	function q(n Ids) returns Ids throws MiddleFailure
+end 'MiddleAsked'
+
+service Middle discards implements MiddleAsked
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function block() returns bool
+		sleep(100)
+		self.handle.requestStop()
+		return true
+	end 'block'
+
+	export function q(n Ids) returns Ids throws MiddleFailure
+		if n == 0 then throw MiddleFailure.worse
+		return n
+	end 'q'
+end 'Middle'
+
+function askMiddle(h MiddleAsked.handle, n Ids) returns String
+	let reply = try h.q(n) otherwise return "refused"
+	let answer = try await reply otherwise (e) 'failed'
+		return "{e.name}"
+	end 'failed'
+	return "{answer}"
+end 'askMiddle'
+
+enum LastFailure implements Error
+	bad = 30
+	worse = 31
+	serviceStopped = 32
+end 'LastFailure'
+
+interface LastAsked
+	function q(n Ids) returns Ids throws LastFailure
+end 'LastAsked'
+
+service Last discards implements LastAsked
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function block() returns bool
+		sleep(100)
+		self.handle.requestStop()
+		return true
+	end 'block'
+
+	export function q(n Ids) returns Ids throws LastFailure
+		if n == 0 then throw LastFailure.worse
+		return n
+	end 'q'
+end 'Last'
+
+function askLast(h LastAsked.handle, n Ids) returns String
+	let reply = try h.q(n) otherwise return "refused"
+	let answer = try await reply otherwise (e) 'failed'
+		return "{e.name}"
+	end 'failed'
+	return "{answer}"
+end 'askLast'
+
+service Kept drains implements MiddleAsked
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function q(n Ids) returns Ids throws MiddleFailure
+		return n
+	end 'q'
+end 'Kept'
+
+function main() returns ExitCode
+	let first = spawn First.create()
+	print("{askFirst(first.handle as FirstAsked.handle, n: 4)} {askFirst(first.handle as FirstAsked.handle, n: 0)}\n")
+	let firstBlocked = try first.block() otherwise panic("a running service takes the send")
+	print("{askFirst(first.handle as FirstAsked.handle, n: 5)}\n")
+	_ = try await firstBlocked otherwise panic("the message that runs as its service stops answers")
+	first.stop()
+	let middle = spawn Middle.create()
+	print("{askMiddle(middle.handle as MiddleAsked.handle, n: 4)} {askMiddle(middle.handle as MiddleAsked.handle, n: 0)}\n")
+	let middleBlocked = try middle.block() otherwise panic("a running service takes the send")
+	print("{askMiddle(middle.handle as MiddleAsked.handle, n: 5)}\n")
+	_ = try await middleBlocked otherwise panic("the message that runs as its service stops answers")
+	middle.stop()
+	let last = spawn Last.create()
+	print("{askLast(last.handle as LastAsked.handle, n: 4)} {askLast(last.handle as LastAsked.handle, n: 0)}\n")
+	let lastBlocked = try last.block() otherwise panic("a running service takes the send")
+	print("{askLast(last.handle as LastAsked.handle, n: 5)}\n")
+	_ = try await lastBlocked otherwise panic("the message that runs as its service stops answers")
+	last.stop()
+	let kept = spawn Kept.create()
+	print("{askMiddle(kept.handle as MiddleAsked.handle, n: 7)}\n")
+	kept.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

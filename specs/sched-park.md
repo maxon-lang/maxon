@@ -348,8 +348,8 @@ end 'S'
 function startAndStopAService()
 	let s = spawn S.create()
 	let t = s.handle
-	t.shutdown()
-	s.wait()
+	t.requestStop()
+	s.stop()
 end 'startAndStopAService'
 
 function main() returns ExitCode

@@ -118,7 +118,8 @@ false
 ```
 
 <!-- test: a-let-sample-timer-is-closed -->
-wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
+<!-- unsupported-targets: wasm32-wasi -->
+wasm32-wasi has no sampler: the library declares no `SampleTimer` there.
 
 A `SampleTimer`'s `close()` writes it (`mutates self`: it marks the timer closed), so the timer is a `var`.
 

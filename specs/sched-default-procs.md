@@ -207,8 +207,7 @@ function main() returns ExitCode
 	print("every={every}\n")
 	print("aggregate={aggregate}\n")
 	for adder2 in hs.drain() 'hsDrained'
-		adder2.handle.shutdown()
-		adder2.wait()
+		adder2.stop()
 	end 'hsDrained'
 	return 0
 end 'main'
@@ -285,8 +284,7 @@ function main() returns ExitCode
 	print("procs={Scheduler.processorCount()}\n")
 	print("aggregate={aggregate}\n")
 	for adder2 in hs.drain() 'hsDrained'
-		adder2.handle.shutdown()
-		adder2.wait()
+		adder2.stop()
 	end 'hsDrained'
 	return 0
 end 'main'
@@ -366,8 +364,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("aggregate={aggregate}\n")
 	for adder2 in hs.drain() 'hsDrained'
-		adder2.handle.shutdown()
-		adder2.wait()
+		adder2.stop()
 	end 'hsDrained'
 	return 0
 end 'main'
@@ -443,8 +440,7 @@ function main() returns ExitCode
 	print("procs={Scheduler.processorCount()}\n")
 	print("aggregate={aggregate}\n")
 	for adder2 in hs.drain() 'hsDrained'
-		adder2.handle.shutdown()
-		adder2.wait()
+		adder2.stop()
 	end 'hsDrained'
 	return 0
 end 'main'

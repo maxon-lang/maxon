@@ -1,0 +1,32 @@
+// A shedding policy may refuse a send as any policy may, so its service's handle does not become the interface's handle,
+// though the requirement's error has a case busy.
+// expect-error: E3177 at 28:26 containing replies and names a policy that may refuse it
+typealias Ids = int(0 to 1000)
+
+enum AskFailure implements Error
+	bad
+	busy
+end 'AskFailure'
+
+interface Asked
+	function q() returns Ids throws AskFailure
+end 'Asked'
+
+service Shedding drains implements Asked
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	@policy DropOldest
+	export function q() returns Ids throws AskFailure
+		return 4
+	end 'q'
+end 'Shedding'
+
+function main() returns ExitCode
+	let shedding = spawn Shedding.create()
+	let h = shedding.handle as Asked.handle
+	return (try await h.q() otherwise 9) as ExitCode
+end 'main'
+
+// unsupported-targets: wasm32-wasi

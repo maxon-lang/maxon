@@ -1,0 +1,181 @@
+// A task slowed at its send holds a place in the gate that it took before the service was asked to stop, and queues its message only
+// after a message posted behind the end has started. That one is dropped, though a place is left in the gate: the behaviour that ends
+// the state has started, and its mark says so (serviceEndStart). The slowed message still runs, or is the stop's to drop, and the
+// service ends after it. The service is held in its first message until its sender is parked, the end is queued and the post is behind
+// it, so no schedule moves the post ahead of the end.
+// with: runtime/calls
+// with: runtime/handservices
+// with: runtime/watches
+//> a drains service: the post behind the end was dropped, and the slowed message came last
+//> a discards service: the post behind the end was dropped, and the slowed message came last
+// model-harness: processors 1 2 3 4, steps 399433
+
+service Draining drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(sent Count)
+		holds(sent)
+	end 'hold'
+	export function fill()
+	end 'fill'
+end 'Draining'
+
+service Discarding discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(sent Count)
+		holds(sent)
+	end 'hold'
+	export function fill()
+	end 'fill'
+end 'Discarding'
+
+// The words that the parties of one round share: the service's record, whether it is in its first message and may leave it, whether the
+// slowed task may queue its message, what the start of the posted message answered plus one, and whether the slowed message has run.
+let sentServiceOffset = 0 as Count
+
+let sentHeldOffset = 8 as Count
+
+let sentGoesOffset = 16 as Count
+
+let sentQueuesOffset = 24 as Count
+
+let sentPostedOffset = 32 as Count
+
+let sentLateOffset = 40 as Count
+
+let sentBytes = 48 as Count
+
+// sentWord is the word of a hand-made record that holds them, past those of a posted record.
+let sentWord = 8 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let sent = newSent()
+	let draining = spawn Draining.create()
+	try draining.hold(sent) otherwise panic("a running service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(sent, right: sentHeldOffset))
+	for _ in 0 upto turnBehaviours 'fills'
+		try draining.fill() otherwise panic("a running service takes the send")
+	end 'fills'
+	let slowed = slowedSender(sent)
+	draining.handle.requestStop()
+	postsBehind(sent, slowed: slowed)
+	draining.stop()
+	told("drains", sent: sent)
+	let discarded = newSent()
+	let discarding = spawn Discarding.create()
+	try discarding.hold(discarded) otherwise panic("a running service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(discarded, right: sentHeldOffset))
+	for _ in 0 upto turnBehaviours 'fills'
+		try discarding.fill() otherwise panic("a running service takes the send")
+	end 'fills'
+	let slowedToo = slowedSender(discarded)
+	discarding.handle.requestStop()
+	postsBehind(discarded, slowed: slowedToo)
+	discarding.stop()
+	told("discards", sent: discarded)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function newSent() returns Count
+	let sent = alloc(sentBytes)
+	var at = 0 as Count
+	while at < sentBytes 'words'
+		__Raw.storeWord(sent, offset: at, value: unset)
+		at = at + wordBytes
+	end 'words'
+	return sent
+end 'newSent'
+
+// holds names the service that runs it in sent and keeps its message in a blocking call until it may go.
+function holds(sent Count)
+	__Raw.storeWord(sent, offset: sentServiceOffset, value: runningService())
+	inCallUntilSet(__Raw.wrappingAdd(sent, right: sentHeldOffset), goes: __Raw.wrappingAdd(sent, right: sentGoesOffset))
+end 'holds'
+
+// slowedSender is a task parked at its send to the held service.
+function slowedSender(sent Count) returns Count
+	let slowed = greenSpawn(__Raw.codeAddress("sendsLate"))
+	greenSetArgument(slowed, index: 0, value: sent)
+	greenReady(slowed)
+	watchUntil(__Raw.codeAddress("placeIsParked"), argument: __Raw.loadWord(sent, offset: sentServiceOffset))
+	return slowed
+end 'slowedSender'
+
+function placeIsParked(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender else unset
+end 'placeIsParked'
+
+// sendsLate takes its place where the service slows it, and queues its message once it may.
+function sendsLate(g Count) returns Count
+	let sent = greenArgument(g, index: 0)
+	let svc = __Raw.loadWord(sent, offset: sentServiceOffset)
+	if serviceReserve(handleOf(svc)) != svc then panic("a send before the stop was refused")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(sent, right: sentQueuesOffset))
+	serviceAcquire(recordOn(svc, sent: sent, code: __Raw.codeAddress("late")), goesOn: unset)
+	return 0
+end 'sendsLate'
+
+// postsBehind posts to the stopped service, lets its first message go, and lets the slowed task queue its message once the posted
+// one has started.
+function postsBehind(sent Count, slowed Count)
+	let svc = __Raw.loadWord(sent, offset: sentServiceOffset)
+	postedQueue(servicePostedHold(recordOn(svc, sent: sent, code: __Raw.codeAddress("posted")), given: handleOf(svc)))
+	letsGo(sent, offset: sentGoesOffset, value: set)
+	watchUntil(__Raw.codeAddress("wordIsWritten"), argument: __Raw.wrappingAdd(sent, right: sentPostedOffset))
+	letsGo(sent, offset: sentQueuesOffset, value: set)
+	_ = greenAwait(slowed)
+end 'postsBehind'
+
+function recordOn(svc Count, sent Count, code Count) returns Count
+	let record = handRecord(svc, code: code)
+	__Raw.storeWord(record, offset: markOffset(), value: 0)
+	__Raw.storeWord(record, offset: postedSocketOffset(), value: 0)
+	__Raw.storeWord(record, offset: recordWordOffset(sentWord), value: sent)
+	return record
+end 'recordOn'
+
+function letsGo(sent Count, offset Count, value Count)
+	__Raw.storeRelease(sent, offset: offset, value: value)
+	testStateChanged(schedulerOfThread())
+end 'letsGo'
+
+function wordIsWritten(word Count) returns Count
+	return unset if __Raw.loadAcquire(word, offset: 0) == unset else set
+end 'wordIsWritten'
+
+// posted is the posted message, which tells what its start answered.
+function posted(record Count) returns Count
+	let sent = __Raw.loadWord(record, offset: recordWordOffset(sentWord))
+	let state = __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+	letsGo(sent, offset: sentPostedOffset, value: __Raw.wrappingAdd(servicePostedStart(state, horizon: 0), right: 1))
+	handEnds(record)
+	return 0
+end 'posted'
+
+// late is the slowed task's message, the service's last, whose record's last drop frees the state's box as the compiled drop does.
+function late(record Count) returns Count
+	handStarts(record)
+	let state = __Raw.loadWord(__Raw.loadWord(record, offset: recordWordOffset(0)), offset: serviceStateOffset)
+	letsGo(__Raw.loadWord(record, offset: recordWordOffset(sentWord)), offset: sentLateOffset, value: set)
+	handEnds(record)
+	free(state)
+	return 0
+end 'late'
+
+// told fails unless the stop returned after the slowed message and the posted one was dropped.
+function told(kind String, sent Count)
+	let answer = __Raw.loadAcquire(sent, offset: sentPostedOffset)
+	if answer != postedDropped + 1 then panic("a message posted behind the end of a {kind} service was not dropped")
+	if __Raw.loadAcquire(sent, offset: sentLateOffset) != set then panic("a {kind} service ended before the message of a send that it had accepted")
+	free(sent)
+	print("a {kind} service: the post behind the end was dropped, and the slowed message came last\n")
+end 'told'
+
+// unsupported-targets: wasm32-wasi

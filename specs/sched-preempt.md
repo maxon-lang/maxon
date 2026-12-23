@@ -275,8 +275,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("spinners={ran == spinners.count()} ping={p}\n")
 	for owner in spinners.drain() 'endSpinners'
-		owner.handle.shutdown()
-		owner.wait()
+		owner.stop()
 	end 'endSpinners'
 	b.stop()
 	return 0
@@ -654,8 +653,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("spinners={ran == spinners.count()} ping={p}\n")
 	for owner in spinners.drain() 'endSpinners'
-		owner.handle.shutdown()
-		owner.wait()
+		owner.stop()
 	end 'endSpinners'
 	b.stop()
 	return 0
@@ -854,7 +852,7 @@ runs WITH preemption on, so it cannot choose where the monitor's request lands: 
 10 ms on process start and the first `spawn`, and a request that lands before the window gives `first=0`,
 while one that lands after the hold gives
 `first=2`. So one ATTEMPT reads `Scheduler.counters().preempts` around its window and is discarded — its handles
-dropped, its services shut down unasked — whenever the count moved before the hold or moved twice by the
+dropped, its services stopped unasked — whenever the count moved before the hold or moved twice by the
 end; `main` retries up to `attemptCap` times and prints only from an attempt whose single preemption fell
 inside the window, so the line is produced only by the trace it describes. A preempted thread goes to the
 GLOBAL queue's tail and the machine takes `runnext` next, so `b` runs, sends nothing, and parks on its
@@ -1033,8 +1031,7 @@ function main() returns ExitCode
 	let expected = try spawned * (spawned - 1) otherwise panic("out of range")
 	print("preempted={afterSpawns.preempts > 0} ran={afterSpawns.recycledThreads > 0} sum={sum == expected}\n")
 	for owner in owners.drain() 'endDoublers'
-		owner.handle.shutdown()
-		owner.wait()
+		owner.stop()
 	end 'endDoublers'
 	return 0
 end 'main'

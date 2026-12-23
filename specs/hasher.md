@@ -1868,8 +1868,7 @@ function main() returns ExitCode
 	print("every line spells a seed: {spelled}\n")
 	print("no two draws repeat a seed: {(try seen.count() as Tally otherwise panic("out of range")) == lines}\n")
 	for drawer2 in handles.drain() 'handlesDrained'
-		drawer2.handle.shutdown()
-		drawer2.wait()
+		drawer2.stop()
 	end 'handlesDrained'
 	return 0
 end 'main'

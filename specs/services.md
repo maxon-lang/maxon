@@ -13,7 +13,7 @@ A **service** is declared with `service`: it has the body of a `type` (fields, s
 `spawn` starts it, a call-site prefix like `async`:
 
 ```text
-service Calc
+service Calc drains
 	var count as int
 
 	static function create() returns Self
@@ -31,6 +31,9 @@ end 'Calc'
 
 let c = spawn Calc.create()    // a `Calc.owner`; `c.handle` is a `Calc.handle`, whose methods are the messages
 ```
+
+The word after the name says what a stop does with the messages queued: a service declared `drains` runs them, one
+declared `discards` drops them.
 
 ### The export boundary IS the isolation boundary
 
@@ -63,7 +66,7 @@ grammar:
 |---|---|
 | `Calc.request` | a union — one variant per message in declaration order, the first message at variant 0. A message's payload is its parameters, plus an integer `__reply` slot when it has a reply to deliver. |
 | `Calc.handle` | a one-field struct holding the pointer to the service's record, which holds its state, its mailbox and its gate. A real 8-byte box, so moves, E3102, struct fields, arrays and the drop cascade all reach it by construction. |
-| `Calc.owner` | what a `spawn` gives: it sends as a handle does, and ends the service with `shutdown()` or `stopNow()`. |
+| `Calc.owner` | what a `spawn` gives: it sends as a handle does, and ends the service with `stop()`. |
 
 Whether a type is a service is its declaration: the rules of a service are checked once, where it is declared,
 so every service diagnostic fires at the message or the factory it names.
@@ -88,9 +91,11 @@ A service can be gone, so every send is a throwing call. It fails AT the send wi
 whose cases carry nothing: `serviceStopped` once the service has stopped, and `cancelled` where the sender is a cancelled
 coroutine that backpressure would slow, a parked one among them; the send of a message that takes a value that cannot be dropped fails with
 the message's own `<Svc>.<msg>.sendError`, whose `serviceStopped` and `cancelled` hand the send's arguments back to the sender. A mailbox
-has no capacity, so no send fails for want of room. `h.shutdown()` closes the mailbox once it has drained, takes no slot and cannot
-fail; no drop of a handle ends a service, only its owner's `shutdown()` or `stopNow()`, and a message that was queued
-always runs. An awaited send also fails with `serviceStopped` when the service stops before it answers.
+has no capacity, so no send fails for want of room. A stop takes no slot and cannot fail. No drop of a handle ends a
+service: its owner's `stop()` does, which returns once the service has ended, and a handle's holder or the service itself
+may ask for the end with `requestStop()`, which waits for nothing. A message queued before the stop runs in a service
+declared `drains`, and is dropped in one declared `discards`. An awaited send also fails with `serviceStopped` when the
+service stops before it answers.
 
 ### A service runs only while it has messages
 
@@ -682,7 +687,7 @@ function main() returns ExitCode
 	var ps = PromiseArray.create(0)
 	ps.push(async forever())
 	try h.take(ps) otherwise panic("an open mailbox with room takes the send")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -715,7 +720,7 @@ function main() returns ExitCode
 	let h = spawn Sink.create()
 	let ps = PromiseArray.create(0)
 	try h.take(ps) otherwise panic("an open mailbox with room takes the send")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -754,7 +759,7 @@ end 'Sink'
 function main() returns ExitCode
 	let h = spawn Sink.create()
 	try h.take(Slot.idle) otherwise panic("an open mailbox with room takes the send")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -796,7 +801,7 @@ end 'Sink'
 
 function main() returns ExitCode
 	let h = spawn Sink.create()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -832,7 +837,7 @@ end 'Sink'
 
 function main() returns ExitCode
 	let h = spawn Sink.create(async forever())
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -875,7 +880,7 @@ end 'Sink'
 
 function main() returns ExitCode
 	let h = spawn Sink.create(Holder.create())
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1302,8 +1307,7 @@ end 'main'
 <!-- test: spawn-send-and-the-service-runs -->
 ⭐ The first case in this file that starts a real green thread. `spawn` hands back a `Counter.handle`; a call
 on that handle is a MESSAGE, enqueued and returned from at once; the service's own green thread runs the
-handler. Dropping the handle at the end of `main` closes the mailbox, the loop's `recv` answers 0 and the
-service exits — which the exit drain runs out before the leak gate reads its counters.
+handler. `main` stops the service, which has ended before `stop()` returns.
 
 ⚠ **`main` PRINTS NOTHING, AND THAT IS THE RULE EVERY RUNNING CASE IN THIS FILE FOLLOWS.** A service runs on
 its own green thread and, above one processor, on another OS thread — so `main`'s output and a handler's are
@@ -1504,7 +1508,7 @@ seen=19 misplaced=0 m0 m1 m17 m18
 ```
 
 <!-- test: a-send-to-a-shut-down-service-drops-every-argument -->
-⭐ **A BACKLOG SENT AFTER `shutdown()`, EVERY MESSAGE CARRYING A HEAP `String`.** `shutdown()` closes the
+⭐ **A BACKLOG SENT AFTER A STOP, EVERY MESSAGE CARRYING A HEAP `String`.** `requestStop()` closes the
 mailbox, so each of 100 `keep` sends is refused with `serviceStopped`, which carries nothing back: the `String`
 of a refused send is dropped, the handler never runs and no `kept` line prints. After every 25th a reply-bearing
 `value` is awaited, and the one `try` of `try await` catches the same refusal. Exit 0 says every refused
@@ -1538,7 +1542,7 @@ end 'Backlog'
 
 function main() returns ExitCode
 	let h = spawn Backlog.create()
-	h.handle.shutdown()
+	h.handle.requestStop()
 	var refused = 0 as Tally
 	var valueRefused = 0 as Tally
 	for i in 0 upto backlog 'fill'
@@ -1560,7 +1564,7 @@ function main() returns ExitCode
 		end 'replyHere'
 	end 'fill'
 	print("refused={refused} valueRefused={valueRefused}\n")
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -1795,13 +1799,8 @@ error E3136: specs/services/error.a-private-method-is-absent-from-the-handle.max
 ```
 
 <!-- test: shutdown-drains-what-is-queued -->
-`shutdown()` is a graceful drain, not a kill: it closes the mailbox once everything already queued has run, so
-every message sent before it still runs.
-
-⚠ `shutdown` is the handle's own method and is not a message of `Log`. It follows `clone`'s precedent
-exactly (`Parser.structCloneIsSynthesized`): a service that declares an `export function shutdown()` of its
-own WINS, and the compiler's close is then unspellable for it — which leaves dropping the last handle, the
-other road to the same drain.
+A stop of a service declared `drains` is graceful, not a kill: everything already queued runs before the service ends,
+and the owner's `stop()` returns once it has.
 ```maxon
 service Log drains
 	var acc as Integer
@@ -1880,8 +1879,8 @@ function main() returns ExitCode
 	let first = spawn Sink.create()
 	let second = spawn Sink.create()
 	let live = spawn Sink.create()
-	first.handle.shutdown()
-	second.handle.shutdown()
+	first.handle.requestStop()
+	second.handle.requestStop()
 	var targets = SinkHandles.create(0)
 	targets.push(first.handle)
 	targets.push(second.handle)
@@ -1904,8 +1903,8 @@ function main() returns ExitCode
 	end 'untilItLands'
 
 	live.stop()
-	first.wait()
-	second.wait()
+	first.stop()
+	second.stop()
 	return 0
 end 'main'
 ```
@@ -1922,9 +1921,9 @@ fin 1
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐⭐ **A `let` THE REFUSED SEND MOVED IS RELEASED EXACTLY ONCE.** The second `keep` is sent
-after `shutdown()`, so the mailbox is closed and the send is refused with `serviceStopped`, which carries nothing
-back: the `String` the `let` moved is dropped. The first `keep`, queued before the shutdown, still runs when the
-owner waits. Exit 0 says the refused `String` was released once and the queued one by the service (a leak is exit 99).
+after `requestStop()`, so the mailbox is closed and the send is refused with `serviceStopped`, which carries nothing
+back: the `String` the `let` moved is dropped. The first `keep`, queued before the stop, still runs, and the owner's
+`stop()` waits for it. Exit 0 says the refused `String` was released once and the queued one by the service (a leak is exit 99).
 ```maxon
 service Store drains
 	var n as Integer
@@ -1943,7 +1942,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let first = "a{1}"
 	try h.keep(first) otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	let second = "b{2}"
 	try h.keep(second) otherwise (e) 'refused'
 		match e 'why'
@@ -1951,7 +1950,7 @@ function main() returns ExitCode
 			cancelled then print("refused\n")
 		end 'why'
 	end 'refused'
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -1965,15 +1964,15 @@ refused
 kept a1
 ```
 
-### A send after an owner's `shutdown()` names the rewrite that keeps the owner
+### A send after an owner's `stop()` names the rewrite that keeps the owner
 
-`shutdown()` consumes the owner, so a send that follows it reads a moved value (E3102). Where the use goes through the owner's
+`stop()` consumes the owner, so a send that follows it reads a moved value (E3102). Where the use goes through the owner's
 handle (a send, `.handle`, or the owner lent where a handle is expected), the message names the two programs the author
-may mean, and `fix --choices` writes `s.handle.shutdown()`. Any other E3102 keeps the message of its move, as every one
-does in code that a message, a factory or a `finish` runs, which may not wait for the service's end (E3221).
+may mean: sending before the `stop()`, or asking for the end with `requestStop()` and ending with `stop()` afterwards.
+Any other E3102 keeps the message of its move.
 
 <!-- test: error.a-send-after-the-owners-shutdown-names-the-rewrite -->
-The owner is moved by `shutdown()` and then sent to.
+The owner is moved by `stop()` and then sent to.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1991,17 +1990,17 @@ end 'Calc'
 
 function main() returns ExitCode
 	let s = spawn Calc.create()
-	s.shutdown()
+	s.stop()
 	try s.add(1) otherwise ignore
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-after-the-owners-shutdown-names-the-rewrite.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.shutdown()', or write 's.handle.shutdown()' and end with 's.wait()'
+error E3102: specs/services/error.a-send-after-the-owners-shutdown-names-the-rewrite.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.stop()', or ask for the end with 's.requestStop()' and end with 's.stop()' afterwards
 ```
 
 <!-- test: error.a-send-in-a-loop-after-the-owners-shutdown-names-the-rewrite -->
-The send is met again in a later lap, after the shutdown below it.
+The send is met again in a later lap, after the `stop()` below it.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2022,18 +2021,18 @@ function main() returns ExitCode
 	var lap = 0 as Tally
 	while lap < 2 'laps'
 		try s.add(1) otherwise ignore
-		s.shutdown()
+		s.stop()
 		lap = lap + 1
 	end 'laps'
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-in-a-loop-after-the-owners-shutdown-names-the-rewrite.maxon:20:7: use of moved value 's': it was moved in an earlier iteration of this loop; send before 's.shutdown()', or write 's.handle.shutdown()' and end with 's.wait()'
+error E3102: specs/services/error.a-send-in-a-loop-after-the-owners-shutdown-names-the-rewrite.maxon:20:7: use of moved value 's': it was moved in an earlier iteration of this loop; send before 's.stop()', or ask for the end with 's.requestStop()' and end with 's.stop()' afterwards
 ```
 
 <!-- test: error.a-send-after-a-shutdown-on-one-path-names-the-rewrite -->
-Only one path shut the owner down, and no path ended it any other way.
+Only one path stopped the owner, and no path ended it any other way.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2056,42 +2055,14 @@ end 'pick'
 function main() returns ExitCode
 	let s = spawn Calc.create()
 	if pick() 'many'
-		s.shutdown()
+		s.stop()
 	end 'many'
 	try s.add(1) otherwise ignore
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-after-a-shutdown-on-one-path-names-the-rewrite.maxon:25:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.shutdown()', or write 's.handle.shutdown()' and end with 's.wait()'
-```
-
-<!-- test: error.a-send-after-stop-now-names-the-move-alone -->
-`stopNow()` drops what is queued, so no rewrite of it keeps the send.
-```maxon
-typealias Tally = int(0 to 1000)
-
-service Calc discards
-	var total as Tally
-
-	static function create() returns Self
-		return Self{total: 0}
-	end 'create'
-
-	export function add(mutates self, n Tally)
-		self.total = try self.total + n otherwise panic("out of range")
-	end 'add'
-end 'Calc'
-
-function main() returns ExitCode
-	let s = spawn Calc.create()
-	s.stopNow()
-	try s.add(1) otherwise ignore
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: specs/services/error.a-send-after-stop-now-names-the-move-alone.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'
+error E3102: specs/services/error.a-send-after-a-shutdown-on-one-path-names-the-rewrite.maxon:25:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.stop()', or ask for the end with 's.requestStop()' and end with 's.stop()' afterwards
 ```
 
 <!-- test: error.a-send-after-wait-names-the-move-alone -->
@@ -2178,6 +2149,7 @@ end 'Calc'
 function main() returns ExitCode
 	let s = spawn Calc.create()
 	s.stop()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -2186,7 +2158,7 @@ error E3102: specs/services/error.a-wait-after-shutdown-names-the-move-alone.max
 ```
 
 <!-- test: error.a-shutdown-met-again-in-a-loop-names-the-move-alone -->
-The use met again in a later lap is the shutdown itself, which is not one through the handle.
+The use met again in a later lap is the `stop()` itself, which is not one through the handle.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2206,7 +2178,7 @@ function main() returns ExitCode
 	let s = spawn Calc.create()
 	var lap = 0 as Tally
 	while lap < 2 'laps'
-		s.shutdown()
+		s.stop()
 		lap = lap + 1
 	end 'laps'
 	return 0
@@ -2217,7 +2189,7 @@ error E3102: specs/services/error.a-shutdown-met-again-in-a-loop-names-the-move-
 ```
 
 <!-- test: error.an-owner-field-used-after-its-shutdown-names-the-move-alone -->
-A field's owner is ended by what holds it, so `wait()` on it is not the rewrite's to name.
+A field's owner is ended by what holds it, so the message names the move alone.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2241,13 +2213,13 @@ type Holder
 	end 'create'
 
 	function close(consumes self)
-		self.s.shutdown()
+		self.s.stop()
 	end 'close'
 end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create()
-	h.s.shutdown()
+	h.s.stop()
 	try h.s.add(1) otherwise ignore
 	h.close()
 	return 0
@@ -2258,8 +2230,8 @@ error E3102: specs/services/error.an-owner-field-used-after-its-shutdown-names-t
 error E3102: specs/services/error.an-owner-field-used-after-its-shutdown-names-the-move-alone.maxon:32:2: 'h' lost 'h.s', which was moved into parameter 'self' at line 30, so it cannot be used as a whole; use its other fields, or assign 'h.s' again first
 ```
 
-<!-- test: error.a-send-after-shutdown-in-a-message-names-the-move-alone -->
-A message may not wait for another service's end (E3221), so it is not told to.
+<!-- test: error.a-send-after-shutdown-in-a-message-names-the-rewrite -->
+The rewrite is legal in a message, whose `stop()` waits for nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2282,7 +2254,7 @@ service Boss drains
 
 	export function run()
 		let s = spawn Calc.create()
-		s.shutdown()
+		s.stop()
 		try s.add(1) otherwise ignore
 	end 'run'
 end 'Boss'
@@ -2295,11 +2267,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-after-shutdown-in-a-message-names-the-move-alone.maxon:24:7: use of moved value 's': its ownership moved to parameter 'self'
+error E3102: specs/services/error.a-send-after-shutdown-in-a-message-names-the-rewrite.maxon:24:7: use of moved value 's': its ownership moved to parameter 'self'; send before 's.stop()', or ask for the end with 's.requestStop()' and end with 's.stop()' afterwards
 ```
 
-<!-- test: error.a-send-after-shutdown-in-a-helper-a-message-calls-names-the-move-alone -->
-The message `run` calls `helper`, so `helper` may not wait for the service's end either.
+<!-- test: error.a-send-after-shutdown-in-a-helper-a-message-calls-names-the-rewrite -->
+The message `run` calls `helper`, where the rewrite is legal as in any function.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2317,7 +2289,7 @@ end 'Calc'
 
 function helper()
 	let s = spawn Calc.create()
-	s.shutdown()
+	s.stop()
 	try s.add(1) otherwise ignore
 end 'helper'
 
@@ -2339,7 +2311,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/services/error.a-send-after-shutdown-in-a-helper-a-message-calls-names-the-move-alone.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'
+error E3102: specs/services/error.a-send-after-shutdown-in-a-helper-a-message-calls-names-the-rewrite.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.stop()', or ask for the end with 's.requestStop()' and end with 's.stop()' afterwards
 ```
 
 ### An extension adds no message, factory or finish of a service, and no service or policy interface
@@ -2382,7 +2354,7 @@ function main() returns ExitCode
 	let h = spawn Holder.create()
 	let n = try await h.ask() otherwise 0
 	print("main: {n}\n")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2420,7 +2392,7 @@ function main() returns ExitCode
 	let h = spawn Holder.create()
 	var xs = Amounts.create(0)
 	try h.take(xs) otherwise ignore
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2454,7 +2426,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = spawn Holder.make()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2487,7 +2459,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = spawn Holder.create()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2523,7 +2495,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = spawn Holder.create()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2558,7 +2530,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = spawn Holder.create()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2596,7 +2568,7 @@ function main() returns ExitCode
 	let h = spawn sub.Holder.create()
 	let n = try await h.ask() otherwise 0
 	print("main: {n}\n")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -2866,82 +2838,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3994: specs/services/error.an-exported-extension-method-that-meets-a-requirement-is-refused.maxon:21:18: An extension of 'Holder' adds the message 'level': a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
-```
-
-<!-- test: error.an-extension-that-makes-a-service-stop-at-once-is-refused -->
-Whether a service stops at once is read from its declaration, which types every await of its replies: an extension may
-not give it `StopsNow`, nor make its handle a `StopsNow.handle` that stops it.
-```maxon
-typealias Amount = int(0 to 1000000)
-
-service Holder drains
-	var n as Amount
-
-	static function create() returns Self
-		return Self{n: 3}
-	end 'create'
-
-	export function slow() returns Amount
-		return self.n
-	end 'slow'
-end 'Holder'
-
-extension Holder implements StopsNow
-end 'Holder'
-
-function main() returns ExitCode
-	let h = spawn Holder.create()
-	let first = try h.slow() otherwise panic("send")
-	let s = h.handle as StopsNow.handle
-	s.stopNow()
-	let a = await first
-	print("{a}\n")
-	h.wait()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3994: specs/services/error.an-extension-that-makes-a-service-stop-at-once-is-refused.maxon:16:11: An extension of 'Holder' adds the conformance to `StopsNow`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
-error E3005: specs/services/error.an-extension-that-makes-a-service-stop-at-once-is-refused.maxon:22:19: 'Holder' does not implement 'stdlib.services.StopsNow', so its handle is no handle of 'stdlib.services.StopsNow': declare 'service Holder implements stdlib.services.StopsNow'
-```
-
-<!-- test: error.an-extension-conformance-to-an-interface-that-extends-stopsnow-is-refused -->
-An interface that extends `StopsNow` carries it: an extension may not give a service that conformance either.
-```maxon
-typealias Amount = int(0 to 1000000)
-
-interface Stoppable extends StopsNow
-end 'Stoppable'
-
-service Holder drains
-	var n as Amount
-
-	static function create() returns Self
-		return Self{n: 3}
-	end 'create'
-
-	export function slow() returns Amount
-		return self.n
-	end 'slow'
-end 'Holder'
-
-extension Holder implements Stoppable
-end 'Holder'
-
-function main() returns ExitCode
-	let h = spawn Holder.create()
-	let first = try h.slow() otherwise panic("send")
-	let s = h.handle as Stoppable.handle
-	s.stopNow()
-	let a = await first
-	print("{a}\n")
-	h.wait()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3994: specs/services/error.an-extension-conformance-to-an-interface-that-extends-stopsnow-is-refused.maxon:19:11: An extension of 'Holder' adds the conformance to `Stoppable`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
-error E3005: specs/services/error.an-extension-conformance-to-an-interface-that-extends-stopsnow-is-refused.maxon:25:19: 'Holder' does not implement 'Stoppable', so its handle is no handle of 'Stoppable': declare 'service Holder implements Stoppable'
 ```
 
 <!-- test: error.an-extension-shed-of-a-shedding-policy-is-refused -->
@@ -3490,7 +3386,7 @@ reported; a body that reaches it, by a type it holds or a call it makes, is chec
 failure lowers no such body.
 
 <!-- test: error.a-shutdown-of-a-service-whose-state-lacks-its-finish-reports-its-declaration -->
-The shutdown ends the state by its `finish`, which the state lacks.
+The stop ends the state by its `finish`, which the state lacks.
 ```maxon
 typealias Amount = int(0 to 1000)
 
@@ -3507,7 +3403,7 @@ service Holder drains implements Ends
 end 'Holder'
 
 function ender(consumes h Holder.owner)
-	h.shutdown()
+	h.stop()
 end 'ender'
 
 function main() returns ExitCode
@@ -3670,8 +3566,7 @@ service Holder drains implements Ends
 end 'Holder'
 
 function f(consumes o Holder.owner = spawn Holder.create()) returns Amount
-	o.handle.shutdown()
-	o.wait()
+	o.stop()
 	return 1
 end 'f'
 
@@ -3859,14 +3754,14 @@ end 'stash'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	try stash(h, tag: 1) otherwise panic("an open mailbox takes the first send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	try stash(h, tag: 2) otherwise (e) 'refused'
 		match e 'why'
 			serviceStopped or
 			cancelled then print("stopped\n")
 		end 'why'
 	end 'refused'
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -3939,7 +3834,7 @@ end 'offer'
 function main() returns ExitCode
 	let h = spawn Store.create(1)
 	let other = spawn Store.create(2)
-	h.handle.shutdown()
+	h.handle.requestStop()
 	let first = freeze(Wrap.held("first{1}"))
 	for _ in 0 upto 3 'many'
 		offer(h, other: other, w: first)
@@ -3948,7 +3843,7 @@ function main() returns ExitCode
 	print("other took {total}\n")
 	describe(first)
 	other.stop()
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -4008,14 +3903,14 @@ function main() returns ExitCode
 	let other = spawn Store.create()
 	let first = freeze(Wrap.held("first{1}"))
 	try offer(h, w: first) otherwise panic("an open mailbox takes the first send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	try offer(h, w: first) otherwise (e) 'refused'
 		match e 'why'
 			serviceStopped or
 			cancelled then try other.keep(first.clone()) otherwise panic("a running service takes the send")
 		end 'why'
 	end 'refused'
-	h.wait()
+	h.stop()
 	other.stop()
 	describe(first)
 	return 0
@@ -4104,11 +3999,11 @@ end 'offer'
 function main() returns ExitCode
 	print("a port is {sizeof(Port) > 0}\n")
 	let h = spawn Door.create()
-	h.handle.shutdown()
+	h.handle.requestStop()
 	let holder = freeze(Holder.create(Plain.create()))
 	offer(h, held: holder)
 	print("the original measures {holder.measure()}\n")
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -4148,14 +4043,14 @@ end 'relay'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	try relay(h, tag: 1) otherwise panic("an open mailbox takes the first send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	try relay(h, tag: 2) otherwise (e) 'refused'
 		match e 'why'
 			serviceStopped or
 			cancelled then print("stopped\n")
 		end 'why'
 	end 'refused'
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -4223,11 +4118,11 @@ end 'again'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	try h.keep("a") otherwise panic("an open mailbox takes the first send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	try h.keep("b") otherwise (e) 'refused'
 		try again(e) otherwise ignore
 	end 'refused'
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 
@@ -4320,12 +4215,12 @@ seen=200 misplaced=0
 <!-- test: shutdown-before-the-service-runs-fails-a-waiting-sender-and-still-runs-the-queued-message -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-⭐ **A WAITING SENDER BEHIND THE QUEUED MESSAGES OF A SERVICE THAT HAS NEVER RUN, AND A `shutdown()` BEFORE IT DOES.** The
-waiting green thread cannot shut the service down itself, so a second service, `Closer`, does, and it is spawned after
+⭐ **A WAITING SENDER BEHIND THE QUEUED MESSAGES OF A SERVICE THAT HAS NEVER RUN, AND A STOP BEFORE IT DOES.** The
+waiting green thread cannot stop the service itself, so a second service, `Closer`, asks for it, and it is spawned after
 `Store` so that it runs before it. `main` sends to `Store` while it has never run, so the messages queue, and once a
-turn's worth is queued the runtime parks the send of `main`. Its wait is what lets `Closer` run: `Closer` shuts `Store`
-down while the queue is full and `main` still waits. The shutdown lets `main` go, so its next send fails
-`serviceStopped` before `Store`, which first runs after the shutdown, has started a message, and `Store` still runs every
+turn's worth is queued the runtime parks the send of `main`. Its wait is what lets `Closer` run: `Closer` asks `Store`
+to stop while the queue is full and `main` still waits. The request lets `main` go, so its next send fails
+`serviceStopped` before `Store`, which first runs after the request, has started a message, and `Store` still runs every
 message that was queued: a `Counter` that each one adds to says every send that succeeded was run.
 ```maxon
 typealias Count = int(0 to 1000000)
@@ -4368,7 +4263,7 @@ service Closer drains
 
 	export function close(target Store.handle)
 		print("closing\n")
-		target.shutdown()
+		target.requestStop()
 	end 'close'
 end 'Closer'
 
@@ -4395,7 +4290,7 @@ function main() returns ExitCode
 	end 'fill'
 
 	if not refused then print("all sent\n")
-	h.wait()
+	h.stop()
 	let ran = try await counter.total() otherwise panic("the counter runs")
 	print("every message that was sent ran: {ran == sent}\n")
 	closer.stop()
@@ -4491,12 +4386,12 @@ total=10
 <!-- test: shutdown-wakes-a-sender-waiting-for-room -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`shutdown()` lets go a sender that waits behind a service that is behind, and its next send fails `serviceStopped`. The
-waiting green thread cannot shut the service down itself, so a second service, `Closer`, does. The yield lets `Store`
+`requestStop()` lets go a sender that waits behind a service that is behind, and its next send fails `serviceStopped`. The
+waiting green thread cannot stop the service itself, so a second service, `Closer`, asks for it. The yield lets `Store`
 take `hold` and wait there for a connection, so no message can start. `main` then sends until the runtime parks it at a
 turn's worth of queued messages; its wait is what lets `Closer` run. The connection that lets `hold` return is dialled
-only after the refusal, so nothing but the shutdown can have let the sender go, however slow the host is. `m0` still runs
-after the shutdown, once `hold` returns.
+only after the refusal, so nothing but the stop can have let the sender go, however slow the host is. `m0` still runs
+after the request, once `hold` returns.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -4531,7 +4426,7 @@ service Closer drains
 
 	export function close(target Store.handle)
 		print("closing\n")
-		target.shutdown()
+		target.requestStop()
 	end 'close'
 end 'Closer'
 
@@ -4559,7 +4454,7 @@ function main() returns ExitCode
 	if not refused then print("all sent\n")
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
-	h.wait()
+	h.stop()
 	closer.stop()
 	return 0
 end 'main'
@@ -4754,11 +4649,11 @@ kept in the order sent
 <!-- test: shutdown-lets-go-a-service-muted-on-it -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`shutdown()` lets go a service that the runtime muted for sending to it while it was behind, as it lets go a waiting task.
+`requestStop()` lets go a service that the runtime muted for sending to it while it was behind, as it lets go a waiting task.
 `Store` is held in `hold`, waiting for a connection, so no message starts. `Relay`'s `pour` sends it 200 messages, past a
 turn's worth queued, so `Relay` is muted as `pour` ends and runs no next message. `main` sends `Closer` its `close`, then
-`Relay` a `ping`, a send to a muted service that waits until `Relay` is let go, and its wait is what lets `Closer` shut `Store`
-down. The connection that lets `hold` return is dialled only after the reply, so nothing but the shutdown can have let
+`Relay` a `ping`, a send to a muted service that waits until `Relay` is let go, and its wait is what lets `Closer` ask `Store`
+to stop. The connection that lets `hold` return is dialled only after the reply, so nothing but the stop can have let
 `Relay` go, however slow the host is.
 ```maxon
 typealias Count = int(0 to 1000000)
@@ -4811,7 +4706,7 @@ service Closer drains
 
 	export function close(target Store.handle)
 		print("closing\n")
-		target.shutdown()
+		target.requestStop()
 	end 'close'
 end 'Closer'
 
@@ -4831,7 +4726,7 @@ function main() returns ExitCode
 	print("ping answered: {relayed}\n")
 	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
 	try release.close() otherwise ignore
-	h.wait()
+	h.stop()
 	relay.stop()
 	closer.stop()
 	return 0
@@ -4980,7 +4875,7 @@ A coroutine parked at a send of a value that cannot be dropped has its promise d
 own `Store.take.sendError`, whose `cancelled(back)` hands the value back for the coroutine to end, and the place the send
 took is given back. `Store` is held in `hold`, waiting for a connection, so no message starts, and `pour` sends until the
 runtime parks it at a turn's worth queued. Once `hold` returns, `Store` runs what was queued, and `main`'s next send is
-admitted and runs; a place that no message holds would keep `Store` from ending, and `h.wait()` from returning.
+admitted and runs; a place that no message holds would keep `Store` from ending, and `h.stop()` from returning.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -5128,7 +5023,7 @@ kept a message sent after the cancel
 A send of a message with a reply under a policy whose `admit` answers `queue` is slowed as any send is, so a coroutine
 parks at it, and a cancel fails it with `SendBusyError.cancelled`, not `busy`. `Store` is held in `hold`, waiting for a
 connection, so no message starts, and `pour` sends until the runtime parks it at a turn's worth queued. The place the
-refused send took is given back: `h.wait()` returns only once every place was.
+refused send took is given back: `h.stop()` returns only once every place was.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -5800,33 +5695,8 @@ kept a1 7
 <!-- test: dropping-the-last-handle-shuts-the-service-down -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-⚠ **THE TWO PINS ARE THIS CASE'S OWN STATED PREMISE, WRITTEN DOWN WHERE THE RUNNER CAN READ THEM.** The
-paragraph below says *"nothing runs on a service's green thread until the main thread stops running"*, and
-that takes BOTH: one processor, because there is no `MAXON_MAX_PROCS=1` default — the count is the machine's,
-and with a second M the two services run concurrently and either order is correct — and a monitor that leaves `main` its processor,
-because the monitor asks any strand that has held one for 10 ms of WALL time to yield, a preempted `main`
-goes to the global tail and its machine takes `runnext`, so a `main` held off a core between its two spawns
-prints `beep 2` before `beep 1`. The ORDER follows from the
-premise and not from the feature, so the expectation stands and both CONDITIONS are pinned — the same pair
-four `sched-runqueue` order cases carry.
-
-An ordinary program needs no shutdown boilerplate: the handle is an owned box, and its scope-exit drop is
-what closes the mailbox. `inner` is dropped at the end of the labelled block and `outer` at `main`'s return,
-and BOTH services' queued work runs — which is the property under test.
-
-⚠⚠ **THE ORDER OF THE TWO LINES IS THE EXIT DRAIN'S AND NOT CAUSALITY, AND THIS CASE SAYS SO RATHER THAN
-IMPLYING OTHERWISE.** At one processor with preemption off, nothing runs on a service's green thread until
-the main thread stops running — an early handle drop closes the mailbox, but `main` never parks and nothing
-takes its processor, so its machine takes nothing else off the ring — and both handlers run at the exit
-drain, in the order the drain's scheduler loop takes them: the processor's `runnext` slot first, so the
-service spawned LAST, then the ring in spawn order.
-`two-instances-are-independent` is the case whose order IS forced, by a handle transfer.
-
-⚠⚠ **THE `stdout` BLOCK PINS THAT ORDER EXACTLY, SO THIS CASE IS A TRIPWIRE ON THE DRAIN AND NOT ONLY ON
-THE SHUTDOWN.** That is the useful arrangement rather than a defect to weaken away: a drain-order change
-is exactly the kind of scheduler edit whose blast radius someone should have to look at. ⇒ **When this line moves, the
-answer is to re-baseline it DELIBERATELY, with the reason in the commit** — never to loosen the block, and
-never to read the red as a shutdown bug. What would be a shutdown bug is a line MISSING, or a non-zero exit.
+Each owner is stopped where its work is done, and `stop()` returns once the service has ended, so `inner`'s message has
+run before `outer` is sent its own and the two lines come in that order.
 ```maxon
 service Beeper drains
 	var tag as Integer
@@ -5864,7 +5734,7 @@ beep 2
 
 <!-- test: a-cloned-handle-keeps-the-service-alive -->
 A handle is an ordinary box, so `.clone()` reaches it — and on a handle the clone is a second HANDLE to the
-SAME service, not a second service. Dropping one leaves the mailbox open; the last one to go closes it.
+SAME service, not a second service. A drop of either leaves the service running: its owner's `stop()` ends it.
 ```maxon
 service Counter drains
 	var n as Integer
@@ -6117,7 +5987,7 @@ end 'main'
 
 <!-- test: a-handle-of-a-service-the-program-never-spawns-is-shut-down -->
 <!-- process: own -->
-`shutdown` is written against the handle type, so a program that spawns nothing may write it; it runs on no handle.
+`requestStop` is written against the handle type, so a program that spawns nothing may write it; it runs on no handle.
 ```maxon
 typealias Amount = int(0 to 1000000)
 
@@ -6142,7 +6012,7 @@ typealias HolderHandles = Array with Holder.handle
 function main() returns ExitCode
 	let held = HolderHandles.create(0)
 	for handle in held 'eachHandle'
-		handle.shutdown()
+		handle.requestStop()
 	end 'eachHandle'
 	print("{held.count()}\n")
 	return 0
@@ -6238,7 +6108,7 @@ end 'main'
 
 <!-- test: an-interface-handle-is-shut-down-in-a-program-that-spawns-nothing -->
 <!-- process: own -->
-`shutdown` is written against an interface handle type as against a service's own, so a program that spawns
+`requestStop` is written against an interface handle type as against a service's own, so a program that spawns
 nothing may write it; it runs on no handle.
 ```maxon
 typealias Amount = int(0 to 1000000)
@@ -6264,7 +6134,7 @@ typealias LoggerHandles = Array with Logger.handle
 function main() returns ExitCode
 	let held = LoggerHandles.create(0)
 	for handle in held 'eachHandle'
-		handle.shutdown()
+		handle.requestStop()
 	end 'eachHandle'
 	print("{held.count()}\n")
 	return 0
@@ -6279,10 +6149,10 @@ end 'main'
 
 <!-- test: error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
-A `.shutdown()` written on a service handle lowers to an entry of the green-thread substrate, so on a target with none the
+A `.requestStop()` written on a service handle lowers to an entry of the green-thread substrate, so on a target with none the
 call is refused with `E3104` at its own span. A `.clone()` of a handle is no such call: it lowers to a copy of the handle's word and
 reaches no entry, as an array's clone of handles does, so neither is refused by itself; the program is refused for the service it
-declares, the `spawn` that starts it, and the `shutdown` and `wait` that end it.
+declares, the `spawn` that starts it, and the `requestStop` and `stop` that end it.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -6306,25 +6176,24 @@ function main() returns ExitCode
 	copies.push(owner.handle.clone())
 	let cloned = copies.clone()
 	for handle in copies 'each'
-		handle.shutdown()
+		handle.requestStop()
 	end 'each'
 	print("{copies.count()} {cloned.count()}\n")
-	owner.wait()
+	owner.stop()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
 error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:4:9: a service lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
 error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:19:14: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
-error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:24:10: 'handle.shutdown' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
-error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:27:8: 'owner.wait' lowers to the runtime entry 'rt.service.stopped', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:24:10: 'handle.requestStop' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:27:8: 'owner.stop' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
 ```
 
 <!-- test: a-handle-moved-into-another-service -->
 A handle is a transferable message payload: `Worker` is handed the `Logger`'s handle, sends to it, and then
 DROPS it — the un-consumed payload drop the loop owes for every message it runs. `logger` is a `var`, so the
-send MOVES it: that drop is the `Logger`'s last handle, and the logger shuts down without `main` ever naming
-it again.
+send MOVES it. The drop ends nothing: the logger's owner stops it.
 ```maxon
 service Logger drains
 	var n as Integer
@@ -6369,8 +6238,7 @@ log: from the worker
 ```
 
 <!-- test: handles-in-an-array -->
-Handles are ordinary boxes and live in containers — which means the array's element drop is the handle drop,
-and two services shut down when the array does.
+Owners live in containers too: each is drained out of the array and stopped.
 ```maxon
 service Counter drains
 	var n as Integer
@@ -6394,8 +6262,7 @@ function main() returns ExitCode
 	hs.push(counter2)
 	let result = try hs.count() as ExitCode otherwise panic("out of range")
 	for counter3 in hs.drain() 'hsDrained'
-		counter3.handle.shutdown()
-		counter3.wait()
+		counter3.stop()
 	end 'hsDrained'
 	return result
 end 'main'
@@ -6453,8 +6320,7 @@ function main() returns ExitCode
 	end 'eachReply'
 	let result = try total as ExitCode otherwise panic("out of range")
 	for counter2 in hs.drain() 'hsDrained'
-		counter2.handle.shutdown()
-		counter2.wait()
+		counter2.stop()
 	end 'hsDrained'
 	return result
 end 'main'
@@ -6657,14 +6523,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: an-idle-service-that-is-never-sent-to-still-exits-zero -->
-Process exit must not hang on a service parked in `recv`, which is its steady state. Here the mailbox is
-closed by the handle's own drop — at the end of the `spawn` STATEMENT, since nothing binds it — well before
-`main` returns, so the loop's `recv` answers 0 the first time it is asked and the exit drain has one
-already-finished thread to reap.
-
-⚠ The handle is deliberately NOT bound: an unread `let` is `E3012 unused variable`, which is the language's
-rule for every binding and not a service question (`reportUnusedBindings` follows both references). A case
-that wants a handle BOUND has to read it, which `dropping-the-last-handle-shuts-the-service-down` does.
+A service that is never sent to holds no green thread, and its owner's `stop()` must still return and the process exit.
 ```maxon
 service Idler drains
 	var n as Integer
@@ -7975,8 +7834,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("total {total} kept {kept}\n")
 	for reader2 in readers.drain() 'readersDrained'
-		reader2.handle.shutdown()
-		reader2.wait()
+		reader2.stop()
 	end 'readersDrained'
 	return 0
 end 'main'
@@ -8041,8 +7899,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("total {total} kept {kept}\n")
 	for reader2 in readers.drain() 'readersDrained'
-		reader2.handle.shutdown()
-		reader2.wait()
+		reader2.stop()
 	end 'readersDrained'
 	return 0
 end 'main'
@@ -8370,7 +8227,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:13: use of moved value 'cell': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:31:13: use of moved value 'cell': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: deepmove.a-map-crosses-with-its-keys-and-values -->
@@ -8739,7 +8596,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:37:13: use of moved value 'cell': its ownership moved to field 'c'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:36:13: use of moved value 'cell': its ownership moved to field 'c'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: deepmove.a-deep-graph-crosses-and-is-released-on-the-service -->
@@ -11585,7 +11442,7 @@ end 'Calc'
 
 function main() returns ExitCode
 	let h = spawn Calc.create()
-	h.handle.shutdown()
+	h.handle.requestStop()
 	let v = try await h.total() otherwise (e) 'gone'
 		h.stop()
 		match e 'why'
@@ -12010,7 +11867,7 @@ error E3991: specs/services/error.an-ambiguous-bare-arm-over-a-merged-reply-erro
 ```
 
 <!-- test: shutdown-resolves-pending-replies -->
-⭐ **THE LIVENESS OBLIGATION, ON BOTH OF ITS ROADS.** No awaiter hangs. A message queued before `shutdown()` still
+⭐ **THE LIVENESS OBLIGATION, ON BOTH OF ITS ROADS.** No awaiter hangs. A message queued before `requestStop()` still
 runs, so its stored reply resolves with the handler's value; a message sent after it fails at the send with
 `serviceStopped`, so there is no reply to wait for. The case passes by TERMINATING at all, and its exit code
 says which road each took.
@@ -12031,7 +11888,7 @@ function main() returns ExitCode
 	var stops = 0 as Integer
 	let h = spawn Slow.create()
 	let queued = try h.value() otherwise panic("a running service with room takes the send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	let answer = await queued
 	try await h.value() otherwise (e) 'second'
 		match e 'w2'
@@ -12347,6 +12204,8 @@ end 'Calc'
 
 function ended()
 	let s = spawn Calc.create()
+	s.handle.requestStop()
+	await s.stopped()
 	s.stop()
 end 'ended'
 
@@ -12372,7 +12231,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/services/error.a-message-that-calls-a-helper-that-waits-for-a-service-s-end-is-refused-naming-it.maxon:31:2: the message 'run' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'ended', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-calls-a-helper-that-waits-for-a-service-s-end-is-refused-naming-it.maxon:32:2: the message 'run' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'ended', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-waits-through-a-helper-is-refused -->
@@ -12592,7 +12451,7 @@ that waits (`main awaits the stop of Idle`), and **exit 2**. The answer is a dia
 harness timeout; a 92 names the condition.
 
 ⭐⭐ **THE DETECTOR DECIDES UNDER `__sched_lock`, SO THE ANSWER IS THE SAME AT EVERY PROCESSOR COUNT.** `main`
-waits for the end of a service that nothing shuts down while the other idle service keeps every other processor free
+waits for the end of a service that nothing stops while the other idle service keeps every other processor free
 to go idle. The last machine to join the idle list runs `checkdead` in the same hold of the lock: no machine running,
 no timer, child or read pending, and `main` not finished is the deadlock, exit 2, at once. `procs: 4` is what makes this
 case take that decision on the fourth idle machine rather than the only one. (A wait on an array that holds no promise is
@@ -12617,7 +12476,8 @@ function main() returns ExitCode
 	let second = spawn Idle.create()
 	try first.touch() otherwise panic("an open mailbox with room takes the send")
 	try second.touch() otherwise panic("an open mailbox with room takes the send")
-	second.wait()
+	await second.stopped()
+	second.stop()
 	first.stop()
 	return 0
 end 'main'
@@ -12964,7 +12824,7 @@ end 'Slow'
 function main() returns ExitCode
 	var stops = 0 as Integer
 	let h = spawn Slow.create()
-	h.handle.shutdown()
+	h.handle.requestStop()
 	var ps = ReplyPromiseArray.create(0)
 	if let reply = try h.value() 'sent'
 		ps.push(reply)
@@ -13580,7 +13440,7 @@ end 'main'
 typealias Whole = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:18:14: Unsupported: the value of `Calc.shutdown()` — `shutdown` is the HANDLE's own method and not a message of `Calc`, so no declaration says what it hands back and an expression has nothing to bind. Write `<handle>.shutdown()` as a statement: it closes the mailbox once everything already queued has run, and dropping the last handle does the same
+error E2015: <fragment>:18:14: Unsupported: the value of `Calc.shutdown()` — `shutdown` is the HANDLE's own method and not a message of `Calc`, so no declaration says what it hands back and an expression has nothing to bind. Write `<handle>.shutdown()` as a statement: it closes the mailbox once everything already queued has run
 ```
 
 <!-- test: a-spawn-inside-a-generic-body-over-an-inferred-instance -->
@@ -14336,8 +14196,7 @@ function main() returns ExitCode
 	let carved = try Scheduler.counters().threadRecordsCarved as Integer otherwise panic("out of range")
 	print("total={total} idleServicesHoldNoThread={carved < carveBound}\n")
 	for probe in handles.drain() 'handlesDrained'
-		probe.handle.shutdown()
-		probe.wait()
+		probe.stop()
 	end 'handlesDrained'
 	return 0
 end 'main'
@@ -14583,7 +14442,7 @@ end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -14625,7 +14484,7 @@ end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create()
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -14797,7 +14656,7 @@ service Outer drains
 
 	export function start() returns Integer
 		let inner = spawn Inner.create()
-		inner.shutdown()
+		inner.stop()
 		return 7
 	end 'start'
 end 'Outer'
@@ -14930,7 +14789,7 @@ function main() returns ExitCode
 	let worker = spawn Worker.create(2)
 	let total = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{total}\n")
-	worker.shutdown()
+	worker.stop()
 	return 0
 end 'main'
 ```
@@ -16409,7 +16268,7 @@ end 'Shelf'
 function through(consumes initial T) uses T returns T where T implements Copyable
 	let h = spawn Shelf.create(initial)
 	let old = try await h.peek() otherwise panic("the shelf is running")
-	h.shutdown()
+	h.stop()
 	return old
 end 'through'
 
@@ -16418,7 +16277,7 @@ function main() returns ExitCode
 	print("{old.label()}\n")
 	let h = spawn Shelf.create(sign("direct service with interface"))
 	let direct = try await h.peek() otherwise panic("the shelf is running")
-	h.shutdown()
+	h.stop()
 	print("{direct.label()}\n")
 	return 0
 end 'main'
@@ -16470,7 +16329,7 @@ function main() returns ExitCode
 	let h = spawn Box.create(squareOf(2))
 	let n = try await h.size() otherwise panic("the box is running")
 	print("{n}\n")
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```
@@ -16524,7 +16383,7 @@ function main() returns ExitCode
 	let factory = spawn Factory.create()
 	var stops = 0 as Tally
 	var refused = 0 as Tally
-	factory.handle.shutdown()
+	factory.handle.requestStop()
 	try factory.inspect(labelOf(5)) otherwise (e) 'refused'
 		match e 'why'
 			serviceStopped or
@@ -17261,7 +17120,7 @@ end 'Surveyor'
 
 function measureWith(surveyor Surveyor.handle, extra Holder) returns Tally
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
-	surveyor.shutdown()
+	surveyor.requestStop()
 	return try total if extra.settings.doubled else total + 1 otherwise panic("out of range")
 end 'measureWith'
 
@@ -17893,14 +17752,12 @@ function main() returns ExitCode
 	end 'useThem'
 	if sum == 4 'allAnswered'
 		for worker in workers.drain() 'workersDrained'
-			worker.handle.shutdown()
-			worker.wait()
+			worker.stop()
 		end 'workersDrained'
 		return 42
 	end 'allAnswered'
 	for worker2 in workers.drain() 'workersDrained'
-		worker2.handle.shutdown()
-		worker2.wait()
+		worker2.stop()
 	end 'workersDrained'
 	return 1
 end 'main'
@@ -17941,14 +17798,12 @@ function main() returns ExitCode
 	end 'walk'
 	if sum == 4 'allSeen'
 		for worker2 in workers.drain() 'workersDrained'
-			worker2.handle.shutdown()
-			worker2.wait()
+			worker2.stop()
 		end 'workersDrained'
 		return 42
 	end 'allSeen'
 	for worker3 in workers.drain() 'workersDrained'
-		worker3.handle.shutdown()
-		worker3.wait()
+		worker3.stop()
 	end 'workersDrained'
 	return 1
 end 'main'
@@ -19102,7 +18957,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: specs/services/error.a-library-spawn-is-rejected-at-its-crossing-on-wasm.maxon:28:14: 'startProbe' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-spawn-is-rejected-at-its-crossing-on-wasm.maxon:27:14: 'startProbe' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
 ```
 
 <!-- test: error.a-library-send-is-rejected-at-its-crossing-on-wasm -->
@@ -19142,8 +18997,7 @@ end 'main'
 ```maxoncstderr
 error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:24:14: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
 error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:25:14: 'askProbe' lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
-error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:26:15: 'probe.handle.shutdown' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
-error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:27:8: 'probe.wait' lowers to the runtime entry 'rt.service.stopped', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:26:8: 'probe.stop' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
 ```
 
 ### A socket crosses into a service when its one owner sends it
@@ -19749,7 +19603,7 @@ function main() returns ExitCode
 	let r = try s.arm() otherwise panic("an open mailbox with room takes the send")
 	let v = await r
 	print("v={v}\n")
-	s.shutdown()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -19791,7 +19645,7 @@ function main() returns ExitCode
 	let s = spawn Sleepers.create(3)
 	let n = try await s.napping() otherwise panic("the service is running")
 	print("napping={n}\n")
-	s.shutdown()
+	s.stop()
 	return 0
 end 'main'
 ```
@@ -20209,21 +20063,18 @@ end 'start'
 function main() returns ExitCode
 	let g = try start(true) otherwise return 1
 	let n = try await g.state() otherwise 'stateRefused'
-		g.handle.shutdown()
-		g.wait()
+		g.stop()
 		return 1
 	end 'stateRefused'
 	print("state={n}\n")
-	g.handle.shutdown()
-	g.wait()
+	g.stop()
 	let h = try start(false) otherwise (e) 'failed'
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
 		return 0
 	end 'failed'
-	h.handle.shutdown()
-	h.wait()
+	h.stop()
 	return 1
 end 'main'
 ```
@@ -20487,7 +20338,7 @@ service Manager drains
 
 	export function launch(ok bool) returns Whole
 		let worker = try spawn Worker.create(ok) otherwise return 0
-		worker.shutdown()
+		worker.stop()
 		self.launched = self.launched + 1
 		return self.launched
 	end 'launch'
@@ -20497,7 +20348,7 @@ function main() returns ExitCode
 	let manager = spawn Manager.create()
 	let first = try await manager.launch(true) otherwise return 1
 	print("{first}\n")
-	manager.shutdown()
+	manager.stop()
 	return 0
 end 'main'
 ```
@@ -20543,7 +20394,7 @@ service Manager drains implements Ends
 	function finish(consumes self)
 		var owned = self.workers
 		for worker in owned.drain() 'eachWorker'
-			worker.shutdown()
+			worker.stop()
 		end 'eachWorker'
 	end 'finish'
 end 'Manager'
@@ -20673,7 +20524,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let g = spawn Gate.create(true)
-	g.shutdown()
+	g.stop()
 	return 0
 end 'main'
 ```
@@ -20700,7 +20551,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let g = try spawn Gate.create() otherwise return 1
-	g.shutdown()
+	g.stop()
 	return 0
 end 'main'
 ```

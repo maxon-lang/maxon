@@ -4230,7 +4230,7 @@ true
 <!-- test: an-authors-error-leaves-a-service-send-error-conforming -->
 An author `Error` beside the library's. A service message's send error still conforms to the library's `Error`, so
 a function may declare `throws SendError` and propagate it. `Calc` takes no value that cannot be dropped, so its
-send fails with `SendError`, which carries no arguments back. The owner ends the service with `shutdown` and `wait`.
+send fails with `SendError`, which carries no arguments back. The owner ends the service with `stop`.
 ```maxon
 interface Error
 	function code() returns bool

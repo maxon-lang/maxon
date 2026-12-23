@@ -1,0 +1,50 @@
+// A generic `discards` service meets a requirement whose result is an associated type of its interface and that throws
+// ReplyStopped, through an interface handle at each binding.
+//> 7
+//> seven
+typealias Ids = int(0 to 1000)
+
+interface Source uses Item
+	function next(mutates self) returns Item throws ReplyStopped
+end 'Source'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Box discards uses T implements Source with T
+	typealias Items = Array with T
+	var items as Items
+
+	static function create(consumes like Tag with T, consumes first T) returns Self
+		var items = Items.create(0)
+		items.push(first)
+		return Self{items: items}
+	end 'create'
+
+	export function next(mutates self) returns T throws ReplyStopped
+		return try self.items.pop() otherwise panic("one value is asked for once")
+	end 'next'
+end 'Box'
+
+typealias IdTag = Tag with Ids
+
+typealias WordTag = Tag with String
+
+function main() returns ExitCode
+	let number = spawn Box.create(IdTag.make(), first: 7)
+	let numbers = number.handle as Source.handle with Ids
+	let n = try numbers.next() otherwise panic("a running service takes the send")
+	print("{try await n otherwise 0}\n")
+	number.stop()
+	let word = spawn Box.create(WordTag.make(), first: "seven")
+	let words = word.handle as Source.handle with String
+	let w = try words.next() otherwise panic("a running service takes the send")
+	print("{try await w otherwise "none"}\n")
+	word.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

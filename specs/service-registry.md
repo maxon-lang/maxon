@@ -1191,12 +1191,9 @@ function main() returns ExitCode
 	end 'workerB'
 	let total = try await tally.total() otherwise 0
 	print("{total}\n")
-	a.handle.shutdown()
-	b.handle.shutdown()
-	tally.handle.shutdown()
-	a.wait()
-	b.wait()
-	tally.wait()
+	a.stop()
+	b.stop()
+	tally.stop()
 	return 0
 end 'main'
 ```

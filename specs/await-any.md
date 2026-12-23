@@ -762,8 +762,7 @@ function main() returns ExitCode
 		end 'drain'
 	end 'eachRound'
 	for echo in echoes.drain() 'stopEach'
-		echo.handle.shutdown()
-		echo.wait()
+		echo.stop()
 	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
@@ -838,8 +837,7 @@ function main() returns ExitCode
 		end 'drain'
 	end 'eachRound'
 	for echo in echoes.drain() 'stopEach'
-		echo.handle.shutdown()
-		echo.wait()
+		echo.stop()
 	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
@@ -934,8 +932,7 @@ function main() returns ExitCode
 		end 'drain'
 	end 'eachRound'
 	for echo in echoes.drain() 'stopEach'
-		echo.handle.shutdown()
-		echo.wait()
+		echo.stop()
 	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
@@ -1019,8 +1016,7 @@ function main() returns ExitCode
 		end 'drain'
 	end 'eachRound'
 	for echo in echoes.drain() 'stopEach'
-		echo.handle.shutdown()
-		echo.wait()
+		echo.stop()
 	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0

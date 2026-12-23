@@ -1,0 +1,64 @@
+// A message that the end of another module's service drops runs that module's unrun body, of a service with no type
+// parameters and of a generic one, at the instance of the handle it was sent through. This module sends each message and
+// asks for the end, from a feeder that the service's running message calls.
+// schedules: 8
+//> plain: unrun
+//> token 1 closed
+//> keeper: unrun
+//> token 2 closed
+type Feeds implements lib.PlainFeeder
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function feed(service lib.Plain.handle)
+		try service.take(lib.Token.make(1)) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(token) then token.close()
+				cancelled(token) then token.close()
+			end 'why'
+		end 'refused'
+		service.requestStop()
+	end 'feed'
+end 'Feeds'
+
+typealias TokenKeeper = lib.Keeper.handle with lib.Token
+
+typealias TokenKeeperService = lib.Keeper with lib.Token
+
+type CrateFeeds implements lib.KeeperFeeder with lib.Token
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function feed(service TokenKeeper)
+		try service.take(lib.Crate.make(lib.Token.make(2))) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(crate) then self.lose(crate)
+				cancelled(crate) then self.lose(crate)
+			end 'why'
+		end 'refused'
+		service.requestStop()
+	end 'feed'
+
+	function lose(consumes crate lib.Crate with lib.Token)
+		var token = crate.open()
+		token.close()
+	end 'lose'
+end 'CrateFeeds'
+
+function main() returns ExitCode
+	let plain = spawn lib.Plain.create(Feeds.make())
+	let plainStopped = plain.stopped()
+	try plain.first() otherwise panic("a running service takes the send")
+	await plainStopped
+	plain.stop()
+	let keeper = spawn TokenKeeperService.create(CrateFeeds.make())
+	let keeperStopped = keeper.stopped()
+	try keeper.first() otherwise panic("a running service takes the send")
+	await keeperStopped
+	keeper.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

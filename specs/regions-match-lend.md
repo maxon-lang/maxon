@@ -2505,8 +2505,7 @@ function main() returns ExitCode
 		held gives spawn Keeper.create(a.pop())
 	end 'm'
 	print("{try await k.peek() otherwise 0}\n")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```
@@ -3675,8 +3674,7 @@ function main() returns ExitCode
 		held gives spawn Keeper.create(exchange(h.u, value: Slot.empty))
 	end 'm'
 	print("{try await k.peek() otherwise 0}\n")
-	k.handle.shutdown()
-	k.wait()
+	k.stop()
 	return 0
 end 'main'
 ```

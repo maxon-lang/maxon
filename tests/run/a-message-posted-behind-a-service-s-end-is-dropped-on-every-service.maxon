@@ -1,0 +1,112 @@
+// A service asks for its own end and then watches a service that has ended, which posts at once, behind the end: the message is
+// dropped with no handler and no unrun body, whether the service drains or discards, with a finish or without one.
+//> finish of the draining one
+//> finish of the discarding one
+//> main: end
+service Kid drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Kid'
+
+service Draining drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go(dead Kid.handle) returns bool
+		self.handle.requestStop()
+		dead.notifyStopped(self.handle.post(Draining.Message.gone))
+		return true
+	end 'go'
+
+	export function gone()
+		print("gone\n")
+	end 'gone'
+end 'Draining'
+
+service Discarding discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go(dead Kid.handle) returns bool
+		self.handle.requestStop()
+		dead.notifyStopped(self.handle.post(Discarding.Message.gone))
+		return true
+	end 'go'
+
+	export function gone()
+		print("gone\n")
+	end 'gone' unrun 'dropped'
+		print("gone unrun\n")
+	end 'dropped'
+end 'Discarding'
+
+service DrainingEnds drains implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go(dead Kid.handle) returns bool
+		self.handle.requestStop()
+		dead.notifyStopped(self.handle.post(DrainingEnds.Message.gone))
+		return true
+	end 'go'
+
+	export function gone()
+		print("gone\n")
+	end 'gone'
+
+	function finish(consumes self)
+		print("finish of the draining one\n")
+	end 'finish'
+end 'DrainingEnds'
+
+service DiscardingEnds discards implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go(dead Kid.handle) returns bool
+		self.handle.requestStop()
+		dead.notifyStopped(self.handle.post(DiscardingEnds.Message.gone))
+		return true
+	end 'go'
+
+	export function gone()
+		print("gone\n")
+	end 'gone' unrun 'dropped'
+		print("gone unrun\n")
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finish of the discarding one\n")
+	end 'finish'
+end 'DiscardingEnds'
+
+function main() returns ExitCode
+	let kid = spawn Kid.create()
+	let dead = kid.handle
+	kid.stop()
+	let draining = spawn Draining.create()
+	let drainingReply = try draining.go(dead.clone()) otherwise panic("a running service takes the send")
+	_ = await drainingReply
+	draining.stop()
+	let discarding = spawn Discarding.create()
+	let discardingReply = try discarding.go(dead.clone()) otherwise panic("a running service takes the send")
+	_ = try await discardingReply otherwise panic("the message that runs as its service stops answers")
+	discarding.stop()
+	let drainingEnds = spawn DrainingEnds.create()
+	let drainingEndsReply = try drainingEnds.go(dead.clone()) otherwise panic("a running service takes the send")
+	_ = await drainingEndsReply
+	drainingEnds.stop()
+	let discardingEnds = spawn DiscardingEnds.create()
+	let discardingEndsReply = try discardingEnds.go(dead.clone()) otherwise panic("a running service takes the send")
+	_ = try await discardingEndsReply otherwise panic("the message that runs as its service stops answers")
+	discardingEnds.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

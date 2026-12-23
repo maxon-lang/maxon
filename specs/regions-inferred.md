@@ -185,7 +185,7 @@ function main() returns ExitCode
 	var live = Table.create()
 	live.add(1)
 	relay(live, auditor: a)
-	a.shutdown()
+	a.stop()
 	return 0
 end 'main'
 ```
@@ -2323,7 +2323,7 @@ function main() returns ExitCode
 	let a = Box.create(3) as Box
 	try sink.take(a) otherwise panic("an open mailbox with room takes the send")
 	let k = a.n
-	sink.shutdown()
+	sink.stop()
 	print("{k}\n")
 	return 0
 end 'main'

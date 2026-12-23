@@ -1,12 +1,13 @@
-// isStopRequested reads whether a service was asked to stop, from its shutdown or its stopNow on, while the message that runs
-// has not ended and so before its stopped() completes. It never waits, so the message that runs asks it of the gate, which
-// alone lets it end: neither party could go on if the query waited. The stop of another gate says that the message has
-// begun. A message queued before a shutdown still runs after the query says true, and one queued before a stopNow does not.
+// isStopRequested reads whether a service was asked to stop, from the request on, while the message that runs has not ended
+// and so before its stopped() completes. It never waits, so the message that runs asks it of the gate, which alone lets it
+// end: neither party could go on if the query waited. The stop of another gate says that the message has begun. A message
+// queued before a stop of a service that drains still runs after the query says true, and one queued at a service that
+// discards does not.
 //> asked before the shutdown: false
 //> asked after the shutdown: true, ended: false
 //> worked, then a queued message
-//> asked before the stopNow: false
-//> asked after the stopNow: true, ended: false
+//> asked before the discard: false
+//> asked after the discard: true, ended: false
 //> worked
 service Gate drains
 	static function create() returns Self
@@ -14,13 +15,13 @@ service Gate drains
 	end 'create'
 end 'Gate'
 
-service Worker discards
+service Worker drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
 	export function work(begun Gate.handle, gate Gate.handle)
-		begun.shutdown()
+		begun.requestStop()
 		while not gate.isStopRequested() 'closed'
 			Scheduler.yield()
 		end 'closed'
@@ -32,14 +33,44 @@ service Worker discards
 	end 'queued'
 end 'Worker'
 
+service Dropper discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function work(begun Gate.handle, gate Gate.handle)
+		begun.requestStop()
+		while not gate.isStopRequested() 'closed'
+			Scheduler.yield()
+		end 'closed'
+		print("worked")
+	end 'work'
+
+	export function queued()
+		print(", then a queued message")
+	end 'queued'
+end 'Dropper'
+
 // beginWork sends worker the message that works until gate is asked to stop, and another behind it, and gives back once the
 // first runs.
 function beginWork(worker Worker.handle, gate Gate.handle)
 	let begun = spawn Gate.create()
+	let hasBegun = begun.stopped()
 	try worker.work(begun.handle, gate: gate.clone()) otherwise panic("a running service takes the send")
 	try worker.queued() otherwise panic("a running service takes the send")
-	begun.wait()
+	await hasBegun
+	begun.stop()
 end 'beginWork'
+
+// beginDroppedWork is beginWork of the service that discards.
+function beginDroppedWork(dropper Dropper.handle, gate Gate.handle)
+	let begun = spawn Gate.create()
+	let hasBegun = begun.stopped()
+	try dropper.work(begun.handle, gate: gate.clone()) otherwise panic("a running service takes the send")
+	try dropper.queued() otherwise panic("a running service takes the send")
+	await hasBegun
+	begun.stop()
+end 'beginDroppedWork'
 
 function main() returns ExitCode
 	let shutGate = spawn Gate.create()
@@ -47,23 +78,23 @@ function main() returns ExitCode
 	beginWork(shut.handle, gate: shutGate.handle)
 	print("asked before the shutdown: {shut.isStopRequested()}\n")
 	let shutDone = shut.stopped()
-	shut.handle.shutdown()
+	shut.requestStop()
 	print("asked after the shutdown: {shut.isStopRequested()}, ended: {shutDone.isComplete()}\n")
-	shutGate.shutdown()
+	shutGate.stop()
 	await shutDone
 	print("\n")
-	shut.wait()
+	shut.stop()
 	let stopGate = spawn Gate.create()
-	let stopped = spawn Worker.create()
-	beginWork(stopped.handle, gate: stopGate.handle)
-	print("asked before the stopNow: {stopped.isStopRequested()}\n")
+	let stopped = spawn Dropper.create()
+	beginDroppedWork(stopped.handle, gate: stopGate.handle)
+	print("asked before the discard: {stopped.isStopRequested()}\n")
 	let stopDone = stopped.stopped()
-	stopped.handle.stopNow()
-	print("asked after the stopNow: {stopped.isStopRequested()}, ended: {stopDone.isComplete()}\n")
-	stopGate.shutdown()
+	stopped.requestStop()
+	print("asked after the discard: {stopped.isStopRequested()}, ended: {stopDone.isComplete()}\n")
+	stopGate.stop()
 	await stopDone
 	print("\n")
-	stopped.wait()
+	stopped.stop()
 	return 0
 end 'main'
 

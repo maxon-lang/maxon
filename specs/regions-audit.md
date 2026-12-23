@@ -141,7 +141,7 @@ end 'Sorter'
 function main() returns ExitCode
 	var s = Settings.create(1)
 	let h = spawn Sorter.create(s)
-	h.shutdown()
+	h.stop()
 	return 0
 end 'main'
 ```

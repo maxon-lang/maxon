@@ -1,7 +1,7 @@
 // A spawn gives the owner of the service it starts, `T.owner`: it sends as a handle does, `o.handle` gives a handle of it,
 // and it lends one where a handle is expected, staying where it is. It may be kept in a service's state and returned from a
-// function, and its three ends consume it: shutdown() runs the messages queued and then ends the service, stopNow() ends it
-// at once, and wait() waits until the service has ended however it ends, so `x.handle.shutdown()` then `x.wait()` drains it.
+// function, and stop() consumes it: it gives the end the service declares, running the messages queued of one that drains and
+// dropping those of one that discards, and returns once the service has ended.
 // A spawn discarded itself, `_ = spawn W.f()`, is the one-shot: its service runs what it was sent and ends.
 //> counter 1 at 3
 //> counter 1 at 5
@@ -14,7 +14,7 @@
 //> the one-shot ran
 export typealias Amount = int(0 to 1000000)
 
-service Counter discards
+service Counter drains
 	var id as Amount
 	var n as Amount
 
@@ -31,6 +31,12 @@ service Counter discards
 		print("counter {self.id} drained\n")
 	end 'drained'
 end 'Counter'
+
+service Abrupt discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Abrupt'
 
 service Echo drains
 	static function create() returns Self
@@ -67,7 +73,7 @@ service Keeper drains implements Ends
 	end 'bump'
 
 	function finish(consumes self)
-		self.quiet.shutdown()
+		self.quiet.stop()
 	end 'finish'
 end 'Keeper'
 
@@ -103,8 +109,7 @@ function main() returns ExitCode
 	try first.add(3) otherwise ignore
 	addThrough(first, k: 2)
 	try first.drained() otherwise ignore
-	first.handle.shutdown()
-	first.wait()
+	first.stop()
 	let second = spawnCounter(2, start: 0)
 	let echo = spawn Echo.create()
 	try echo.tell(second.handle, k: 10) otherwise ignore
@@ -112,14 +117,12 @@ function main() returns ExitCode
 	let echoed = await reply
 	let stopped = second.stopped()
 	echo.stop()
-	second.handle.shutdown()
-	second.wait()
+	second.stop()
 	await stopped
 	print("counter 2 stopped\n")
-	let third = spawnCounter(3, start: 7)
+	let third = spawn Abrupt.create()
 	let thirdEnded = third.stopped()
-	third.handle.stopNow()
-	third.wait()
+	third.stop()
 	await thirdEnded
 	print("counter 3 stopped now\n")
 	print("echo {echoed}\n")

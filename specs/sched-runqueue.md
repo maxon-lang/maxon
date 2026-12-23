@@ -240,7 +240,7 @@ pair runs.
 ⭐ **THE PROPERTY IS "THE BYSTANDER RUNS WHILE THE PAIR IS STILL BOUNCING", NOT AN ORDER INSIDE A FIXED
 WINDOW.** A request takes effect only if it lands before the thread's last honour check of its turn, runtime
 code included, so how many laps it takes is chance. The pair therefore bounces until the bystander has run:
-`poke` sends `Ping` a `stop`, and the first hit `Ping` takes after it ends the exchange. `totalBounces` is only the failure bound — seconds of bouncing — and a pair
+`poke` sends `Ping` a `halt`, and the first hit `Ping` takes after it ends the exchange. `totalBounces` is only the failure bound — seconds of bouncing — and a pair
 that is never preempted reaches it, prints `pingpong-done` first and fails the order below. `main` awaits `whenDone`, whose reply `Ping` keeps until the exchange has ended, and then ends the three services, since an owner is ended before `main` returns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -268,9 +268,9 @@ service Ping drains
 			end 'answer'
 		end 'last'
 	end 'hit'
-	export function stop(mutates self)
+	export function halt(mutates self)
 		self.stopped = true
-	end 'stop'
+	end 'halt'
 	export function whenDone(mutates self) returns bool throws ReplyStopped
 		let pending = reply.later()
 		if self.done 'ended'
@@ -301,7 +301,7 @@ service Bystander drains
 	export function poke(mutates self, ping Ping.handle)
 		self.poked = try self.poked + 1 otherwise panic("out of range")
 		print("bystander-ran\n")
-		try ping.stop() otherwise panic("an open mailbox with room takes the stop")
+		try ping.halt() otherwise panic("an open mailbox with room takes the halt")
 	end 'poke'
 end 'Bystander'
 function main() returns ExitCode
@@ -912,8 +912,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("ran={ran}")
 	for sink3 in sinks.drain() 'sinksDrained'
-		sink3.handle.shutdown()
-		sink3.wait()
+		sink3.stop()
 	end 'sinksDrained'
 	return 0
 end 'main'
@@ -1146,8 +1145,7 @@ function main() returns ExitCode
 	print("runCount={runCount} pushed={burstPushes > 0} within={waited <= fairnessInterval}\n")
 	tally.stop()
 	for leaf3 in leaves.drain() 'leavesDrained'
-		leaf3.handle.shutdown()
-		leaf3.wait()
+		leaf3.stop()
 	end 'leavesDrained'
 	return 0
 end 'main'
@@ -1187,9 +1185,9 @@ and is blind to RING-versus-GLOBAL, which only a green thread has two tiers to h
 guards is the yielder's publication to the global queue when its strand has no other member ready to run
 (`greenYield` and `queueGlobal`).
 
-⚠ **EACH SPAWNEE'S HANDLE IS DROPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
-A drop closes the mailbox, and a closed mailbox DRAINS what is already in it — so the message survives
-its handle and the service still runs it once.
+⚠ **EACH SPAWNEE IS STOPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
+A stop in a service's code waits for nothing, and a service that `drains` runs what is already queued — so the
+message survives and the service still runs it once.
 
 ⛔⛔ **THE POSITIONS COME OFF A COLLECTOR'S MAILBOX AND NOT OFF A MODULE-LEVEL `var`, WHICH
 `green-thread-globals.md` REFUSES.** Like the fairness case above, this one's subject is an ORDER ACROSS
@@ -1286,7 +1284,7 @@ function launch(sink Tally.handle, id Integer)
 	let child = spawn Spawnee.create(id)
 	// A parameter cannot be moved by a send, so the child gets its own reference.
 	try child.go(sink.clone()) otherwise panic("an open mailbox with room takes the send")
-	child.shutdown()
+	child.stop()
 end 'launch'
 
 service Spawner drains
@@ -1405,8 +1403,7 @@ function main() returns ExitCode
 	end 'collect'
 	print("done={done} steals={Scheduler.counters().steals}")
 	for work2 in workers.drain() 'workersDrained'
-		work2.handle.shutdown()
-		work2.wait()
+		work2.stop()
 	end 'workersDrained'
 	return 0
 end 'main'

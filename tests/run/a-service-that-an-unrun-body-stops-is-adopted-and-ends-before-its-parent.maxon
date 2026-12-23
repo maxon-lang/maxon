@@ -1,0 +1,51 @@
+// A stop in an unrun body waits for nothing, as one in a message: the running service adopts the child, and has not ended
+// until the child has, so its owner's stop() returns after both.
+// schedules: 8
+//> the unrun body stops its child
+//> the child has finished
+//> main: both have ended
+service Child drains implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function work()
+		sleep(20)
+	end 'work'
+
+	function finish(consumes self)
+		print("the child has finished\n")
+	end 'finish'
+end 'Child'
+
+service Parent discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go() returns bool
+		try self.handle.leave() otherwise panic("its own service is running")
+		self.handle.requestStop()
+		return true
+	end 'go'
+
+	export function leave()
+		print("leave ran\n")
+	end 'leave' unrun 'dropped'
+		let child = spawn Child.create()
+		try child.work() otherwise panic("a running service takes the send")
+		print("the unrun body stops its child\n")
+		child.stop()
+	end 'dropped'
+end 'Parent'
+
+function main() returns ExitCode
+	let parent = spawn Parent.create()
+	let sent = try parent.go() otherwise panic("a running service takes the send")
+	_ = try await sent otherwise panic("the first message runs before the stop it asks for")
+	parent.stop()
+	print("main: both have ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

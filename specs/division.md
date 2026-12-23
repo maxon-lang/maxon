@@ -375,7 +375,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: divide-a-value-whose-declared-type-is-narrower-than-a-machine-word -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ⚠ **A WINDOWS-LANE READING.** `return 4000000000` is E3005 on every other target —
 `ExitCode` is `int(0 to 255)` there — so those lanes cannot express this program, which is what the
 `unsupported-targets:` restriction says. The six cases that pin a value above the POSIX range, and why no other

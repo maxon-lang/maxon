@@ -1,0 +1,45 @@
+// A factory and a finish hold their service, so their stop() of a child waits for nothing: the service adopts the child, and
+// main's stop() of the service returns once both children have ended.
+// schedules: 8
+//> a child finished
+//> a child finished
+//> main: the parent has ended
+service Child drains implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function job()
+		Scheduler.yield()
+	end 'job'
+
+	function finish(consumes self)
+		print("a child finished\n")
+	end 'finish'
+end 'Child'
+
+service Parent drains implements Ends
+	var held as Child.owner
+
+	static function create() returns Self
+		let early = spawn Child.create()
+		try early.job() otherwise panic("a running service takes the send")
+		early.stop()
+		let held = spawn Child.create()
+		try held.job() otherwise panic("a running service takes the send")
+		return Self{held: held}
+	end 'create'
+
+	function finish(consumes self)
+		self.held.stop()
+	end 'finish'
+end 'Parent'
+
+function main() returns ExitCode
+	let parent = spawn Parent.create()
+	parent.stop()
+	print("main: the parent has ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

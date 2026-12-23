@@ -1639,8 +1639,7 @@ function main() returns ExitCode
 	var ended = lingeringRun(me)
 	ended.runEnd = Option.some(runEnd.handle)
 	print("run end: timed out {timedOut(ended)}\n")
-	runEnd.handle.shutdown()
-	runEnd.wait()
+	runEnd.stop()
 	return 0
 end 'main'
 ```

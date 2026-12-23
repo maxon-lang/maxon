@@ -497,7 +497,7 @@ type Crew
 	end 'make'
 
 	function done(consumes self)
-		self.worker.shutdown()
+		self.worker.stop()
 	end 'done'
 end 'Crew'
 
@@ -1057,7 +1057,7 @@ type Crew
 	end 'make'
 
 	function done(consumes self)
-		self.worker.shutdown()
+		self.worker.stop()
 	end 'done'
 end 'Crew'
 
@@ -1977,14 +1977,10 @@ function main() returns ExitCode
 	let y = try b.go(h.clone()) otherwise panic("s")
 	let z = try c.go(h.clone()) otherwise panic("s")
 	print("{await x} {await y} {await z}\n")
-	a.handle.shutdown()
-	b.handle.shutdown()
-	c.handle.shutdown()
-	q.handle.shutdown()
-	a.wait()
-	b.wait()
-	c.wait()
-	q.wait()
+	a.stop()
+	b.stop()
+	c.stop()
+	q.stop()
 	print("done\n")
 	return 0
 end 'main'

@@ -1,0 +1,91 @@
+// A kind with an overload policy may have an unrun body on a `discards` service: it runs for a message of the kind that a
+// stop drops, one that waits in its kind's pending word with the newest arguments, and for none that its policy sheds or
+// replaces. The first message fills the queue past a turn, so that the service is behind: the oldest sheddable message is
+// shed as the next message starts, and the one that asks for the end runs after it, with the others still waiting.
+// schedules: 8
+//> sent
+//> unrun of sheddable: 2
+//> unrun of sheddable: 3
+//> unrun of update: 2
+//> finished, having handled 1
+//> main: the service has ended
+typealias Count64 = int(0 to 1000)
+
+// More than a turn's worth of messages, after which a send finds its service behind.
+let Filler = 100
+
+// ShedOldest sheds the oldest message that waits each time it is asked, which here is once, as the message after the one
+// that sends them all starts.
+type ShedOldest uses Message implements SheddingPolicy with Message
+	static function admit(arrival Arrival, message Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Message)
+		try pending.shed(0) otherwise return
+	end 'shed'
+end 'ShedOldest'
+
+service Sink discards implements Ends
+	var handled as Count64
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	export function go() returns bool
+		try self.handle.filler() otherwise panic("its own service is running")
+		try self.handle.sheddable("1") otherwise panic("its own service is running")
+		try self.handle.halt() otherwise panic("its own service is running")
+		try self.handle.sheddable("2") otherwise panic("its own service is running")
+		try self.handle.sheddable("3") otherwise panic("its own service is running")
+		for _ in 0 upto Filler 'fill'
+			try self.handle.filler() otherwise panic("its own service is running")
+		end 'fill'
+		try self.handle.update("1") otherwise panic("its own service is running")
+		try self.handle.update("2") otherwise panic("its own service is running")
+		print("sent\n")
+		return true
+	end 'go'
+
+	export function filler(mutates self)
+		self.handled = try self.handled + 1 otherwise 0
+	end 'filler'
+
+	export function halt()
+		self.handle.requestStop()
+	end 'halt'
+
+	@policy ShedOldest
+	export function sheddable(mutates self, value String)
+		self.handled = try self.handled + 1 otherwise 0
+		print("sheddable {value}\n")
+	end 'sheddable' unrun 'dropped'
+		print("unrun of sheddable: {value}\n")
+	end 'dropped'
+
+	@policy Latest
+	export function update(mutates self, value String)
+		self.handled = try self.handled + 1 otherwise 0
+		print("update {value}\n")
+	end 'update' unrun 'dropped'
+		print("unrun of update: {value}\n")
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finished, having handled {self.handled}\n")
+	end 'finish'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let sent = try sink.go() otherwise panic("a running service takes the send")
+	_ = try await sent otherwise panic("the first message runs before the stop it asks for")
+	let stopped = sink.stopped()
+	await stopped
+	sink.stop()
+	print("main: the service has ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

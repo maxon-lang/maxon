@@ -1,0 +1,62 @@
+// One helper stops the owner it is given. Called by main, it returns once the service has ended. Called by a message, it returns
+// at once and the message goes on, and the message's own service ends only once that one has, so its owner's stop() waits for
+// both.
+// with: rendezvous
+// schedules: 8
+//> task: the child finished
+//> task: the helper returned
+//> message: the helper returned
+//> message: the child finished
+//> message: the boss has ended
+// StepMs bounds each wait for a message, inside the runner's deadline.
+let StepMs = 8000
+
+service Child drains implements Ends
+	var name as String
+
+	static function create(consumes name String) returns Self
+		return Self{name: name}
+	end 'create'
+
+	export function hold(port String)
+		heldByTest(port, line: "held")
+	end 'hold'
+
+	function finish(consumes self)
+		print("{self.name}: the child finished\n")
+	end 'finish'
+end 'Child'
+
+function stopChild(consumes child Child.owner)
+	child.stop()
+end 'stopChild'
+
+service Boss drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function endOne(port String) returns bool
+		let child = spawn Child.create("message")
+		try child.hold(port.clone()) otherwise panic("a running service takes the send")
+		stopChild(child)
+		print("message: the helper returned\n")
+		return true
+	end 'endOne'
+end 'Boss'
+
+function main() returns ExitCode
+	stopChild(spawn Child.create("task"))
+	print("task: the helper returned\n")
+	var gate = Rendezvous.open(StepMs)
+	let boss = spawn Boss.create()
+	_ = try await boss.endOne(gate.port()) otherwise panic("a running service takes the send")
+	let held = gate.met("the child's message is held")
+	held.letGo()
+	boss.stop()
+	print("message: the boss has ended\n")
+	gate.close()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

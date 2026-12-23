@@ -1,0 +1,99 @@
+// An unrun body may keep what it is given: it owns the parameters, so it moves a value that cannot be dropped into the
+// state, and the finish, which runs after the last unrun body, ends it there. A message that meets no linear parameter may
+// have an unrun body too.
+// schedules: 4
+//> asked
+//> unrun of note: cleared
+//> finish holds 2
+//> token 1 ended
+//> token 2 ended
+//> main: the service has ended
+export typealias TokenId = int(0 to 1000)
+
+type Token
+	let id as TokenId
+
+	static function make(id TokenId) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+typealias TokenArray = Array with Token
+
+type Bag
+	var kept as TokenArray
+
+	static function make() returns Self
+		return Self{kept: TokenArray.create(0)}
+	end 'make'
+
+	function add(mutates self, consumes token Token)
+		self.kept.push(token)
+	end 'add'
+
+	function end(destructs self)
+		print("finish holds {self.kept.count()}\n")
+		for token in self.kept.drain() 'kept'
+			token.end()
+		end 'kept'
+	end 'end'
+end 'Bag'
+
+service Holder discards implements Ends
+	var bag as Bag
+
+	static function create() returns Self
+		return Self{bag: Bag.make()}
+	end 'create'
+
+	export function go() returns bool
+		try self.handle.take(Token.make(1)) otherwise (e) 'first'
+			match consumes e 'why'
+				serviceStopped(token) then token.end()
+				cancelled(token) then token.end()
+			end 'why'
+		end 'first'
+		try self.handle.take(Token.make(2)) otherwise (e) 'second'
+			match consumes e 'why'
+				serviceStopped(token) then token.end()
+				cancelled(token) then token.end()
+			end 'why'
+		end 'second'
+		try self.handle.note("cleared") otherwise panic("its own service is running")
+		self.handle.requestStop()
+		print("asked\n")
+		return true
+	end 'go'
+
+	export function take(mutates self, consumes token Token)
+		print("take ran\n")
+		token.end()
+	end 'take' unrun 'keep'
+		self.bag.add(token)
+	end 'keep'
+
+	export function note(text String)
+		print("note ran: {text}\n")
+	end 'note' unrun 'dropped'
+		print("unrun of note: {text}\n")
+	end 'dropped'
+
+	function finish(consumes self)
+		self.bag.end()
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let holder = spawn Holder.create()
+	let sent = try holder.go() otherwise panic("a running service takes the send")
+	_ = try await sent otherwise panic("the first message runs before the stop it asks for")
+	holder.stop()
+	print("main: the service has ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,9 +1,10 @@
-// A service that a coroutine or a part of a parallel loop shuts down as its owner is the child of the service whose message, factory or
-// finish runs the coroutine or the loop, as one that the message shuts down itself: a coroutine, a coroutine of a coroutine, one that
+// A service that a coroutine or a part of a parallel loop stops as its owner is the child of the service whose message, factory or
+// finish runs the coroutine or the loop, as one that the message stops itself: a coroutine, a coroutine of a coroutine, one that
 // ends its child only once it is cancelled, a helper of a loop and a coroutine of that helper. The finish is a service's last
 // behaviour, made by hand, since the library's Ends is none of the runtime's. What main runs so has no parent, a factory that throws
 // among it: that one runs where the spawn is, which no message may make (E3221).
-// Each child is held in its first message while it is shut down and looked at, so its end cannot come before the look.
+// Each child looks at its own parent in its first message, once its owner has asked it to stop, so its end cannot come before
+// the look. The stop of a task returns only once the child has ended.
 // One processor makes no helper, so it cannot hold the loops.
 // with: runtime/calls
 // with: runtime/cancelledloops
@@ -15,14 +16,14 @@ service HeldChild drains
 		return Self{}
 	end 'create'
 
-	// hold names the service's record in the word at record, and keeps its message until goes is set.
-	export function hold(record Count, called Count, goes Count)
-		__Raw.storeWord(record, offset: 0, value: runningService())
-		inCallUntilSet(called, goes: goes)
-		free(record)
-		free(called)
-		free(goes)
-	end 'hold'
+	// looks keeps its message until the service was asked to stop, writes the parent it has then at given, and sets looked.
+	export function looks(given Count, looked Count)
+		let own = runningService()
+		watchUntil(__Raw.codeAddress("stopAsked"), argument: own)
+		__Raw.storeWord(given, offset: 0, value: parentOf(own))
+		__Raw.storeRelease(looked, offset: 0, value: set)
+		testStateChanged(schedulerOfThread())
+	end 'looks'
 end 'HeldChild'
 
 enum BadStart implements Error
@@ -118,21 +119,25 @@ function finishes(record Count) returns Count
 	return 0
 end 'finishes'
 
-// endsChild shuts down a held child of its own and looks at the parent the child has then, which is to be parent.
+// endsChild stops a child of its own and reads the parent the child saw as it was asked to stop, which is to be parent.
 function endsChild(parent Count, kind String) returns bool
-	let record = newWord()
-	let called = newWord()
-	let goes = newWord()
+	let saw = newWord()
+	let looked = newWord()
 	let child = spawn HeldChild.create()
-	try child.hold(record, called: called, goes: goes) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-	child.shutdown()
-	let given = parentOf(__Raw.loadWord(record, offset: 0))
-	__Raw.storeRelease(goes, offset: 0, value: set)
-	testStateChanged(schedulerOfThread())
-	if given != parent then panic("a child shut down by {kind} has the parent {given}, not {parent}")
+	try child.looks(saw, looked: looked) otherwise panic("a live service takes the send")
+	child.stop()
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: looked)
+	let given = __Raw.loadWord(saw, offset: 0)
+	free(saw)
+	free(looked)
+	if given != parent then panic("a child stopped by {kind} has the parent {given}, not {parent}")
 	return true
 end 'endsChild'
+
+// stopAsked is whether the service of a record was asked to stop, a watch's condition.
+function stopAsked(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceGateOffset) >= serviceClosed else unset
+end 'stopAsked'
 
 // parentOf is the service that a service's end is told to, or noService for a service with no parent.
 function parentOf(svc Count) returns Count

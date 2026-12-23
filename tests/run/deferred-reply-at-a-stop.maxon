@@ -1,7 +1,7 @@
 // A message that defers its reply with reply.later() parks its Reply in the service's state, and a later message answers it.
 // A sender that dropped the reply leaves a Reply that holds no cell, whose answer drops the value. A Reply still held when
-// its service stops, at once or by self.stop() once the queued messages have run, is dropped with the state, which fails
-// its sender's await with serviceStopped, so every reply a sender keeps is answered once.
+// its service stops, one that discards or one that drains once the queued messages have run, is dropped with the state, which
+// fails its sender's await with serviceStopped, so every reply a sender keeps is answered once.
 // schedules: 6
 //> five six stopped closed
 export typealias Waiting = Array with Reply with String
@@ -25,11 +25,25 @@ service Parker discards
 			pending.answer(text.clone())
 		end 'each'
 	end 'answerAll'
+end 'Parker'
+
+service Closer drains
+	var waiting as Waiting
+
+	static function create() returns Self
+		return Self{waiting: Waiting.create(0)}
+	end 'create'
+
+	export function park(mutates self) returns String throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		return
+	end 'park'
 
 	export function close(mutates self)
-		self.stop()
+		self.handle.requestStop()
 	end 'close'
-end 'Parker'
+end 'Closer'
 
 function main() returns ExitCode
 	let parker = spawn Parker.create()
@@ -41,15 +55,14 @@ function main() returns ExitCode
 	let third = try parker.park() otherwise panic("a running service takes the send")
 	let five = try await first otherwise panic("the reply was answered")
 	let six = try await second otherwise panic("the reply was answered")
-	parker.handle.stopNow()
-	parker.wait()
+	parker.stop()
 	var stopped = "answered"
 	try await third otherwise (e) 'failed'
 		match e 'why'
 			serviceStopped then stopped = "stopped"
 		end 'why'
 	end 'failed'
-	let closer = spawn Parker.create()
+	let closer = spawn Closer.create()
 	let fourth = try closer.park() otherwise panic("a running service takes the send")
 	try closer.close() otherwise panic("a running service takes the send")
 	var closed = "answered"
@@ -59,8 +72,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'ended'
 	print("{five} {six} {stopped} {closed}\n")
-	closer.handle.shutdown()
-	closer.wait()
+	closer.stop()
 	return 0
 end 'main'
 

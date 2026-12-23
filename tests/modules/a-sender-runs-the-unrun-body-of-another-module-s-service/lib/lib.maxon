@@ -1,0 +1,84 @@
+export typealias Id = int(0 to 100)
+
+export interface Closing requires service
+	function close(destructs self)
+end 'Closing'
+
+export type Token implements Closing
+	let id as Id
+
+	export static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	export function close(destructs self)
+		print("token {self.id} closed\n")
+	end 'close'
+end 'Token'
+
+export type Crate uses T
+	var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+// Each service's one message hands the service's own handle to its feeder, which sends it a message and asks it to stop:
+// what the feeder sends waits at the stop, since the service is still in the message that fed it.
+export interface PlainFeeder requires service
+	function feed(service Plain.handle)
+end 'PlainFeeder'
+
+export interface KeeperFeeder uses T requires service
+	function feed(service Keeper.handle with T)
+end 'KeeperFeeder'
+
+export service Plain discards
+	var feeder as PlainFeeder
+
+	export static function create(consumes feeder PlainFeeder) returns Self
+		return Self{feeder: feeder}
+	end 'create'
+
+	export function first()
+		self.feeder.feed(self.handle)
+	end 'first'
+
+	@policy Keep
+	export function take(consumes token Token)
+		token.close()
+	end 'take' unrun 'dropped'
+		print("plain: unrun\n")
+		token.close()
+	end 'dropped'
+end 'Plain'
+
+export service Keeper discards uses T
+	var feeder as KeeperFeeder with T
+
+	export static function create(consumes feeder KeeperFeeder with T) returns Self
+		return Self{feeder: feeder}
+	end 'create'
+
+	export function first()
+		self.feeder.feed(self.handle)
+	end 'first'
+
+	@policy Keep
+	export function take(consumes crate Crate with T) where T implements Closing
+		self.lose(crate)
+	end 'take' unrun 'dropped'
+		print("keeper: unrun\n")
+		self.lose(crate)
+	end 'dropped'
+
+	function lose(consumes crate Crate with T) where T implements Closing
+		var item = crate.open()
+		item.close()
+	end 'lose'
+end 'Keeper'

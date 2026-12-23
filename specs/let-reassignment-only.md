@@ -769,7 +769,7 @@ function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let bag = Bag.create()
 	let n = try await sink.take(bag) otherwise 1
-	sink.shutdown()
+	sink.stop()
 	return n
 end 'main'
 ```

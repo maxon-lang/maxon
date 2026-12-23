@@ -2304,7 +2304,7 @@ function main() returns ExitCode
 	print("{told(Held.nothing)} {told(Held.sink(sink.handle.clone()))} {told(Held.ice(freeze(Body.create(4))))} {told(Held.work(async mass(5)))}\n")
 	let unread = [Held.nothing, Held.sink(sink.handle.clone()), Held.ice(freeze(Body.create(4)))]
 	print("{unread.count()}\n")
-	sink.handle.shutdown()
+	sink.handle.requestStop()
 	await stopped
 	offered(sink, id: 2)
 	sink.stop()

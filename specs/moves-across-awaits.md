@@ -231,7 +231,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-send-error-is-rethrown-without-a-double-drop -->
-`again` only borrows the send error it throws back. The send after `shutdown()` is refused with `serviceStopped`; the catcher and the original owner each drop their own reference once.
+`again` only borrows the send error it throws back. The send after `requestStop()` is refused with `serviceStopped`; the catcher and the original owner each drop their own reference once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -265,11 +265,11 @@ function main() returns ExitCode
 	let first = Box.create(1) as Box
 	let second = Box.create(2) as Box
 	try h.keep(first) otherwise panic("an open mailbox takes the first send")
-	h.handle.shutdown()
+	h.handle.requestStop()
 	try h.keep(second) otherwise (e) 'refused'
 		try again(e) otherwise ignore
 	end 'refused'
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

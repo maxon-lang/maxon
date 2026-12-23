@@ -1,5 +1,5 @@
-// Each resource is a service with a finish, and main hands the end of it to a message of another service, which shuts it
-// down at once, while the messages queued on the resource still run on other workers. The shutdown lets every queued
+// Each resource is a service with a finish, and main hands the end of it to a message of another service, which asks it
+// to stop at once, while the messages queued on the resource still run on other workers. The stop lets every queued
 // message run, so finish runs once, after the last of them, on whichever worker runs it; it reports to a log, which prints
 // when every resource has closed.
 typealias Holders = Array with Holder.owner
@@ -53,7 +53,7 @@ service Holder drains
 
 	export function release(mutates self, resource Resource.handle)
 		self.held = try self.held + 1 otherwise 0
-		resource.shutdown()
+		resource.requestStop()
 	end 'release'
 end 'Holder'
 
@@ -73,11 +73,11 @@ function main() returns ExitCode
 		resources.push(r)
 	end 'resources'
 	for r in resources.drain() 'wait'
-		r.wait()
+		await r.stopped()
+		r.stop()
 	end 'wait'
 	for holder in holders.drain() 'holdersEnd'
-		holder.handle.shutdown()
-		holder.wait()
+		holder.stop()
 	end 'holdersEnd'
 	log.stop()
 	return 0

@@ -330,6 +330,7 @@ timed out
 ```
 
 <!-- test: a-sampled-process-that-does-not-exist-throws-no-such-process -->
+<!-- unsupported-targets: wasm32-wasi -->
 There is no process 4000000000, so opening it throws.
 
 ```maxon
@@ -349,7 +350,7 @@ noSuchProcess
 ```
 
 <!-- test: a-sampled-process-lists-its-threads-and-modules -->
-<!-- unsupported-targets: x64-linux, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
 The program samples itself: it has threads and modules, a thread it releases is no longer known to the sample, and
 `close` releases the rest. Linux refuses a process the right to trace its own threads, so that lane samples a child
 instead, in the cases below.
@@ -383,7 +384,8 @@ unknownThread
 ```
 
 <!-- test: a-sample-timer-ticks-and-closes -->
-wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
+<!-- unsupported-targets: wasm32-wasi -->
+wasm32-wasi has no sampler: the library declares no `SampleTimer` there.
 
 A timer waits for its next deadline, and a second `close` finds it closed already.
 
@@ -406,7 +408,8 @@ closed
 ```
 
 <!-- test: a-closed-sample-timer-panics-when-it-waits -->
-wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
+<!-- unsupported-targets: wasm32-wasi -->
+wasm32-wasi has no sampler: the library declares no `SampleTimer` there.
 
 A wait on a closed timer is a bug in the caller, so it panics.
 
@@ -430,6 +433,7 @@ Stack trace:
 ```
 
 <!-- test: a-sampled-child-yields-its-threads-and-a-stack -->
+<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 The program runs itself as a child that waits, opens the child, and lists its threads; a hold of the first thread
 answers its program counter, the stack at its stack pointer reads while it is held, and `close` resumes it and releases
@@ -480,7 +484,7 @@ held true true
 ```
 
 <!-- test: a-just-spawned-childs-module-list-holds-the-system-library -->
-<!-- unsupported-targets: x64-linux, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
 <!-- process: own -->
 The program runs itself as a child that sleeps, opens the child the moment it is spawned, without waiting for it to
 say it is ready, and lists its modules at once. The list holds every image the loader maps before the program's entry
@@ -656,6 +660,7 @@ the child ran on true
 ```
 
 <!-- test: a-thread-that-exits-while-it-is-held-is-gone-and-never-unreadable -->
+<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 A thread that exits while `hold` stops it is `threadGone`, never `unreadable`: a hold of it found no registers because
 the thread was leaving, which is the thread's end and not a failure to read it. The program runs itself as a child that
@@ -730,7 +735,7 @@ threads true, unreadable holds 0
 ```
 
 <!-- test: a-child-held-inside-its-loader-has-no-module-list-until-it-is-released -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 <!-- process: own -->
 The program runs itself as a traced child and holds it at its second library-load event. The first is `ntdll.dll`,
 mapped before the loader runs; the second is the first library the loader maps, before the loader has finished
@@ -829,7 +834,7 @@ system library listed true
 ```
 
 <!-- test: a-process-cannot-sample-its-own-threads-on-linux -->
-<!-- unsupported-targets: x64-windows, arm64-macos -->
+<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
 Linux refuses a process the right to trace a thread of its own group, whatever lets it trace another, so opening the
 program's own id throws `ownProcess`, never the host's refusal to attach.
 
@@ -1044,7 +1049,7 @@ error E3919: <fragment>:9:2: 'pin' still holds its value when its scope ends, wh
 ```
 
 <!-- test: a-process-cannot-hold-its-own-threads -->
-<!-- unsupported-targets: x64-linux, arm64-linux -->
+<!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
 A process may open itself to list its threads and read their CPU, but a hold of one of its own threads throws
 `ownProcess`: the held thread could hold a lock the caller's next step takes. Linux refuses the open itself.
 
@@ -1797,7 +1802,8 @@ ready true
 ```
 
 <!-- test: a-sample-timer-dropped-without-close-leaks-nothing -->
-wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
+<!-- unsupported-targets: wasm32-wasi -->
+wasm32-wasi has no sampler: the library declares no `SampleTimer` there.
 
 A `SampleTimer` that is never closed is dropped like any record, and the leak gate finds nothing.
 

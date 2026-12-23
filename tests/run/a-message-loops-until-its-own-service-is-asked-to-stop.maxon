@@ -1,7 +1,7 @@
-// A long message ends itself by asking its service's own handle whether a stop was requested: by a shutdown, by a stopNow, and
-// by the self.stop() of the message itself.
+// A long message ends itself by asking its service's own handle whether a stop was requested: by a stop of a service that
+// drains, by one of a service that discards, and by the message's own requestStop().
 //> the message saw the shutdown
-//> the message saw the stopNow
+//> the message saw the discard
 //> before its own stop: false, after it: true
 service Begun drains
 	static function create() returns Self
@@ -9,13 +9,13 @@ service Begun drains
 	end 'create'
 end 'Begun'
 
-service Runner discards
+service Runner drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
 	export function run(begun Begun.handle, stop String)
-		begun.shutdown()
+		begun.requestStop()
 		while not self.handle.isStopRequested() 'running'
 			Scheduler.yield()
 		end 'running'
@@ -24,30 +24,57 @@ service Runner discards
 
 	export function stopItself()
 		let before = self.handle.isStopRequested()
-		self.stop()
+		self.handle.requestStop()
 		print("before its own stop: {before}, after it: {self.handle.isStopRequested()}\n")
 	end 'stopItself'
 end 'Runner'
+
+service Dropper discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run(begun Begun.handle, stop String)
+		begun.requestStop()
+		while not self.handle.isStopRequested() 'running'
+			Scheduler.yield()
+		end 'running'
+		print("the message saw the {stop}\n")
+	end 'run'
+end 'Dropper'
 
 // runnerAtWork is a runner whose message runs until the stop named is asked of it.
 function runnerAtWork(stop String) returns Runner.owner
 	let begun = spawn Begun.create()
 	let runner = spawn Runner.create()
+	let hasBegun = begun.stopped()
 	try runner.run(begun.handle, stop: stop.clone()) otherwise panic("a running service takes the send")
-	begun.wait()
+	await hasBegun
+	begun.stop()
 	return runner
 end 'runnerAtWork'
 
+// dropperAtWork is runnerAtWork of the service that discards.
+function dropperAtWork(stop String) returns Dropper.owner
+	let begun = spawn Begun.create()
+	let dropper = spawn Dropper.create()
+	let hasBegun = begun.stopped()
+	try dropper.run(begun.handle, stop: stop.clone()) otherwise panic("a running service takes the send")
+	await hasBegun
+	begun.stop()
+	return dropper
+end 'dropperAtWork'
+
 function main() returns ExitCode
 	let shut = runnerAtWork("shutdown")
-	shut.handle.shutdown()
-	shut.wait()
-	let stopped = runnerAtWork("stopNow")
-	stopped.handle.stopNow()
-	stopped.wait()
+	shut.stop()
+	let stopped = dropperAtWork("discard")
+	stopped.stop()
 	let own = spawn Runner.create()
+	let ownEnded = own.stopped()
 	try own.stopItself() otherwise panic("a running service takes the send")
-	own.wait()
+	await ownEnded
+	own.stop()
 	return 0
 end 'main'
 

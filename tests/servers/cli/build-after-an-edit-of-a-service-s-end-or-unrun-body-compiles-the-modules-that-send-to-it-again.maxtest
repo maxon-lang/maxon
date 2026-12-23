@@ -1,0 +1,67 @@
+let ServiceEndCaseDirName = "cli-build-after-a-service-changes-its-end"
+
+// A case of the corpus whose 'discards' service is sent to and stopped by the modules beside its own.
+let ServiceEndProgram = "tests/modules/a-discards-service-of-another-module-drops-what-waits-at-a-request-through-an-interface-handle"
+
+let ServiceEndMain = "main.maxon"
+
+let ServiceEndLib = "lib/lib.maxon"
+
+let ServiceEndMid = "mid/mid.maxon"
+
+let ServiceEndUnrunBody = " unrun 'd'\n\t\tt.end(\"unrun\")\n\tend 'd'\n"
+
+let ServiceEndDroppedOutput = "unrun: token 1 ended\nmain: end\n"
+
+let ServiceEndRunOutput = "handler: token 1 ended\nw x\nw y\nmain: end\n"
+
+// The await of a reply that no stop drops cannot fail, so the main of the draining service takes it with no handler.
+let ServiceEndFallibleAwait = "_ = try await p otherwise panic(\"the message that runs as its service stops answers\")"
+
+let ServiceEndAwait = "_ = await p"
+
+function serviceEndSource(file String) returns String
+	return harness.checkoutDocumentText("{ServiceEndProgram}/{file}")
+end 'serviceEndSource'
+
+function serviceEndEdit(text String, before String, after String) returns String
+	if not text.contains(before) then panic("the gate could not run — a source of {ServiceEndProgram} does not hold `{before}`")
+	return text.replace(before, with: after)
+end 'serviceEndEdit'
+
+// expectServiceEnd builds the program with lib as the library's text over the cache of the builds before it, and runs it.
+function expectServiceEnd(program BuildCase, lib String, output String, when String) throws TestFailure
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ServiceEndLib)), content: lib)
+	let built = program.build(StringArray.create(0))
+	try Expect.equal(built.exitCode(), expected: 0, message: "{when}, the build over the cache failed. It wrote to stderr: {built.stderr}")
+	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path}")
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{when}, the program built over the cache failed. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: output, message: "{when}, the program built over the cache printed other than it should.")
+end 'expectServiceEnd'
+
+test 'a build after an edit of a service that changes its end or a message s unrun body compiles the modules that send to it again'
+	let program = BuildCase.stagedIn(ServiceEndCaseDirName)
+	_ = harness.stagingDir("{program.programDir.join("lib").path}")
+	_ = harness.stagingDir("{program.programDir.join("mid").path}")
+	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: serviceEndSource(ServiceEndMain))
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ServiceEndMid)), content: serviceEndSource(ServiceEndMid))
+	let discards = serviceEndSource(ServiceEndLib)
+	let drains = serviceEndEdit(serviceEndEdit(discards, before: "service S discards", after: "service S drains"), before: ServiceEndUnrunBody, after: "\n")
+	try expectServiceEnd(program, lib: discards, output: ServiceEndDroppedOutput, when: "at first")
+	let main = serviceEndSource(ServiceEndMain)
+	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: serviceEndEdit(main, before: ServiceEndFallibleAwait, after: ServiceEndAwait))
+	try expectServiceEnd(program, lib: drains, output: ServiceEndRunOutput, when: "with the service draining")
+	harness.writeStagedFile(program.programDir.join(ServiceEndMain), content: main)
+	try expectServiceEnd(program, lib: discards, output: ServiceEndDroppedOutput, when: "with the service discarding again")
+	let changed = serviceEndEdit(discards, before: "t.end(\"unrun\")", after: "t.end(\"gone\")")
+	try expectServiceEnd(program, lib: changed, output: "gone: token 1 ended\nmain: end\n", when: "with the unrun body changed")
+	let added = serviceEndEdit(discards, before: "end 'w'\nend 'S'", after: "end 'w' unrun 'd'\n\t\tprint(\"dropped \{s\}\\n\")\n\tend 'd'\nend 'S'")
+	try expectServiceEnd(program, lib: added, output: "unrun: token 1 ended\ndropped x\ndropped y\nmain: end\n", when: "with a second unrun body")
+	try expectServiceEnd(program, lib: discards, output: ServiceEndDroppedOutput, when: "with the second unrun body gone")
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ServiceEndLib)), content: serviceEndEdit(discards, before: ServiceEndUnrunBody, after: "\n"))
+	let refused = program.build(StringArray.create(0))
+	try Expect.equal(refused.exitCode(), expected: 1, message: "over the cache, the build of a discarding service whose message lost its unrun body did not fail. It wrote to stderr: {refused.stderr}")
+	try Expect.isTrue(refused.stderr.contains("error E3958: "), message: "over the cache, the build of the message with no unrun body did not report E3958. It wrote to stderr: {refused.stderr}")
+	try expectServiceEnd(program, lib: discards, output: ServiceEndDroppedOutput, when: "with the unrun body back")
+	program.discard()
+end 'a build after an edit of a service that changes its end or a message s unrun body compiles the modules that send to it again'

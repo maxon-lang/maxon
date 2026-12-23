@@ -1,0 +1,49 @@
+// A cancel does not end the wait of a stop(): the cancel of a coroutine that waits in one returns once the service has ended.
+// The service's message is held until a coroutine of main lets it go, which runs only once main waits in the cancel.
+// with: rendezvous
+// schedules: 8
+//> the service finished
+//> the coroutine: the stop returned
+//> main: the cancel returned
+// StepMs bounds each wait for a message, inside the runner's deadline.
+let StepMs = 8000
+
+service Held drains implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(port String)
+		tellTest(port, line: "started")
+		heldByTest(port, line: "held")
+	end 'hold'
+
+	function finish(consumes self)
+		print("the service finished\n")
+	end 'finish'
+end 'Held'
+
+function stopper(port String)
+	let held = spawn Held.create()
+	try held.hold(port.clone()) otherwise panic("a running service takes the send")
+	held.stop()
+	print("the coroutine: the stop returned\n")
+end 'stopper'
+
+function release(mutates gate Rendezvous)
+	gate.met("the message is held").letGo()
+end 'release'
+
+function main() returns ExitCode
+	var gate = Rendezvous.open(StepMs)
+	var stopping = async stopper(gate.port())
+	_ = gate.told("the message starts")
+	var released = async release(gate)
+	stopping.cancel()
+	print("main: the cancel returned\n")
+	await released
+	gate.close()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

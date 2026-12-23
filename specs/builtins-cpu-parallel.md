@@ -420,69 +420,26 @@ error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.sched-max-active-
 <!-- test: builtins-cpu-parallel.error.the-per-processor-counters-are-refused-off-their-substrate -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
-⛔⛔ **THE PER-PROCESSOR COUNTERS ARE REFUSED WITH `E3104`, NOT LEFT TO THE BACKEND.** Off its substrate a
-counter reaches `SchedRuntime.tlsSlotArrayBase`, which has no per-OS-thread slot on `wasm32-wasi`. **A panic
-is the worst answer a compiler can give**: no span, no code, and it names a runtime emitter rather than the
-call the user wrote.
-
-⇒ The per-P counter sums sit in `TargetFacilities.calleeHostFacility` under
-`HostFacility.greenThreads`, as `rt.async.awaitAny` and a service's two ops do, so the refusal
-lands on the call's own span. ⚠ **They are named individually and NOT by prefix** — one of them is a
-`__slab_` entry, and `schedMaxActiveWorkers` sets no `usesGt` and **must keep working here**, which the
-sibling case `sched-max-active-workers-runs-on-wasm` in this file is what proves. `schedProcessorCount` is on
-the roster: its answer is the scheduler's resolution, so asking installs the scheduler.
-
-⚠ **ONE PROGRAM NAMES EVERY MEMBER ON PURPOSE.** The band is a roster in the compiler
-(`SchedRuntime.isSchedSubstrateQueryCallee`), so the thing worth pinning is that every scheduler-state query
-is on it; a per-builtin case would pass while a sibling was quietly dropped from the list. A query added to
-the roster is added here too.
-
-⛔ **THE PROGRAM BELOW RETURNS THE COUNTERS RATHER THAN PRINTING THEM.** Each counter records its
-scheduler use through `recordGtUsage`, which turns `usesHeap` on with `usesGt`; `usesGt` alone would link the
-scheduler against a `__slab_alloc` that dead-function elimination had pruned — `resolveCallFixups: call to
-unknown function`, on **every** lane. `print` turns `usesHeap` on by itself, so only a program that discards
-the value exposes that.
-⚠ **NO NATIVE LANE REFUSES THESE COUNTERS**, so this case runs on wasm alone. It proves the
-`TargetFacilities.calleeHostFacility` arm fires, not that the x64 backend lowers the counters —
-`StdToX64Conversion.lowerTlsSetValue` has a real arm, and the x64-linux lane's passing cases are what prove
-it. `services.md`'s `error.a-service-is-rejected-on-wasm` states the convention this follows.
+A target with no green threads keeps no scheduler to ask, so each question about its state is refused with `E3104` at the
+call: `Scheduler.counters()` and the library's floors under it, and the processor count. One program asks them all, so that
+none is missing from the refusal while another stands for it. No native target refuses them, so the case is wasm's alone.
 
 ```maxon
 function main() returns ExitCode
-	let c0 = __Builtins.schedStealCount()
-	let c1 = __Builtins.schedRetakeCount()
-	let c2 = __Builtins.slabRemoteFreeCount()
-	let c3 = __Builtins.schedGtRecycleCount()
-	let c4 = __Builtins.schedPreemptCount()
-	let c5 = __Builtins.schedSliceCount()
-	let c6 = __Builtins.schedGlobalPushCount()
-	let c7 = __Builtins.schedTimerStartCount()
-	let c8 = __Builtins.schedIdleProcessorCount()
-	let c9 = __Builtins.schedGtRecordsCarved()
-	let c10 = __Builtins.schedParkWakeCount()
-	let c11 = __Builtins.schedNetpollBlockCount()
-	let c12 = __Builtins.schedTimerScanStepCount()
-	let c13 = __Builtins.schedSyscallCount()
-	let c14 = __Builtins.schedProcessorCount()
-	return (c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14) as ExitCode
+	let counts = Scheduler.counters()
+	let workers = __Builtins.schedMaxActiveWorkers()
+	let idle = __Builtins.schedIdleProcessorCount()
+	let carved = __Builtins.schedGtRecordsCarved()
+	let processors = __Builtins.schedProcessorCount()
+	return ((counts.steals as Count) + workers + idle + carved + (processors as Count)) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:22: this construct lowers to the runtime entry '__sched_steal_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:4:22: this construct lowers to the runtime entry '__sched_retake_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:5:22: this construct lowers to the runtime entry '__slab_remote_free_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:6:22: this construct lowers to the runtime entry '__sched_gt_recycle_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:7:22: this construct lowers to the runtime entry '__sched_preempt_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:8:22: this construct lowers to the runtime entry '__sched_slice_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:9:22: this construct lowers to the runtime entry '__sched_global_push_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:10:22: this construct lowers to the runtime entry '__sched_timer_start_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:11:22: this construct lowers to the runtime entry '__sched_idle_processor_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:12:22: this construct lowers to the runtime entry '__sched_gt_records_carved', which has no wasm32-wasi implementation
-error E3104: <fragment>:13:23: this construct lowers to the runtime entry '__sched_park_wake_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:14:23: this construct lowers to the runtime entry '__sched_netpoll_block_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:15:23: this construct lowers to the runtime entry '__sched_timer_scan_step_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:16:23: this construct lowers to the runtime entry '__sched_syscall_count', which has no wasm32-wasi implementation
-error E3104: <fragment>:17:23: this construct lowers to the runtime entry '__sched_processor_count', which has no wasm32-wasi implementation
+error E3104: <fragment>:3:25: 'Scheduler.counters' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
+error E3104: <fragment>:4:27: '__Builtins.schedMaxActiveWorkers' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
+error E3104: <fragment>:5:24: '__Builtins.schedIdleProcessorCount' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
+error E3104: <fragment>:6:26: '__Builtins.schedGtRecordsCarved' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
+error E3104: <fragment>:7:30: '__Builtins.schedProcessorCount' lowers to the runtime entry 'rt.os.processorCount', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-cpu-parallel.quiesce-waits-for-the-green-threads-a-program-left-running -->

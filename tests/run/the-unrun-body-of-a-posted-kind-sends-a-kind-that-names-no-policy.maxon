@@ -1,0 +1,49 @@
+// A fired timer's message queued at a stop runs its unrun body, which sends a kind with no policy: a body runs at most once for
+// each message queued, so it feeds nothing without end, and the check holds it to no policy.
+//> log 7
+typealias Ids = int(0 to 1000)
+
+service Log drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function line(n Ids)
+		print("log {n}\n")
+	end 'line'
+end 'Log'
+
+service Ticker discards implements Ends
+	var tm as Timer
+	let log as Log.handle
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{tm: Timer.notifyAfter(20, message: self.handle.post(Ticker.Message.tick)), log: log}
+	end 'create'
+
+	export function block()
+		sleep(200)
+	end 'block'
+
+	export function tick()
+		print("tick\n")
+	end 'tick' unrun 'dropped'
+		try self.log.line(7) otherwise ignore
+	end 'dropped'
+
+	function finish(consumes self)
+		self.tm.cancel()
+	end 'finish'
+end 'Ticker'
+
+function main() returns ExitCode
+	let log = spawn Log.create()
+	let ticker = spawn Ticker.create(log.handle.clone())
+	try ticker.block() otherwise panic("a running service takes the send")
+	sleep(100)
+	ticker.stop()
+	log.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

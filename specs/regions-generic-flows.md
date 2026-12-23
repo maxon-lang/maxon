@@ -2138,7 +2138,7 @@ function main() returns ExitCode
 	let reader = spawn Reader.create()
 	let first = try reader.weigh(Leaf.create(3)) otherwise panic("main: a fresh reader accepts its only request")
 	let a = await first
-	reader.shutdown()
+	reader.stop()
 	print("{a}\n")
 	return 0
 end 'main'
@@ -2173,7 +2173,7 @@ end 'Reader'
 
 function main() returns ExitCode
 	let reader = spawn Reader.create()
-	reader.shutdown()
+	reader.stop()
 	return 0
 end 'main'
 ```

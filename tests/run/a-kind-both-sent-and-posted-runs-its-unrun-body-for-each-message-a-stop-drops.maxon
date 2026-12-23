@@ -1,0 +1,64 @@
+// A service sends and posts to itself and asks for its end behind them: each message runs its kind's unrun body, in the order
+// queued. A posted value whose case the post does not write runs the body of the case it is, and none where that case has none.
+//> tick unrun 1
+//> tick unrun 2
+//> counted 3
+//> main: end
+typealias Ids = int(0 to 1000)
+
+service Kid drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Kid'
+
+function written(n Ids) returns Sup.Message
+	if n == 0 then return Sup.Message.silent
+	return Sup.Message.count(n)
+end 'written'
+
+service Sup discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function go(dead Kid.handle)
+		try self.handle.tick(1) otherwise panic("a running service takes the send")
+		dead.notifyStopped(self.handle.post(Sup.Message.tick(2)))
+		dead.notifyStopped(self.handle.post(written(0)))
+		dead.notifyStopped(self.handle.post(written(3)))
+		self.handle.requestStop()
+	end 'go'
+
+	@policy Keep
+	export function tick(n Ids)
+		print("tick {n}\n")
+	end 'tick' unrun 'ticked'
+		print("tick unrun {n}\n")
+	end 'ticked'
+
+	export function silent()
+		print("silent\n")
+	end 'silent'
+
+	export function count(n Ids)
+		print("count {n}\n")
+	end 'count' unrun 'uncounted'
+		print("counted {n}\n")
+	end 'uncounted'
+end 'Sup'
+
+function main() returns ExitCode
+	let kid = spawn Kid.create()
+	let dead = kid.handle
+	kid.stop()
+	let s = spawn Sup.create()
+	let ended = s.stopped()
+	try s.go(dead) otherwise panic("a running service takes the send")
+	await ended
+	s.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

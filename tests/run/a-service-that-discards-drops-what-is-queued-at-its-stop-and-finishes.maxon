@@ -1,0 +1,39 @@
+// main stops a service that discards while one of its messages runs and another is queued, and waits for its end: the queued one is
+// only dropped, and the state behind it finishes.
+// with: spins
+//> worked
+//> finished
+
+service Holder discards implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function other(mutates self)
+		print("other\n")
+	end 'other'
+
+	export function works(port NetworkPort)
+		spinUntilClosed(port)
+		spin(20)
+		print("worked\n")
+	end 'works'
+
+	function finish(consumes self)
+		print("finished\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let listener = lineListener()
+	let h = spawn Holder.create()
+	try h.works(listener.port()) otherwise panic("open")
+	try h.other() otherwise panic("open")
+	var line = lineTaken(listener)
+	h.requestStop()
+	try line.close() otherwise ignore
+	h.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

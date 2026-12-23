@@ -1,7 +1,7 @@
 // A factory's `consumes` parameter may be a value that cannot be dropped, and is never lost: the factory is queued with its
 // service before any handle exists, and no stop, policy or post reaches it, so it always runs, whatever stops its service
-// first, and ends the value or keeps it in the state, which implements Ends. Here the service is stopped at once, shut down,
-// and shut down by a function its owner moved into, before its factory has run.
+// first, and ends the value or keeps it in the state, which implements Ends. Here a service that discards is stopped, one that
+// drains is stopped, and one that drains is stopped by a function its owner moved into, before its factory has run.
 // schedules: 6
 //> the factory: ended token 1
 //> the factory: ended token 2
@@ -21,7 +21,16 @@ type Token
 	end 'end'
 end 'Token'
 
-service Opener discards
+service AtOnce discards
+	static function create(consumes token Token) returns Self
+		token.end("the factory")
+		return Self{}
+	end 'create'
+	export function nothing()
+	end 'nothing'
+end 'AtOnce'
+
+service Opener drains
 	static function create(consumes token Token) returns Self
 		token.end("the factory")
 		return Self{}
@@ -46,20 +55,17 @@ end 'Keeper'
 
 // release takes the owner of an opener and ends it.
 function release(consumes opener Opener.owner)
-	opener.handle.shutdown()
-	opener.wait()
+	opener.stop()
 end 'release'
 
 function main() returns ExitCode
-	let a = spawn Opener.create(Token.make(1))
+	let a = spawn AtOnce.create(Token.make(1))
 	let aStopped = a.stopped()
-	a.handle.stopNow()
-	a.wait()
+	a.stop()
 	await aStopped
 	let b = spawn Opener.create(Token.make(2))
 	let bStopped = b.stopped()
-	b.handle.shutdown()
-	b.wait()
+	b.stop()
 	await bStopped
 	let c = spawn Opener.create(Token.make(3))
 	let cStopped = c.stopped()

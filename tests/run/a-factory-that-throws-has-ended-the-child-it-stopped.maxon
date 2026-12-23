@@ -1,0 +1,44 @@
+// A factory that throws runs where its spawn is, and its stop() of a child waits there as any task's does: the child has ended
+// when the spawner sees the error.
+// schedules: 8
+//> the child finished
+//> main saw the error
+enum SetupError implements Error
+	refused
+end 'SetupError'
+
+service Child drains implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function work()
+		Scheduler.yield()
+	end 'work'
+
+	function finish(consumes self)
+		print("the child finished\n")
+	end 'finish'
+end 'Child'
+
+service Parent drains
+	static function create() returns Self throws SetupError
+		let child = spawn Child.create()
+		try child.work() otherwise panic("a running service takes the send")
+		child.stop()
+		throw SetupError.refused
+	end 'create'
+end 'Parent'
+
+function main() returns ExitCode
+	let parent = try spawn Parent.create() otherwise (e) 'refused'
+		match e 'why'
+			refused then print("main saw the error\n")
+		end 'why'
+		return 0
+	end 'refused'
+	parent.stop()
+	return 1
+end 'main'
+
+// unsupported-targets: wasm32-wasi

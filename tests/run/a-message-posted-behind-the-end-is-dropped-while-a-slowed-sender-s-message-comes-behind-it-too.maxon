@@ -1,0 +1,207 @@
+// A task slowed at its send took its place before its service was asked to stop, and queues its message only once the stop lets it go,
+// behind the end. A message posted behind the end meanwhile is dropped all the same, with no handler and no unrun body. The slowed
+// message is accepted: it is handled, or runs its unrun body, on the state that the finish ends after it, and the reply that the
+// state holds fails.
+//> draining: finish after every message it accepted: true, its reply failed: true
+//> discarding: finish after every message it accepted: true, its reply failed: true
+//> main: end
+
+// sends is one message more than a turn's worth, from which on a service slows its senders, so a task that sends them is slowed.
+let sends = 65 as Count
+
+// failed is what main takes for a reply that fails.
+let failed = 1000 as Count
+
+typealias Count = int(0 to 1000)
+
+typealias Laters = Array with Reply with Count
+
+service Kid drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Kid'
+
+// Tally counts the messages that a service took, and says how many had come once it is told that the service finishes.
+service Tally drains
+	var taken as Count
+	var atFinish as Count
+
+	static function create() returns Self
+		return Self{taken: 0, atFinish: 0}
+	end 'create'
+
+	@policy Keep
+	export function takes(mutates self)
+		self.taken = try self.taken + 1 otherwise panic("more messages than were sent")
+	end 'takes'
+
+	@policy Keep
+	export function finishes(mutates self)
+		self.atFinish = self.taken
+	end 'finishes'
+
+	export function finished() returns Count
+		return self.atFinish
+	end 'finished'
+end 'Tally'
+
+type Token
+	let name as String
+
+	static function make(name String) returns Self
+		return Self{name: "the token of {name}, long enough for a box"}
+	end 'make'
+
+	function check()
+		if not self.name.startsWith("the token of") then panic("a token that has ended")
+	end 'check'
+
+	function end(destructs self)
+		self.check()
+	end 'end'
+end 'Token'
+
+service Draining drains implements Ends
+	let token as Token
+	let tally as Tally.handle
+	var held as Laters
+
+	static function create(consumes tally Tally.handle) returns Self
+		return Self{token: Token.make("the draining one"), tally: tally, held: Laters.create(0)}
+	end 'create'
+
+	export function ask(mutates self) returns Count throws ReplyStopped
+		let later = reply.later()
+		self.held.push(later)
+		return
+	end 'ask'
+
+	// run keeps the service at one message until it is asked to stop, once it has said by begun that it runs.
+	export function run(begun Kid.handle)
+		begun.requestStop()
+		while not self.handle.isStopRequested() 'running'
+			Scheduler.yield()
+		end 'running'
+	end 'run'
+
+	export function fill()
+		self.token.check()
+		try self.tally.takes() otherwise panic("the tally outlives the service")
+	end 'fill'
+
+	export function gone()
+		print("gone\n")
+	end 'gone'
+
+	function finish(consumes self)
+		try self.tally.finishes() otherwise panic("the tally outlives the service")
+		self.token.end()
+	end 'finish'
+end 'Draining'
+
+// fillsDraining sends messages until one is slowed, and gives how many were accepted.
+function fillsDraining(service Draining.handle) returns Count
+	for sent in 0 upto sends 'fills'
+		try service.fill() otherwise return sent
+	end 'fills'
+	return sends
+end 'fillsDraining'
+
+service Discarding discards implements Ends
+	let token as Token
+	let tally as Tally.handle
+	var held as Laters
+
+	static function create(consumes tally Tally.handle) returns Self
+		return Self{token: Token.make("the discarding one"), tally: tally, held: Laters.create(0)}
+	end 'create'
+
+	export function ask(mutates self) returns Count throws ReplyStopped
+		let later = reply.later()
+		self.held.push(later)
+		return
+	end 'ask'
+
+	// run keeps the service at one message until it is asked to stop, once it has said by begun that it runs.
+	export function run(begun Kid.handle)
+		begun.requestStop()
+		while not self.handle.isStopRequested() 'running'
+			Scheduler.yield()
+		end 'running'
+	end 'run'
+
+	export function fill()
+		print("fill handled\n")
+	end 'fill' unrun 'unfilled'
+		self.token.check()
+		try self.tally.takes() otherwise panic("the tally outlives the service")
+	end 'unfilled'
+
+	export function gone()
+		print("gone\n")
+	end 'gone' unrun 'dropped'
+		print("gone unrun\n")
+	end 'dropped'
+
+	function finish(consumes self)
+		try self.tally.finishes() otherwise panic("the tally outlives the service")
+		self.token.end()
+	end 'finish'
+end 'Discarding'
+
+// fillsDiscarding sends messages until one is slowed, and gives how many were accepted.
+function fillsDiscarding(service Discarding.handle) returns Count
+	for sent in 0 upto sends 'fills'
+		try service.fill() otherwise return sent
+	end 'fills'
+	return sends
+end 'fillsDiscarding'
+
+function main() returns ExitCode
+	let kid = spawn Kid.create()
+	let dead = kid.handle
+	kid.stop()
+	let drainingTally = spawn Tally.create()
+	let draining = spawn Draining.create(drainingTally.handle)
+	let drainingAsked = try draining.ask() otherwise panic("a running service takes the send")
+	let drainingBegun = spawn Kid.create()
+	let drainingRuns = drainingBegun.stopped()
+	try draining.run(drainingBegun.handle) otherwise panic("a running service takes the send")
+	await drainingRuns
+	drainingBegun.stop()
+	let drainingFills = async fillsDraining(draining.handle)
+	// The coroutine runs until a send parks it.
+	Scheduler.yield()
+	draining.handle.requestStop()
+	dead.notifyStopped(draining.post(Draining.Message.gone))
+	let drainingSent = await drainingFills
+	draining.stop()
+	let drainingTaken = await try drainingTally.finished() otherwise panic("a running service takes the send")
+	let drainingFailed = (try await drainingAsked otherwise failed) == failed
+	print("draining: finish after every message it accepted: {drainingTaken == drainingSent}, its reply failed: {drainingFailed}\n")
+	drainingTally.stop()
+	let discardingTally = spawn Tally.create()
+	let discarding = spawn Discarding.create(discardingTally.handle)
+	let discardingAsked = try discarding.ask() otherwise panic("a running service takes the send")
+	let discardingBegun = spawn Kid.create()
+	let discardingRuns = discardingBegun.stopped()
+	try discarding.run(discardingBegun.handle) otherwise panic("a running service takes the send")
+	await discardingRuns
+	discardingBegun.stop()
+	let discardingFills = async fillsDiscarding(discarding.handle)
+	// The coroutine runs until a send parks it.
+	Scheduler.yield()
+	discarding.handle.requestStop()
+	dead.notifyStopped(discarding.post(Discarding.Message.gone))
+	let discardingSent = await discardingFills
+	discarding.stop()
+	let discardingTaken = await try discardingTally.finished() otherwise panic("a running service takes the send")
+	let discardingFailed = (try await discardingAsked otherwise failed) == failed
+	print("discarding: finish after every message it accepted: {discardingTaken == discardingSent}, its reply failed: {discardingFailed}\n")
+	discardingTally.stop()
+	print("main: end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

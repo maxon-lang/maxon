@@ -1457,7 +1457,7 @@ end 'back'
 function main() returns ExitCode
 	let h = spawn Box.create("a")
 	let stopped = h.stopped()
-	h.handle.shutdown()
+	h.handle.requestStop()
 	await stopped
 
 	var taken = 0 as Count
@@ -1484,7 +1484,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'refusedGive'
 	print("back {taken} {added} {given}\n")
-	h.wait()
+	h.stop()
 	return 0
 end 'main'
 ```

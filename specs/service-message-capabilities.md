@@ -820,7 +820,7 @@ end 'Svc'
 
 function main() returns ExitCode
 	let svc = spawn Svc.create()
-	svc.shutdown()
+	svc.stop()
 	return 0
 end 'main'
 ```
@@ -861,7 +861,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let box = spawn Box.create(1)
-	box.shutdown()
+	box.stop()
 	return 0
 end 'main'
 ```
@@ -1008,7 +1008,7 @@ end 'Store'
 function main() returns ExitCode
 	let store = spawn Store.create()
 	try store.drain(3) otherwise panic("main: a fresh store takes drain")
-	store.shutdown()
+	store.stop()
 	return 0
 end 'main'
 ```

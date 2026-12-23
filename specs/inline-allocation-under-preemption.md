@@ -113,15 +113,13 @@ function main() returns ExitCode
 	end 'checkEach'
 	if wrong != 0 'anyWrong'
 		for churn2 in handles.drain() 'handlesDrained'
-			churn2.handle.shutdown()
-			churn2.wait()
+			churn2.stop()
 		end 'handlesDrained'
 		return 3
 	end 'anyWrong'
 	print("churn ok\n")
 	for churn3 in handles.drain() 'handlesDrained'
-		churn3.handle.shutdown()
-		churn3.wait()
+		churn3.stop()
 	end 'handlesDrained'
 	return 0
 end 'main'

@@ -1,0 +1,63 @@
+// A message of a `discards` service that takes values that cannot be dropped is given an unrun body by fix, which ends each
+// the one way its type has: a destructor, one that may fail tried, and the part of a record that is such a value.
+export typealias Id = int(0 to 1000)
+
+enum Lost implements Error
+	gone
+end 'Lost'
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Line
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function hangUp(destructs self) throws Lost
+		if self.id == 0 then throw Lost.gone
+		print("line {self.id} hung up\n")
+	end 'hangUp'
+end 'Line'
+
+type Crate
+	export var token as Token
+
+	static function make(consumes token Token) returns Self
+		return Self{token: token}
+	end 'make'
+end 'Crate'
+
+service Sink discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token, consumes line Line, count Id)
+		try line.hangUp() otherwise ignore
+		token.end()
+		print("{count}\n")
+	end 'take'
+
+	export function store(consumes crate Crate)
+		var held = crate
+		held.token.end()
+	end 'store' // the crate's token is ended here
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	sink.stop()
+	return 0
+end 'main'

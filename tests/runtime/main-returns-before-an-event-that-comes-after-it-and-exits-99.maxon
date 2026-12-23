@@ -1,0 +1,54 @@
+// The drain's end, case (c): a one-shot service's factory waits for the output and the exit of a child (this program again), and
+// main returns once the child has started, while the child sleeps; a green thread that main starts makes the one-shot and waits
+// for its end. The event that readies the factory comes after the end is decided, so it is never run: the executable names what
+// is live and exits with 99, the same as when no event comes at all. The child's sleep is a timer of another process, which
+// outlives main's return by design and ends with the program: the run of the child is attached, so the child's tree ends when
+// this program ends, and that end is the child's event.
+// model-gap: files
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/runs
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live:
+
+let childMode = "child"
+
+let childWithinMs = 60000 as Count
+
+// childSleepNanos outlasts every run's deadline, so that only the end at the program's exit ends the child.
+let childSleepNanos = 60000000000 as Count
+
+service Runner drains
+	static function runChild(started Count) returns Self
+		let argv = bytesNew()
+		token(argv, text: ownPath())
+		token(argv, text: childMode)
+		let run = runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0)
+		__Raw.storeRelease(started, offset: 0, value: set)
+		testStateChanged(schedulerOfThread())
+		print("child said: {runOutput(run, ms: childWithinMs)}\n")
+		return Self{}
+	end 'runChild'
+end 'Runner'
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: childMode) 'child'
+		greenSleep(childSleepNanos)
+		print("late")
+		return 0
+	end 'child'
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let started = newWord()
+	_ = startParty(__Raw.codeAddress("waitsForRunner"), argument: started)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: started)
+	return 0
+end 'main'
+
+// waitsForRunner is the task that makes the one-shot and waits for its end.
+function waitsForRunner(g Count) returns Count
+	_ = spawn Runner.runChild(greenArgument(g, index: 0))
+	return 0
+end 'waitsForRunner'
+
+// unsupported-targets: wasm32-wasi
