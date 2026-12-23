@@ -166,6 +166,11 @@ export function setFail(mutates x Instr, fail BlockID)
 	x.c = fail as Index
 end 'setFail'
 
+typealias BlocksSeen = table.IntMap with bool
+
+// BlockFailures are the places of the blocks that the instructions of each block go to when they fail.
+export typealias BlockFailures = table.IntMap with table.Places
+
 // Builder makes the IR of one function at a time. Instructions go into the block that is named, in any order of blocks,
 // and finish gives the function with its blocks in the order they were made, one after another in a single list, minus
 // the blocks nothing reaches.
@@ -254,6 +259,50 @@ export type Builder
 	export function terminated(block BlockID) returns bool
 		return (try terms.get(blockIndex(block)) otherwise panic("terms: index out of range")).kind != TermKind.termNone
 	end 'terminated'
+
+	// addFailures adds to into, by block, where the instructions from the one at first on go when they fail, and gives how
+	// many instructions there are.
+	export function addFailures(first Count, mutates into BlockFailures) returns Count
+		for i in first upto instrs.count() 'instrs'
+			let target = failTarget(table.itemAt(instrs, at: i))
+			if target != noBlock then table.pushPlace(into, key: blockIndex(table.itemAt(instrBlock, at: i)), place: blockIndex(target))
+		end 'instrs'
+		return instrs.count()
+	end 'addFailures'
+
+	// isComputedIn is whether what the block by computed is there in the block later: by leads to later, and no way from the
+	// block from to later misses by. The walk from by goes first, which a block of another arm ends after a few blocks.
+	export function isComputedIn(by BlockID, later BlockID, from BlockID, failures BlockFailures) returns bool
+		if by == later then return true
+		return self.reaches(by, goal: later, avoiding: noBlock, failures: failures) and not self.reaches(from, goal: later, avoiding: by, failures: failures)
+	end 'isComputedIn'
+
+	// reaches is whether a way leads from the block start to goal that does not go through avoiding.
+	function reaches(start BlockID, goal BlockID, avoiding BlockID, failures BlockFailures) returns bool
+		if start == avoiding then return false
+		var seen = table.IntMap.new() as BlocksSeen
+		var pending = BlockIDList.create(0)
+		var edges = SuccessorVisitor.new()
+		pending.push(start)
+		while pending.count() > 0 'walk'
+			let block = pending.pop()
+			if block == goal then return true
+			if block == avoiding or seen.has(blockIndex(block)) then continue 'walk'
+			seen.insert(blockIndex(block), value: true)
+			edges.clear()
+			if self.terminated(block) then visitTerm(edges, f: f, t: table.itemAt(terms, at: blockIndex(block)))
+			for e in 0 upto edges.out.count() 'successors'
+				pending.push(edges.outAt(e))
+			end 'successors'
+			var slot as Count
+			if failures.find(blockIndex(block), slot: slot) 'fails'
+				for target in failures.valueAt(slot) 'targets'
+					pending.push(blockOf(target))
+				end 'targets'
+			end 'fails'
+		end 'walk'
+		return false
+	end 'reaches'
 
 	export function str(mutates self, dst Reg, consumes text String) returns Instr
 		let n = f.strings.count()

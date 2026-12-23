@@ -209,6 +209,8 @@ release's version as its heading when the release is cut.
 - A call written in a parallel loop's `@workers` setting (`@workers cap()`) was `E3004`, "call to undefined function".
 - On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output or
   error gets the failure (`EPIPE`), where it died of `SIGPIPE`.
+- A `var` of an enum or a union that was given another case read the raw value of the case it was declared with, where the
+  raw values are records with a field that has to be computed (`Info{n: 3 if base > 2 else 4}`).
 
 ## 0.7.0 — 2026-12-23
 

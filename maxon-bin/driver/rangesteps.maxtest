@@ -1,0 +1,131 @@
+// The range analysis looks into an expression for what it is made of: constants, a loop's counter, or code that a constant
+// type does not show. A nest of twice the levels has it look at twice the nodes, whatever the shape of the nest, where asking
+// each level from scratch looks at four or eight times as many.
+
+let nestDepth = 200 as Count
+
+// stepsPerLevel is more than a level of any shape costs: its operator, the other operand and a cast around them, or a link of
+// a chain with its two reads.
+let stepsPerLevel = 32 as Count
+
+// NestForm is how a shape nests: one expression inside another, or a chain of constants or of raw values that each read the
+// one before twice, the first of which runs a branch.
+enum NestForm
+	expression
+	constants
+	rawValues
+end 'NestForm'
+
+// NestShape is a nest of expressions, which the module of its name holds: of the form expression, leaf inside open and close
+// once for each level. A shape that refused says is refused has its errors.
+type NestShape
+	var name as String
+	var open as String
+	var leaf as String
+	var close as String
+	var refused as bool
+	var form as NestForm
+
+	static function make(name String, open String, leaf String, close String) returns Self
+		return Self{name: name.clone(), open: open.clone(), leaf: leaf.clone(), close: close.clone(), refused: false, form: NestForm.expression}
+	end 'make'
+
+	static function refusedOf(name String, open String, leaf String, close String) returns Self
+		return Self{name: name.clone(), open: open.clone(), leaf: leaf.clone(), close: close.clone(), refused: true, form: NestForm.expression}
+	end 'refusedOf'
+
+	static function chainOf(name String, form NestForm) returns Self
+		return Self{name: name.clone(), open: "", leaf: "", close: "", refused: false, form: form}
+	end 'chainOf'
+
+	// chain is depth constants, or raw values, that each read the one before twice.
+	function chain(depth Count) returns String
+		var out = "let base = 3\n\n"
+		match form 'first'
+			constants then out = "{out}let link0 = 1 if base > 2 else panic(\"link\")\n"
+			rawValues then out = "{out}enum Link0\n\tonly = 1 if base > 2 else panic(\"link\")\nend 'Link0'\n"
+			expression then panic("rangesteps: a nested expression is no chain")
+		end 'first'
+		var before = 0 as Count
+		for i in table.successor(0 as Count) upto table.successor(depth) 'links'
+			match form 'link'
+				constants then out = "{out}let link{i} = link{before} - link{before} + 1\n"
+				rawValues then out = "{out}enum Link{i}\n\tonly = Link{before}.only.rawValue - Link{before}.only.rawValue + 1\nend 'Link{i}'\n"
+				expression then panic("rangesteps: a nested expression is no chain")
+			end 'link'
+			before = i
+		end 'links'
+		return out
+	end 'chain'
+
+	function source(depth Count) returns String
+		if form != NestForm.expression then return self.chain(depth)
+		var before = ""
+		var after = ""
+		for _ in 0 upto depth 'levels'
+			before = "{before}{open}"
+			after = "{after}{close}"
+		end 'levels'
+		return "typealias Integer = int(0 to i64.max)\n\ntypealias Small = int(-1000 to 1000)\n\nlet k = 0 as Integer\n\nfunction talk() returns Integer\n\treturn 1\nend 'talk'\n\nfunction little() returns Small\n\treturn 1\nend 'little'\n\nexport function nest()\n\tlet v = {before}{leaf}{after}\n\tprint(\"\{v\}\")\nend 'nest'\n"
+	end 'source'
+end 'NestShape'
+
+typealias NestShapes = Array with NestShape
+
+typealias ShapeSteps = Array with Count
+
+function nestShapes() returns NestShapes
+	var shapes = NestShapes.create(0)
+	shapes.push(NestShape.make("right", open: "(0 + ", leaf: "talk()", close: ")"))
+	// Each sum may pass the word it is computed in.
+	shapes.push(NestShape.refusedOf("unfit", open: "(1 + ", leaf: "talk()", close: ")"))
+	shapes.push(NestShape.make("casts", open: "((", leaf: "talk()", close: " + 0) as Integer)"))
+	shapes.push(NestShape.make("left", open: "(", leaf: "talk()", close: " + 0)"))
+	shapes.push(NestShape.make("flat", open: "", leaf: "talk()", close: " + 0"))
+	shapes.push(NestShape.make("negations", open: "-(", leaf: "little()", close: ")"))
+	shapes.push(NestShape.make("named", open: "(k + ", leaf: "k", close: ")"))
+	shapes.push(NestShape.make("literals", open: "(1 + ", leaf: "1", close: ")"))
+	// The type of each level is one constant, and the innermost still runs a call.
+	shapes.push(NestShape.make("running", open: "(1 + ", leaf: "(1 if talk() == 0 else 1)", close: ")"))
+	shapes.push(NestShape.make("copies", open: "", leaf: "(1 if talk() == 0 else 1)", close: ".clone()"))
+	shapes.push(NestShape.chainOf("constants", form: NestForm.constants))
+	shapes.push(NestShape.chainOf("rawvalues", form: NestForm.rawValues))
+	return shapes
+end 'nestShapes'
+
+// rangeSteps is how many nodes the range analysis looked at in each shape's module, each nested depth levels deep.
+function rangeSteps(shapes NestShapes, depth Count) returns ShapeSteps
+	var files = fixtureProgramFiles("function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	for shape in shapes 'write'
+		files.add(fixtureFile(FilePath.joinedSpelling(FilePath.joinedSpelling(fixtureProgram, name: shape.name), name: "{shape.name}.maxon"), text: shape.source(depth)))
+	end 'write'
+	var errs = diag.ErrorList.create(0)
+	let p = compiledOnCheckout(files, errs: errs)
+	for e in errs 'errors'
+		var expected = false
+		for shape in shapes 'refused'
+			if shape.refused and e.file.endsWith("{shape.name}.maxon") then expected = true
+		end 'refused'
+		if not expected then panic("rangesteps: unexpected error {e.format()}")
+	end 'errors'
+	var steps = ShapeSteps.create(0)
+	for shape in shapes 'read'
+		steps.push(p.typingAt(modulePlace(p, path: shape.name)).rangeSteps)
+	end 'read'
+	return steps
+end 'rangeSteps'
+
+test 'the range analysis looks into a nest of expressions linearly in its depth'
+	let shapes = nestShapes()
+	let small = rangeSteps(shapes, depth: nestDepth)
+	let large = rangeSteps(shapes, depth: nestDepth * 2)
+	var superlinear = ""
+	for i in 0 upto shapes.count() 'shapes'
+		let shape = shapes.get(i)
+		let one = try small.get(i) otherwise panic("rangesteps: no count {i}")
+		let two = try large.get(i) otherwise panic("rangesteps: no count {i}")
+		// Fewer than one a level is a walk the count does not see.
+		if one < nestDepth or one > nestDepth * stepsPerLevel or two * 2 > one * 5 then superlinear = "{superlinear}\n{shape.name}: {one} nodes looked at for {nestDepth} levels and {two} for twice as many"
+	end 'shapes'
+	if superlinear != "" then panic("rangesteps: the range analysis is not linear in the depth of a nest:{superlinear}")
+end 'the range analysis looks into a nest of expressions linearly in its depth'

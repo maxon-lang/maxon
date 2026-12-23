@@ -18,28 +18,70 @@ export type StoredCode
 	export static function make(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList, declaredBy FuncID) returns StoredCode
 		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy}
 	end 'make'
+
+	// isSameText is whether other is this text at these type arguments.
+	function isSameText(other StoredCode) returns bool
+		return module == other.module and node == other.node and args == other.args
+	end 'isSameText'
 end 'StoredCode'
 
 export typealias StoredCodeList = Array with StoredCode
+
+// FollowedCode is stored code a walk has gone through, with the conformances it was given: two modules may decide those
+// differently for one text at one list of type arguments.
+type FollowedCode
+	var code as StoredCode
+	var witnesses as WitnessList
+
+	static function make(consumes code StoredCode, consumes witnesses WitnessList) returns Self
+		return Self{code: code, witnesses: witnesses}
+	end 'make'
+
+	function isOf(other StoredCode, given WitnessList) returns bool
+		return code.isSameText(other) and sameWitnesses(witnesses, b: given)
+	end 'isOf'
+end 'FollowedCode'
+
+typealias FollowedCodeList = Array with FollowedCode
 
 // StoredWalk is a walk into stored code: read is where it reads what each site runs, each visit appending after what the
 // visits around it hold and taking its own off when it ends, and inside is the code the walk is in, outermost first.
 export type StoredWalk
 	export var read as StoredCodeList
 	export var inside as StoredCodeList
+	// followed is the code the walk has gone through within the outermost code it is in, where another visit finds nothing
+	// more: constants that each read the one before twice would otherwise double the walk at every step.
+	var followed as FollowedCodeList
 
 	export static function new() returns StoredWalk
-		return StoredWalk{read: StoredCodeList.create(0), inside: StoredCodeList.create(0)}
+		return StoredWalk{read: StoredCodeList.create(0), inside: StoredCodeList.create(0), followed: FollowedCodeList.create(0)}
 	end 'new'
 
 	// placeOf is where code stands among those the walk is in, or none: the same text at the same type arguments. Such code runs
 	// inside itself, so a walk that followed it would not end.
 	export function placeOf(code StoredCode) returns Option with Count
 		for i in 0 upto inside.count() 'outer'
-			if inside.get(i).module == code.module and inside.get(i).node == code.node and inside.get(i).args == code.args then return Option.some(i)
+			if inside.get(i).isSameText(code) then return Option.some(i)
 		end 'outer'
 		return Option.none
 	end 'placeOf'
+
+	// hasFollowed is whether the walk has gone through code, given witnesses, since it entered the outermost code it is in.
+	export function hasFollowed(mutates self, code StoredCode, witnesses WitnessList) returns bool
+		if inside.count() == 0 'outermost'
+			followed.clear()
+			return false
+		end 'outermost'
+		for i in 0 upto followed.count() 'each'
+			if followed.get(i).isOf(code, given: witnesses) then return true
+		end 'each'
+		return false
+	end 'hasFollowed'
+
+	// follow notes that the walk has gone through code, given witnesses, to its end.
+	export function follow(mutates self, consumes code StoredCode, consumes witnesses WitnessList)
+		followed.push(FollowedCode.make(code, witnesses: witnesses))
+	end 'follow'
 end 'StoredWalk'
 
 // storedCodeAt appends to out the stored code that the node site of tree runs, by typing, the typing of the module whose tree

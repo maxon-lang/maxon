@@ -380,6 +380,7 @@ end 'constSpan'
 // type, so the walk of a kind of node says what it knows and no more.
 function rangeEval(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	if r.failed then return anySpan()
+	r.steps = table.successor(r.steps)
 	let since = r.written.count()
 	let span = rangeExprSpan(r, p: p, ms: ms, e: e)
 	rangeNodeCalls(r, p: p, ms: ms, e: e, since: since)
@@ -392,7 +393,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let t = typeOf(r, e: e)
 	let k = ms.tree().kindOf(e)
 	if ast.isNumberConstant(ms.types, reads: p.types, t: t) 'constant'
-		let runs = ast.constantRuns(p, ms: ms, t: ms.tree(), typing: r.typing, e: e)
+		let runs = r.constantRuns.of(p, ms: ms, t: ms.tree(), typing: r.typing, e: e)
 		if not runs and isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
 		// What lowering runs of a constant operator is its operands, and the operator is the check's.
 		let operands = ast.operatorOperands(ms.tree(), e: e)
@@ -1995,7 +1996,7 @@ end 'rangeNumberCast'
 // the type (E3005), at file scope as in a body. A value the analysis follows through a variable is a run-time failure, as
 // maxon's is.
 function refusesKnownCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID) returns bool
-	if not foldsFromConstants(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e)) or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or ast.isWordPattern(ms.types, reads: p.types, t: ty) or ast.isWordPattern(ms.types, reads: p.types, t: src) 'unknown'
+	if constantUseOf(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e)) != ConstantUse.constants or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or ast.isWordPattern(ms.types, reads: p.types, t: ty) or ast.isWordPattern(ms.types, reads: p.types, t: src) 'unknown'
 		return false
 	end 'unknown'
 	if ast.intRangeHolds(ms.types, reads: p.types, dst: ty, v: v.lo, targetReads: r.reads) then return false
@@ -2004,28 +2005,14 @@ function refusesKnownCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e
 	return true
 end 'refusesKnownCast'
 
-// foldsFromConstants is whether the expression e is made of integer constants and constants of the module alone, the
-// values maxon folds before the program runs.
-function foldsFromConstants(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	let tree = ms.tree()
-	let k = tree.kindOf(e)
-	if k == ast.NodeKind.intLit or isConstInt(p, ms: ms, t: typeOf(r, e: e)) then return true
-	if ast.isNameRead(tree, typing: r.typing, e: e) then return nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst
-	if k == ast.NodeKind.unaryExpr then return foldsFromConstants(r, p: p, ms: ms, e: ast.unaryExprE(tree, id: e))
-	if k == ast.NodeKind.binaryExpr 'binary'
-		return foldsFromConstants(r, p: p, ms: ms, e: ast.binaryExprL(tree, id: e)) and foldsFromConstants(r, p: p, ms: ms, e: ast.binaryExprR(tree, id: e))
-	end 'binary'
-	return false
-end 'foldsFromConstants'
-
 // refusesCounterCast refuses a cast to an integer type of the counter of a counted loop whose bounds are both constants, or
-// of arithmetic that follows it (followsCounter), where the value may be one there that the type does not hold, at the
+// of arithmetic that follows it (ConstantUse.counter), where the value may be one there that the type does not hold, at the
 // first such value, and says whether it did, as maxon does: the counter takes every value of its interval, so the cast can
 // only fail on some trip. The span is the one
 // the counter has at the cast, which a condition around it narrows; a loop with a bound not known, one that runs no trip
 // and one that counts to i64.max, whose step wraps, state no interval.
 function refusesCounterCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, operand ast.NodeID, v Span, ty ast.TypeID) returns bool
-	if r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or v.isEmpty() or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or not followsCounter(r, p: p, ms: ms, e: operand) 'notACounter'
+	if r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or v.isEmpty() or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or constantUseOf(r, p: p, ms: ms, e: operand) != ConstantUse.counter 'notACounter'
 		return false
 	end 'notACounter'
 	let t = fitSpan(ms.types, reads: p.types, t: ty, targetReads: r.reads)
@@ -2036,23 +2023,50 @@ function refusesCounterCast(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 	return true
 end 'refusesCounterCast'
 
-// followsCounter is whether e takes each end of its span on some trip of a counted loop whose bounds are constants: the
-// counter, its negation, or its sum, difference or product with constants, which maxon folds per trip.
-function followsCounter(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.unaryExpr 'unary'
-		return ast.unaryExprOp(ms.tree(), id: e) == "-" and followsCounter(r, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: e))
+// ConstantUse is what an expression is to the rules that look through arithmetic: made of integer constants and constants of
+// the module alone, the values maxon folds before the program runs; one that takes each end of its span on some trip of a
+// counted loop whose bounds are constants, the counter or its negation, sum, difference or product with constants, which
+// maxon folds per trip; or neither.
+enum ConstantUse
+	constants
+	counter
+	neither
+end 'ConstantUse'
+
+// constantUseOf is the ConstantUse of the expression e. An operator's is kept, so that asking at each level of a nest looks
+// at the nest once.
+function constantUseOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ConstantUse
+	r.steps = table.successor(r.steps)
+	let tree = ms.tree()
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.intLit or isConstInt(p, ms: ms, t: typeOf(r, e: e)) then return ConstantUse.constants
+	if ast.isNameRead(tree, typing: r.typing, e: e) 'name'
+		if nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst then return ConstantUse.constants
+		return ConstantUse.counter if countsByConstants(r, p: p, ms: ms, e: e) else ConstantUse.neither
+	end 'name'
+	if k != ast.NodeKind.unaryExpr and k != ast.NodeKind.binaryExpr then return ConstantUse.neither
+	var slot as Count
+	if r.constantUses.find(e as Count, slot: slot) then return r.constantUses.valueAt(slot)
+	let use = operatorUse(r, p: p, ms: ms, e: e)
+	r.constantUses.insert(e as Count, value: use)
+	return use
+end 'constantUseOf'
+
+// operatorUse is constantUseOf a unary or a binary operator, from its operands'.
+function operatorUse(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ConstantUse
+	let tree = ms.tree()
+	if tree.kindOf(e) == ast.NodeKind.unaryExpr 'unary'
+		let operand = constantUseOf(r, p: p, ms: ms, e: ast.unaryExprE(tree, id: e))
+		return ConstantUse.neither if operand == ConstantUse.counter and ast.unaryExprOp(tree, id: e) != "-" else operand
 	end 'unary'
-	if k == ast.NodeKind.binaryExpr 'binary'
-		let op = ast.binaryExprOp(ms.tree(), id: e)
-		if op != "+" and op != "-" and op != "*" then return false
-		let left = ast.binaryExprL(ms.tree(), id: e)
-		let right = ast.binaryExprR(ms.tree(), id: e)
-		if foldsFromConstants(r, p: p, ms: ms, e: right) then return followsCounter(r, p: p, ms: ms, e: left)
-		return foldsFromConstants(r, p: p, ms: ms, e: left) and followsCounter(r, p: p, ms: ms, e: right)
-	end 'binary'
-	return countsByConstants(r, p: p, ms: ms, e: e)
-end 'followsCounter'
+	let left = constantUseOf(r, p: p, ms: ms, e: ast.binaryExprL(tree, id: e))
+	let right = constantUseOf(r, p: p, ms: ms, e: ast.binaryExprR(tree, id: e))
+	if left == ConstantUse.constants and right == ConstantUse.constants then return ConstantUse.constants
+	let op = ast.binaryExprOp(tree, id: e)
+	if op != "+" and op != "-" and op != "*" then return ConstantUse.neither
+	let follows = (left == ConstantUse.counter and right == ConstantUse.constants) or (left == ConstantUse.constants and right == ConstantUse.counter)
+	return ConstantUse.counter if follows else ConstantUse.neither
+end 'operatorUse'
 
 // countsByConstants is whether e names the counter of a counted loop whose two bounds are constants and that runs a trip
 // without wrapping.

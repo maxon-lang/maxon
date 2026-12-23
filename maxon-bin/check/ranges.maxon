@@ -62,6 +62,8 @@ export typealias NeedlessTries = table.IntMap with ast.NodeID
 
 export typealias ElementReads = table.IntMap with Count
 
+typealias ConstantUses = table.IntMap with ConstantUse
+
 // Ranges is the range analysis of the bodies: it follows the span of each integer local through the code, and of each
 // field that a condition narrows, and how places compare, and decides for each operator and cast how it can still fail
 // (ArithInfo.fails). An operation that can fail must be covered by a try, and so must a call of a function that throws;
@@ -133,14 +135,21 @@ type Ranges
 	// needlessTries holds by node each try that a walk judged to cover nothing that can fail (unwrapNeedless), with the proven
 	// access it covers, or 0.
 	export var needlessTries as NeedlessTries
+	// steps and the expressions constantRuns looked at are this walk's part of ast.Typing.rangeSteps.
+	export var steps as Count
+	// constantRuns answers ast.constantRuns, which the walk asks at each level of a nest.
+	export var constantRuns as ast.ConstantRuns
+	// constantUses are the operators' answers of constantUseOf, by node.
+	export var constantUses as ConstantUses
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
 	function handBack(mutates self, mutates c Checker, mutates into diag.ErrorList)
+		typing.rangeSteps = try typing.rangeSteps + steps + constantRuns.looked otherwise panic("ranges: more steps than a count holds")
 		c.typing = exchange(typing, value: ast.Typing.new(c.modID))
 		c.reads = exchange(reads, value: ast.TargetReads.none())
 		c.declMembers = exchange(declMembers, value: ast.DeclMembersByDecl.new())

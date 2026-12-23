@@ -795,15 +795,19 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
 			continue 'each'
 		end 'growing'
-		if found.refusals.any() and found.refusals.readsAgain(code, witnesses: witnesses.clone().unwrap()) then continue 'each'
+		let given = witnesses.unwrap()
+		if found.refusals.any() and found.refusals.readsAgain(code, witnesses: given) then continue 'each'
+		if found.stored.hasFollowed(code, witnesses: given) then continue 'each'
 		ast.enterExpr(p, module: code.module, node: code.node)
 		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
 		let outer = found.enterStored(code, module: module, site: site, written: written, by: useRunning(p, module: module, site: site, declaredBy: code.declaredBy))
 		let reading = found.reading.clone()
 		found.reading = Option.some(FrameCode.stored(code.clone()))
-		visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: witnesses.unwrap(), found: found, errs: errs)
+		visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: given, found: found, errs: errs)
 		found.reading = reading
 		found.leaveStored(outer)
+		// A search that keeps every use blames each way into code with type parameters, so it reads that code on each.
+		if not found.refusals.any() and (not found.every.kept or code.params.count() == 0) then found.stored.follow(code, witnesses: given)
 	end 'each'
 	found.stored.read.truncate(from)
 end 'visitStored'
@@ -1407,8 +1411,8 @@ function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.Mod
 	var reaches = false
 	for k in from upto walk.read.count() 'each'
 		let code = (try walk.read.get(k) otherwise panic("stored code past what the check read")).clone()
-		// Code the walk is already in is judged by the visit around this one.
-		if walk.placeOf(code).isSome() then continue 'each'
+		// Code the walk is already in is judged by the visit around this one, and code it has followed reached nothing.
+		if walk.placeOf(code).isSome() or walk.hasFollowed(code, witnesses: ast.WitnessList.create(0)) then continue 'each'
 		walk.inside.push(code.clone())
 		let declaredBy = code.declaredBy
 		let codeModule = code.module
@@ -1416,6 +1420,7 @@ function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.Mod
 		reaches = (declaredBy != ast.noFunc and holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: declaredBy))) or isUnsoundValue(p, module: codeModule, node: codeNode) or exprReachesRefused(p, ms: ms, module: codeModule, e: codeNode, walk: walk)
 		_ = try walk.inside.pop() otherwise panic("ir: the walk left stored code it had not entered")
 		if reaches then break 'each'
+		walk.follow(code, witnesses: ast.WitnessList.create(0))
 	end 'each'
 	walk.read.truncate(from)
 	return reaches

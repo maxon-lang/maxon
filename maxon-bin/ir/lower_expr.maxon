@@ -20,6 +20,82 @@ function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e 
 	return v
 end 'exprIn'
 
+// StoredValue is what a read of a constant or of a case's raw value computed: the register that holds it, the block it
+// ended in and the type arguments its code was bound to.
+type StoredValue
+	var reg as Reg
+	var block as BlockID
+	var args as ast.TypeIDList
+
+	static function make(reg Reg, block BlockID, consumes args ast.TypeIDList) returns Self
+		return Self{reg: reg, block: block, args: args}
+	end 'make'
+end 'StoredValue'
+
+typealias StoredValues = table.IntMap with StoredValue
+
+// StoredReads is what the reads inside one value computed, the value of a constant or of a case's raw value that code reads.
+type StoredReads
+	// depth is how many such values are being lowered, one inside another.
+	var depth as Count
+	// from is the block the outermost one starts in. failures are those of its instructions before the one at scanned.
+	var from as BlockID
+	var scanned as Count
+	var failures as BlockFailures
+	// values are by module and node of the expression read.
+	var values as StoredValues
+
+	static function new() returns Self
+		return Self{depth: 0 as Count, from: 0 as BlockID, scanned: 0 as Count, failures: BlockFailures.new(), values: StoredValues.new()}
+	end 'new'
+
+	// startAt begins an outermost value in the block from, whose first instruction is at first. Code reads most constants by
+	// themselves, which leaves nothing to forget.
+	function startAt(mutates self, block BlockID, first Count)
+		from = block
+		scanned = first
+		if values.count() == 0 then return
+		values = StoredValues.new()
+		failures = BlockFailures.new()
+	end 'startAt'
+end 'StoredReads'
+
+// readOnce lowers the value e of a constant or of a case's raw value where it is read, its code bound to the type
+// arguments args. Inside another such value, a plain word that every way to this read has computed is not computed again:
+// constants that each read the one before twice would otherwise double the code at every step.
+function readOnce(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef, consumes args ast.TypeIDList) returns Reg
+	let key = ast.nodeWideKey(ast.modIndex(e.module), low: e.node as Count)
+	if l.stored.depth == 0 'outermost'
+		l.stored.startAt(l.cur, first: l.b.instrs.count())
+	end 'outermost' else 'inner'
+		var slot as Count
+		if l.stored.values.find(key, slot: slot) 'computed'
+			l.stored.scanned = l.b.addFailures(l.stored.scanned, into: l.stored.failures)
+			if l.stored.values.valueAt(slot).args == args and l.b.isComputedIn(l.stored.values.valueAt(slot).block, later: l.cur, from: l.stored.from, failures: l.stored.failures) then return l.stored.values.valueAt(slot).reg
+		end 'computed'
+	end 'inner'
+	l.stored.depth = table.successor(l.stored.depth)
+	let v = exprIn(l, p: p, ms: ms, e: e)
+	l.stored.depth = table.predecessor(l.stored.depth)
+	if l.stored.depth > 0 and isPlainWord(l, p: p, ms: ms, e: e, v: v) then l.stored.values.insert(key, value: StoredValue.make(v, block: l.cur, args: args))
+	return v
+end 'readOnce'
+
+// isPlainWord is whether v, the value of e, is a word that holds the whole value, which any reader may take as its own.
+function isPlainWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef, v Reg) returns bool
+	if regKind(l, v: v) != IrKind.kindScalar then return false
+	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: e.module, node: e.node))
+	return match heldAs(p, ms: ms, t: t) 'holding'
+		heldWord gives true
+		heldString or
+		heldBox or
+		heldPacked or
+		heldTagged gives false
+		heldAddress(_) gives false
+		heldInline(_) gives false
+	end 'holding'
+end 'isPlainWord'
+
 // lowerExpr lowers an expression to the register that holds its value, and settles who owns that value. One that the
 // ownership pass marked consumed passes to its new owner, and a place that is consumed is moved out of (a whole local or a
 // field of an owned one; the pass refuses every other). One that is not consumed only lends its value: a fresh value there
@@ -42,7 +118,7 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let boxes = iface != ast.noType and not standsForInterface(p, ms: ms, t: applied)
 	if ast.isNumberConstant(ms.types, reads: p.types, t: ty) 'constant'
-		if ast.constantRuns(p, ms: ms, t: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) then runConstant(l, p: p, ms: ms, e: e)
+		if l.constantRuns.of(p, ms: ms, t: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) then runConstant(l, p: p, ms: ms, e: e)
 		let c = konst(l, value: constantWord(p, ms: ms, t: ty))
 		if boxes then return lowerBoxed(l, p: p, ms: ms, e: e, v: c, ty: ty, iface: iface)
 		return c
@@ -767,7 +843,7 @@ function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			some(d) then return datumReg(l, d: d)
 			none then break
 		end 'datum'
-		return exprIn(l, p: p, ms: ms, e: constantExpr(p, name: name))
+		return readOnce(l, p: p, ms: ms, e: constantExpr(p, name: name), args: ast.TypeIDList.create(0))
 	end 'const'
 	if name.kind == ast.NameKind.nameFunc then return functionValue(l, fn: name.func)
 	panic("lower: unresolved name '{ast.nameExprName(p.moduleAt(l.mi).tree, id: e)}'")
@@ -1337,7 +1413,7 @@ function lowerInstanceConstant(mutates l Lowerer, p ast.Project, mutates ms ast.
 	let value = constantExpr(p, name: name)
 	let code = ast.StoredCode.make(value.module, node: value.node, params: ast.storedConstantParams(p, ms: ms, ref: name.decl), args: written, declaredBy: ast.noFunc)
 	let reader = bindStored(l, p: p, ms: ms, node: node, code: code, args: args)
-	let v = exprIn(l, p: p, ms: ms, e: value)
+	let v = readOnce(l, p: p, ms: ms, e: value, args: ast.cloneTypeArgs(l.bindArgs))
 	restoreBindings(l, saved: reader)
 	return v
 end 'lowerInstanceConstant'
@@ -2029,16 +2105,23 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		return names(l, index: index, names: texts)
 	end 'text'
 	if kind == ast.RawKind.integer and not ast.hasExplicitRaw(p, ms: ms, t: origin) then return index
+	// A case the read names is the only one index can say, so no other case's code is here.
+	if named.isSome() then return rawNumber(l, p: p, ms: ms, origin: origin, index: named.clone().unwrap())
 	let count = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
 	let sel = selectStart(l, kind: IrKind.kindScalar, index: index, count: count)
 	for i in 0 upto count 'each'
 		selectArm(l, s: sel, i: i)
-		runRawValue(l, p: p, ms: ms, t: origin, index: i)
-		let raw = konst(l, value: wordOf(ast.caseRaw(p, ms: ms, t: origin, index: i).value))
+		let raw = rawNumber(l, p: p, ms: ms, origin: origin, index: i)
 		selectStore(l, s: sel, v: raw)
 	end 'each'
 	return selectEnd(l, s: sel)
 end 'rawValueOf'
+
+// rawNumber is the raw value of the case at index of the enum or union origin, a number, once what its read runs has run.
+function rawNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, index Count) returns Reg
+	runRawValue(l, p: p, ms: ms, t: origin, index: index)
+	return konst(l, value: wordOf(ast.caseRaw(p, ms: ms, t: origin, index: index).value))
+end 'rawNumber'
 
 // runRawValue runs what a read of the number of the case at index of the enum or union t has to (ast.rawNumberRuns). The
 // value that runs is not used: the folded number is the raw value.
@@ -2048,7 +2131,7 @@ function runRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let module = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()).decl.module
 	pushScope(l, block: false)
 	let mark = l.pending.count()
-	_ = exprIn(l, p: p, ms: ms, e: ExprRef.make(module, node: runs.unwrap()))
+	_ = readOnce(l, p: p, ms: ms, e: ExprRef.make(module, node: runs.unwrap()), args: ast.TypeIDList.create(0))
 	popPending(l, n: mark)
 	popScope(l, p: p, ms: ms)
 end 'runRawValue'
