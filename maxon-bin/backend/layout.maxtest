@@ -217,3 +217,44 @@ test 'a loop whose back edge moves values keeps its own exit'
 		if exits != "3 " then panic("{archLabel(arch)} search with moves: the exits are {exits}, and 3 was expected")
 	end 'arches'
 end 'a loop whose back edge moves values keeps its own exit'
+
+// jumpChain is how many blocks that only jump on to the next a case has, one after another.
+let jumpChain = 200
+
+// layoutChain is a function whose first block jumps to the first of blocks more that only jump on, each to the
+// next and the last to back, or, where that is none of them, to a return.
+function layoutChain(arch ast.TargetArch, blocks Count, back Count) returns MirFunction
+	var fn = newTestMir("chain", arch: arch)
+	mirContinue(fn, target: 1)
+	for b in 1 upto blocks 'jumps'
+		mirContinue(fn, target: blockIdOf(table.successor(b)))
+	end 'jumps'
+	mirContinue(fn, target: blockIdOf(back))
+	if back > blocks 'returns'
+		let seven = mirConst(fn, value: 7)
+		mirReturn(fn, value: seven)
+	end 'returns'
+	fn.endBlock()
+	return fn
+end 'layoutChain'
+
+// Every block of a chain of jumps, as the ends of nested ifs make, ends where the first does: following each from its own
+// start would take about half the square of the chain's length.
+test 'a chain of jumps is followed once'
+	for arch in layoutArches() 'arches'
+		var fn = layoutChain(arch, blocks: jumpChain, back: jumpChain + 1)
+		let lay = layoutPlanned(fn)
+		let laid = lay.order.count()
+		if laid != 2 then panic("{archLabel(arch)}: {laid} blocks are laid out, not the first and the return")
+		if lay.jumpSteps > jumpChain then panic("{archLabel(arch)}: a chain of {jumpChain} jumps took {lay.jumpSteps} steps")
+	end 'arches'
+end 'a chain of jumps is followed once'
+
+// A loop that does nothing keeps one block that jumps to itself, the first that is followed: here the one that leads into it.
+test 'a loop of jumps keeps a block'
+	for arch in layoutArches() 'arches'
+		var fn = layoutChain(arch, blocks: 3, back: 2)
+		let lay = layoutPlanned(fn)
+		layoutExpect("{archLabel(arch)} loop", fn: fn, lay: lay, order: "0 1 2 ", exits: "")
+	end 'arches'
+end 'a loop of jumps keeps a block'

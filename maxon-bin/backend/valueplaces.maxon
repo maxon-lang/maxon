@@ -1,0 +1,415 @@
+// ValuePlaces is where the values that a function's named words hold are, for the records of its locals (LocalHarvest), read
+// from what spilling and colouring decided. A value is described once, whichever words name it: as pieces of the blocks where a
+// register holds it or its slot does for a part of one, and as the slots that hold it through whole blocks.
+type ValuePlaces
+	// By virtual register, the value a reload of it reloads, or itself; the registers reloads of one value define; and the
+	// brackets, a value out of its register from one instruction up to another of a block.
+	var rootOf as project.CountList
+	var reloads as project.CountList
+	var bracketValue as project.CountList
+	var bracketFrom as project.CountList
+	var bracketTo as project.CountList
+	// The copies of values into others, by source and target: a copy's, and an edge's of an argument into a parameter of a
+	// block that no other edge enters (edgesInto counts them by block), which then holds the argument wherever it is live. The
+	// family is the values of the value being described: it, its copies and theirs, each stamped with its place among the
+	// values described, plus one (familyOf).
+	var copyFrom as project.CountList
+	var copyTo as project.CountList
+	var edgesInto as project.CountList
+	var family as project.CountList
+	var familyOf as project.CountList
+	// The same listed once per function, so that describing each value reads only its own: the reloads of it, the holdings of
+	// it (SlotFlow) and the copies of it, each in its list's order, and its brackets, by where each stops, in the order
+	// of the code (bracketStops with bracketsByValue).
+	var reloadsByRoot as table.Csr
+	var holdingsByValue as table.Csr
+	var copiesByRoot as table.Csr
+	var bracketsByValue as table.Csr
+	var bracketStops as table.Csr
+	var slots as SlotFlow
+	// By block, stamped with mark: whether the value being described is live out of it (outStamp), and where its last use
+	// there is (useStamp, lastUse).
+	var outStamp as project.CountList
+	var liveWalk as LiveWalk
+	var useStamp as project.CountList
+	var lastUse as project.CountList
+	var mark as Count
+	// The values described, by the virtual register that roots the family, and the key of each, where its definition is in the
+	// layout; by virtual register, its place among them, or noValue. A holding of each by its slot is numbered with its
+	// pieces in the order they are added, which is a piece's rank: of two that would hold the value at a place, the one added last does.
+	var roots as project.CountList
+	var rootKey as project.CountList
+	var described as project.CountList
+	var heldRoot as project.CountList
+	var heldHolding as project.CountList
+	var heldRank as project.CountList
+	var heldOf as table.Csr
+	var ranks as Count
+	var rankRoom as Count
+	// The pieces staged while the values are described, and then those in blocks that have code, by value from first up to
+	// past and in it by spot and rank: the block and the instructions from lo up to hi, the virtual register whose register holds
+	// the value (or noValue for its slot, at disp, or for the fixed register a copy put it in).
+	var stRoot as project.CountList
+	var stRank as project.CountList
+	var stBlock as project.CountList
+	var stLo as project.CountList
+	var stHi as project.CountList
+	var stMember as project.CountList
+	var stDisp as Array with FullRangeInt
+	var stFixed as project.CountList
+	var piecesOf as table.Csr
+	var pieceSpot as project.CountList
+	// The pairs of a described value and the number of a value of the debug list that it is (ReachFlow.numberOf); and by block
+	// the numbers of those with a place at its start that is no slot's.
+	var namedKeys as project.CountList
+	var locatedBlock as project.CountList
+	var locatedValue as project.CountList
+	var located as table.Csr
+	var keys as project.CountList
+	var targets as project.CountList
+	var order as project.CountList
+	var scratch as project.CountList
+	var tally as project.CountList
+
+	static function new() returns ValuePlaces
+		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: project.CountList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), locatedBlock: project.CountList.create(0), locatedValue: project.CountList.create(0), located: table.Csr.new(), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+	end 'new'
+
+	// findFamilies finds the value each spill slot holds, the value each reload reloads, the brackets and the copies.
+	function findFamilies(mutates self, fn MirFunction, s Spiller, c Colourer, mutates pool SharedSets)
+		let vregs = s.lv.vregCount()
+		rootOf.clear()
+		for v in 0 upto vregs 'identity'
+			rootOf.push(v)
+		end 'identity'
+		reloads.clear()
+		bracketValue.clear()
+		bracketFrom.clear()
+		bracketTo.clear()
+		slots.clear()
+		for k in 0 upto c.origInstrs.count() 'spills'
+			let kind = c.origInstrs.get(k).kind
+			if kind == MKind.reload or kind == MKind.restore then slots.noteRead(spillSlotOf(c.origInstrs.get(k)) as Count, at: k)
+			if kind != MKind.spill then continue 'spills'
+			let stored = c.origInstrs.get(k).a
+			let v = vregIndex(stored) if isVirtual(stored) else mixedSlot
+			slots.noteStore(spillSlotOf(c.origInstrs.get(k)) as Count, at: k, value: v)
+			if v == mixedSlot or not c.openAt(k) then continue 'spills'
+			bracketValue.push(v)
+			bracketFrom.push(table.successor(k))
+			bracketTo.push(c.bracketEndAt(k))
+		end 'spills'
+		pool.start(slots.slots.count())
+		slots.findHoldings(s.graph, pool: pool)
+		for e in 0 upto slots.slots.count() 'reloads'
+			let h = table.itemAt(slots.holding, at: e)
+			if h == noValue then continue 'reloads'
+			let x = c.origInstrAt(table.itemAt(slots.places, at: e))
+			if x.kind != MKind.reload or not isVirtual(x.a) or vregIndex(x.a) >= vregs then continue 'reloads'
+			table.setItemAt(rootOf, at: vregIndex(x.a), value: slots.holdingValue(h))
+			reloads.push(vregIndex(x.a))
+		end 'reloads'
+		self.findCopies(fn, c: c, vregs: vregs)
+		self.indexFamilies(vregs)
+	end 'findFamilies'
+
+	function indexFamilies(mutates self, vregs Count)
+		indexByRoot(reloadsByRoot, rootOf: rootOf, members: reloads, targets: reloads, keys: keys, vregs: vregs)
+		keys.clear()
+		for h in 0 upto slots.holdings.count() 'holdings'
+			keys.push(slots.holdingValue(h))
+		end 'holdings'
+		holdingsByValue.buildIndexes(keys, nodes: nodesOver(keys, atLeast: vregs))
+		indexByRoot(copiesByRoot, rootOf: rootOf, members: copyFrom, targets: copyTo, keys: keys, vregs: vregs)
+		let bracketed = nodesOver(bracketValue, atLeast: vregs)
+		bracketsByValue.buildIndexes(bracketValue, nodes: bracketed)
+		bracketStops.build(bracketValue, targets: bracketTo, nodes: bracketed)
+	end 'indexFamilies'
+
+	function findCopies(mutates self, fn MirFunction, c Colourer, vregs Count)
+		copyFrom.clear()
+		copyTo.clear()
+		for k in 0 upto c.origInstrs.count() 'copies'
+			let x = c.origInstrAt(k)
+			if x.kind == MKind.copy then self.addCopy(fn, from: x.b, to: x.a, vregs: vregs)
+		end 'copies'
+		table.resetCounts(edgesInto, n: c.origBlocks.count())
+		for e in 0 upto c.origEdges.count() 'counted'
+			let t = c.origEdgeAt(e).target as Count
+			table.countUp(edgesInto, at: t)
+		end 'counted'
+		for e in 0 upto c.origEdges.count() 'passed'
+			let t = c.origEdgeAt(e).target as Count
+			if (try edgesInto.get(t) otherwise panic("edgesInto: index out of range")) != 1 then continue 'passed'
+			for i in 0 upto c.origEdgeAt(e).argCount 'args'
+				self.addCopy(fn, from: fn.argOf(c.origEdgeAt(e), i: i), to: fn.paramOf(c.origBlockAt(t), i: i), vregs: vregs)
+			end 'args'
+		end 'passed'
+	end 'findCopies'
+
+	// addCopy notes a copy of one virtual register into another of its class, which then holds the same value wherever it is
+	// live: each is defined once.
+	function addCopy(mutates self, fn MirFunction, from MReg, to MReg, vregs Count)
+		if not isVirtual(from) or not isVirtual(to) or vregIndex(from) >= vregs or vregIndex(to) >= vregs or fn.classAt(vregIndex(from)) != fn.classAt(vregIndex(to)) then return
+		copyFrom.push(vregIndex(from))
+		copyTo.push(vregIndex(to))
+	end 'addCopy'
+
+	// describe describes the value of each named word in a register: the pieces in registers, and which holdings hold it.
+	function describe(mutates self, named MNamedList, fn MirFunction, s Spiller, c Colourer)
+		let vregs = s.lv.vregCount()
+		table.resetCounts(familyOf, n: vregs)
+		described.clear()
+		described.reserve(vregs)
+		for _ in 0 upto vregs 'none'
+			described.push(noValue)
+		end 'none'
+		mark = 0
+		table.resetCounts(outStamp, n: s.graph.blockCount())
+		table.resetCounts(useStamp, n: s.graph.blockCount())
+		table.resetCounts(lastUse, n: s.graph.blockCount())
+		roots.clear()
+		rootKey.clear()
+		heldRoot.clear()
+		heldHolding.clear()
+		heldRank.clear()
+		stRoot.clear()
+		stRank.clear()
+		stBlock.clear()
+		stLo.clear()
+		stHi.clear()
+		stMember.clear()
+		stDisp.clear()
+		stFixed.clear()
+		rankRoom = 1
+		for entry in named 'named'
+			if entry.reg == noMReg or not definedIn(s, r: entry.reg) then continue 'named'
+			let v = vregIndex(entry.reg)
+			if table.itemAt(rootOf, at: v) != v or table.itemAt(described, at: v) != noValue then continue 'named'
+			table.setItemAt(described, at: v, value: roots.count())
+			roots.push(v)
+			rootKey.push(self.defKey(s, c: c, v: v))
+			ranks = 0
+			self.addFamily(fn, s: s, c: c, v: v)
+			rankRoom = max(rankRoom, ranks)
+		end 'named'
+		heldOf.buildIndexes(heldRoot, nodes: roots.count())
+	end 'describe'
+
+	// describedAs is the place among the values described of the one r holds, or noValue for none.
+	function describedAs(s Spiller, r MReg) returns Count
+		return table.itemAt(described, at: vregIndex(r)) if definedIn(s, r: r) else noValue
+	end 'describedAs'
+
+	// addFamily stages the pieces of the value v and of each copy of it where it, or a reload of it, is live, and lists the
+	// holdings of each.
+	function addFamily(mutates self, fn MirFunction, s Spiller, c Colourer, v Count)
+		family.clear()
+		self.join(v)
+		var at = 0 as Count
+		while at < family.count() 'members'
+			let member = table.itemAt(family, at: at)
+			self.addStretches(fn, s: s, c: c, m: member)
+			for e in reloadsByRoot.rowStart(member) upto reloadsByRoot.rowEnd(member) 'reloads'
+				self.addStretches(fn, s: s, c: c, m: reloadsByRoot.entryAt(e))
+			end 'reloads'
+			for e in holdingsByValue.rowStart(member) upto holdingsByValue.rowEnd(member) 'holdings'
+				heldRoot.push(table.predecessor(roots.count()))
+				heldHolding.push(holdingsByValue.entryAt(e))
+				heldRank.push(ranks)
+				ranks = table.successor(ranks)
+			end 'holdings'
+			for e in copiesByRoot.rowStart(member) upto copiesByRoot.rowEnd(member) 'copies'
+				self.join(copiesByRoot.entryAt(e))
+			end 'copies'
+			at = table.successor(at)
+		end 'members'
+	end 'addFamily'
+
+	// join makes the value v one of the family being described, once.
+	function join(mutates self, v Count)
+		if table.itemAt(familyOf, at: v) == roots.count() then return
+		table.setItemAt(familyOf, at: v, value: roots.count())
+		family.push(v)
+	end 'join'
+
+	// defKey is where the value v is defined in the layout: a parameter of a block after the instructions before the block
+	// and before its own, an instruction's value after the instruction, each key twice the place plus one for an instruction.
+	function defKey(s Spiller, c Colourer, v Count) returns Count
+		let at = s.lv.defAtAt(v)
+		if at == noDef 'param'
+			return try c.origBlockAt(countOfIndex(s.lv.defBlockAt(v))).first * 2 otherwise panic("backend: a key past memory")
+		end 'param'
+		return try countOfIndex(at) * 2 + 1 otherwise panic("backend: a key past memory")
+	end 'defKey'
+
+	// addStretches adds the stretches where the value m is live: after its definition in its block, and in each block it is
+	// live into, up to its last use there or the block's end when it is live out of it.
+	function addStretches(mutates self, fn MirFunction, s Spiller, c Colourer, m Count)
+		if m >= c.coloured.count() or not c.coloured.get(m) then return
+		mark = table.successor(mark)
+		liveWalk.find(s.lv, g: s.graph, v: m)
+		for i in 0 upto liveWalk.blocks.count() 'liveIn'
+			let t = table.itemAt(liveWalk.blocks, at: i)
+			for x in s.graph.graph.pred.rowStart(t) upto s.graph.graph.pred.rowEnd(t) 'preds'
+				table.setItemAt(outStamp, at: s.graph.graph.pred.entryAt(x), value: mark)
+			end 'preds'
+		end 'liveIn'
+		for e in s.lv.usesOf.rowStart(m) upto s.lv.usesOf.rowEnd(m) 'uses'
+			let k = s.lv.recordAtAt(s.lv.usesOf.entryAt(e))
+			let b = s.graph.blockAtAt(k)
+			if table.itemAt(useStamp, at: b) != mark or table.itemAt(lastUse, at: b) < table.successor(k) 'later'
+				table.setItemAt(useStamp, at: b, value: mark)
+				table.setItemAt(lastUse, at: b, value: table.successor(k))
+			end 'later'
+		end 'uses'
+		self.stretchIn(fn, s: s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), defined: true)
+		for i in 0 upto liveWalk.blocks.count() 'live'
+			let b = table.itemAt(liveWalk.blocks, at: i)
+			self.stretchIn(fn, s: s, c: c, m: m, b: b, defined: false)
+		end 'live'
+	end 'addStretches'
+
+	function stretchIn(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, defined bool)
+		var lo = c.origBlockAt(b).first
+		if defined and s.lv.defAtAt(m) != noDef then lo = table.successor(countOfIndex(s.lv.defAtAt(m)))
+		var hi = lo
+		if table.itemAt(outStamp, at: b) == mark 'out'
+			hi = c.origBlockAt(b).endAt
+		end 'out' else if table.itemAt(useStamp, at: b) == mark and table.itemAt(lastUse, at: b) > hi 'dies'
+			hi = table.itemAt(lastUse, at: b)
+			self.addForwarded(fn, s: s, c: c, m: m, b: b, at: table.predecessor(hi))
+		end 'dies'
+		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: lo, hi: hi, member: m, disp: 0, fixed: noValue)
+		ranks = table.successor(ranks)
+	end 'stretchIn'
+
+	// addForwarded adds, where the last use of m in block b is the copy at into a fixed register, where that register holds
+	// m after it: up to the last instruction that reads the register before one writes it, as the call that takes it as an
+	// argument or the return that gives it back does. A stop at that call or return reads m there, before it runs.
+	function addForwarded(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, at Count)
+		let copy = c.origInstrAt(at)
+		if copy.kind != MKind.copy or not isPhysical(copy.a) or not isVirtual(copy.b) or vregIndex(copy.b) != m then return
+		let number = physicalNumber(copy.a)
+		var reach = table.successor(at)
+		for k in table.successor(at) upto c.origBlockAt(b).endAt 'after'
+			if readsRegister(c.origInstrAt(k), fn: fn, number: number) then reach = table.successor(k)
+			if writesRegister(c.origInstrAt(k), fn: fn, convs: s.convs, number: number) then break 'after'
+		end 'after'
+		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: table.successor(at), hi: reach, member: noValue, disp: 0, fixed: number as Count)
+		ranks = table.successor(ranks)
+	end 'addForwarded'
+
+	function stage(mutates self, root Count, rank Count, b Count, lo Count, hi Count, member Count, disp FullRangeInt, fixed Count)
+		if hi <= lo then return
+		stRoot.push(root)
+		stRank.push(rank)
+		stBlock.push(b)
+		stLo.push(lo)
+		stHi.push(hi)
+		stMember.push(member)
+		stDisp.push(disp)
+		stFixed.push(fixed)
+	end 'stage'
+
+	// nameValues lists which described value each value of the debug list that has pairs in reach is.
+	function nameValues(mutates self, named MNamedList, s Spiller, c Colourer, reach ReachFlow)
+		namedKeys.clear()
+		for entry in named 'named'
+			let v = noValue if entry.reg == noMReg else reach.numberOf(entry.value)
+			let root = noValue if v == noValue else self.describedAs(s, r: entry.reg)
+			if root != noValue then namedKeys.push(table.pairKey(root, value: v))
+		end 'named'
+		sortOnce(namedKeys, scratch: scratch)
+		locatedBlock.clear()
+		locatedValue.clear()
+		for i in 0 upto stRoot.count() 'pieces'
+			let root = table.itemAt(stRoot, at: i)
+			for x in firstOfPair(namedKeys, first: root) upto firstOfPair(namedKeys, first: table.successor(root)) 'values'
+				self.locate(c, b: table.itemAt(stBlock, at: i), lo: table.itemAt(stLo, at: i), v: table.pairValue(table.itemAt(namedKeys, at: x)))
+			end 'values'
+		end 'pieces'
+	end 'nameValues'
+
+	// locate notes that the value of the debug list numbered v has a piece in block b from lo, which gives it a place at b's
+	// start when lo is there.
+	function locate(mutates self, c Colourer, b Count, lo Count, v Count)
+		if lo > c.origBlockAt(b).first then return
+		locatedBlock.push(b)
+		locatedValue.push(v)
+	end 'locate'
+
+	// findSlotPieces finds what the slots hold, stages the pieces of the values described there, and puts the pieces of each
+	// in the order of the layout.
+	function findSlotPieces(mutates self, fn MirFunction, s Spiller, c Colourer, reach ReachFlow, spots CodeSpots, mutates pool SharedSets)
+		var namedOf = table.Csr.new()
+		var holdingsOf = table.Csr.new()
+		keys.clear()
+		targets.clear()
+		for i in 0 upto heldRoot.count() 'held'
+			let root = table.itemAt(heldRoot, at: i)
+			for x in firstOfPair(namedKeys, first: root) upto firstOfPair(namedKeys, first: table.successor(root)) 'values'
+				keys.push(table.itemAt(heldHolding, at: i))
+				targets.push(table.pairValue(table.itemAt(namedKeys, at: x)))
+			end 'values'
+		end 'held'
+		namedOf.build(keys, targets: targets, nodes: slots.holdings.count())
+		holdingsOf.build(targets, targets: keys, nodes: reach.values.count())
+		slots.solve(c, g: s.graph.graph, blocks: s.graph.blockCount(), spots: spots, pool: pool, named: namedOf, holdingsOf: holdingsOf, pairFirst: reach.pairFirst)
+		for i in 0 upto heldRoot.count() 'pieces'
+			let h = table.itemAt(heldHolding, at: i)
+			for x in slots.piecesOf.rowStart(h) upto slots.piecesOf.rowEnd(h) 'each'
+				let p = slots.piecesOf.entryAt(x)
+				self.stage(table.itemAt(heldRoot, at: i), rank: table.itemAt(heldRank, at: i), b: table.itemAt(slots.pieceBlock, at: p), lo: table.itemAt(slots.pieceLo, at: p), hi: table.itemAt(slots.pieceHi, at: p), member: noValue, disp: self.dispOf(fn, h: h), fixed: noValue)
+			end 'each'
+		end 'pieces'
+		self.orderPieces(spots)
+	end 'findSlotPieces'
+
+	// dispOf is where the slot of holding h is from the frame pointer.
+	function dispOf(fn MirFunction, h Count) returns FullRangeInt
+		return spillFrameDisp(fn.arch, slot: try slots.holdingSlot(h) as SpillSlot otherwise panic("backend: a spill slot past 2 GiB"))
+	end 'dispOf'
+
+	function orderPieces(mutates self, spots CodeSpots)
+		keys.clear()
+		targets.clear()
+		for i in 0 upto stRoot.count() 'pieces'
+			let spot = table.itemAt(spots.spotOf, at: table.itemAt(stBlock, at: i))
+			if spot == noValue then continue 'pieces'
+			keys.push(try (table.itemAt(stRoot, at: i) * spots.count() + spot) * rankRoom + table.itemAt(stRank, at: i) otherwise panic("backend: a piece's key past a count"))
+			targets.push(i)
+		end 'pieces'
+		orderByCount(order, counts: keys, moved: scratch, tally: tally)
+		keys.clear()
+		pieceSpot.clear()
+		for i in 0 upto order.count() 'ordered'
+			let p = table.itemAt(targets, at: table.itemAt(order, at: i))
+			table.setItemAt(order, at: i, value: p)
+			keys.push(table.itemAt(stRoot, at: p))
+			pieceSpot.push(table.itemAt(spots.spotOf, at: table.itemAt(stBlock, at: p)))
+		end 'ordered'
+		piecesOf.buildAscending(keys, targets: order, nodes: roots.count())
+	end 'orderPieces'
+
+	// firstPieceFrom is the place of the first piece of the value described as root at spot p or later: pieceSpot has the
+	// spot of each place and piecesOf the piece.
+	function firstPieceFrom(root Count, p Count) returns Count
+		return firstAtLeast(pieceSpot, from: piecesOf.rowStart(root), to: piecesOf.rowEnd(root), value: p)
+	end 'firstPieceFrom'
+end 'ValuePlaces'
+
+// definedIn is whether the register r holds a value that the function defines: not a word of a parameter that it never
+// reads, whose copy out of its argument register is gone.
+function definedIn(s Spiller, r MReg) returns bool
+	return isVirtual(r) and vregIndex(r) < s.lv.vregCount() and s.lv.defBlockAt(vregIndex(r)) != noBlock
+end 'definedIn'
+
+// copyOut is the instruction that copies the parameter's word r holds out of its argument register, the definition of r;
+// nothing where the function never reads the word and the copy is gone.
+function copyOut(s Spiller, r MReg) returns Option with Count
+	if not definedIn(s, r: r) then return Option.none
+	let at = s.lv.defAtAt(vregIndex(r))
+	if at == noDef then panic("backend: a parameter's register that no copy out of its argument register defines")
+	return Option.some(countOfIndex(at))
+end 'copyOut'

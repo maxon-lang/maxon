@@ -1,0 +1,497 @@
+// ReachFlow is which value each binding of a function's debug list holds where, for the records of its locals
+// (LocalHarvest): the reach of a definition goes from it up to the next one, an end of its value or the end of its scope, and on
+// over a block's start where every edge into it carries the same value and that value has a place there; where they
+// differ, or one carries none, the binding holds none. What the bindings hold at a block's start is a set of pairs of a
+// binding and a value (SharedSets), and a block that changes few of them costs those few.
+type ReachFlow
+	// tracked is whether f's list defines a binding. constantDefs is, by IR register, the instruction that makes it from
+	// constants (ir.constantDefinitions): its value is known wherever a definition giving it reaches.
+	var tracked as BoolList
+	var constantDefs as project.CountList
+	// The definitions and the ends of the list that have a place in the code, by block in the order they take effect in, those of each binding in that order too, and
+	// by entry of the list the pair a definition gives, or noValue.
+	var eventsOf as table.Csr
+	var eventsByBinding as table.Csr
+	var pairOf as project.CountList
+	// The pairs, by value and then by binding (pairKey), the values that have any, and where the pairs of each start, with
+	// where those of the last end.
+	var pairs as project.CountList
+	var values as project.CountList
+	var pairFirst as project.CountList
+	// The same pairs by the body of the binding, its depth and the binding (scopedKey), so that those an end of scopes ends
+	// lie together, and those of one binding: the key of each, the pair, and by pair its place here. depths is past every
+	// depth of a binding, those that no scope declares last.
+	var scopedKeys as project.CountList
+	var pairAt as project.CountList
+	var scopedAt as project.CountList
+	var depths as Count
+	// By entry of the list that is an event, where the pairs that it ends start and stop in that order.
+	var endsFrom as project.CountList
+	var endsPast as project.CountList
+	// By block, the pairs whose value has a place at its start.
+	var located as project.CountList
+	// By edge (BlockExits), the pairs held where it leaves its block, by both orders, once outKnown says that its block is
+	// worked out: a check in the middle of a block leaves before what the rest of the block defines and ends. By block, the
+	// pairs held at its start, and those of them held to its end with nothing between.
+	var outPairs as project.CountList
+	var outScoped as project.CountList
+	var outKnown as BoolList
+	var inPairs as project.CountList
+	var inScoped as project.CountList
+	var through as project.CountList
+	// What is held at the place the walk of a block's events is at: the pairs held since the block's start, by both orders,
+	// and by the order of scopes those taken in the block, which join the others where an edge leaves it (a block of many events
+	// takes most for a few of them), with the instruction each binding took its own at. adding is whether the walk adds stretches, and
+	// steps counts the events the walks have read and the edges they passed, so that a test can hold them to linear.
+	var heldPairs as Count
+	var heldScoped as Count
+	var taken as Marks
+	var takenFrom as project.CountList
+	var adding as bool
+	var steps as Count
+	// The stretches: each a pair, a block and the instructions from lo up to hi in it, listed by pair, where the binding holds
+	// the value over a part of the block; and the stretches of the layout over whole blocks.
+	var partPair as project.CountList
+	var partBlock as project.CountList
+	var partLo as project.CountList
+	var partHi as project.CountList
+	var partsOf as table.Csr
+	var stretches as SpotStretches
+	// The stretches as the code was laid out, by binding and in the order of the code, joined where one goes on from another
+	// of the same value: where each starts, its value, and by binding where each stops.
+	var placedStart as project.CountList
+	var placedDef as project.CountList
+	var placedStops as table.Csr
+	var pending as PendingBlocks
+	var keys as project.CountList
+	var order as project.CountList
+	var targets as project.CountList
+	var starts as project.CountList
+	var stops as project.CountList
+	var gained as project.CountList
+	var lost as project.CountList
+	var scratch as project.CountList
+	var tally as project.CountList
+
+	static function new() returns ReachFlow
+		return ReachFlow{tracked: BoolList.create(0), constantDefs: project.CountList.create(0), eventsOf: table.Csr.new(), eventsByBinding: table.Csr.new(), pairOf: project.CountList.create(0), pairs: project.CountList.create(0), values: project.CountList.create(0), pairFirst: project.CountList.create(0), scopedKeys: project.CountList.create(0), pairAt: project.CountList.create(0), scopedAt: project.CountList.create(0), depths: 0, endsFrom: project.CountList.create(0), endsPast: project.CountList.create(0), located: project.CountList.create(0), outPairs: project.CountList.create(0), outScoped: project.CountList.create(0), outKnown: BoolList.create(0), inPairs: project.CountList.create(0), inScoped: project.CountList.create(0), through: project.CountList.create(0), heldPairs: emptySet, heldScoped: emptySet, taken: Marks.new(), takenFrom: project.CountList.create(0), adding: false, steps: 0, partPair: project.CountList.create(0), partBlock: project.CountList.create(0), partLo: project.CountList.create(0), partHi: project.CountList.create(0), partsOf: table.Csr.new(), stretches: SpotStretches.new(), placedStart: project.CountList.create(0), placedDef: project.CountList.create(0), placedStops: table.Csr.new(), pending: PendingBlocks.new(), keys: project.CountList.create(0), order: project.CountList.create(0), targets: project.CountList.create(0), starts: project.CountList.create(0), stops: project.CountList.create(0), gained: project.CountList.create(0), lost: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+	end 'new'
+
+	// findPairs lists the events of f, whose places are in fn, and the pairs its definitions give: paramOfReg is, by IR
+	// register, the parameter a loadParam reads into it, or noValue.
+	function findPairs(mutates self, f ir.IrFunction, fn MirFunction, paramOfReg project.CountList)
+		ir.constantDefinitions(f, defAt: constantDefs)
+		self.orderEvents(f, fn: fn)
+		let n = f.debug.count()
+		pairOf.clear()
+		pairs.clear()
+		for i in 0 upto n 'entries'
+			let given = f.debug.get(i).kind == ir.DebugKind.debugValue and table.itemAt(fn.anchorBlock, at: i) != ir.noAnchor
+			let key = table.pairKey(definedValue(f, entry: i, paramOfReg: paramOfReg), value: f.debug.get(i).binding) if given else noKey
+			pairOf.push(key)
+			if given then pairs.push(key)
+		end 'entries'
+		sortOnce(pairs, scratch: scratch)
+		for i in 0 upto n 'numbers'
+			let key = table.itemAt(pairOf, at: i)
+			table.setItemAt(pairOf, at: i, value: noValue if key == noKey else self.placeOf(key))
+		end 'numbers'
+		values.clear()
+		pairFirst.clear()
+		for q in 0 upto pairs.count() 'values'
+			let v = self.valueOf(q)
+			if values.count() > 0 and table.itemAt(values, at: table.predecessor(values.count())) == v then continue 'values'
+			values.push(v)
+			pairFirst.push(q)
+		end 'values'
+		pairFirst.push(pairs.count())
+		self.orderByScopes(f)
+	end 'findPairs'
+
+	function placeOf(key Count) returns Count
+		return firstAtLeast(pairs, from: 0, to: pairs.count(), value: key)
+	end 'placeOf'
+
+	// pairFor is the pair of binding and the value v, or noValue where no definition gives it.
+	function pairFor(binding Count, v Count) returns Count
+		let key = table.pairKey(v, value: binding)
+		let q = self.placeOf(key)
+		return q if q < pairs.count() and table.itemAt(pairs, at: q) == key else noValue
+	end 'pairFor'
+
+	function valueOf(q Count) returns Count
+		return table.pairFirst(table.itemAt(pairs, at: q))
+	end 'valueOf'
+
+	function bindingOf(q Count) returns Count
+		return table.pairValue(table.itemAt(pairs, at: q))
+	end 'bindingOf'
+
+	// numberOf is the place of the value v among those that have pairs, or noValue.
+	function numberOf(v Count) returns Count
+		let i = firstAtLeast(values, from: 0, to: values.count(), value: v)
+		return i if i < values.count() and table.itemAt(values, at: i) == v else noValue
+	end 'numberOf'
+
+	// orderEvents lists the events in the order they take effect in: by their place in the code, and at one place by
+	// MirFunction.anchorRank and then by the list's order.
+	function orderEvents(mutates self, f ir.IrFunction, fn MirFunction)
+		let n = f.debug.count()
+		ir.resetFlags(tracked, n: n)
+		var ranks = 0 as Count
+		for i in 0 upto n 'ranks'
+			ranks = max(ranks, table.successor(table.itemAt(fn.anchorRank, at: i)))
+		end 'ranks'
+		targets.clear()
+		keys.clear()
+		for i in 0 upto n 'entries'
+			let entry = f.debug.get(i)
+			if entry.anchored() and not entry.endsScopes() then table.setItemAt(tracked, at: entry.binding, value: true)
+			if not entry.anchored() then continue 'entries'
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if b == ir.noAnchor then continue 'entries'
+			let place = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			// The end of a block is the start of the one laid after it: what happens at the end comes first, and a block's
+			// entries stay together.
+			let ends = place == fn.blockAt(b).endAt and place > fn.blockAt(b).first
+			targets.push(i)
+			keys.push(try (place * placeSides + (0 if ends else 1)) * ranks + table.itemAt(fn.anchorRank, at: i) otherwise panic("backend: an anchor past memory"))
+		end 'entries'
+		orderByCount(order, counts: keys, moved: scratch, tally: tally)
+		starts.clear()
+		stops.clear()
+		for o in order 'ordered'
+			let i = table.itemAt(targets, at: o)
+			starts.push(table.itemAt(fn.anchorBlock, at: i))
+			stops.push(i)
+		end 'ordered'
+		eventsOf.build(starts, targets: stops, nodes: fn.blocks.count())
+		starts.clear()
+		stops.clear()
+		for o in order 'bindings'
+			let i = table.itemAt(targets, at: o)
+			if f.debugAt(i).endsScopes() then continue 'bindings'
+			starts.push(f.debugAt(i).binding)
+			stops.push(i)
+		end 'bindings'
+		eventsByBinding.build(starts, targets: stops, nodes: n)
+	end 'orderEvents'
+
+	function orderByScopes(mutates self, f ir.IrFunction)
+		depths = 0
+		for i in 0 upto f.debug.count() 'depths'
+			let depth = f.debug.get(i).depth
+			if depth != ir.noBinding then depths = max(depths, depth)
+		end 'depths'
+		depths = addCounts(depths, b: 2)
+		keys.clear()
+		for q in 0 upto pairs.count() 'keys'
+			keys.push(self.scopedKey(f, binding: self.bindingOf(q)))
+		end 'keys'
+		orderByCount(pairAt, counts: keys, moved: scratch, tally: tally)
+		scopedKeys.clear()
+		table.resetCounts(scopedAt, n: pairs.count())
+		for z in 0 upto pairAt.count() 'placed'
+			steps = table.successor(steps)
+			let q = table.itemAt(pairAt, at: z)
+			scopedKeys.push(table.itemAt(keys, at: q))
+			table.setItemAt(scopedAt, at: q, value: z)
+		end 'placed'
+		endsFrom.clear()
+		endsPast.clear()
+		if pairs.count() == 0 then return
+		for i in 0 upto f.debug.count() 'ends'
+			let entry = f.debug.get(i)
+			var from = 0 as Count
+			var past = 0 as Count
+			// An end of scopes ends only what takes effect before it: a definition that follows it holds, its local declared after.
+			if entry.endsScopes() 'scopes'
+				if entry.depth != ir.noBinding then from = self.firstScoped(self.scopeKey(f, body: entry.body, depth: entry.depth))
+				if entry.depth != ir.noBinding then past = self.firstScoped(self.scopeKey(f, body: entry.body, depth: ir.noBinding))
+			end 'scopes' else if entry.anchored() 'binding'
+				let key = self.scopedKey(f, binding: entry.binding)
+				from = self.firstScoped(key)
+				past = self.firstScoped(table.successor(key))
+			end 'binding'
+			endsFrom.push(from)
+			endsPast.push(past)
+		end 'ends'
+	end 'orderByScopes'
+
+	function scopedKey(f ir.IrFunction, binding Count) returns Count
+		return addCounts(self.scopeKey(f, body: f.debugAt(binding).body, depth: f.debugAt(binding).depth), b: binding)
+	end 'scopedKey'
+
+	// scopeKey is before the scopedKey of each binding of body declared at depth, and after those of a lesser depth.
+	function scopeKey(f ir.IrFunction, body Count, depth Count) returns Count
+		return try (body * depths + min(depth, table.predecessor(depths))) * f.debug.count() otherwise panic("backend: a scope's key past a count")
+	end 'scopeKey'
+
+	function firstScoped(key Count) returns Count
+		return firstAtLeast(scopedKeys, from: 0, to: scopedKeys.count(), value: key)
+	end 'firstScoped'
+
+	// solve finds the stretches: placed is, by block, the pairs whose value a slot holds at its start, registers the numbers of the values that
+	// a register holds there, and everywhere the pairs of the values that need no place.
+	function solve(mutates self, f ir.IrFunction, fn MirFunction, g ir.Graph, exits BlockExits, spots CodeSpots, mutates pool SharedSets, placed project.CountList, registers table.Csr, everywhere Count)
+		let blocks = fn.blocks.count()
+		partPair.clear()
+		partBlock.clear()
+		partLo.clear()
+		partHi.clear()
+		table.resetCounts(outPairs, n: exits.at.count())
+		table.resetCounts(outScoped, n: exits.at.count())
+		ir.resetFlags(outKnown, n: blocks)
+		table.resetCounts(inPairs, n: blocks)
+		table.resetCounts(inScoped, n: blocks)
+		table.resetCounts(through, n: blocks)
+		if pairs.count() > 0 'any'
+			self.locate(g, blocks: blocks, pool: pool, placed: placed, registers: registers, everywhere: everywhere)
+			adding = false
+			taken.reset(pairs.count())
+			table.resetCounts(takenFrom, n: f.debug.count())
+			pending.start(g, blocks: blocks)
+			while pending.left > 0 'rounds'
+				for b in g.order 'blocks'
+					if not pending.take(b) then continue 'blocks'
+					self.enter(g, exits: exits, b: b, pool: pool)
+					self.walk(f, fn: fn, g: g, exits: exits, b: b, pool: pool)
+					table.setItemAt(outKnown, at: b, value: true)
+				end 'blocks'
+			end 'rounds'
+			adding = true
+			for b in g.order 'stretches'
+				heldPairs = table.itemAt(inPairs, at: b)
+				heldScoped = table.itemAt(inScoped, at: b)
+				table.setItemAt(through, at: b, value: heldPairs)
+				self.walk(f, fn: fn, g: g, exits: exits, b: b, pool: pool)
+			end 'stretches'
+		end 'any'
+		partsOf.buildIndexes(partPair, nodes: pairs.count())
+		stretches.find(through, spots: spots, count: pairs.count(), pool: pool)
+	end 'solve'
+
+	function locate(mutates self, g ir.Graph, blocks Count, mutates pool SharedSets, placed project.CountList, registers table.Csr, everywhere Count)
+		table.resetCounts(located, n: blocks)
+		for b in g.order 'blocks'
+			var here = pool.union(table.itemAt(placed, at: b), b: everywhere)
+			for x in registers.rowStart(b) upto registers.rowEnd(b) 'registers'
+				here = withRow(pool, set: here, firsts: pairFirst, row: registers.entryAt(x))
+			end 'registers'
+			table.setItemAt(located, at: b, value: here)
+		end 'blocks'
+	end 'locate'
+
+	// enter finds what is held at the start of block b: the pairs that every edge into it carries, but those whose value
+	// has no place there. An edge back from a block not worked out yet takes none away until it is.
+	function enter(mutates self, g ir.Graph, exits BlockExits, b Count, mutates pool SharedSets)
+		var known = false
+		heldPairs = emptySet
+		heldScoped = emptySet
+		for x in g.pred.rowStart(b) upto g.pred.rowEnd(b) 'preds'
+			if not table.itemAt(outKnown, at: g.pred.entryAt(x)) then continue 'preds'
+			let edge = table.itemAt(exits.byPred, at: x)
+			heldPairs = pool.common(heldPairs, b: table.itemAt(outPairs, at: edge)) if known else table.itemAt(outPairs, at: edge)
+			heldScoped = pool.common(heldScoped, b: table.itemAt(outScoped, at: edge)) if known else table.itemAt(outScoped, at: edge)
+			known = true
+		end 'preds'
+		self.keep(pool.common(heldPairs, b: table.itemAt(located, at: b)), pool: pool)
+		table.setItemAt(inPairs, at: b, value: heldPairs)
+		table.setItemAt(inScoped, at: b, value: heldScoped)
+	end 'enter'
+
+	// keep leaves only the pairs of kept, some of those held, by what it takes away or by what it leaves, whichever is less.
+	function keep(mutates self, kept Count, mutates pool SharedSets)
+		if kept == heldPairs then return
+		let left = pool.count(kept)
+		if left >= pool.count(heldPairs) / 2 'most'
+			pool.changes(heldPairs, next: kept, gained: gained, lost: lost)
+			for q in lost 'lost'
+				heldScoped = pool.minus(heldScoped, number: table.itemAt(scopedAt, at: q))
+			end 'lost'
+		end 'most' else 'few'
+			pool.changes(emptySet, next: kept, gained: gained, lost: lost)
+			heldScoped = emptySet
+			for q in gained 'kept'
+				heldScoped = pool.plus(heldScoped, number: table.itemAt(scopedAt, at: q))
+			end 'kept'
+		end 'few'
+		heldPairs = kept
+	end 'keep'
+
+	// walk takes what is held through the events of block b, and either adds its stretches or says what each edge out of it
+	// carries: what is held where the edge leaves, past the events up to there.
+	function walk(mutates self, f ir.IrFunction, fn MirFunction, g ir.Graph, exits BlockExits, b Count, mutates pool SharedSets)
+		var edge = g.succ.rowStart(b)
+		let edges = g.succ.rowEnd(b)
+		for x in eventsOf.rowStart(b) upto eventsOf.rowEnd(b) 'events'
+			let i = eventsOf.entryAt(x)
+			steps = table.successor(steps)
+			let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			if not adding 'edges'
+				let next = exits.before(edge, past: edges, point: at)
+				self.carry(g, b: b, from: edge, past: next, pool: pool)
+				edge = next
+			end 'edges'
+			let given = table.itemAt(pairOf, at: i)
+			if given != noValue and (pool.holds(heldPairs, number: given) or taken.has(table.itemAt(scopedAt, at: given))) then continue 'events'
+			self.endHeld(fn, b: b, at: at, from: table.itemAt(endsFrom, at: i), past: table.itemAt(endsPast, at: i), pool: pool)
+			if given == noValue then continue 'events'
+			taken.add(table.itemAt(scopedAt, at: given))
+			table.setItemAt(takenFrom, at: f.debugAt(i).binding, value: at)
+		end 'events'
+		if not adding 'last'
+			self.carry(g, b: b, from: edge, past: edges, pool: pool)
+			var left = taken.firstFrom(0)
+			while left < pairAt.count() 'left'
+				taken.remove(left)
+				left = taken.firstFrom(left)
+			end 'left'
+			return
+		end 'last'
+		var z = taken.firstFrom(0)
+		while z < pairAt.count() 'taken'
+			let q = table.itemAt(pairAt, at: z)
+			taken.remove(z)
+			self.addPart(q, b: b, lo: table.itemAt(takenFrom, at: self.bindingOf(q)), hi: fn.blockAt(b).endAt)
+			z = taken.firstFrom(z)
+		end 'taken'
+	end 'walk'
+
+	// carry says that the edges of block b from from up to past carry what is held, and makes pending each block where that is
+	// new. A pair taken in the block that has no place where its last edges go is left out: most of them.
+	function carry(mutates self, g ir.Graph, b Count, from Count, past Count, mutates pool SharedSets)
+		if from >= past then return
+		let ends = past == g.succ.rowEnd(b) and past - from <= branchEdges
+		var z = taken.firstFrom(0)
+		while z < pairAt.count() 'taken'
+			taken.remove(z)
+			let q = table.itemAt(pairAt, at: z)
+			if ends and not pool.holds(table.itemAt(located, at: g.succ.entryAt(from)), number: q) and not pool.holds(table.itemAt(located, at: g.succ.entryAt(table.predecessor(past))), number: q) 'dies'
+				z = taken.firstFrom(z)
+				continue 'taken'
+			end 'dies'
+			heldPairs = pool.plus(heldPairs, number: q)
+			heldScoped = pool.plus(heldScoped, number: z)
+			z = taken.firstFrom(z)
+		end 'taken'
+		for x in from upto past 'edges'
+			steps = table.successor(steps)
+			if table.itemAt(outKnown, at: b) and table.itemAt(outPairs, at: x) == heldPairs then continue 'edges'
+			table.setItemAt(outPairs, at: x, value: heldPairs)
+			table.setItemAt(outScoped, at: x, value: heldScoped)
+			pending.add(g.succ.entryAt(x))
+		end 'edges'
+	end 'carry'
+
+	// endHeld ends, at instruction at of block b, the pairs held of those from from up to past of the order by scopes.
+	function endHeld(mutates self, fn MirFunction, b Count, at Count, from Count, past Count, mutates pool SharedSets)
+		var z = pool.firstFrom(heldScoped, from: from)
+		while z < past 'held'
+			steps = table.successor(steps)
+			let q = table.itemAt(pairAt, at: z)
+			heldScoped = pool.minus(heldScoped, number: z)
+			heldPairs = pool.minus(heldPairs, number: q)
+			if adding then table.setItemAt(through, at: b, value: pool.minus(table.itemAt(through, at: b), number: q))
+			self.addPart(q, b: b, lo: fn.blockAt(b).first, hi: at)
+			z = pool.firstFrom(heldScoped, from: z)
+		end 'held'
+		z = taken.firstFrom(from)
+		while z < past 'taken'
+			steps = table.successor(steps)
+			let q = table.itemAt(pairAt, at: z)
+			taken.remove(z)
+			self.addPart(q, b: b, lo: table.itemAt(takenFrom, at: self.bindingOf(q)), hi: at)
+			z = taken.firstFrom(z)
+		end 'taken'
+	end 'endHeld'
+
+	// addPart adds the stretch of the pair q in block b from lo up to hi, where the walk adds stretches.
+	function addPart(mutates self, q Count, b Count, lo Count, hi Count)
+		if not adding or hi <= lo then return
+		partPair.push(q)
+		partBlock.push(b)
+		partLo.push(lo)
+		partHi.push(hi)
+	end 'addPart'
+
+	// place finds where the stretches are as lay placed the code of fn.
+	function place(mutates self, f ir.IrFunction, fn MirFunction, lay BlockLayout, spots CodeSpots, functionEnd Count)
+		targets.clear()
+		starts.clear()
+		stops.clear()
+		for i in 0 upto partPair.count() 'parts'
+			var start as Count
+			var stop as Count
+			if placeStretch(fn, lay: lay, b: table.itemAt(partBlock, at: i), lo: table.itemAt(partLo, at: i), hi: table.itemAt(partHi, at: i), start: start, stop: stop) then self.addPlaced(table.itemAt(partPair, at: i), start: start, stop: stop)
+		end 'parts'
+		for x in 0 upto stretches.members.count() 'stretches'
+			var p = table.itemAt(stretches.starts, at: x)
+			let past = table.itemAt(stretches.stops, at: x)
+			while p < past 'runs'
+				let runEnd = spots.runEndOf(p, past: past)
+				self.addPlaced(table.itemAt(stretches.members, at: x), start: table.itemAt(spots.starts, at: p), stop: spots.stopBefore(runEnd))
+				p = runEnd
+			end 'runs'
+		end 'stretches'
+		keys.clear()
+		for i in 0 upto targets.count() 'keys'
+			keys.push(try self.bindingOf(table.itemAt(targets, at: i)) * table.successor(functionEnd) + table.itemAt(starts, at: i) otherwise panic("backend: a stretch of the code past a count"))
+		end 'keys'
+		orderByCount(order, counts: keys, moved: scratch, tally: tally)
+		keys.clear()
+		lost.clear()
+		placedStart.clear()
+		placedDef.clear()
+		for o in order 'ordered'
+			let q = table.itemAt(targets, at: o)
+			let start = table.itemAt(starts, at: o)
+			let stop = table.itemAt(stops, at: o)
+			if keys.count() > 0 'joins'
+				let last = table.predecessor(keys.count())
+				if table.itemAt(keys, at: last) == self.bindingOf(q) and table.itemAt(placedDef, at: last) == self.valueOf(q) and table.itemAt(lost, at: last) == start 'goesOn'
+					table.setItemAt(lost, at: last, value: stop)
+					continue 'ordered'
+				end 'goesOn'
+			end 'joins'
+			keys.push(self.bindingOf(q))
+			placedStart.push(start)
+			lost.push(stop)
+			placedDef.push(self.valueOf(q))
+		end 'ordered'
+		placedStops.buildAscending(keys, targets: lost, nodes: f.debug.count())
+	end 'place'
+
+	function addPlaced(mutates self, q Count, start Count, stop Count)
+		targets.push(q)
+		starts.push(start)
+		stops.push(stop)
+	end 'addPlaced'
+
+	function isTracked(binding Count) returns bool
+		return table.itemAt(tracked, at: binding)
+	end 'isTracked'
+end 'ReachFlow'
+
+// placeSides are the two sides of a place in the code: the end of the block before it, then the start of the one at it.
+let placeSides = 2 as Count
+
+// branchEdges is how many edges a branch that ends a block has.
+let branchEdges = 2 as Count
+
+// noKey is no pairKey.
+let noKey = 18446744073709551615 as Count
+
+// definedValue is the value the definition entry i gives its binding.
+function definedValue(f ir.IrFunction, entry Count, paramOfReg project.CountList) returns Count
+	let e = f.debugAt(entry)
+	if e.reg == ir.noReg then return heldInFrame
+	return valueOfReg(f, r: ir.regIndex(e.reg) as Count, paramOfReg: paramOfReg)
+end 'definedValue'
+
+// valueOfReg is the value the IR register r holds: the parameter's where a loadParam reads it into r.
+function valueOfReg(f ir.IrFunction, r Count, paramOfReg project.CountList) returns Count
+	let place = table.itemAt(paramOfReg, at: r)
+	if place == noValue then return r
+	return paramValue(f, place: place)
+end 'valueOfReg'

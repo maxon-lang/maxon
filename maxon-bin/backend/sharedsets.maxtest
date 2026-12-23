@@ -37,6 +37,14 @@ type SetFlags
 		table.setItemAt(try flags.get(set) otherwise panic("a set past the test's"), at: number, value: held)
 	end 'put'
 
+	// firstFrom is the least number of the set that is at least from, or noNumber.
+	function firstFrom(set Count, from Count) returns Count
+		for number in from upto bound 'numbers'
+			if self.has(set, number: number) then return number
+		end 'numbers'
+		return noNumber
+	end 'firstFrom'
+
 	// common is the numbers that the sets a and b hold and old does not.
 	function common(a Count, b Count, old Count) returns project.CountList
 		var numbers = project.CountList.create(0)
@@ -60,15 +68,27 @@ function checkSets(bound Count)
 		let to = draw(state, limit: checkedSets)
 		let from = draw(state, limit: checkedSets)
 		let number = draw(state, limit: bound if step mod 3 > 0 else maxOf(1, b: bound / 16))
-		let kind = draw(state, limit: 8)
-		if kind == 0 'union'
-			let made = shared.union(table.itemAt(names, at: to), b: table.itemAt(names, at: from))
+		let past = min(bound, addCounts(number, b: draw(state, limit: bound)))
+		let kind = draw(state, limit: 11)
+		if kind == 0 or kind == 8 'joined'
+			let both = kind == 8
+			let before = table.itemAt(names, at: to)
+			let other = table.itemAt(names, at: from)
+			let made = shared.common(before, b: other) if both else shared.union(before, b: other)
 			table.setItemAt(names, at: to, value: made)
 			for n in 0 upto bound 'numbers'
-				let held = want.has(to, number: n) or want.has(from, number: n)
-				want.put(to, number: n, held: held)
+				let own = want.has(to, number: n)
+				let others = want.has(from, number: n)
+				want.put(to, number: n, held: own and others if both else own or others)
 			end 'numbers'
-		end 'union' else if kind < 5 'plus'
+		end 'joined' else if kind > 8 'range'
+			let before = table.itemAt(names, at: to)
+			let made = shared.withRange(before, from: number, past: past) if kind == 9 else shared.withoutRange(before, from: number, past: past)
+			table.setItemAt(names, at: to, value: made)
+			for n in number upto past 'numbers'
+				want.put(to, number: n, held: kind == 9)
+			end 'numbers'
+		end 'range' else if kind < 5 'plus'
 			let made = shared.plus(table.itemAt(names, at: to), number: number)
 			table.setItemAt(names, at: to, value: made)
 			want.put(to, number: number, held: true)
@@ -79,11 +99,16 @@ function checkSets(bound Count)
 		end 'minus'
 		let set = table.itemAt(names, at: to)
 		if shared.holds(set, number: number) != want.has(to, number: number) then panic("bound {bound}, step {step}: the set is wrong about {number}")
+		if shared.firstFrom(set, from: number) != want.firstFrom(to, from: number) then panic("bound {bound}, step {step}: the first number from {number} is wrong")
 		if step mod 16 != 0 then continue 'steps'
 		let old = draw(state, limit: checkedSets)
 		var listed = project.CountList.create(0)
 		shared.listNew(set, b: table.itemAt(names, at: from), old: table.itemAt(names, at: old), out: listed)
 		if listed != want.common(to, b: from, old: old) then panic("bound {bound}, step {step}: what two sets hold and a third does not is listed wrong")
+		var gained = project.CountList.create(0)
+		var lost = project.CountList.create(0)
+		shared.changes(set, next: table.itemAt(names, at: old), gained: gained, lost: lost)
+		if gained != want.common(old, b: old, old: to) or lost != want.common(to, b: to, old: old) then panic("bound {bound}, step {step}: what one set holds and another does not is listed wrong")
 		var all = project.CountList.create(0)
 		shared.list(set, b: set, out: all)
 		if all.count() != shared.count(set) then panic("bound {bound}, step {step}: a set of {all.count()} numbers counts {shared.count(set)}")

@@ -1,0 +1,494 @@
+// SlotFlow is what the spill slots of an allocated function hold where, for the records of its locals (LocalHarvest). A slot
+// holds a value where it is still to be reloaded: from each reload or restore of the value from it back to the spill before
+// it, through every block between. A value spilled over many blocks is in its slot through most of them, so what the slots hold
+// over whole blocks is a set by block (SharedSets) and then a stretch of the laid out code, and only a block that spills
+// to a slot or reads it has a piece of its own.
+type SlotFlow
+	// The spills to slots and the reads of them, a reload or a restore each, in the order of the instructions: the slot, the
+	// instruction, whether it reads, and the value it stores, or reads: the one that every spill reaching it stores, or noValue or mixedSlot. holding is, for
+	// a read of one value, that slot with that value among the holdings, or noValue.
+	var slots as project.CountList
+	var places as project.CountList
+	var reads as BoolList
+	var values as project.CountList
+	var holding as project.CountList
+	var eventsOf as table.Csr
+	// By slot, the value spilled to it, noValue or mixedSlot; and a slot with each value that a read finds in it, by slot and
+	// value (pairKey), which a holding is the place of.
+	var slotValue as project.CountList
+	var holdings as project.CountList
+	// By block, the holdings live into it and out of it, those that hold through all of it, and the pairs of a binding and a value (ReachFlow) whose value a
+	// slot holds at its start.
+	var liveIn as project.CountList
+	var liveOut as project.CountList
+	var through as project.CountList
+	var located as project.CountList
+	// The pieces of holdings in blocks that spill to their slot or read it, each a holding, a block and the instructions from
+	// lo up to hi, listed by holding; and the stretches of the layout that one holds through (pieceless blocks among them).
+	var pieceHolding as project.CountList
+	var pieceBlock as project.CountList
+	var pieceLo as project.CountList
+	var pieceHi as project.CountList
+	var piecesOf as table.Csr
+	var stretches as SpotStretches
+	var pending as PendingBlocks
+	var lastStore as project.CountList
+	var stored as project.CountList
+	var keys as project.CountList
+	var scratch as project.CountList
+
+	static function new() returns SlotFlow
+		return SlotFlow{slots: project.CountList.create(0), places: project.CountList.create(0), reads: BoolList.create(0), values: project.CountList.create(0), holding: project.CountList.create(0), eventsOf: table.Csr.new(), slotValue: project.CountList.create(0), holdings: project.CountList.create(0), liveIn: project.CountList.create(0), liveOut: project.CountList.create(0), through: project.CountList.create(0), located: project.CountList.create(0), pieceHolding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), piecesOf: table.Csr.new(), stretches: SpotStretches.new(), pending: PendingBlocks.new(), lastStore: project.CountList.create(0), stored: project.CountList.create(0), keys: project.CountList.create(0), scratch: project.CountList.create(0)}
+	end 'new'
+
+	function clear(mutates self)
+		slots.clear()
+		places.clear()
+		reads.clear()
+		values.clear()
+		slotValue.clear()
+	end 'clear'
+
+	function noteRead(mutates self, slot Count, at Count)
+		slots.push(slot)
+		places.push(at)
+		reads.push(true)
+		values.push(noValue)
+	end 'noteRead'
+
+	// noteStore notes a spill of a value, or of mixedSlot for a fixed register's.
+	function noteStore(mutates self, slot Count, at Count, value Count)
+		slots.push(slot)
+		places.push(at)
+		reads.push(false)
+		values.push(value)
+		if value == mixedSlot then return
+		while slotValue.count() <= slot 'room'
+			slotValue.push(noValue)
+		end 'room'
+		let held = table.itemAt(slotValue, at: slot)
+		if held != value then table.setItemAt(slotValue, at: slot, value: value if held == noValue else mixedSlot)
+	end 'noteStore'
+
+	function holdingSlot(h Count) returns Count
+		return table.pairFirst(table.itemAt(holdings, at: h))
+	end 'holdingSlot'
+
+	function holdingValue(h Count) returns Count
+		return table.pairValue(table.itemAt(holdings, at: h))
+	end 'holdingValue'
+
+	// findHoldings finds the value each read reads, and the holdings.
+	function findHoldings(mutates self, g MirGraph, mutates pool SharedSets)
+		keys.clear()
+		for at in places 'blocks'
+			keys.push(g.blockAtAt(at))
+		end 'blocks'
+		eventsOf.buildIndexes(keys, nodes: g.blockCount())
+		var mixed = false
+		for e in 0 upto slots.count() 'reads'
+			if not table.itemAt(reads, at: e) then continue 'reads'
+			let slot = table.itemAt(slots, at: e)
+			let held = noValue if slot >= slotValue.count() else table.itemAt(slotValue, at: slot)
+			table.setItemAt(values, at: e, value: held)
+			if held == mixedSlot then mixed = true
+		end 'reads'
+		if mixed then self.findMixedReads(g.graph, blocks: g.blockCount(), pool: pool)
+		holdings.clear()
+		for e in 0 upto slots.count() 'held'
+			if table.itemAt(reads, at: e) and table.itemAt(values, at: e) < mixedSlot then holdings.push(self.eventKey(e))
+		end 'held'
+		sortOnce(holdings, scratch: scratch)
+		holding.clear()
+		for e in 0 upto slots.count() 'places'
+			let one = table.itemAt(reads, at: e) and table.itemAt(values, at: e) < mixedSlot
+			holding.push(firstAtLeast(holdings, from: 0, to: holdings.count(), value: self.eventKey(e)) if one else noValue)
+		end 'places'
+	end 'findHoldings'
+
+	function eventKey(e Count) returns Count
+		return table.pairKey(table.itemAt(slots, at: e), value: table.itemAt(values, at: e))
+	end 'eventKey'
+
+	// isMixed is whether event e is of a slot that holds more than one value.
+	function isMixed(e Count) returns bool
+		let slot = table.itemAt(slots, at: e)
+		return slot < slotValue.count() and table.itemAt(slotValue, at: slot) == mixedSlot
+	end 'isMixed'
+
+	// findMixedReads finds, for each read of a mixed slot, the value that every spill reaching it stores: forward over the
+	// blocks, the slots with the values stored in them that reach each block's end. It lends liveOut for those.
+	function findMixedReads(mutates self, g ir.Graph, blocks Count, mutates pool SharedSets)
+		keys.clear()
+		for e in 0 upto slots.count() 'stores'
+			if not table.itemAt(reads, at: e) and self.isMixed(e) then keys.push(self.eventKey(e))
+		end 'stores'
+		sortOnce(keys, scratch: scratch)
+		table.resetCounts(liveOut, n: blocks)
+		pending.start(g, blocks: blocks)
+		while pending.left > 0 'rounds'
+			for b in g.order 'blocks'
+				if not pending.take(b) then continue 'blocks'
+				let held = self.storesPast(g, b: b, pool: pool)
+				if held == table.itemAt(liveOut, at: b) then continue 'blocks'
+				table.setItemAt(liveOut, at: b, value: held)
+				pending.addRow(g, edges: g.succ, b: b)
+			end 'blocks'
+		end 'rounds'
+		// The spills that reach every block are known: this reads what each read finds.
+		for b in g.order 'settled'
+			_ = self.storesPast(g, b: b, pool: pool)
+		end 'settled'
+	end 'findMixedReads'
+
+	// storesPast is the stores that reach the end of block b, and gives each read of a mixed slot in it the value it finds.
+	function storesPast(mutates self, g ir.Graph, b Count, mutates pool SharedSets) returns Count
+		var held = emptySet
+		for x in g.pred.rowStart(b) upto g.pred.rowEnd(b) 'preds'
+			held = pool.union(held, b: table.itemAt(liveOut, at: g.pred.entryAt(x)))
+		end 'preds'
+		for x in eventsOf.rowStart(b) upto eventsOf.rowEnd(b) 'events'
+			let e = eventsOf.entryAt(x)
+			if not self.isMixed(e) then continue 'events'
+			let slot = table.itemAt(slots, at: e)
+			let from = firstOfPair(keys, first: slot)
+			let past = firstOfPair(keys, first: table.successor(slot))
+			if not table.itemAt(reads, at: e) 'store'
+				held = pool.withoutRange(held, from: from, past: past)
+				held = pool.plus(held, number: firstAtLeast(keys, from: from, to: past, value: self.eventKey(e)))
+				continue 'events'
+			end 'store'
+			let one = pool.firstFrom(held, from: from)
+			var found = noValue
+			if one < past then found = mixedSlot if pool.firstFrom(held, from: table.successor(one)) < past else table.pairValue(table.itemAt(keys, at: one))
+			table.setItemAt(values, at: e, value: found)
+		end 'events'
+		return held
+	end 'storesPast'
+
+	// solve finds what the slots hold over the blocks of fn, back from the reads, and where the values of the pairs are so
+	// located: named is, by holding, the numbers of the values whose slot it is one of, holdingsOf the same the other way
+	// round, and pairFirst where the pairs of each value start.
+	function solve(mutates self, c Colourer, g ir.Graph, blocks Count, spots CodeSpots, mutates pool SharedSets, named table.Csr, holdingsOf table.Csr, pairFirst project.CountList)
+		table.resetCounts(liveIn, n: blocks)
+		table.resetCounts(liveOut, n: blocks)
+		table.resetCounts(through, n: blocks)
+		table.resetCounts(located, n: blocks)
+		pieceHolding.clear()
+		pieceBlock.clear()
+		pieceLo.clear()
+		pieceHi.clear()
+		if holdings.count() > 0 'held'
+			pending.start(g, blocks: blocks)
+			while pending.left > 0 'rounds'
+				var i = g.order.count()
+				while i > 0 'blocks'
+					i = table.predecessor(i)
+					let b = g.orderAt(i)
+					if pending.take(b) and self.liveInto(g, b: b, pool: pool, named: named, holdingsOf: holdingsOf, pairFirst: pairFirst) then pending.addRow(g, edges: g.pred, b: b)
+				end 'blocks'
+			end 'rounds'
+			table.resetCounts(lastStore, n: slots.count())
+			for b in g.order 'pieces'
+				self.addPieces(c, b: b, pool: pool)
+			end 'pieces'
+		end 'held'
+		piecesOf.buildIndexes(pieceHolding, nodes: holdings.count())
+		stretches.find(through, spots: spots, count: holdings.count(), pool: pool)
+	end 'solve'
+
+	// liveInto works out what block b's successors make live into it, and is whether that changed what is live or located at its start.
+	function liveInto(mutates self, g ir.Graph, b Count, mutates pool SharedSets, named table.Csr, holdingsOf table.Csr, pairFirst project.CountList) returns bool
+		var held = emptySet
+		var at = emptySet
+		for x in g.succ.rowStart(b) upto g.succ.rowEnd(b) 'succs'
+			held = pool.union(held, b: table.itemAt(liveIn, at: g.succ.entryAt(x)))
+			at = pool.union(at, b: table.itemAt(located, at: g.succ.entryAt(x)))
+		end 'succs'
+		table.setItemAt(liveOut, at: b, value: held)
+		var whole = held
+		var x = eventsOf.rowEnd(b)
+		while x > eventsOf.rowStart(b) 'events'
+			x = table.predecessor(x)
+			let e = eventsOf.entryAt(x)
+			if not table.itemAt(reads, at: e) 'store'
+				let slot = table.itemAt(slots, at: e)
+				let past = firstOfPair(holdings, first: table.successor(slot))
+				let from = firstOfPair(holdings, first: slot)
+				whole = pool.withoutRange(whole, from: from, past: past)
+				var h = pool.firstFrom(held, from: from)
+				while h < past 'ended'
+					held = pool.minus(held, number: h)
+					for y in named.rowStart(h) upto named.rowEnd(h) 'values'
+						let v = named.entryAt(y)
+						if not holdsAny(pool, set: held, members: holdingsOf, row: v) then at = pool.withoutRange(at, from: table.itemAt(pairFirst, at: v), past: table.itemAt(pairFirst, at: table.successor(v)))
+					end 'values'
+					h = pool.firstFrom(held, from: table.successor(h))
+				end 'ended'
+				continue 'events'
+			end 'store'
+			let h = table.itemAt(holding, at: e)
+			if h == noValue or pool.holds(held, number: h) then continue 'events'
+			held = pool.plus(held, number: h)
+			for y in named.rowStart(h) upto named.rowEnd(h) 'read'
+				at = withRow(pool, set: at, firsts: pairFirst, row: named.entryAt(y))
+			end 'read'
+		end 'events'
+		table.setItemAt(through, at: b, value: whole)
+		if held == table.itemAt(liveIn, at: b) and at == table.itemAt(located, at: b) then return false
+		table.setItemAt(liveIn, at: b, value: held)
+		table.setItemAt(located, at: b, value: at)
+		return true
+	end 'liveInto'
+
+	// addPieces adds the pieces of block b: up to past each read from the last spill before it in the block, or from its
+	// start, and from the last spill to the end where the slot is read after it. lastStore is, by slot, the event past the
+	// last spill of the block to it so far.
+	function addPieces(mutates self, c Colourer, b Count, mutates pool SharedSets)
+		let first = c.origBlockAt(b).first
+		stored.clear()
+		for x in eventsOf.rowStart(b) upto eventsOf.rowEnd(b) 'events'
+			let e = eventsOf.entryAt(x)
+			let slot = table.itemAt(slots, at: e)
+			while lastStore.count() <= slot 'room'
+				lastStore.push(0)
+			end 'room'
+			let last = table.itemAt(lastStore, at: slot)
+			if not table.itemAt(reads, at: e) 'store'
+				if last == 0 then stored.push(slot)
+				table.setItemAt(lastStore, at: slot, value: table.successor(e))
+				continue 'events'
+			end 'store'
+			let h = table.itemAt(holding, at: e)
+			if h == noValue or pool.holds(table.itemAt(through, at: b), number: h) then continue 'events'
+			self.addPiece(h, b: b, lo: first if last == 0 else self.pastStore(last), hi: table.successor(table.itemAt(places, at: e)))
+		end 'events'
+		let out = table.itemAt(liveOut, at: b)
+		for i in 0 upto stored.count() 'stored'
+			let slot = table.itemAt(stored, at: i)
+			let lo = self.pastStore(table.itemAt(lastStore, at: slot))
+			table.setItemAt(lastStore, at: slot, value: 0)
+			let past = firstOfPair(holdings, first: table.successor(slot))
+			var h = pool.firstFrom(out, from: firstOfPair(holdings, first: slot))
+			while h < past 'live'
+				self.addPiece(h, b: b, lo: lo, hi: c.origBlockAt(b).endAt)
+				h = pool.firstFrom(out, from: table.successor(h))
+			end 'live'
+		end 'stored'
+	end 'addPieces'
+
+	// pastStore is the instruction after the spill that is the event before last.
+	function pastStore(last Count) returns Count
+		return table.successor(table.itemAt(places, at: table.predecessor(last)))
+	end 'pastStore'
+
+	function addPiece(mutates self, h Count, b Count, lo Count, hi Count)
+		pieceHolding.push(h)
+		pieceBlock.push(b)
+		pieceLo.push(lo)
+		pieceHi.push(hi)
+	end 'addPiece'
+end 'SlotFlow'
+
+// withRow is set with the counts of a row, from its first in firsts up to the next row's.
+function withRow(mutates pool SharedSets, set Count, firsts project.CountList, row Count) returns Count
+	return pool.withRange(set, from: table.itemAt(firsts, at: row), past: table.itemAt(firsts, at: table.successor(row)))
+end 'withRow'
+
+// holdsAny is whether set has a member of the row of members.
+function holdsAny(pool SharedSets, set Count, members table.Csr, row Count) returns bool
+	for x in members.rowStart(row) upto members.rowEnd(row) 'members'
+		if pool.holds(set, number: members.entryAt(x)) then return true
+	end 'members'
+	return false
+end 'holdsAny'
+
+// firstOfPair is where the pairs of first or one after it start in keys, an ascending list of pairKeys.
+function firstOfPair(keys project.CountList, first Count) returns Count
+	return firstAtLeast(keys, from: 0, to: keys.count(), value: table.pairKey(first, value: 0))
+end 'firstOfPair'
+
+// sortOnce puts list in ascending order, each count in it once.
+function sortOnce(mutates list project.CountList, mutates scratch project.CountList)
+	sortCounts(list, scratch: scratch, from: 0, to: list.count())
+	var kept = 0 as Count
+	for i in 0 upto list.count() 'items'
+		let item = table.itemAt(list, at: i)
+		if kept > 0 and table.itemAt(list, at: table.predecessor(kept)) == item then continue 'items'
+		table.setItemAt(list, at: kept, value: item)
+		kept = table.successor(kept)
+	end 'items'
+	list.truncate(kept)
+end 'sortOnce'
+
+// PendingBlocks is the blocks whose part of a flow over a function's blocks is still to be worked out. A flow goes over them
+// all in their order, in rounds, until none is left.
+type PendingBlocks
+	var flags as BoolList
+	var left as Count
+
+	static function new() returns PendingBlocks
+		return PendingBlocks{flags: BoolList.create(0), left: 0}
+	end 'new'
+
+	// start makes every block that the entry reaches pending.
+	function start(mutates self, g ir.Graph, blocks Count)
+		ir.resetFlags(flags, n: blocks)
+		left = 0
+		for b in g.order 'blocks'
+			self.add(b)
+		end 'blocks'
+	end 'start'
+
+	function add(mutates self, b Count)
+		if table.itemAt(flags, at: b) then return
+		table.setItemAt(flags, at: b, value: true)
+		left = table.successor(left)
+	end 'add'
+
+	// addRow makes pending each reached block of b's row of edges.
+	function addRow(mutates self, g ir.Graph, edges table.Csr, b Count)
+		for x in edges.rowStart(b) upto edges.rowEnd(b) 'edges'
+			if g.reachedAt(edges.entryAt(x)) then self.add(edges.entryAt(x))
+		end 'edges'
+	end 'addRow'
+
+	// take is whether b was pending, which it no longer is.
+	function take(mutates self, b Count) returns bool
+		if not table.itemAt(flags, at: b) then return false
+		table.setItemAt(flags, at: b, value: false)
+		left = table.predecessor(left)
+		return true
+	end 'take'
+end 'PendingBlocks'
+
+// CodeSpots numbers the blocks of a function that have code by their place in its layout: where the code of each starts and
+// stops, and the first spot past it whose code does not go on from the one before (the padding before a loop's head is
+// between them).
+type CodeSpots
+	var blocks as project.CountList
+	var starts as project.CountList
+	var stops as project.CountList
+	var runEnds as project.CountList
+	// spotOf is by block, noValue for one without code.
+	var spotOf as project.CountList
+
+	static function new() returns CodeSpots
+		return CodeSpots{blocks: project.CountList.create(0), starts: project.CountList.create(0), stops: project.CountList.create(0), runEnds: project.CountList.create(0), spotOf: project.CountList.create(0)}
+	end 'new'
+
+	function find(mutates self, fn MirFunction, lay BlockLayout)
+		blocks.clear()
+		starts.clear()
+		stops.clear()
+		spotOf.clear()
+		spotOf.reserve(fn.blocks.count())
+		for _ in 0 upto fn.blocks.count() 'none'
+			spotOf.push(noValue)
+		end 'none'
+		for id in lay.order 'laid'
+			let b = id as Count
+			var start as Count
+			var stop as Count
+			if not placeStretch(fn, lay: lay, b: b, lo: fn.blockAt(b).first, hi: fn.blockAt(b).endAt, start: start, stop: stop) then continue 'laid'
+			table.setItemAt(spotOf, at: b, value: blocks.count())
+			blocks.push(b)
+			starts.push(start)
+			stops.push(stop)
+		end 'laid'
+		let n = blocks.count()
+		table.resetCounts(runEnds, n: n)
+		var p = n
+		while p > 0 'runs'
+			let past = p
+			p = table.predecessor(p)
+			let goesOn = past < n and table.itemAt(starts, at: past) == table.itemAt(stops, at: p)
+			table.setItemAt(runEnds, at: p, value: table.itemAt(runEnds, at: past) if goesOn else past)
+		end 'runs'
+	end 'find'
+
+	function count() returns Count
+		return blocks.count()
+	end 'count'
+
+	// runEndOf is how far, at most to past, the code goes on from spot p; the code of what it gives stops at stopBefore of it.
+	function runEndOf(p Count, past Count) returns Count
+		return min(past, table.itemAt(runEnds, at: p))
+	end 'runEndOf'
+
+	function stopBefore(p Count) returns Count
+		return table.itemAt(stops, at: table.predecessor(p))
+	end 'stopBefore'
+end 'CodeSpots'
+
+// SpotStretches are, by member of the sets of the blocks of a function, the stretches of its spots whose blocks' sets all
+// have the member: from starts up to stops, in the order of the layout.
+type SpotStretches
+	var starts as project.CountList
+	var stops as project.CountList
+	var of as table.Csr
+	var members as project.CountList
+	var openAt as project.CountList
+	var gained as project.CountList
+	var lost as project.CountList
+
+	static function new() returns SpotStretches
+		return SpotStretches{starts: project.CountList.create(0), stops: project.CountList.create(0), of: table.Csr.new(), members: project.CountList.create(0), openAt: project.CountList.create(0), gained: project.CountList.create(0), lost: project.CountList.create(0)}
+	end 'new'
+
+	// find finds the stretches of each of count members, whose set in each block held gives: only what changes from one spot to the
+	// next is read.
+	function find(mutates self, held project.CountList, spots CodeSpots, count Count, mutates pool SharedSets)
+		starts.clear()
+		stops.clear()
+		members.clear()
+		if count > 0 'any'
+			table.resetCounts(openAt, n: count)
+			var before = emptySet
+			for p in 0 upto spots.count() 'spots'
+				let here = table.itemAt(held, at: table.itemAt(spots.blocks, at: p))
+				self.turn(before, next: here, p: p, pool: pool)
+				before = here
+			end 'spots'
+			self.turn(before, next: emptySet, p: spots.count(), pool: pool)
+		end 'any'
+		of.buildIndexes(members, nodes: count)
+	end 'find'
+
+	function turn(mutates self, before Count, next Count, p Count, mutates pool SharedSets)
+		if before == next then return
+		pool.changes(before, next: next, gained: gained, lost: lost)
+		for m in lost 'lost'
+			members.push(m)
+			starts.push(table.itemAt(openAt, at: m))
+			stops.push(p)
+		end 'lost'
+		for m in gained 'gained'
+			table.setItemAt(openAt, at: m, value: p)
+		end 'gained'
+	end 'turn'
+
+	// firstPast is the place in member m's row of its first stretch that stops past spot p, or the row's end.
+	function firstPast(m Count, p Count) returns Count
+		var lo = of.rowStart(m)
+		var hi = of.rowEnd(m)
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			if table.itemAt(stops, at: of.entryAt(mid)) > p 'past'
+				hi = mid
+			end 'past' else 'before'
+				lo = table.successor(mid)
+			end 'before'
+		end 'search'
+		return lo
+	end 'firstPast'
+
+	// startOf and stopOf are where the stretch at place x of a row starts and stops.
+	function startOf(x Count) returns Count
+		return table.itemAt(starts, at: of.entryAt(x))
+	end 'startOf'
+
+	function stopOf(x Count) returns Count
+		return table.itemAt(stops, at: of.entryAt(x))
+	end 'stopOf'
+end 'SpotStretches'

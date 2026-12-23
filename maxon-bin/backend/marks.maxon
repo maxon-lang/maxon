@@ -1,0 +1,92 @@
+// Marks is one set of counts below a room that changes in place: the least of its members past a count is a few words away
+// however far that member is. A bit of a level says whether a word of the level below has any.
+type Marks
+	var words as project.CountList
+	// levels is where the words of each level start, the members' own first.
+	var levels as project.CountList
+	var room as Count
+
+	static function new() returns Marks
+		return Marks{words: project.CountList.create(0), levels: project.CountList.create(0), room: 0}
+	end 'new'
+
+	// reset makes this the empty set of the counts below most.
+	function reset(mutates self, most Count)
+		room = most
+		levels.clear()
+		var start = 0 as Count
+		var covered = most
+		while true 'levels'
+			levels.push(start)
+			covered = addCounts(covered, b: markCounts - 1) / markCounts
+			start = addCounts(start, b: covered)
+			if covered <= 1 then break 'levels'
+		end 'levels'
+		table.resetCounts(words, n: start)
+	end 'reset'
+
+	function add(mutates self, member Count)
+		var at = member
+		for start in levels 'levels'
+			let word = addCounts(start, b: at / markCounts)
+			let before = table.itemAt(words, at: word)
+			table.setItemAt(words, at: word, value: before or bitOf(at))
+			if before != 0 then return
+			at = at / markCounts
+		end 'levels'
+	end 'add'
+
+	function remove(mutates self, member Count)
+		var at = member
+		for start in levels 'levels'
+			let word = addCounts(start, b: at / markCounts)
+			let after = table.itemAt(words, at: word) and (everyMember xor bitOf(at))
+			table.setItemAt(words, at: word, value: after)
+			if after != 0 then return
+			at = at / markCounts
+		end 'levels'
+	end 'remove'
+
+	function has(member Count) returns bool
+		return (table.itemAt(words, at: member / markCounts) and bitOf(member)) != 0
+	end 'has'
+
+	// firstFrom is the least member that is at least from, or room where there is none.
+	function firstFrom(from Count) returns Count
+		var level = 0 as Count
+		var at = from
+		while level < levels.count() 'up'
+			let word = at / markCounts
+			let place = addCounts(table.itemAt(levels, at: level), b: word)
+			let past = table.itemAt(levels, at: table.successor(level)) if table.successor(level) < levels.count() else words.count()
+			if place >= past then return room
+			let left = table.itemAt(words, at: place) and not rangeBits(0, from: 0, past: at and (markCounts - 1))
+			if left != 0 then return self.least(level, at: addCounts(word * markCounts, b: leastBit(left)))
+			at = table.successor(word)
+			level = table.successor(level)
+		end 'up'
+		return room
+	end 'firstFrom'
+
+	// least is the least member under bit at of a level, which is set.
+	function least(level Count, at Count) returns Count
+		var down = level
+		var bit = at
+		while down > 0 'down'
+			down = table.predecessor(down)
+			bit = addCounts(try bit * markCounts otherwise panic("backend: a member past a count"), b: leastBit(table.itemAt(words, at: addCounts(table.itemAt(levels, at: down), b: bit))))
+		end 'down'
+		return bit
+	end 'least'
+end 'Marks'
+
+// bitOf is the bit of a count in its word.
+function bitOf(at Count) returns Count
+	return 1 as Count shl (at and (markCounts - 1))
+end 'bitOf'
+
+// markCounts is how many counts a word of Marks covers, a bit each.
+let markCounts = 64 as Count
+
+// everyMember is the word that has them all.
+let everyMember = 18446744073709551615 as Count

@@ -3578,6 +3578,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   parameter on the stack holds it from the frame setup's end to the function's; arm64 loads a parameter on the
   stack in its prologue, and its place there holds it from the frame setup's end up to past that load, or, where the
   function never reads it, as far as an argument register would. A local that is nowhere is optimized out over the whole function.
+  The harvest runs once the function is encoded, since it describes stretches of the code as it was laid out. The pieces of a
+  value in registers, or in its slot for a part of a block, are listed by block (`backend/valueplaces.maxon`); what the
+  slots hold through whole blocks (`backend/slotflow.maxon`) and which value each local holds at a block's start and on each
+  edge (`backend/reachflow.maxon`) are sets that share their equal parts from block to block (`backend/sharedsets.maxon`),
+  and are read as stretches of the layout, so that a value live across many blocks costs what changes and not each block.
+  One sweep of those pieces and stretches gives each name's records (`backend/wordsweep.maxon`).
   A register made from constants alone is known wherever a definition giving it reaches (`ir.constantDefinitions`): a `Const`,
   but a String register's, which is what a read of an empty slot gives; a `Datum`; a `Str` or a `StrNiche`, the two words of a
   String; and a `TagWord` over a `Datum`, or of a case with no payload, whose word is its key. A function value and a closure

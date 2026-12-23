@@ -89,19 +89,15 @@ type Colourer
 	var openValue as project.CountList
 	var openReg as project.CountList
 	var openEnd as project.CountList
-	// Windows: value winValue is in winReg, not its own register, from winFrom up to winTo, which it leaves out, of block winBlock. winFirst and
-	// winNext chain each value's windows, the latest first.
+	// Windows: value winValue is in winReg, not its own register, from the instruction winFrom up to winTo, which it leaves
+	// out, both of one block. Once colouring is done they are listed by value and where they stop (indexWindows): windowsOf
+	// has the window of each place and windowStops where it stops.
 	var winValue as project.CountList
-	var winBlock as project.CountList
 	var winFrom as project.CountList
 	var winTo as project.CountList
 	var winReg as project.CountList
-	var winFirst as IndexList
-	var winNext as IndexList
-	// For each value: its window open in the block being swept, or noDef; and whether it gave its home up to a repair for
-	// the rest of its life, which ends in the block. homes are the homes of the values live in the sweep, a value's own
-	// whether it is in it or in a window; flagged are the values of the block that may have to move: the ones out of their
-	// homes and the ones whose home is a register they may not be in somewhere.
+	var windowsOf as table.Csr
+	var windowStops as table.Csr
 	var openWin as IndexList
 	var homeless as BoolList
 	var homes as RegMask
@@ -138,7 +134,7 @@ type Colourer
 	var wide as bool
 
 	static function new(arch ast.TargetArch) returns Colourer
-		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winBlock: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), winFirst: IndexList.create(0), winNext: IndexList.create(0), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
+		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), windowsOf: table.Csr.new(), windowStops: table.Csr.new(), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
 	end 'new'
 
 	// start sizes the state for fn under the conventions convs.
@@ -177,18 +173,14 @@ type Colourer
 		table.resetCounts(holder, n: firstVirtual as Count)
 		table.resetCounts(parent, n: firstVirtual as Count)
 		winValue.clear()
-		winBlock.clear()
 		winFrom.clear()
 		winTo.clear()
 		winReg.clear()
-		winFirst.clear()
 		openWin.clear()
 		for v in 0 upto regs 'windows'
-			winFirst.push(noDef)
 			openWin.push(noDef)
 		end 'windows'
 		ir.resetFlags(homeless, n: regs)
-		winNext.clear()
 		insAt.clear()
 		insInstr.clear()
 	end 'start'
@@ -743,7 +735,7 @@ type Colourer
 			end 'none'
 			let t = lowestRegister(start)
 			self.occupy(v, r: t)
-			self.openWindow(v, b: b, from: k, r: t)
+			self.openWindow(v, from: k, r: t)
 		end 'window'
 		self.flag(v)
 	end 'homeElsewhere'
@@ -841,7 +833,7 @@ type Colourer
 			end 'giveUp'
 			self.vacate(from)
 			self.occupy(w, r: at)
-			self.openWindow(w, b: b, from: k, r: at)
+			self.openWindow(w, from: k, r: at)
 			result.repairMoves = table.successor(result.repairMoves)
 			at = from
 		end 'moves'
@@ -1008,23 +1000,20 @@ type Colourer
 			self.closeWindow(w, stop: k)
 			if (try homeless.get(w) otherwise panic("homeless: index out of range")) or (try loc.get(w) otherwise panic("loc: index out of range")) != (try reg.get(w) otherwise panic("reg: index out of range")) 'window'
 				let r = try loc.get(w) otherwise panic("loc: index out of range")
-				self.openWindow(w, b: b, from: k, r: r)
+				self.openWindow(w, from: k, r: r)
 			end 'window'
 			self.flag(w)
 		end 'windows'
 	end 'emitMoves'
 
-	// openWindow notes that w is in r, not its home, from the instruction at from of block b on, until closeWindow. A window
+	// openWindow notes that w is in r, not its home, from the instruction at from on, until closeWindow. A window
 	// is from the instruction at winFrom up to the one at winTo, which it leaves out.
-	function openWindow(mutates self, w Count, b Count, from Count, r Count)
+	function openWindow(mutates self, w Count, from Count, r Count)
 		let at = winValue.count()
 		winValue.push(w)
-		winBlock.push(b)
 		winFrom.push(from)
 		winTo.push(from)
 		winReg.push(r)
-		winNext.push(try winFirst.get(w) otherwise panic("winFirst: index out of range"))
-		try winFirst.set(w, value: indexOfCount(at)) otherwise panic("winFirst: index out of range")
 		try openWin.set(w, value: indexOfCount(at)) otherwise panic("openWin: index out of range")
 	end 'openWindow'
 
@@ -1044,21 +1033,44 @@ type Colourer
 		insInstr.push(x)
 	end 'insertInstr'
 
-	// locAt is the register value v is in at the instruction k of block b: a window's, or its own.
-	function locAt(v Count, b Count, k Count) returns Count
-		var w = try winFirst.get(v) otherwise panic("winFirst: index out of range")
-		while w != noDef 'windows'
-			let i = countOfIndex(w)
-			if (try winBlock.get(i) otherwise panic("winBlock: index out of range")) == b and (try winFrom.get(i) otherwise panic("winFrom: index out of range")) <= k and k < (try winTo.get(i) otherwise panic("winTo: index out of range")) then return try winReg.get(i) otherwise panic("winReg: index out of range")
-			w = try winNext.get(i) otherwise panic("winNext: index out of range")
-		end 'windows'
-		if not (try coloured.get(v) otherwise panic("coloured: index out of range")) then panic("backend: virtual register {vregAt(v)} is read but has no register")
-		return try reg.get(v) otherwise panic("reg: index out of range")
-	end 'locAt'
+	// indexWindows lists the windows by where they stop, since colouring opens them in the order it visits the blocks.
+	function indexWindows(mutates self)
+		if winValue.count() == 0 then return
+		windowsOf = rowsInOrder(winValue, starts: winTo, nodes: coloured.count())
+		windowStops.openRows()
+		for v in 0 upto coloured.count() 'values'
+			for x in windowsOf.rowStart(v) upto windowsOf.rowEnd(v) 'windows'
+				windowStops.push(table.itemAt(winTo, at: windowsOf.entryAt(x)))
+			end 'windows'
+			windowStops.closeRow()
+		end 'values'
+	end 'indexWindows'
 
-	function physAt(r MReg, b Count, k Count) returns MReg
-		if isVirtual(r) then return physOfCount(self.locAt(vregIndex(r), b: b, k: k))
-		return r
+	// registerOf is the register that holds the value v at instruction k, a window's or its own, and in changes the first
+	// place past k where another may, or noValue.
+	function registerOf(v Count, k Count, sets changes Count) returns Count
+		changes = noValue
+		if winValue.count() == 0 then return self.regAt(v)
+		let e = windowStops.firstAtLeast(v, value: table.successor(k))
+		if e < windowStops.rowEnd(v) 'window'
+			let w = windowsOf.entryAt(e)
+			let from = table.itemAt(winFrom, at: w)
+			if from <= k 'inside'
+				changes = windowStops.entryAt(e)
+				return table.itemAt(winReg, at: w)
+			end 'inside'
+			changes = from
+		end 'window'
+		return self.regAt(v)
+	end 'registerOf'
+
+	// physAt is r, or the register its value is in at instruction k.
+	function physAt(r MReg, k Count) returns MReg
+		if not isVirtual(r) then return r
+		let v = vregIndex(r)
+		if not self.colouredAt(v) then panic("backend: virtual register {r} is read but has no register")
+		var changes as Count
+		return physOfCount(self.registerOf(v, k: k, changes: changes))
 	end 'physAt'
 
 	// rewrite writes the coloured function over physical registers: the copies colouring inserted, each instruction with
@@ -1071,6 +1083,7 @@ type Colourer
 		origBlocks = fn.blocks.clone()
 		origEdges = fn.edges.clone()
 		inserted.buildIndexes(insAt, nodes: n)
+		self.indexWindows()
 		table.resetCounts(outStart, n: n)
 		table.resetCounts(outEnd, n: n)
 		outSelf.clear()
@@ -1087,7 +1100,7 @@ type Colourer
 				for e in inserted.rowStart(k) upto inserted.rowEnd(k) 'inserted'
 					emitted.push(try insInstr.takeSlot(inserted.entryAt(e)) otherwise panic("backend: an inserted copy taken twice"))
 				end 'inserted'
-				self.rewriteInstr(fn, out: emitted, b: b, k: k, lv: lv)
+				self.rewriteInstr(fn, out: emitted, k: k, lv: lv)
 				try outEnd.set(k, value: emitted.count()) otherwise panic("outEnd: index out of range")
 			end 'instrs'
 			fn.blockAt(b).first = first
@@ -1117,15 +1130,15 @@ type Colourer
 	end 'rewrite'
 
 	// rewriteInstr writes what the instruction at k of block b becomes, reading it in place.
-	function rewriteInstr(mutates self, mutates fn MirFunction, mutates out MInstrList, b Count, k Count, lv Liveness)
+	function rewriteInstr(mutates self, mutates fn MirFunction, mutates out MInstrList, k Count, lv Liveness)
 		let kind = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).kind
 		match kind 'kind'
-			target then self.rewriteTarget(fn, out: out, b: b, k: k, lv: lv)
-			copy then self.rewriteCopy(out, b: b, k: k)
-			parallelCopy then self.rewriteParallelCopy(fn, out: out, b: b, k: k)
+			target then self.rewriteTarget(fn, out: out, k: k, lv: lv)
+			copy then self.rewriteCopy(out, k: k)
+			parallelCopy then self.rewriteParallelCopy(fn, out: out, k: k)
 			spill or
 			reload or
-			restore then self.rewriteSpillCode(fn, out: out, b: b, k: k)
+			restore then self.rewriteSpillCode(fn, out: out, k: k)
 			frameSetup or
 			frameTeardown or
 			counter then self.emitAt(out, x: (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone(), k: k)
@@ -1134,10 +1147,10 @@ type Colourer
 
 	// rewriteSpillCode writes a spill, reload or restore over its register, and says by its imm how much of the register it moves,
 	// which only the virtual register it was made for knows.
-	function rewriteSpillCode(mutates self, fn MirFunction, mutates out MInstrList, b Count, k Count)
+	function rewriteSpillCode(mutates self, fn MirFunction, mutates out MInstrList, k Count)
 		var y = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone()
 		if isVirtual(y.a) then y.imm = widthOfMove(fn.isWide(vregIndex(y.a)))
-		y.a = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, b: b, k: k)
+		y.a = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, k: k)
 		self.emitAt(out, x: y, k: k)
 	end 'rewriteSpillCode'
 
@@ -1146,10 +1159,10 @@ type Colourer
 		out.push(x)
 	end 'emitAt'
 
-	function rewriteTarget(mutates self, mutates fn MirFunction, mutates out MInstrList, b Count, k Count, lv Liveness)
+	function rewriteTarget(mutates self, mutates fn MirFunction, mutates out MInstrList, k Count, lv Liveness)
 		var y = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone()
 		for i in 0 upto operandCount(y) 'operands'
-			setOperand(y, index: i, r: self.physAt(operandAt(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"), index: i), b: b, k: k))
+			setOperand(y, index: i, r: self.physAt(operandAt(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"), index: i), k: k))
 		end 'operands'
 		if (try commuted.get(k) otherwise panic("commuted: index out of range")) 'swap'
 			let second = y.c
@@ -1164,15 +1177,15 @@ type Colourer
 				if not isUnconditionalJump(y) 'conditional'
 					panic("backend: a conditional branch with arguments, which spilling gives a block of its own")
 				end 'conditional'
-				self.edgeCopies(fn, out: out, edge: edge, b: b, k: k, lv: lv)
+				self.edgeCopies(fn, out: out, edge: edge, k: k, lv: lv)
 			end 'args'
 		end 'edge'
 		self.emitAt(out, x: y, k: k)
 	end 'rewriteTarget'
 
-	function rewriteCopy(mutates self, mutates out MInstrList, b Count, k Count)
-		let dst = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, b: b, k: k)
-		let src = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b, b: b, k: k)
+	function rewriteCopy(mutates self, mutates out MInstrList, k Count)
+		let dst = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, k: k)
+		let src = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b, k: k)
 		if dst == src 'same'
 			result.elided = table.successor(result.elided)
 			return
@@ -1180,7 +1193,7 @@ type Colourer
 		self.emitAt(out, x: newCopy(dst, src: src), k: k)
 	end 'rewriteCopy'
 
-	function rewriteParallelCopy(mutates self, fn MirFunction, mutates out MInstrList, b Count, k Count)
+	function rewriteParallelCopy(mutates self, fn MirFunction, mutates out MInstrList, k Count)
 		var dsts = project.CountList.create(0)
 		var srcs = project.CountList.create(0)
 		let start = refIndex(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"))
@@ -1188,15 +1201,15 @@ type Colourer
 			let at = addCounts(start, b: i)
 			let dst = fn.copyAt(at).dst
 			if isVirtual(dst) and not (try coloured.get(vregIndex(dst)) otherwise panic("coloured: index out of range")) then continue 'pairs'
-			dsts.push(countOfMReg(self.physAt(dst, b: b, k: k)))
-			srcs.push(countOfMReg(self.physAt(fn.copyAt(at).src, b: b, k: k)))
+			dsts.push(countOfMReg(self.physAt(dst, k: k)))
+			srcs.push(countOfMReg(self.physAt(fn.copyAt(at).src, k: k)))
 		end 'pairs'
 		let through = try throughAt.get(k) otherwise panic("throughAt: index out of range")
 		sequenceCopies(out, arch: arch, level: level, wide: wide, dsts: dsts, srcs: srcs, through: through, callerSaved: callerSaved, result: result)
 	end 'rewriteParallelCopy'
 
 	// edgeCopies writes the parallel copy of an edge's arguments into its target's parameters' registers.
-	function edgeCopies(mutates self, fn MirFunction, mutates out MInstrList, edge Count, b Count, k Count, lv Liveness)
+	function edgeCopies(mutates self, fn MirFunction, mutates out MInstrList, edge Count, k Count, lv Liveness)
 		let target = fn.edgeAt(edge).target as Count
 		var dsts = project.CountList.create(0)
 		var srcs = project.CountList.create(0)
@@ -1204,7 +1217,7 @@ type Colourer
 			let param = vregIndex(fn.paramOf(fn.blockAt(target), i: i))
 			if not (try coloured.get(param) otherwise panic("coloured: index out of range")) then continue 'args'
 			dsts.push(try reg.get(param) otherwise panic("reg: index out of range"))
-			srcs.push(countOfMReg(self.physAt(fn.argOf(fn.edgeAt(edge), i: i), b: b, k: k)))
+			srcs.push(countOfMReg(self.physAt(fn.argOf(fn.edgeAt(edge), i: i), k: k)))
 		end 'args'
 		var through = 0 as RegMask
 		lv.enteringOf(target, out: entered)

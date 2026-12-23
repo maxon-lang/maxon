@@ -17,10 +17,11 @@ let firstSlots = 64
 type SharedSets
 	// flat is whether the sets are of numbers below one word's, and so named by the word.
 	var flat as bool
-	// By entry, its level: 0 for a word, unionLevel for the union of two sets, and for a branch how many low bits of a word's
-	// place its two halves part at. lows and highs are a word's place and its bits, a branch's halves, or the two sets that
-	// a union joins; places is the place of one word of the set, and made what the entry comes to: how many numbers it holds, or
-	// the set that a union is. Entry 0 is the empty set, and a set's name is its entry's number.
+	// By entry, its level: 0 for a word, unionLevel for the union of two sets, commonLevel for what two sets have in common,
+	// rangeLevel for the numbers from one up to another, and for a branch how many low bits of a word's
+	// place its two halves part at. lows and highs are a word's place and its bits, a branch's halves, the two sets that
+	// a union or what is common comes from, or the ends of a range; places is the place of one word of the set, and made what the entry comes to: how many numbers it holds, or
+	// the set that the others stand for. Entry 0 is the empty set, and a set's name is its entry's number.
 	var levels as project.CountList
 	var lows as project.CountList
 	var highs as project.CountList
@@ -80,7 +81,7 @@ type SharedSets
 	function plus(mutates self, set Count, number Count) returns Count
 		if flat then return set or wordBit(number)
 		if self.holds(set, number: number) then return set
-		return self.joined(set, b: self.wordOf(number / wordNumbers, bits: wordBit(number)))
+		return self.joined(set, b: self.wordOf(number / wordNumbers, bits: wordBit(number)), both: false)
 	end 'plus'
 
 	function minus(mutates self, set Count, number Count) returns Count
@@ -102,35 +103,88 @@ type SharedSets
 	end 'without'
 
 	function union(mutates self, a Count, b Count) returns Count
-		return a or b if flat else self.joined(a, b: b)
+		return a or b if flat else self.joined(a, b: b, both: false)
 	end 'union'
 
-	function joined(mutates self, a Count, b Count) returns Count
-		if a == b or b == emptySet then return a
-		if a == emptySet then return b
+	// common is the numbers that both a and b hold.
+	function common(mutates self, a Count, b Count) returns Count
+		return a and b if flat else self.joined(a, b: b, both: true)
+	end 'common'
+
+	// joined is the numbers that one of a and b holds, or, where both says so, that each does.
+	function joined(mutates self, a Count, b Count, both bool) returns Count
+		if a == b then return a
+		if a == emptySet or b == emptySet then return emptySet if both else maxOf(a, b: b)
 		steps = table.successor(steps)
-		if self.levelAt(a) < self.levelAt(b) then return self.joined(b, b: a)
+		if self.levelAt(a) < self.levelAt(b) then return self.joined(b, b: a, both: both)
 		let level = self.levelAt(a)
 		let place = self.placeAt(b)
-		if self.parts(a, place: place) then return self.branchOf(a, b: b)
-		if level == 0 then return self.wordOf(place, bits: table.itemAt(highs, at: a) or table.itemAt(highs, at: b))
+		if self.parts(a, place: place) then return emptySet if both else self.branchOf(a, b: b)
+		if level == 0 'word'
+			let bits = table.itemAt(highs, at: a)
+			let others = table.itemAt(highs, at: b)
+			return self.wordOf(place, bits: bits and others if both else bits or others)
+		end 'word'
 		if level > self.levelAt(b) 'within'
 			let half = self.halfToward(a, place: place)
+			let whole = self.joined(half, b: b, both: both)
+			if both then return whole
 			let low = table.itemAt(lows, at: a)
 			let other = table.itemAt(highs, at: a) if half == low else low
-			let whole = self.joined(half, b: b)
 			return a if whole == half else self.branchOf(whole, b: other)
 		end 'within'
+		let kind = commonLevel if both else unionLevel
 		let first = a if a < b else b
 		let second = b if a < b else a
-		let known = self.entryIn(self.slotFor(unionLevel, low: first, high: second))
+		let known = self.entryIn(self.slotFor(kind, low: first, high: second))
 		if known != 0 then return table.itemAt(made, at: known)
-		let low = self.joined(table.itemAt(lows, at: a), b: table.itemAt(lows, at: b))
-		let high = self.joined(table.itemAt(highs, at: a), b: table.itemAt(highs, at: b))
+		let low = self.joined(table.itemAt(lows, at: a), b: table.itemAt(lows, at: b), both: both)
+		let high = self.joined(table.itemAt(highs, at: a), b: table.itemAt(highs, at: b), both: both)
 		let whole = self.branchOf(low, b: high)
-		_ = self.enter(self.slotFor(unionLevel, low: first, high: second), level: unionLevel, low: first, high: second, place: 0, value: whole)
+		_ = self.enter(self.slotFor(kind, low: first, high: second), level: kind, low: first, high: second, place: 0, value: whole)
 		return whole
 	end 'joined'
+
+	// withRange is set with the numbers from from up to past in it, and withoutRange set with them out.
+	function withRange(mutates self, set Count, from Count, past Count) returns Count
+		if from >= past then return set
+		return set or rangeBits(0, from: from, past: past) if flat else self.joined(set, b: self.range(from, past: past), both: false)
+	end 'withRange'
+
+	function withoutRange(mutates self, set Count, from Count, past Count) returns Count
+		if from >= past then return set
+		return set and not rangeBits(0, from: from, past: past) if flat else self.outside(set, from: from, past: past)
+	end 'withoutRange'
+
+	// range is the numbers from from up to past, whose words are put together once.
+	function range(mutates self, from Count, past Count) returns Count
+		let known = self.entryIn(self.slotFor(rangeLevel, low: from, high: past))
+		if known != 0 then return table.itemAt(made, at: known)
+		var set = emptySet
+		for place in from / wordNumbers to table.predecessor(past) / wordNumbers 'words'
+			steps = table.successor(steps)
+			set = self.joined(set, b: self.wordOf(place, bits: rangeBits(place, from: from, past: past)), both: false)
+		end 'words'
+		_ = self.enter(self.slotFor(rangeLevel, low: from, high: past), level: rangeLevel, low: from, high: past, place: 0, value: set)
+		return set
+	end 'range'
+
+	// outside is the numbers of set that are below from or at least past.
+	function outside(mutates self, set Count, from Count, past Count) returns Count
+		if set == emptySet then return set
+		let level = self.levelAt(set)
+		let place = self.placeAt(set)
+		let span = placesUnder(level)
+		let first = place and not span
+		let last = place or span
+		if last < from / wordNumbers or first > table.predecessor(past) / wordNumbers then return set
+		steps = table.successor(steps)
+		if level == 0 then return self.wordOf(place, bits: table.itemAt(highs, at: set) and not rangeBits(place, from: from, past: past))
+		if first > from / wordNumbers and last < table.predecessor(past) / wordNumbers then return emptySet
+		let low = self.outside(table.itemAt(lows, at: set), from: from, past: past)
+		let high = self.outside(table.itemAt(highs, at: set), from: from, past: past)
+		return self.branchOf(low, b: high)
+	end 'outside'
 
 	// wordOf is the set of the numbers whose bits the word at place has.
 	function wordOf(mutates self, place Count, bits Count) returns Count
@@ -223,6 +277,48 @@ type SharedSets
 		end 'entries'
 	end 'grow'
 
+	// firstFrom is the least number of set that is at least from, or noNumber where there is none.
+	function firstFrom(set Count, from Count) returns Count
+		if flat 'word'
+			let left = set and not rangeBits(0, from: 0, past: from)
+			return noNumber if left == 0 else leastBit(left)
+		end 'word'
+		if set == emptySet then return noNumber
+		let place = from / wordNumbers
+		let level = self.levelAt(set)
+		if self.parts(set, place: place) then return self.leastOf(set) if self.placeAt(set) > place else noNumber
+		if level == 0 'last'
+			let left = table.itemAt(highs, at: set) and not rangeBits(place, from: 0, past: from)
+			return noNumber if left == 0 else self.leastIn(place, bits: left)
+		end 'last'
+		let low = table.itemAt(lows, at: set)
+		let high = table.itemAt(highs, at: set)
+		if self.halfToward(set, place: place) == high then return self.firstFrom(high, from: from)
+		let found = self.firstFrom(low, from: from)
+		return self.leastOf(high) if found == noNumber else found
+	end 'firstFrom'
+
+	// leastOf is the least number of set, which holds one.
+	function leastOf(set Count) returns Count
+		var at = set
+		while self.levelAt(at) > 0 'down'
+			at = table.itemAt(lows, at: at)
+		end 'down'
+		return self.leastIn(self.placeAt(at), bits: table.itemAt(highs, at: at))
+	end 'leastOf'
+
+	function leastIn(place Count, bits Count) returns Count
+		return addCounts(try place * wordNumbers otherwise panic("backend: a number past a count"), b: leastBit(bits))
+	end 'leastIn'
+
+	// changes lists the numbers that next holds and set does not (gained) and those that set holds and next does not (lost).
+	function changes(mutates self, set Count, next Count, mutates gained project.CountList, mutates lost project.CountList)
+		gained.clear()
+		lost.clear()
+		self.listNew(next, b: next, old: set, out: gained)
+		self.listNew(set, b: set, old: next, out: lost)
+	end 'changes'
+
 	// list adds the numbers that a and b both hold to out, in ascending order.
 	function list(a Count, b Count, mutates out project.CountList)
 		if flat 'word'
@@ -274,13 +370,42 @@ end 'SharedSets'
 // unionLevel is the level of an entry that is the union of two sets, past every branch's.
 let unionLevel = 64 as Count
 
+// commonLevel is the level of an entry that is what two sets have in common, and rangeLevel of one that is a range of numbers.
+let commonLevel = 65 as Count
+
+let rangeLevel = 66 as Count
+
+// noNumber is past every number of a set.
+let noNumber = 18446744073709551615 as Count
+
+// placesUnder is the low bits of a place that differ within what an entry of level spans.
+function placesUnder(level Count) returns Count
+	return (((1 as RegMask) shl level) - 1) as Count
+end 'placesUnder'
+
+// rangeBits is the bits of the word at place that stand for the numbers from from up to past.
+function rangeBits(place Count, from Count, past Count) returns Count
+	return (bitsBelow(place, past: past) and not bitsBelow(place, past: from)) as Count
+end 'rangeBits'
+
+function bitsBelow(place Count, past Count) returns RegMask
+	let last = past / wordNumbers
+	if place < last then return everyBit
+	return wordBit(past) as RegMask - 1 if place == last else 0 as RegMask
+end 'bitsBelow'
+
+let everyBit = 0xFFFFFFFFFFFFFFFF as RegMask
+
+// leastBit is the place of the lowest bit of word that is set: the bits below it count it.
+function leastBit(word Count) returns Count
+	return maskCount((table.predecessor(word) and not word) as RegMask)
+end 'leastBit'
+
 // pushBits adds base plus the place of each bit of word that is set to out.
 function pushBits(word Count, base Count, mutates out project.CountList)
 	var rest = word
 	while rest != 0 'bits'
-		// The bits below the lowest one that is set count its place.
-		let below = (rest - 1) and not rest
-		out.push(addCounts(base, b: maskCount(below as RegMask)))
+		out.push(addCounts(base, b: leastBit(rest)))
 		rest = rest and (rest - 1)
 	end 'bits'
 end 'pushBits'

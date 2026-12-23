@@ -104,7 +104,7 @@ test 'the harvest describes a value that several bindings name once'
 	let names = sharedNames as Count
 	let blocks = names * 2 + 1
 	let bound = (names + blocks) * 2
-	let records = sel.harvest.outBinding.count()
+	let records = sel.harvest.words.outBinding.count()
 	if records > bound then panic("the harvest made {records} records of one value that {names} bindings name over {blocks} blocks, more than {bound}: it describes the value again for each binding")
 	// The records of one name are consecutive, in the order of the code.
 	var starts = project.CountList.create(0)
@@ -133,9 +133,9 @@ let oneDefinitionStretches = 2 as Count
 // reach keeps that as one stretch of the dominator tree, whatever the number of blocks, and expands it where it is used.
 test 'the reach of a binding given a constant once does not grow with the blocks it covers'
 	let sel = diamondHarvest("constant", value: DiamondValue.constant, bindings: 1, diamonds: sharedNames)
-	let stretches = sel.harvest.reachBinding.count()
+	let stretches = addCounts(sel.harvest.reach.partPair.count(), b: sel.harvest.reach.stretches.members.count())
 	if stretches == 0 or stretches > oneDefinitionStretches then panic("the reach of d0, defined once over {sharedNames * 2 + 1} blocks, keeps {stretches} stretches, not 1 to {oneDefinitionStretches}")
-	if sel.harvest.reachKey.count() == 0 then panic("d0's reach places no code")
+	if sel.harvest.reach.placedStart.count() == 0 then panic("d0's reach places no code")
 end 'the reach of a binding given a constant once does not grow with the blocks it covers'
 
 // recordsOf is each record of the name of the kind in the unit, in the unit's order.
@@ -902,19 +902,99 @@ function straightHarvest(n SharedNames) returns Selector
 	return harvested(c.p, f: c.b.f, symbol: "straight")
 end 'straightHarvest'
 
-// expectLinear holds large, the steps of what over twice as much as small's, to about twice small.
+// expectLinear holds large, the steps of what over twice as much as small's, to about twice small, with room for a logarithm.
 function expectLinear(what String, small Count, large Count)
 	if small == 0 then panic("{what} took no steps")
-	if large > try small * 5 / 2 otherwise panic("steps past a count") then panic("{what} took {large} steps against {small} over half as much")
+	if large > try small * 3 otherwise panic("steps past a count") then panic("{what} took {large} steps against {small} over half as much")
 end 'expectLinear'
 
 test 'a block is swept once for a name given many values'
-	let small = straightHarvest(givenTimes).harvest.sweepSteps
-	let large = straightHarvest(givenTimes * 2).harvest.sweepSteps
+	let small = straightHarvest(givenTimes).harvest.words.steps
+	let large = straightHarvest(givenTimes * 2).harvest.words.steps
 	if small < givenTimes as Count then panic("{givenTimes} values of one name took {small} steps")
 	expectLinear("the sweep", small: small, large: large)
 end 'a block is swept once for a name given many values'
 
 test 'a binding is walked past no end of a scope but the one that ends it'
-	expectLinear("the walk of events", small: straightHarvest(givenTimes).harvest.walkSteps, large: straightHarvest(givenTimes * 2).harvest.walkSteps)
+	expectLinear("the walk of events", small: straightHarvest(givenTimes).harvest.reach.steps, large: straightHarvest(givenTimes * 2).harvest.reach.steps)
 end 'a binding is walked past no end of a scope but the one that ends it'
+
+// crossedDiamonds is how many diamonds of blocks a case has, and how many named values live across all of them, far more
+// than there are registers, and than one word of a set holds, over which sets are trees.
+let crossedDiamonds = 120 as SharedNames
+
+// describingSteps is what the harvest read to describe the function: the events of the bindings and the edges that carry
+// their values, what the sets by block differ in, and the pieces and the runs of the words.
+function describingSteps(sel Selector) returns Count
+	return addCounts(addCounts(sel.harvest.pool.steps, b: sel.harvest.reach.steps), b: addCounts(sel.harvest.words.steps, b: sel.harvest.places.stRoot.count()))
+end 'describingSteps'
+
+// crossingSteps is describingSteps of a function of n values, each a local's, that are made before n diamonds of blocks and
+// read after them.
+function crossingSteps(n SharedNames) returns Count
+	var c = HeldCase.start("crossed", first: "x")
+	var values = ir.RegList.create(0)
+	for i in 0 upto n as Count 'made'
+		let limit = c.b.constant(i as ir.Word)
+		let made = c.b.cmp(ir.CmpOp.cmpLe, left: c.v, right: limit, unsigned: false)
+		let binding = ir.declaredLocal(c.b.f, name: "v{i}", slot: ir.noBinding)
+		ir.holdIn(c.b.f, binding: binding, r: made, block: 0, offset: c.b.f.instrs.count())
+		values.push(made)
+	end 'made'
+	for d in 0 upto n as Count 'diamonds'
+		diamond(c.b, v: c.v, bound: d as ir.Word, index: d as SharedNames, span: c.span)
+	end 'diamonds'
+	var all = c.v
+	for value in values 'read'
+		all = c.b.cmp(ir.CmpOp.cmpEq, left: all, right: value, unsigned: false)
+	end 'read'
+	spannedReturn(c.b, r: all, span: c.span)
+	let sel = harvested(c.p, f: c.b.f, symbol: "crossed")
+	var spilled = 0 as Count
+	for i in 0 upto n as Count 'shown'
+		if recordsOf(sel, name: "v{i}", kind: mxdbg.MxdbgLocKind.stackSlot).count() > 0 then spilled = table.successor(spilled)
+	end 'shown'
+	if spilled < n as Count / 2 then panic("of {n} values live across the blocks, {spilled} are ever in a slot")
+	return describingSteps(sel)
+end 'crossingSteps'
+
+// The values are live into every block, n times n of them, but what a block's start differs in from the one before is few:
+// twice as many values and blocks take little more than twice the steps, and would take four times as many read by block.
+test 'values live across many blocks are described without reading each at every block'
+	expectLinear("describing the values across the blocks", small: crossingSteps(crossedDiamonds), large: crossingSteps(crossedDiamonds * 2))
+end 'values live across many blocks are described without reading each at every block'
+
+// checkedAdds is how many checks, each with an exit of its own from the middle of the block, a case has, and how many locals
+// that hold a constant from between two of them on.
+let checkedAdds = 100 as SharedNames
+
+// constantSteps is describingSteps of a function of one block and the exits of its n checked adds.
+function constantSteps(n SharedNames) returns Count
+	var p = ir.irProject()
+	var decl as ast.FuncID
+	var span as ir.Word
+	var b = blocksBuilder(p, name: "checked", params: 1, decl: decl, span: span)
+	var bp = ir.BpFn.of(b, decl: decl)
+	let entry = bp.block()
+	let v = bp.loadedParam(entry, param: 0)
+	var sum = v
+	for i in 0 upto n as Count 'adds'
+		let made = bp.konst(entry, value: i as ir.Word)
+		let binding = ir.declaredLocal(bp.b.f, name: "c{i}", slot: ir.noBinding)
+		let offset = bp.b.sizeOf(entry)
+		ir.holdIn(bp.b.f, binding: binding, r: made, block: ir.blockIndex(entry), offset: offset)
+		let fails = bp.block()
+		bp.b.terminate(fails, t: ir.newTrap())
+		sum = bp.bin(entry, op: ir.BinOp.binAdd, left: sum, right: v, fail: fails)
+	end 'adds'
+	bp.b.terminate(entry, t: ir.newRet(sum))
+	let f = bp.b.finish()
+	let sel = harvested(p, f: f, symbol: "checked")
+	if recordsOf(sel, name: "c0", kind: mxdbg.MxdbgLocKind.constant).count() == 0 then panic("c0 is not shown with its constant")
+	return describingSteps(sel)
+end 'constantSteps'
+
+// A constant needs no place, so each local holds its own past every later check, n times n of them.
+test 'constants past many checks are described without reading each at every exit'
+	expectLinear("describing the constants past the checks", small: constantSteps(checkedAdds), large: constantSteps(checkedAdds * 2))
+end 'constants past many checks are described without reading each at every exit'
