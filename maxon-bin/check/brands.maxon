@@ -187,12 +187,41 @@ end 'seenBrand'
 // composedSeenBrand is seenBrand of a member that may be a tuple or a promise, whose brand is that of its parts.
 function composedSeenBrand(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.Brand, owner ast.Brand) returns ast.Brand
 	if not isPartedType(p, ms: ms, t: t) then return seenBrand(p, ms: ms, t: t, declared: declared, owner: owner)
-	// Parts written out may hold members of the instance, which a typealias of a tuple or a promise does not.
-	if declared != ast.noBrand and not ast.isPartsBrand(declared) then return declared
+	if isWholeBrand(declared) then return declared
 	let through = seenInstance(p, ms: ms, t: t, owner: owner)
 	if not through.isSome() then return declared
-	return partsThrough(p, ms: ms, t: t, declared: declared, instance: through.unwrap())
+	var known = SeenParts.new()
+	return partsThrough(p, ms: ms, t: t, declared: declared, instance: through.unwrap(), known: known)
 end 'composedSeenBrand'
+
+// KnownParts is what a walk of the parts of a type found of each type and brand of a part it has met, so that a type which
+// names a part many times has it walked once.
+type KnownParts uses V
+	var types as ast.TypeIDList
+	var brands as ast.BrandColumn
+	var found as Array with V
+
+	static function new() returns Self
+		return Self{types: ast.TypeIDList.create(0), brands: ast.BrandColumn.create(0), found: Array.create(0)}
+	end 'new'
+
+	function placeOf(t ast.TypeID, b ast.Brand) returns Option with Count
+		for i in 0 upto types.count() 'known'
+			if types.get(i) == t and (try brands.get(i) otherwise panic("brands: index out of range")) == b then return Option.some(i as Count)
+		end 'known'
+		return Option.none
+	end 'placeOf'
+
+	function add(mutates self, t ast.TypeID, b ast.Brand, consumes held V)
+		types.push(t)
+		brands.push(b)
+		found.push(held)
+	end 'add'
+end 'KnownParts'
+
+typealias SeenParts = KnownParts with ast.Brand
+
+typealias NamedParts = KnownParts with Count
 
 // seenInstance is the typealias of the instance that a member of type t is seen through from a value of brand owner: none
 // where the owner names no instance, as a brand of parts and no brand do.
@@ -225,19 +254,40 @@ function isParamHolder(p ast.Project, ms ast.ModuleState, holder ast.TypeID, tar
 end 'isParamHolder'
 
 // partsThrough is the brand of the parts of the tuple or promise t, each seen through the typealias of brand instance, where
-// that differs from what the declaration writes, declared.
-function partsThrough(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.Brand, instance ast.Brand) returns ast.Brand
+// that differs from what the declaration writes, declared. known holds the parts that
+// the walk has seen.
+function partsThrough(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.Brand, instance ast.Brand, mutates known SeenParts) returns ast.Brand
 	var parts = ast.BrandColumn.create(0)
 	var changed = false
 	for i in 0 upto partTypeCount(p, ms: ms, t: t) 'parts'
 		let was = declaredPartBrand(p, ms: ms, b: declared, index: i)
-		let now = composedSeenBrand(p, ms: ms, t: partType(p, ms: ms, t: t, index: i), declared: was, owner: instance)
+		let now = seenPartThrough(p, ms: ms, t: partType(p, ms: ms, t: t, index: i), declared: was, instance: instance, known: known)
 		if now != was then changed = true
 		parts.push(now)
 	end 'parts'
 	if not changed then return declared
 	return ast.partsBrandOf(ms.module, node: ms.tables.composeParts(parts))
 end 'partsThrough'
+
+// seenPartThrough is composedSeenBrand of a part of type t in a walk of the parts that the typealias of brand instance is
+// seen through to (partsThrough).
+function seenPartThrough(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.Brand, instance ast.Brand, mutates known SeenParts) returns ast.Brand
+	if not isPartedType(p, ms: ms, t: t) then return seenBrand(p, ms: ms, t: t, declared: declared, owner: instance)
+	if isWholeBrand(declared) then return declared
+	match known.placeOf(t, b: declared) 'known'
+		some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
+		none then break
+	end 'known'
+	let seen = partsThrough(p, ms: ms, t: t, declared: declared, instance: instance, known: known)
+	known.add(t, b: declared, held: seen)
+	return seen
+end 'seenPartThrough'
+
+// isWholeBrand is whether a tuple or a promise declared with the brand declared is that brand through any instance: parts
+// written out may hold members of the instance, which a typealias of a tuple or a promise does not.
+function isWholeBrand(declared ast.Brand) returns bool
+	return declared != ast.noBrand and not ast.isPartsBrand(declared)
+end 'isWholeBrand'
 
 // recordUseBrand records, at the call or the field read e of the type t, the brand of the parts that it composes of a tuple
 // or a promise member seen through an instance, which brandOf reads. It is written where the node is typed.
@@ -773,13 +823,26 @@ end 'constantBrand'
 // keptBrand is the brand b as it is read after the check of its expression, from any module: that of a tuple literal,
 // whose items' brands that check alone knows, is composed of them in the module's tables.
 function keptBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b ast.Brand) returns ast.Brand
+	var known = SeenParts.new()
+	return keptItemBrand(c, p: p, ms: ms, b: b, known: known)
+end 'keptBrand'
+
+// keptItemBrand is keptBrand of an item. known holds the brand that each literal met is kept as, which its brand
+// alone names, so none is asked of a type.
+function keptItemBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b ast.Brand, mutates known SeenParts) returns ast.Brand
 	if not isLiteralBrand(c, ms: ms, b: b) then return b
+	match known.placeOf(ast.noType, b: b) 'known'
+		some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
+		none then break
+	end 'known'
 	var parts = ast.BrandColumn.create(0)
 	for i in 0 upto partCount(p, ms: ms, b: b) 'items'
-		parts.push(keptBrand(c, p: p, ms: ms, b: partBrandAt(c, p: p, ms: ms, b: b, index: i)))
+		parts.push(keptItemBrand(c, p: p, ms: ms, b: partBrandAt(c, p: p, ms: ms, b: b, index: i), known: known))
 	end 'items'
-	return ast.partsBrandOf(ms.module, node: ms.tables.composeParts(parts))
-end 'keptBrand'
+	let kept = ast.partsBrandOf(ms.module, node: ms.tables.composeParts(parts))
+	known.add(ast.noType, b: b, held: kept)
+	return kept
+end 'keptItemBrand'
 
 // typeNameBrand is the brand of the typealias that the name at node names, as the base of a static call or of a `from`.
 function typeNameBrand(p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.Brand
@@ -1061,18 +1124,30 @@ end 'brandedTypeName'
 
 // namedTypePart is the type t of a value or place of brand b as a part of the words of a message, named as nameOfType names it.
 function namedTypePart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, t ast.TypeID, b ast.Brand = ast.noBrand, q ast.Qualifiers = ast.Qualifiers.none()) returns Count
+	var known = NamedParts.new()
+	return namedItemPart(p, ms: ms, words: words, t: t, b: b, q: q, known: known)
+end 'namedTypePart'
+
+// namedItemPart is namedTypePart of a part. known holds the places in words of the parts named.
+function namedItemPart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, t ast.TypeID, b ast.Brand, q ast.Qualifiers, mutates known NamedParts) returns Count
 	if isNamedByBrand(p, ms: ms, t: t, b: b) 'branded'
 		if not ast.isPartsBrand(b) then return words.words(brandName(p, ms: ms, b: b, t: t, q: q))
+		match known.placeOf(t, b: b) 'known'
+			some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
+			none then break
+		end 'known'
 		var items = ast.PartPlaces.create(0)
 		for i in 0 upto namedPartCount(p, ms: ms, t: t) 'items'
-			items.push(namedTypePart(p, ms: ms, words: words, t: partType(p, ms: ms, t: t, index: i), b: declaredPartBrand(p, ms: ms, b: b, index: i), q: q))
+			items.push(namedItemPart(p, ms: ms, words: words, t: partType(p, ms: ms, t: t, index: i), b: declaredPartBrand(p, ms: ms, b: b, index: i), q: q, known: known))
 		end 'items'
-		return partsWords(p, ms: ms, words: words, t: t, parts: items)
+		let named = partsWords(p, ms: ms, words: words, t: t, parts: items)
+		known.add(t, b: b, held: named)
+		return named
 	end 'branded'
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt then return words.words(ast.Primitive.integer.word())
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return words.words(ast.Primitive.floating.word())
 	return t as Count
-end 'namedTypePart'
+end 'namedItemPart'
 
 // namedPartCount is how many parts of the type t a message writes: all of them but the error of a promise that has none.
 function namedPartCount(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
