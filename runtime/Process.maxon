@@ -206,10 +206,11 @@ end 'endHold'
 	let foundEntryBytes = 72 as Count
 
 	// What an end does with a member. A live run's reaper of this process, whose run's answer is its relay's, is passed: never stopped,
-	// killed, waited for or reported (walkRound). On Linux a run's reaper whose program has ended is ending its run's tree, and an end
+	// killed, waited for or reported (walkRound); so is the reaper of the run whose child is the root of an open tree's end (endRooted).
+	// On Linux a run's reaper whose program has ended is ending its run's tree, and an end
 	// that meets one awaits its exit instead (adoptChild), so that what it reports does not depend on how far that end got. Any other
 	// run's reaper is ended as any member and never reported: the report names the processes the tree started, never a reaper. The
-	// root of a Linux end that is a reaper or WSL's launcher holds the reaper's role too (endBelow), which marks the reapers among its
+	// root of a Linux end that is a reaper or WSL's launcher holds the reaper's role too (endRooted), which marks the reapers among its
 	// children as orphans.
 	let roleEnded = 0 as Count
 
@@ -1865,7 +1866,7 @@ end 'endHold'
 		let decimalDigitsMax = 10 as Count
 
 		// The words of a process that hostListProcesses lists, and that a walk names as a child: its id, its parent's, its group's, set
-		// where it has ended, set where it leads a session, as a detached child does, and the length of its name and the name, at most
+		// where it has ended, its session's, and the length of its name and the name, at most
 		// foundNameBytes of it.
 		let listedPidOffset = 0 as Count
 
@@ -1875,7 +1876,7 @@ end 'endHold'
 
 		let listedEndedOffset = 24 as Count
 
-		let listedLeaderOffset = 32 as Count
+		let listedSessionOffset = 32 as Count
 
 		let listedNameLengthOffset = 40 as Count
 
@@ -1888,14 +1889,14 @@ end 'endHold'
 		end 'listedAt'
 
 		// listedPut writes the words of a listed process at an index of the table.
-		function listedPut(table Count, index Count, pid Count, parent Count, group Count, ended bool, leader bool, name Count, nameLength Count)
+		function listedPut(table Count, index Count, pid Count, parent Count, group Count, ended bool, session Count, name Count, nameLength Count)
 			let listed = listedAt(table, index: index)
 			let kept = nameLength if nameLength < foundNameBytes else foundNameBytes
 			__Raw.storeWord(listed, offset: listedPidOffset, value: pid)
 			__Raw.storeWord(listed, offset: listedParentOffset, value: parent)
 			__Raw.storeWord(listed, offset: listedGroupOffset, value: group)
 			__Raw.storeWord(listed, offset: listedEndedOffset, value: 1 if ended else 0)
-			__Raw.storeWord(listed, offset: listedLeaderOffset, value: 1 if leader else 0)
+			__Raw.storeWord(listed, offset: listedSessionOffset, value: session)
 			__Raw.storeWord(listed, offset: listedNameLengthOffset, value: kept)
 			copyBytes(name, target: __Raw.wrappingAdd(listed, right: listedNameOffset), count: kept)
 		end 'listedPut'
@@ -1925,12 +1926,15 @@ end 'endHold'
 		let walkEndedOffset = 56 as Count
 
 		// The words of an end's walk (endWalk), 0 in one that is no end's: when it started (monotonicNanos), from which its account's
-		// times count, how long its confirmations of stops may still look (stopConfirmShare), and the account (accountBytes).
+		// times count, how long its confirmations of stops may still look (stopConfirmShare), the session of the root of a tree that leaves
+		// other sessions (endRooted), and the account (accountBytes).
 		let walkBeganOffset = 64 as Count
 
 		let walkConfirmLeftOffset = 72 as Count
 
-		let walkAccountOffset = 80 as Count
+		let walkSessionOffset = 80 as Count
+
+		let walkAccountOffset = 88 as Count
 
 		let walkBytes = (walkAccountOffset + accountBytes) as Count
 
@@ -1993,9 +1997,9 @@ end 'endHold'
 		end 'idsWithWord'
 
 		// candidatesPut adds a listed process to a list of candidates, and gives the list, moved where it grew.
-		function candidatesPut(list Count, pid Count, parent Count, group Count, ended bool, leader bool, name Count, nameLength Count) returns Count
+		function candidatesPut(list Count, pid Count, parent Count, group Count, ended bool, session Count, name Count, nameLength Count) returns Count
 			let grown = idsGrown(list, each: listedBytes)
-			listedPut(idsAt(grown, index: 0, each: listedBytes), index: __Raw.wrappingSub(idsCount(grown), right: 1), pid: pid, parent: parent, group: group, ended: ended, leader: leader, name: name, nameLength: nameLength)
+			listedPut(idsAt(grown, index: 0, each: listedBytes), index: __Raw.wrappingSub(idsCount(grown), right: 1), pid: pid, parent: parent, group: group, ended: ended, session: session, name: name, nameLength: nameLength)
 			return grown
 		end 'candidatesPut'
 
@@ -2654,11 +2658,12 @@ end 'endHold'
 		// the tree only through the process that had it), -2 where the root's stop was refused (nothing was touched) or -3. The root is
 		// stopped first, by its identity, so that it starts no other process, and its stop is confirmed as each member's is, so
 		// that a fork it was making is done before the first round; each process of the tree is found and stopped, each by the identity
-		// it was opened with and by the host's rule of membership (endRound: on Linux each process below it that leads no session, on
+		// it was opened with and by the host's rule of membership (endRound: on Linux each process below it but those of other sessions
+		// (leavesTree), and, for the child of a run, the orphans of its session that the run's reaper holds (endRooted), on
 		// macOS each live member of the group the root leads while the root holds it, or, for the child of a run of this process's, its
 		// run's group through the run's anchor while it is unreaped: heldGroupsOf), then they are killed newest first, the root last with the group it leads, and waited for, all
 		// within treeEndMostMs (endWalked). On Linux a process whose parent had ended
-		// before the end began is not linked to the root (its parent is init's now), and a session leader is not ended: the departure that
+		// before the end began is not linked to a root that no reaper holds (its parent is init's now): the departure that
 		// the README states. The windows that remain are the host's: a signal by id where there is no pidfd (Linux without one, and macOS:
 		// microseconds after the identity was read), and the group's kill of the root's own id.
 		function hostEndOpenTree(record Count) returns Count
@@ -2680,22 +2685,44 @@ end 'endHold'
 		// else on a thread of its own: WSL's launcher, which has no scheduler), the root killed too where killRoot, stores at two addresses
 		// the end's verdict (endVerdict) and the id of the first process that ran on, and gives the list of what it found, which the caller
 		// releases (foundRelease). A root that its caller stopped (endStop) has its stop confirmed first, as each member's is, so that a
-		// fork it was making is done before the first round. On Linux a root that is a run's reaper or WSL's launcher (startsNoRun) holds
-		// the reaper's role, so that the reapers among its children are known for orphans (adoptChild).
+		// fork it was making is done before the first round.
 		function endBelow(record Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, verdictAddress Count, unendedAddress Count) returns Count
 			let pid = wordAt(record, offset: openPidOffset)
 			let walk = endWalk(pid, deadline: deadline)
 			if __Raw.loadAcquire(record, offset: openStoppedOffset) != unset then _ = confirmStopped(record, walk: walk, greenThread: greenThread)
 			let root = record if killRoot else noMember
-			let rooted = foundNew(pid, record: record)
-			#if os(Linux)
-				if startsNoRun(pid) then __Raw.storeWord(foundEntry(rooted, index: 0), offset: foundRoleOffset, value: roleUnreported)
-			#endif
-			let found = endWalked(0, walk: walk, found: rooted, leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, verdictAddress: verdictAddress, unendedAddress: unendedAddress)
+			let found = endWalked(0, walk: walk, found: endRooted(record, walk: walk, leavers: leavers), leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, verdictAddress: verdictAddress, unendedAddress: unendedAddress)
 			walkRecord(walk)
 			walkRelease(walk)
 			return found
 		end 'endBelow'
+
+		// endRooted is the list that an end of the tree of the open process of a record begins with. On Linux a root that is a run's reaper or
+		// WSL's launcher holds the reaper's role, and the root of a tree that leaves other sessions has its session kept in the walk, and
+		// after it, where it is a run's child (isRunChild), the run's reaper as an entry that the end passes through: every other child of the
+		// reaper is an orphan of the root's tree.
+		function endRooted(record Count, walk Count, leavers bool) returns Count
+			let pid = wordAt(record, offset: openPidOffset)
+			let rooted = foundNew(pid, record: record)
+			#if os(Linux)
+				if startsNoRun(pid) then __Raw.storeWord(foundEntry(rooted, index: 0), offset: foundRoleOffset, value: roleUnreported)
+				if not leavers then return rooted
+				let scratch = allocUncounted(statScratchBytes)
+				let read = statRead(pid, scratch: scratch)
+				let numbers = fieldAt(scratch, offset: detailsStatBytes)
+				let known = statHas(read, wanted: statBitParent or statBitSession)
+				let parent = __Raw.loadWord(numbers, offset: statParentOffset)
+				if known then __Raw.storeWord(walk, offset: walkSessionOffset, value: __Raw.loadWord(numbers, offset: statSessionOffset))
+				freeUncounted(scratch)
+				if not known or not isRunChild(pid, parent: parent) then return rooted
+				var refused = 0 as Count
+				let holder = memberOpen(parent, answerAddress: __Raw.addressOf(refused))
+				if holder == noMember then return rooted
+				if memberOf(record, parent: holder) then return foundAdded(rooted, member: holder, role: rolePassed, name: 0, nameLength: 0)
+				memberRelease(holder)
+			#endif
+			return rooted
+		end 'endRooted'
 
 		// cLengthWithin is the length of the zero-terminated text at an address, at most a number of bytes.
 		function cLengthWithin(address Count, most Count) returns Count
@@ -2775,7 +2802,7 @@ end 'endHold'
 		// walkRound adds to the list each live process that is a child of a member the list holds, stopped, from the first member down, so
 		// that a member it adds is walked in the same round, and gives the list; this process is never one, and a live run's reaper that the
 		// tracking holds (runReaperHeld) is a member that is never stopped, so the end passes through it to what is below. The end of a
-		// tree (leavers) leaves a process that leads a session of its own, as a detached child does, and what is below it, and skips one it cannot open;
+		// tree (leavers) leaves the processes of other sessions (leavesTree) and what is below them, and skips one it cannot open;
 		// the end of the descendants takes both, and a live process that it cannot open makes its listing incomplete (adoptChild). A process
 		// is a member only once it is open and is the child of a member that is alive (memberOf), so it is stopped by its identity. A listing
 		// that the host could not give is said at the address, and a listed child that had moved by its open (adoptChild), or that the
@@ -2805,7 +2832,7 @@ end 'endHold'
 					let pid = __Raw.loadWord(listed, offset: listedPidOffset)
 					_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
 					if endedAnew(walk, listed: listed) then __Raw.storeWord(movedAddress, offset: 0, value: set)
-					let left = leavers and __Raw.loadWord(listed, offset: listedLeaderOffset) != 0
+					let left = leavers and leavesTree(listed, orphan: passing, session: __Raw.loadWord(walk, offset: walkSessionOffset))
 					if pid == own or __Raw.loadWord(listed, offset: listedEndedOffset) != 0 or left or foundHas(list, pid: pid) then continue 'candidates'
 					let passed = reaperLive(tracking, pid: pid)
 					let before = foundCount(list)
@@ -2818,6 +2845,16 @@ end 'endHold'
 			walkRoundEnd(walk)
 			return list
 		end 'walkRound'
+
+		// leavesTree is whether the end of a tree of a session leaves a listed child of a member and what is below it: one that leads a
+		// session of its own, as a detached child does, but a run's reaper, which leads one while its run is of the tree (jobLeft); and an
+		// orphan of another session than the tree's, whose leader left the tree.
+		function leavesTree(listed Count, orphan bool, session Count) returns bool
+			let pid = __Raw.loadWord(listed, offset: listedPidOffset)
+			let its = __Raw.loadWord(listed, offset: listedSessionOffset)
+			if its == pid then return not runReaperOf(pid)
+			return orphan and its != session
+		end 'leavesTree'
 
 		// /proc/stat, whose first line is the processors' times since the machine started summed over them, in clock ticks:
 		// `cpu`, then user, nice, system, idle, iowait, irq, softirq and steal, and the guest times, which user and nice count
@@ -3359,11 +3396,11 @@ end 'endHold'
 			endHold(greenThread, hold: testHoldChildListed)
 			let read = statRead(pid, scratch: stat)
 			let numbers = fieldAt(stat, offset: detailsStatBytes)
-			if failed(read) and namesNoProcess(errnoOf(read)) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, leader: false, name: stat, nameLength: 0)
+			if failed(read) and namesNoProcess(errnoOf(read)) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, session: 0, name: stat, nameLength: 0)
 			if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
 			let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 			let nameStart = statNameStart(stat, close: close)
-			return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid, name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
+			return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 		end 'candidateOfStat'
 
 		// hostLeadsGroup is whether the process of an id leads a process group, as its stat says: its group is its id.
@@ -3417,7 +3454,7 @@ end 'endHold'
 								end 'full'
 								let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 								let nameStart = statNameStart(statBuffer, close: close)
-								listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid, name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
+								listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 								count = __Raw.wrappingAdd(count, right: 1)
 							end 'read'
 						end 'process'

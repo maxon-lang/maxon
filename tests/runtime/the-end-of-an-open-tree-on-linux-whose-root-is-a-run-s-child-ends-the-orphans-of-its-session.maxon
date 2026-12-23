@@ -1,0 +1,51 @@
+// The tree of a run's child, ended by an open process of it, holds what the child left running on Linux: a process whose parent has
+// ended is the run's reaper's, and is of the tree where it is of the child's session. The child is a shell that leaves a process in the
+// background by a parent that ends at once, and starts another below a process that leads a session of its own, which ends as well:
+// that one is no more of the tree than the leader was, and runs on.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the reaper of the run is the parent of both: true
+//> the end is complete: true
+//> the child has ended: true
+//> what the child left has ended: true
+//> what was started in another session has ended: false
+
+let leftLine = "left"
+
+let awayLine = "away"
+
+let script = "( \"$0\" await \"$1\" left & ) ; setsid sh -c '\"$0\" await \"$1\" away &' \"$0\" \"$1\"; exec sleep 600"
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let run = scriptRun(script, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let one = memberMet(rendezvous, step: "the first process that the child left")
+	let other = memberMet(rendezvous, step: "the second process that the child left")
+	let left = memberThatSaid(leftLine, one: one, other: other)
+	let away = memberThatSaid(awayLine, one: one, other: other)
+	let wait = runWaitOf(run)
+	let childOpen = opened(wordAt(wait, offset: waitPidOffset))
+	let leftOpen = opened(memberPid(left))
+	let awayOpen = opened(memberPid(away))
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	print("the reaper of the run is the parent of both: {parentOf(memberPid(left)) == reaper and parentOf(memberPid(away)) == reaper}\n")
+	print("the end is complete: {osProcessEndTree(childOpen) == 0}\n")
+	print("the child has ended: {openHasEnded(childOpen)}\n")
+	print("what the child left has ended: {openHasEnded(leftOpen)}\n")
+	print("what was started in another session has ended: {openHasEnded(awayOpen)}\n")
+	_ = signalProcess(memberPid(left), signal: killSignal)
+	_ = signalProcess(memberPid(away), signal: killSignal)
+	osProcessClose(awayOpen)
+	osProcessClose(leftOpen)
+	osProcessClose(childOpen)
+	memberLetGo(left)
+	memberLetGo(away)
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

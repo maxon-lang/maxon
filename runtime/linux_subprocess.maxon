@@ -18,9 +18,11 @@
 // or ends its side, which is how the run lets it go (letRunGo); the reaper answers each that comes after STATUS with REAPED.
 // A wait for the run's tree asks the reaper to say once no process of it runs (CHILDLESS, treeAwaited).
 // The run waits on the relay through the event queue, and ends the tree by walking it from the reaper (endTree). A detached child
-// has no reaper: it belongs to no run, and the clone executes it directly. A run's reaper and its child each lead a process group of
-// their own, and a detached child a session of its own (execChild); a child's standard input is the run's, none (the null device),
-// a file or a fourth pipe, and its output and error are pipes, the null device, files or the run's own (subprocess.maxon).
+// has no reaper: it belongs to no run, and the clone executes it directly. A run's child is born in the process group of the program
+// that starts it, as Go's os/exec leaves a child: it is of the program's terminal job, so it may read the terminal whenever the program
+// may and gets the signals of its keys. Its reaper leaves that job for a session of its own (serveRun), and a detached child leads one
+// (execChild). A child's standard input is the run's, none (the null device), a file or a fourth pipe, and its output and error are
+// pipes, the null device, files or the run's own (subprocess.maxon).
 
 #if os(Linux)
 	// What a run keeps from runSystemOffset on Linux: the status pipe as pipe2 writes it (the read end then the write end, 32 bits
@@ -39,12 +41,12 @@
 	// A struct sigaction that the child reads its own action of SIGHUP and SIGINT into (defaultActions).
 	let runFoundActionOffset = (runDefaultActionOffset + linuxSigactionBytes) as Count
 
-	// Whether the child leads a session of its own (a detached one) and not only a process group.
-	let runSessionOffset = (runFoundActionOffset + linuxSigactionBytes) as Count
+	// What the child of the clone leads (childLeadsNothing, childLeadsGroup, childLeadsSession).
+	let runLeadsOffset = (runFoundActionOffset + linuxSigactionBytes) as Count
 
 	// The open-file limit the child is given back before its execve, the scheduler's record of the one the process started with,
 	// or 0 where the process did not raise it (ulimit.maxon).
-	let runFileLimitOffset = (runSessionOffset + wordBytes) as Count
+	let runFileLimitOffset = (runLeadsOffset + wordBytes) as Count
 
 	// The id of the thread that makes the run's traced start, which seizes the child and is its tracer (tracedStart), or unset for a
 	// child not traced: the run's own, and its reaper's, whose reaped clone waits for that thread's trace before its execve
@@ -87,6 +89,14 @@
 
 	let launchReaped = 2 as Count
 
+	// A run's child and its reaper stay in the group of what clones them. The program of WSL's launcher leads a group, since the launcher
+	// passes it the signals that it is sent itself, which a group of both would give the program twice. A detached child leads a session.
+	let childLeadsNothing = 0 as Count
+
+	let childLeadsGroup = 1 as Count
+
+	let childLeadsSession = 2 as Count
+
 	// noKeptSignals is the set of a clone whose caller keeps no signal blocked past it (cloneExec).
 	let noKeptSignals = 0 as Count
 
@@ -99,10 +109,10 @@
 	let noUsage = 0
 
 	// reaperDecimalsBytes is the room in the reaper's arguments of its decimal numbers, each at most ten digits (an fd's 31 bits), and
-	// their terminators: the relay, the program's pidfd, the child's three streams and whether the child is traced.
+	// their terminators: the child's id, the relay, the program's pidfd, the child's three streams and whether the child is traced.
 	let fdDecimalBytes = 11 as Count
 
-	let reaperDecimalArguments = 6 as Count
+	let reaperDecimalArguments = 7 as Count
 
 	let reaperDecimalsBytes = (reaperDecimalArguments * fdDecimalBytes) as Count
 
@@ -130,7 +140,7 @@
 		let made = __Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
 		let detached = isDetached(request)
-		__Raw.storeWord(run, offset: runSessionOffset, value: set if detached else unset)
+		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsSession if detached else childLeadsNothing)
 		__Raw.storeWord(run, offset: runTracedOffset, value: __Raw.syscall0(linuxSysGettid) if isTraced(request) else unset)
 		var image = path
 		var imageVector = vector
@@ -255,6 +265,8 @@
 		at = storedText(at, bytes: __Raw.stringBytes(reaperName), length: nameLength)
 		__Raw.storeWord(arguments, offset: startMarkerIndex * wordBytes, value: at)
 		at = storedMarker(at, name: reaperName)
+		__Raw.storeWord(arguments, offset: reaperChildIndex * wordBytes, value: at)
+		at = storedText(at, bytes: __Raw.stringBytes(childUnsaid), length: __Raw.stringLength(childUnsaid))
 		__Raw.storeWord(arguments, offset: reaperRelayIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: relay)
 		__Raw.storeWord(arguments, offset: reaperPidfdIndex * wordBytes, value: at)
@@ -392,7 +404,7 @@
 
 	// execChild is the child of a clone: it closes its copy of each fd of the writers' list but the files of its own streams, a list
 	// that the fork lock that the run holds alone keeps as it is, before any step that may fail and end it (closeWriters,
-	// linux.maxon); it leads a process group of its own (a session of its own for a detached child), moves to the zero-terminated directory unless that is noDirectory, gives itself
+	// linux.maxon); it takes the lead of what the run names, if anything (runLeadsOffset), moves to the zero-terminated directory unless that is noDirectory, gives itself
 	// back the open-file limit the process started with where the process raised it (restoreFileLimit, as Go's child does), and
 	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
 	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
@@ -416,11 +428,9 @@
 			closeWriters(writers, run: run)
 			defaultActions(run)
 		end 'run'
-		if wordAt(run, offset: runSessionOffset) != 0 'session'
-			failChildUnless(run, result: __Raw.syscall0(linuxSysSetsid))
-		end 'session' else 'group'
-			failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
-		end 'group'
+		let leads = wordAt(run, offset: runLeadsOffset)
+		if leads == childLeadsSession then failChildUnless(run, result: __Raw.syscall0(linuxSysSetsid))
+		if leads == childLeadsGroup then failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
 		if kind != launchReaper then placeStreams(run)
 		if kind != launchReaped 'started'
 			if directory != noDirectory 'directory'
@@ -736,7 +746,7 @@
 		let run = runOfWait(wait)
 		let deadline = treeEndDeadline()
 		mutexLock(run, offset: runTreeLockOffset)
-		let watch = eventExitNew(relayFd(run, reaperEnd: false))
+		let watch = relayWatchNew(relayFd(run, reaperEnd: false))
 		storeEntryKey(run, offset: runTreeKeyOffset, entry: watch)
 		let came = treeWatched(wait, watch: watch, deadline: deadline)
 		storeEntryKey(run, offset: runTreeKeyOffset, entry: noEntry)

@@ -1,0 +1,145 @@
+// A command at a terminal of its own, whose keys the test types and whose screen it reads. No test can open a pseudo-terminal, so
+// the system's `script` does: the command leads the terminal's foreground group, and its parent, `script`, is outside the terminal's
+// session, so no shell stands above it unless the command is one. What it says is what the test waits for before it types, and the
+// terminal echoes what is typed: a text the test waits for is none that it types.
+
+#if not os(Windows)
+	let ScriptToolName = "script"
+
+	#if os(Linux)
+		let ScriptOptions = "-qefc"
+	#else
+		let ScriptOptions = "-q"
+	#endif
+
+	let NoTypescript = "/dev/null"
+
+	public let CtrlCKey = "\x03"
+
+	public let CtrlZKey = "\x1a"
+
+	// TerminalWaitBoundMs bounds the wait for a text or for the end of the command: only a command that hangs reaches it.
+	let TerminalWaitBoundMs = 30000 as DurationMs
+
+	let TerminalChunkBytes = 4096
+
+	let TerminalLineEnd = "\r\n"
+
+	typealias ScreenRead = (ChildOutputReader, String)
+
+	// screenRead reads what the terminal shows next, empty where it has ended, and gives the reader back.
+	function screenRead(consumes reader ChildOutputReader) returns Timed with ScreenRead
+		var owned = reader
+		let bytes = try owned.source.readSome(TerminalChunkBytes) otherwise ByteArray.create(0)
+		return Timed.came((owned, String.from(bytes)))
+	end 'screenRead'
+
+	public type Terminal
+		var script as StreamingSubprocess
+		var screen as KeptReader
+		var shown as String
+		// unseen is what of shown no wait has passed yet.
+		var unseen as String
+		let what as String
+
+		// opened starts command, a program and its arguments, at a terminal; what names it in a failure.
+		public static function opened(command StringArray, environment Environment, what String) returns Terminal
+			var script = try StreamingSubprocess.spawnWithEnvironment(Executable.name(ScriptToolName), arguments: scriptArguments(command), workingDirectory: WorkingDirectory.at(noCheckoutDirectory()), environment: environment) otherwise (e) 'spawnFailed'
+				panic("{spawnFailureMessage("`{ScriptToolName}`, which gives {what} its terminal", failure: e)}")
+			end 'spawnFailed'
+			let screen = serverOutput(script, what: what)
+			return Self{script: script, screen: KeptReader.some(screen), shown: "", unseen: "", what: what.clone()}
+		end 'opened'
+
+		// types writes keys to the terminal as a keyboard would: CtrlCKey and CtrlZKey are the signals of their keys.
+		public function types(mutates self, keys String) throws TestFailure
+			try self.script.writeStdin(keys) otherwise (e) 'unwritten'
+				try self.failed("the keys typed at it did not reach it ({e.displayReason()})")
+			end 'unwritten'
+		end 'types'
+
+		// shows waits until the terminal shows text past what the wait before it passed.
+		public function shows(mutates self, text String) throws TestFailure
+			let begun = Clock.nowMs()
+			while not self.unseen.contains(text) 'untilShown'
+				if not self.readOn(begun) then try self.failed("it did not show '{text}' within {TerminalWaitBoundMs} ms or before it ended")
+			end 'untilShown'
+			let before = (try self.unseen.split(text).first() otherwise panic("harness: a split text has a first part")).byteLength()
+			self.unseen = self.unseen.sliceBytes(before + text.byteLength(), endPos: self.unseen.byteLength()).clone()
+		end 'shows'
+
+		// showsLine is what a line says after text, once the terminal shows the line whole past what the wait before it passed.
+		public function showsLine(mutates self, text String) returns String throws TestFailure
+			try self.shows(text)
+			let held = self.unseen.clone()
+			let already = self.shown.byteLength()
+			try self.shows(TerminalLineEnd)
+			let arrived = self.shown.sliceBytes(already, endPos: self.shown.byteLength())
+			return (try "{held}{arrived}".split(TerminalLineEnd).first() otherwise panic("harness: a split text has a first part")).clone()
+		end 'showsLine'
+
+		// ended waits for the command to end by itself and is everything that the terminal showed.
+		public function ended(consumes self) returns String throws TestFailure
+			var terminal = self
+			let begun = Clock.nowMs()
+			while terminal.readOn(begun) 'untilEnded'
+				terminal.unseen = ""
+			end 'untilEnded'
+			if Clock.remainingMs(begun, deadlineMs: TerminalWaitBoundMs) == 0 then try terminal.failed("it did not end within {TerminalWaitBoundMs} ms")
+			_ = try terminal.script.wait(WaitDeadline.within(ExitBoundMs)) otherwise (e) 'unended'
+				try terminal.failed("`{ScriptToolName}` did not end after it ({e.displayReason()})")
+				panic("harness: a failed terminal throws")
+			end 'unended'
+			terminal.script.release()
+			return terminal.shown
+		end 'ended'
+
+		// readOn waits for what the terminal shows next, within the bound counted from begun, and is false once it shows no more.
+		function readOn(mutates self, begun InstantMs) returns bool
+			match consumes exchange(self.screen, value: KeptReader.none) 'screen'
+				some(reader) then return self.readFrom(reader, begun: begun)
+				none then return false
+			end 'screen'
+		end 'readOn'
+
+		function readFrom(mutates self, consumes reader ChildOutputReader, begun InstantMs) returns bool
+			var pending = BoundedWork.of(async screenRead(reader))
+			if not pending.endedWithin(Clock.remainingMs(begun, deadlineMs: TerminalWaitBoundMs)) then return false
+			let (kept, read) = pending.value()
+			if read.isEmpty() then return false
+			self.screen = KeptReader.some(kept)
+			self.shown = "{self.shown}{read}"
+			self.unseen = "{self.unseen}{read}"
+			return true
+		end 'readFrom'
+
+		// failed ends what runs at the terminal and fails the test with why and what the terminal had shown.
+		function failed(mutates self, why String) throws TestFailure
+			_ = self.script.endTree()
+			self.script.release()
+			try Expect.fail("{self.what}: {why}. The terminal had shown:{LineFeed}{self.shown}")
+			panic("harness: Expect.fail returned")
+		end 'failed'
+	end 'Terminal'
+
+	function scriptArguments(command StringArray) returns StringArray
+		#if os(Linux)
+			var words = StringArray.create(0)
+			for word in command 'eachWord'
+				words.push(shellQuoted(word))
+			end 'eachWord'
+			return [ScriptOptions, joined(words, separator: Space), NoTypescript].clone()
+		#else
+			var arguments = [ScriptOptions, NoTypescript].clone()
+			arguments.append(command.clone())
+			return arguments
+		#endif
+	end 'scriptArguments'
+
+	#if os(Linux)
+		// shellQuoted is a word as the shell that Linux's `script` hands its command to reads it back.
+		function shellQuoted(word String) returns String
+			return "'{word.replace("'", with: "'\\''")}'"
+		end 'shellQuoted'
+	#endif
+#endif

@@ -1,0 +1,137 @@
+// The shared half of the terminal cases: the runner (the fixture), which starts one run at the terminal it is started at. The child of
+// the run is a shell on a script, which says ReadyText once it is where the case types at it.
+
+#if not os(Windows)
+	let FixturesDirName = "tests/servers/terminal/fixtures"
+
+	let RunnerFixtureName = "runner"
+
+	let SharedInput = "shared"
+
+	let ApartInput = "apart"
+
+	let UnwatchedInput = "unwatched"
+
+	let WatchesWord = "watches"
+
+	let ReadyText = "ready"
+
+	let TypedLine = "a word\n"
+
+	let ReadText = "it read a word"
+
+	let ReadingScript = "echo ready; read -r line; echo \"it read $line\""
+
+	// HeldScript reads the terminal only once it is let on at a pipe. A shell says that a job has stopped when the job's first process has:
+	// a child inside a read of the terminal may take a key typed after that before it acts on the stop itself.
+	let HeldScript = "mkfifo \"$PIPE\"; echo ready; read -r word <\"$PIPE\"; read -r line; echo \"it read $line\""
+
+	let PipeVariable = "PIPE"
+
+	let InterruptedText = "interrupted"
+
+	let RunEndedText = "the run ended with 0"
+
+	let InterruptedRunText = "the run ended with 5"
+
+	let RunnerVariable = "RUNNER"
+
+	let ScriptVariable = "SCRIPT"
+
+	let PromptText = "shell$ "
+
+	// PromptCommand sets the prompt, which bash takes from no environment where root runs it, and spells it apart from PromptText.
+	let PromptCommand = "PS1='shell'\"$ \"\n"
+
+	// JobCommand is what the cases of a shell's jobs type: it holds no text that they wait for.
+	let JobCommand = "\"$RUNNER\" shared sh -c \"$SCRIPT\""
+
+	// ContinueCommand brings the job to the front, and LetOnCommand does after letting a child of HeldScript on.
+	let ContinueCommand = "fg %1\n"
+
+	let LetOnCommand = "echo on >\"$PIPE\" & fg %1\n"
+
+	// JobNamedText is what the shell shows of the job as it brings it back to the front.
+	let JobNamedText = "sh -c"
+
+	let StoppedText = "Stopped"
+
+	// RunnerCase is a built runner and the directory that a case staged it in.
+	type RunnerCase
+		let staged as FilePath
+		let runner as FilePath
+
+		static function make(caseDirName String) returns RunnerCase
+			let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseDirName, fixture: RunnerFixtureName)
+			let runner = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: RunnerFixtureName)
+			return Self{staged: staged, runner: runner}
+		end 'make'
+
+		// running is the command that runs a child with an input of the runner's.
+		function running(input String, consumes child StringArray) returns StringArray
+			var command = ["{self.runner.path}", input.clone()].clone()
+			command.append(child)
+			return command
+		end 'running'
+
+		// reading opens a terminal at which the runner runs a shell on script, which reads a line.
+		function reading(input String, script String) returns harness.Terminal
+			return harness.Terminal.opened(self.running(input, child: shellOn(script)), environment: Environment.inherit, what: "the runner of `{script}` with its input {input}")
+		end 'reading'
+
+		// watching opens a terminal at which the runner runs a child that waits for the interrupt, and gives it once the child does.
+		function watching() returns harness.Terminal throws TestFailure
+			let child = ["{self.runner.path}", WatchesWord].clone()
+			var terminal = harness.Terminal.opened(self.running(SharedInput, child: child), environment: Environment.inherit, what: "the runner of a child that waits for the interrupt")
+			try terminal.shows(ReadyText)
+			return terminal
+		end 'watching'
+
+		// shellAt opens a terminal at which an interactive shell waits for its first command, with the runner and script in its
+		// environment (JobCommand). It tells of a job's stop as it comes (`set -b`).
+		function shellAt(script String) returns harness.Terminal throws TestFailure
+			let environment = Environment.inheritUpdating([RunnerVariable: "{self.runner.path}", ScriptVariable: script.clone(), PipeVariable: "{self.staged.join("pipe").path}", "HISTFILE": ""])
+			var terminal = harness.Terminal.opened(["bash", "--norc", "--noprofile", "--noediting", "-b", "-i"], environment: environment, what: "an interactive shell whose job runs `{script}`")
+			try terminal.types(PromptCommand)
+			try terminal.shows(PromptText)
+			return terminal
+		end 'shellAt'
+
+		function discard()
+			harness.discardStagedDir(self.staged)
+		end 'discard'
+	end 'RunnerCase'
+
+	function shellOn(script String) returns StringArray
+		return ["sh", "-c", script.clone()].clone()
+	end 'shellOn'
+
+	// readsTheLine types a line at a terminal whose reader is ready for it, and holds the reader to it and the run to its end.
+	function readsTheLine(mutates terminal harness.Terminal) throws TestFailure
+		try terminal.types(TypedLine)
+		try terminal.shows(ReadText)
+		try terminal.shows(RunEndedText)
+	end 'readsTheLine'
+
+	// isInterrupted types Ctrl-C at a terminal whose child waits for it, and holds the child and the run to their ends.
+	function isInterrupted(consumes terminal harness.Terminal) throws TestFailure
+		var held = terminal
+		try held.types(harness.CtrlCKey)
+		try held.shows(InterruptedText)
+		try held.shows(InterruptedRunText)
+		_ = try held.ended()
+	end 'isInterrupted'
+
+	// continuesInFront brings the shell's stopped job back to the front by a command, where its child reads the line typed next, and leaves
+	// the shell.
+	function continuesInFront(consumes terminal harness.Terminal, command String) throws TestFailure
+		var held = terminal
+		try held.shows(PromptText)
+		try held.types(command)
+		try held.shows(JobNamedText)
+		try readsTheLine(held)
+		try held.shows(PromptText)
+		try held.types("exit\n")
+		_ = try held.ended()
+	end 'continuesInFront'
+#endif

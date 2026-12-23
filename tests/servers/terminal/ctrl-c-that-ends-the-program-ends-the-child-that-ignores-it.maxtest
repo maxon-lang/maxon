@@ -1,0 +1,29 @@
+#if not os(Windows)
+	// Ctrl-C reaches a run's reaper on Linux and its anchor on macOS with neither ending before its work: a program that dies by the key
+	// has its run's tree ended, a child that ignores the key included, and the hangup that the end of a terminal's first program sends.
+	let ChildEndBoundMs = 20000 as WaitDeadlineMs
+
+	test 'Ctrl-C that ends the program ends the child of its run that ignores it'
+		let staged = RunnerCase.make("terminal-ctrl-c-ends-the-tree")
+		let script = "trap '' INT HUP; echo \"ready $$\"; exec sleep 600"
+		var terminal = harness.Terminal.opened(staged.running(UnwatchedInput, child: shellOn(script)), environment: Environment.inherit, what: "the runner of a child that ignores the interrupt")
+		let said = try terminal.showsLine(ReadyText)
+		let id = try int.fromString(said.trim()) otherwise panic("the child said no id: {said}")
+		let child = try Process.open(try id as Pid otherwise panic("the child said an id that is none: {id}")) otherwise (e) 'unopened'
+			panic("the child {id} did not open while it ran: {e}")
+		end 'unopened'
+		try terminal.types(harness.CtrlCKey)
+		let found = try child.waitExit(WaitDeadline.within(ChildEndBoundMs)) otherwise (e) 'unwaited'
+			panic("the child {id} was not waited for: {e}")
+		end 'unwaited'
+		let ended = match found 'found'
+			ended gives true
+			stillRunning gives false
+		end 'found'
+		if not ended then try child.kill() otherwise panic("the child {id} that was left refused its kill")
+		child.close()
+		try Expect.isTrue(ended, message: "the child outlived its program, which Ctrl-C ended")
+		_ = try terminal.ended()
+		staged.discard()
+	end 'Ctrl-C that ends the program ends the child of its run that ignores it'
+#endif

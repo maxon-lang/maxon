@@ -7,7 +7,8 @@
 // by ending its side of the relay, and it reaps every other child at once. Once let go it reaps the child as soon as it has ended
 // and says so (a REAPED record), with whether it has a child left. A run that waits for its tree asks to be told once no process
 // of it runs (a CHILDLESS record). It exits when the program ends, once it has ended the tree, and once it is let go and has no
-// child left.
+// child left. It leads a session of its own, so that no key of a terminal and no signal to the program's group ends or stops it before it
+// has ended the tree.
 //
 // WSL's launcher is a program whose code reaches the library's Wsl.serveLaunch, started under WSL by Wsl.maxonRun with the marker's
 // second form, which starts the program named after the launch's token and serves it in place of WSL's Relay. Relay, the parent of
@@ -64,20 +65,28 @@
 #endif
 
 #if os(Linux)
-	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay, of the program's pidfd, of
-	// the fds of the child's standard input, output and error and of the thread that traces the child or unset (runTracedOffset), the
-	// child's program, then the child's own vector, which may be empty.
-	let reaperRelayIndex = 2 as Count
+	// The reaper's argument vector: its name, the marker, the room of the child's id (childShown), the decimal numbers of its end of the
+	// relay, of the program's pidfd, of the fds of the child's standard input, output and error and of the thread that traces the child or
+	// unset (runTracedOffset), the child's program, then the child's own vector, which may be empty.
+	let reaperChildIndex = 2 as Count
 
-	let reaperPidfdIndex = 3 as Count
+	let reaperRelayIndex = 3 as Count
 
-	let reaperStreamsIndex = 4 as Count
+	let reaperPidfdIndex = 4 as Count
 
-	let reaperTracedIndex = 7 as Count
+	let reaperStreamsIndex = 5 as Count
 
-	let reaperPathIndex = 8 as Count
+	let reaperTracedIndex = 8 as Count
 
-	let reaperVectorIndex = 9 as Count
+	let reaperPathIndex = 9 as Count
+
+	let reaperVectorIndex = 10 as Count
+
+	// What the argument of the child's id holds until the child is started, 0 in as many digits as decimalRead takes, and once it is
+	// reaped, a number that is no process's.
+	let childUnsaid = "0000000000"
+
+	let childReapedShown = 9999999999 as Count
 
 	// ownStreams is what takeStreams is given for a process whose child has its own standard streams.
 	let ownStreams = 0 as Count
@@ -159,7 +168,8 @@
 
 	let launchFailedReportBytes = 64 as Count
 
-	// The signals the launcher keeps blocked and reads from a signalfd: every one, SIGCHLD its own and the others its program's.
+	// The signals that a reaper and a launcher keep blocked. The launcher reads each from its signalfd, SIGCHLD its own and the others its
+	// program's; the reaper's reads SIGCHLD alone, and any other sent to it stays pending.
 	let everySignal = 0xFFFFFFFFFFFFFFFF as Count
 
 	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
@@ -222,21 +232,57 @@
 
 	let ownFdsPath = "/proc/self/fd"
 
-	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
+	// The bytes of a process's arguments that reaperMarkerEnd reads: room for a reaper's name, the marker and the child's id, each with its
+	// terminator.
 	let reaperArgumentsBytes = 64 as Count
 
 	// runReaperOf is whether the process of an id is a run's reaper, of this program or any other: its first argument is the marker,
 	// which no other process is started with (a binary given it without a run's fds exits at once: refuse).
 	function runReaperOf(pid Count) returns bool
-		let buffer = __Raw.frameBuffer(reaperArgumentsBytes)
-		let path = __Raw.frameBuffer(procPathBytes)
-		let length = readSmallFileAt(procPath(path, pid: pid, tail: cmdlineSuffix), buffer: buffer, room: reaperArgumentsBytes)
-		if failed(length) then return false
-		let at = bytesStop(buffer, from: 0, limit: length, sought: terminatorByte)
-		let markerEnd = __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(__Raw.stringLength(reaperName), right: 2))
-		if markerEnd >= length then return false
-		return isMarker(__Raw.wrappingAdd(buffer, right: __Raw.wrappingAdd(at, right: 1)), name: reaperName)
+		var length = 0 as Count
+		return reaperMarkerEnd(pid, buffer: __Raw.frameBuffer(reaperArgumentsBytes), lengthAddress: __Raw.addressOf(length)) != 0
 	end 'runReaperOf'
+
+	// isRunChild is whether a child of a parent is the child that the parent started as a run's reaper, by what the parent's arguments
+	// show (childShown): not so for any child of another process, nor for an orphan that a reaper adopted. A reaper that shows none yet has
+	// had no time to adopt one.
+	function isRunChild(child Count, parent Count) returns bool
+		let buffer = __Raw.frameBuffer(reaperArgumentsBytes)
+		var length = 0 as Count
+		let markerEnd = reaperMarkerEnd(parent, buffer: buffer, lengthAddress: __Raw.addressOf(length))
+		if markerEnd == 0 then return false
+		let childAt = __Raw.wrappingAdd(markerEnd, right: 1)
+		if bytesStop(buffer, from: childAt, limit: length, sought: terminatorByte) >= length then return false
+		var shown = 0 as Count
+		if not decimalRead(__Raw.wrappingAdd(buffer, right: childAt), valueAddress: __Raw.addressOf(shown)) then return false
+		return shown == child or shown == 0
+	end 'isRunChild'
+
+	// reaperMarkerEnd reads the first arguments of the process of an id into a buffer of reaperArgumentsBytes, the bytes read stored at an
+	// address, and gives where the NUL of a reaper's marker is among them, 0 for a process that is no reaper.
+	function reaperMarkerEnd(pid Count, buffer Count, lengthAddress Count) returns Count
+		let length = readSmallFileAt(procPath(__Raw.frameBuffer(procPathBytes), pid: pid, tail: cmdlineSuffix), buffer: buffer, room: reaperArgumentsBytes)
+		__Raw.storeWord(lengthAddress, offset: 0, value: length)
+		var markerAt = 0 as Count
+		var markerEnd = 0 as Count
+		if not commandMarker(buffer, length: length, atAddress: __Raw.addressOf(markerAt), endAddress: __Raw.addressOf(markerEnd)) then return 0
+		if not markerOfLength(__Raw.wrappingAdd(buffer, right: markerAt), length: __Raw.wrappingSub(markerEnd, right: markerAt), name: reaperName) then return 0
+		return markerEnd
+	end 'reaperMarkerEnd'
+
+	// childShown writes the id of the child that the reaper holds, or childReapedShown, over the argument that its start gave it for that.
+	// The system reads a process's arguments from its memory, so any process that may read them can tell the run's child from the orphans
+	// that the reaper has adopted, which nothing else that the system says of them does.
+	function childShown(shown Count)
+		let at = startWord(1 + reaperChildIndex)
+		var left = shown
+		var place = __Raw.stringLength(childUnsaid)
+		while place > 0 'digits'
+			place = place - 1
+			__Raw.storeByte(at, offset: place, value: digitZero + left mod 10)
+			left = left / 10
+		end 'digits'
+	end 'childShown'
 
 	// decimalArgument is the fd that the decimal digits of an argument name, or noFd.
 	function decimalArgument(argument Count) returns Count
@@ -247,8 +293,8 @@
 
 	// serveRun is the reaper's life, which a program that starts no run links as nothing (rt.serveRun), and returns at once in a
 	// process started as no reaper: it checks the two fds it was given, names itself, becomes the subreaper of what it starts, takes
-	// the fds of the child's streams, starts the child, relays START, gives up every fd it inherited from the program but its three,
-	// and serves the run (reaperLoop).
+	// the fds of the child's streams, starts the child, leaves the program's job (jobLeft), relays START, gives up every fd it inherited
+	// from the program but its three, and serves the run (reaperLoop).
 	function serveRun()
 		if not isMarker(startWord(1 + startMarkerIndex), name: reaperName) then return
 		if startWord(0) < reaperVectorIndex then refuse(reaperRefusedMessage)
@@ -264,8 +310,10 @@
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		let untaken = takeStreams(run, given: reaperStreamsIndex)
 		if failed(untaken) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(untaken))
-		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, kept: sigchldMaskBit)
+		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, kept: everySignal)
 		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
+		jobLeft()
+		childShown(child)
 		// The fds of the child's streams are given up before START, which ends the run's start, as Go's os/exec closes the child's
 		// ends before its Start returns: a reaper that still held one would keep a reader on an input the child closed, or a writer
 		// on an output past the child's end.
@@ -276,6 +324,15 @@
 		if failed(signals) then exitProcess(startRefusedExitCode)
 		reaperLoop(run, child: child, relay: relay, program: program, signals: signals)
 	end 'serveRun'
+
+	// jobLeft makes the reaper the leader of a session of its own, once its child is born in the program's group and before START, so that
+	// a run that has started has a reaper that no terminal and no signal to that group reaches: until then the reaper is in the group with
+	// every signal blocked (startReaped's kept). A group of its own in the program's session would not do. The child's parent would then be
+	// a process of the session outside the child's group, which the system takes for one that could continue the group: Ctrl-Z would stop
+	// a program that no shell can continue. Go's os/exec has no process between the two.
+	function jobLeft()
+		if failed(__Raw.syscall0(linuxSysSetsid)) then panic("maxon-reaper: the reaper leads a process group, and cannot leave its program's session")
+	end 'jobLeft'
 
 	// holdUntilEnded waits, past START, until the child has ended, leaving it unreaped: a test of the runtime's sets reaperHoldVariable
 	// in a run's environment to widen to the child's whole life the moment after the run's start returns, in which nothing of the
@@ -300,7 +357,7 @@
 	// /proc/self/exe is otherwise named "exe") and is the subreaper of what it starts.
 	function startedRecord(name String) returns Count
 		let run = allocUncounted(runRecordBytes)
-		__Raw.storeWord(run, offset: runSessionOffset, value: unset)
+		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsNothing)
 		__Raw.storeWord(run, offset: runTracedOffset, value: unset)
 		let shown = fieldAt(run, offset: runRelayRecordOffset)
 		let length = __Raw.stringLength(name)
@@ -473,6 +530,7 @@
 		while true 'serve'
 			if not relayed and childStatusRelayed(scratch, relay: relay, child: child) then relayed = true
 			if (released or reapAsked) and relayed and pinned != 0 'reap'
+				childShown(childReapedShown)
 				_ = reaped(pinned, options: noWaitOptions)
 				pinned = 0
 			end 'reap'
@@ -647,6 +705,7 @@
 		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd, token: token)
 		let untaken = takeStreams(run, given: ownStreams)
 		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd, token: token)
+		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsGroup)
 		let program = startReaped(run, path: path, at: programIndex, kept: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd), token: token)
 		let deadline = boundAfter(monotonicNanos(), ms: deadlineMs) if deadlined else eventNoDeadline

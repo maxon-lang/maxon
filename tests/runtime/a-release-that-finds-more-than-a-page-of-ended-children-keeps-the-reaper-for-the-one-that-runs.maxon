@@ -1,6 +1,6 @@
 // A run's reaper reads its children a page at a time and reaps as it goes, which moves the entries a later read goes on from: a
 // listing can pass over children that run. Its release must not take that for a tree with nothing left. The test has a run's child
-// leave the reaper more than a page of processes and then one more, in a session of its own, that runs on; holds the reaper while it
+// leave the reaper more than a page of processes and then one more that runs on; holds the reaper while it
 // kills all but that one, so that the reaper's next listing is of a page and a half of ended children ahead of it; queues the run's
 // release, and lets the reaper go. The page is the kernel's 4096 bytes, an id and a space each. The release returns, the process
 // that runs is still the reaper's, and the reaper ends once it has. The tracer of a process is a thread, so main keeps its own.
@@ -22,14 +22,14 @@ let survivorLine = "survivor"
 
 let childrenPageBytes = 4096 as Count
 
-// How long the kernel may take to end every process of the killed group.
+// How long the kernel may take to end every process that the test kills.
 let endedWithinNanos = 20000 * nanosPerMilli
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	if not schedPin() then panic("main cannot keep its thread")
 	let rendezvous = rendezvousOpen()
-	let script = "i=0; while [ $i -lt {pageAndAHalf()} ]; do sleep 600 & i=$((i+1)); done; setsid \"$0\" await \"$1\" {survivorLine} & exit 0"
+	let script = "i=0; while [ $i -lt {pageAndAHalf()} ]; do sleep 600 & i=$((i+1)); done; \"$0\" await \"$1\" {survivorLine} & exit 0"
 	let handle = scriptRun(script, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
 	let survivor = heldMember(rendezvous, line: survivorLine, step: "the process that runs on")
 	let wait = runWaitOf(handle)
@@ -37,7 +37,7 @@ function main() returns ExitCode
 	let reaper = wordAt(wait, offset: waitReaperOffset)
 	let reaperOpen = opened(reaper)
 	reaperHeld(reaper)
-	groupKilled(wait)
+	childrenKilled(reaper, but: memberPid(survivor))
 	if not lookUntil(UnsignalledState.allButOneEnded(reaper), withinNanos: endedWithinNanos) then panic("the killed processes did not end")
 	_ = shutdownWriteCall(relayFd(runOfWait(wait), reaperEnd: false))
 	reaperTraced(heldPtraceDetach, pid: reaper)
@@ -50,6 +50,18 @@ function main() returns ExitCode
 	schedUnpin()
 	return 0
 end 'main'
+
+// childrenKilled kills the children of a held reaper but one: none is reaped meanwhile, so each id is its child's.
+function childrenKilled(reaper Count, but Count)
+	var unlisted = 0 as Count
+	let children = hostChildrenAdd(reaper, candidates: idsNew(listedBytes), greenThread: false, unlistedAddress: __Raw.addressOf(unlisted))
+	if unlisted != 0 then panic("the children of the reaper {reaper} did not list")
+	for i in 0 upto idsCount(children) 'children'
+		let pid = __Raw.loadWord(idsAt(children, index: i, each: listedBytes), offset: listedPidOffset)
+		if pid != but then _ = signalProcess(pid, signal: killSignal)
+	end 'children'
+	freeUncounted(children)
+end 'childrenKilled'
 
 // pageAndAHalf is how many ids of the width of this program's fill a page of the children file and half of the next.
 function pageAndAHalf() returns Count
