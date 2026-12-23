@@ -323,9 +323,9 @@ const	contextBytes	31	words	runtime backend	-	the size of a thread's context.
 # A slot: what the runtime writes or reads a system's handle through (writeSlot, readSlot). The standard streams' slots are
 # g.stdin, g.stdout and g.stderr, which the entry stub defines and stores the handle of in the first word.
 const	slotHandleOffset	0	words	runtime	-	where a slot holds its handle, the word the fault stub loads as the handle of standard error.
-const	slotVerdictOffset	1	words	runtime	-	where a slot holds whether its handle is a console: consoleUndecided until a write or a read decides it.
-const	slotCarryOffset	2	words	runtime	-	where a slot holds the trailing bytes of a UTF-8 sequence a write to a console has not finished: a count in the first byte, the bytes after it.
-const	slotPendingOffset	3	words	runtime	-	where a slot holds the converted bytes a read from a console has not given yet, laid out as the carry, with a high surrogate it has not paired at pendingSurrogateOffset.
+const	slotVerdictOffset	1	words	runtime	-	where a slot holds the kind of its handle, a console on Windows or a nonblocking descriptor on Unix, once known.
+const	slotCarryOffset	2	words	runtime	-	where a slot holds the trailing bytes of a UTF-8 sequence a write to a console has not finished: a count in the first byte and the bytes after it, claimed as one word.
+const	slotPendingOffset	3	words	runtime	-	where a console read keeps up to five converted bytes after their count, the count's high bit marking a read inside a line, and a held high surrogate at pendingSurrogateOffset.
 const	slotBytes	4	words	runtime backend	-	the size of a slot; a zeroed slot beside its handle is undecided with nothing held.
 const	standardOutputStream	0	plain	runtime ir	-	the number of standard output, as rt.write, writeStandard and a stream's log sink name it.
 const	standardErrorStream	1	plain	runtime ir	-	the number of standard error, as standardOutputStream.
@@ -1258,6 +1258,7 @@ const	linuxTfdTimerAbstime	1	plain	model	-	TFD_TIMER_ABSTIME: a timerfd_settime 
 const	linuxTfdTimerCancelOnSet	2	plain	model	-	TFD_TIMER_CANCEL_ON_SET: a timerfd_settime of an absolute CLOCK_REALTIME timer that a change of the clock cancels.
 const	linuxItimerspecIntervalOffset	0	plain	model	-	where a struct itimerspec holds it_interval, the timespec of the timer's period, whose zero makes it fire once.
 const	linuxPollIn	1	plain	runtime	-	POLLIN: the event of a struct pollfd for data to read, which a pidfd has once its process has ended.
+const	linuxPollOut	4	plain	runtime	-	POLLOUT: a struct pollfd's event of room to write.
 const	linuxPollHup	16	plain	runtime	-	POLLHUP: the event of a struct pollfd that the read end of a pipe has once no process holds its write end.
 const	linuxPollFdEventsOffset	4	plain	runtime	-	where a struct pollfd holds the events asked for, 16 bits, after the fd.
 const	linuxPollFdReventsOffset	6	plain	runtime	-	where a struct pollfd holds the events that came, 16 bits.
@@ -1550,6 +1551,7 @@ const	linuxGetrandomRandom	2	plain	model	-	GRND_RANDOM: getrandom's flag that dr
 const	linuxAccessReadOnly	0	plain	model	-	O_RDONLY: the access mode of an fd that is only read, which F_GETFL gives.
 const	linuxAccessWriteOnly	1	plain	model	-	O_WRONLY: the access mode of an fd that is only written, which F_GETFL gives.
 const	linuxEintr	4	plain	runtime model	-	EINTR: a call that a signal broke off, which is made again.
+const	linuxEio	5	plain	runtime	-	EIO: a nonempty write that succeeded without writing a byte.
 const	linuxEnxio	6	plain	runtime	-	ENXIO: an open for writing with O_NONBLOCK of a FIFO that no reader has open.
 const	linuxEagain	11	plain	runtime model	-	EAGAIN.
 const	linuxEtimedout	110	plain	model	-	ETIMEDOUT: a futex wait whose timeout passed before a wake ended it.
@@ -1648,6 +1650,7 @@ const	macosOpenNonblock	4	plain	runtime	-	O_NONBLOCK: a write that would wait wr
 const	macosOpenAccessMask	3	plain	runtime	-	O_ACCMODE: the bits of an fd's status flags that say whether it reads, writes or both.
 const	macosOpenReadAccess	0	plain	runtime	-	O_RDONLY: the access of an fd opened only to read.
 const	macosPollIn	1	plain	runtime	-	POLLIN: a struct pollfd's event of data to read.
+const	macosPollOut	4	plain	runtime	-	POLLOUT: a struct pollfd's event of room to write.
 const	macosPollHup	16	plain	runtime	-	POLLHUP: a struct pollfd's event that the read end of a pipe has once no process holds its write end.
 const	macosFcntlFullFsync	51	plain	runtime	-	F_FULLFSYNC: the file's data written to the device and the device's own cache flushed, which fsync does not promise on macOS.
 const	macosFcntlGetPath	50	plain	runtime	-	F_GETPATH: the path an fd names, written into a buffer of MAXPATHLEN bytes.
@@ -1668,6 +1671,7 @@ const	macosEnosys	78	plain	runtime	-	ENOSYS: a call the system does not have.
 const	macosEnoent	2	plain	runtime	-	ENOENT.
 const	macosEsrch	3	plain	runtime	-	ESRCH: a kevent of EVFILT_PROC for a process that has ended or is ending, which the filter cannot watch, and a signal to a process or a group that has no member left.
 const	macosEintr	4	plain	runtime	-	EINTR: a call that a signal broke off, which is made again.
+const	macosEio	5	plain	runtime	-	EIO: a nonempty write that succeeded without writing a byte.
 const	macosEtimedout	60	plain	runtime	-	ETIMEDOUT: what kevent may fail with where its wait ended with nothing come, which is made again as EINTR is.
 const	macosEbadf	9	plain	runtime	-	EBADF: an fd that is not open.
 const	macosEnomem	12	plain	runtime	-	ENOMEM: what proc_pidinfo leaves for a buffer too small for the path of PROC_PIDPATHINFO, with 0 as its result like a success, and what sysctl fails with for a buffer too small for what it lists.
@@ -2182,6 +2186,7 @@ import	windows	ResetEvent	-	-
 import	windows	ResumeThread	-	-
 import	windows	SetConsoleCP	-	-
 import	windows	SetConsoleCtrlHandler	-	-
+import	windows	SetConsoleMode	-	-
 import	windows	SetConsoleOutputCP	-	-
 import	windows	SetEnvironmentVariableW	-	-
 import	windows	SetErrorMode	-	-

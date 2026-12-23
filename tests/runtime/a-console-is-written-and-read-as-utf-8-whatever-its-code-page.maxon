@@ -5,9 +5,11 @@
 // the runtime's: print, printError, writeStandard, a File on CONOUT$ and on CONIN$, standard input and a panic. The harness
 // reads what the console rendered, and types into it once the child says `[ready]`. Each byte that starts no well-formed
 // sequence reaches the console as U+FFFD, and so does each byte a write left unfinished where the next write does not finish it,
-// a File closes or the process ends. A child whose standard output is a pipe gets its bytes as they are.
+// a File closes or the process ends. A child whose standard output is a pipe or file gets its bytes as they are.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 // deadline-ms: 90000
+//> asking for colour enables processed VT output and keeps the other flags: true
+//> one long line reaches the console whole: true
 //> print writes its text: true
 //> printError writes its text: true
 //> a sequence split across two writes is one character: true
@@ -21,9 +23,12 @@
 //> a panic's message reaches the console: true
 //> standard input reads typed text as UTF-8, a surrogate pair through a room of 3 bytes: true
 //> a File on CONIN$ reads typed text as UTF-8: true
+//> single-byte reads keep the replacement for an unpaired surrogate and the character after it: true
+//> Ctrl-Z at the start of a short read within a line is data: true
 //> a line that starts with Ctrl-Z ends the input: true
 //> standard output's unfinished sequence at the end of the process is U+FFFD for each byte: true
 //> a pipe gets the bytes as they were written: true
+//> a file gets the bytes as they were written: true
 
 let consoleMode = "console"
 
@@ -44,6 +49,13 @@ let pipeRole = 3 as Count
 let oemUnitedStates = 437 as Count
 
 let codePageRefusedCode = 3 as Count
+
+// ENABLE_PROCESSED_OUTPUT and ENABLE_VIRTUAL_TERMINAL_PROCESSING.
+let colourFlags = 0x0005 as Count
+
+let longPair = "ø€"
+
+let longPairs = 20000 as Count
 
 let standardOutput = 0 as Count
 
@@ -103,7 +115,7 @@ let consoleInputPath = "CONIN$"
 
 let consoleOutputPath = "CONOUT$"
 
-// What the harness types: three lines, the last of them Ctrl-Z alone.
+// The first two lines precede a line after an unpaired surrogate, one with an embedded Ctrl-Z and one with Ctrl-Z alone.
 let typedFirst = "é—𝄞"
 
 let typedSecond = "é—"
@@ -122,9 +134,8 @@ let exitCarryGuardNanos = 10000000000 as Count
 
 let childEndGuardMs = 10000 as Count
 
-// The size of the pseudo console, as a COORD that a call takes by value: 120 columns in the low half and 100 rows in the high,
-// so that nothing the child writes scrolls.
-let consoleSize = 6553720 as Count
+// Give the console enough rows to keep the long line on screen until ConPTY renders it.
+let consoleSize = 34078840 as Count
 
 // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, and the sizes of the records of the calls.
 let attributePseudoConsole = 0x20016 as Count
@@ -137,7 +148,7 @@ let waitSignalled = 0 as Count
 
 let handleBytes = 8 as Count
 
-let outputRoomBytes = 65536 as Count
+let outputRoomBytes = 262144 as Count
 
 // The words of a run on a pseudo console: the address of what the console rendered, its length and the child's exit code.
 let runOutputOffset = 0 as Count
@@ -319,11 +330,59 @@ function closeFile(file Count)
 	if failure != 0 then panic("a console's file did not close: {failure}")
 end 'closeFile'
 
-// consoleChild sets the console's code pages to 437, writes through each door, says it is ready, reads the three lines the
+function consoleFlags(handle Count) returns Count
+	var flags = 0 as Count
+	if dword(__Raw.callImport2("GetConsoleMode", arg1: handle, arg2: __Raw.addressOf(flags))) == 0 then panic("cannot read the console flags")
+	return dword(flags)
+end 'consoleFlags'
+
+function colourEnabled() returns bool
+	if not osRemoveEnvironmentVariable(noColorVariable) then panic("cannot unset NO_COLOR")
+	if not osSetEnvironmentVariable(termVariable, value: "xterm") then panic("cannot set TERM")
+	let handle = slotHandle(standardSlot(standardOutput))
+	let wanted = consoleFlags(handle) or colourFlags
+	if dword(__Raw.callImport2("SetConsoleMode", arg1: handle, arg2: wanted xor colourFlags)) == 0 then panic("cannot clear the console flags")
+	let enabled = osStdoutWantsColor() and consoleFlags(handle) == wanted
+	// Forced colour writes the escape without asking the predicate.
+	if dword(__Raw.callImport2("SetConsoleMode", arg1: handle, arg2: wanted xor colourFlags)) == 0 then panic("cannot clear the console flags for forced colour")
+	write(standardOutputStream, text: "\u001b[0m")
+	let forced = consoleFlags(handle) == wanted
+	if not forced and dword(__Raw.callImport2("SetConsoleMode", arg1: handle, arg2: wanted)) == 0 then panic("cannot restore the console flags")
+	return enabled and forced
+end 'colourEnabled'
+
+function writeLongLine()
+	let blob = bytesNew()
+	for i in 0 upto longPairs 'pairs'
+		appendText(blob, text: longPair)
+	end 'pairs'
+	appendLow(blob, word: lineFeed, count: 1)
+	osWriteStandard(standardOutput, bytes: blob)
+	dropBytes(blob)
+end 'writeLongLine'
+
+// The long line comes first. ConPTY may render its wraps as line breaks.
+function longLineIntact(output Count, length Count) returns bool
+	let width = __Raw.stringLength(longPair)
+	var seen = 0 as Count
+	for i in 0 upto length 'bytes'
+		let value = __Raw.loadByte(output, offset: i)
+		if (value as Count) == lineFeed or (value as Count) == carriageReturn then continue 'bytes'
+		let place = try seen mod width otherwise panic("the long line's pair is empty")
+		if value != __Raw.loadByte(__Raw.stringBytes(longPair), offset: place) then break 'bytes'
+		seen = __Raw.wrappingAdd(seen, right: 1)
+	end 'bytes'
+	return seen == collectionBytes(longPairs, elementBytes: width)
+end 'longLineIntact'
+
+// consoleChild sets the console's code pages to 437, writes through each door, says it is ready, reads the lines the
 // harness types and ends with a panic.
 function consoleChild() returns Count
 	if dword(__Raw.callImport1("SetConsoleOutputCP", arg1: oemUnitedStates)) == 0 then return codePageRefusedCode
 	if dword(__Raw.callImport1("SetConsoleCP", arg1: oemUnitedStates)) == 0 then return codePageRefusedCode
+	let colour = colourEnabled()
+	writeLongLine()
+	print("[colour] {colour}\n")
 	print("[print] —é\n")
 	printError("[printError] ✓ ½\n")
 	writeWith("[split] ", word: splitHead, count: 1)
@@ -342,16 +401,7 @@ function consoleChild() returns Count
 	writeFileWith(output, text: "[file-carry]", word: fileCarry, count: 2)
 	closeFile(output)
 	print("\n{readyMarker}\n")
-	let typed = bytesNew()
-	while not endsLine(typed) 'stdin'
-		let got = osReadStdin(stdinRoom)
-		let count = collectionLength(got)
-		if count != 0 then appendBytesOf(typed, address: collectionData(got), length: count)
-		dropBytes(got)
-		if count == 0 then break 'stdin'
-	end 'stdin'
-	hexLine("[stdin]", bytes: collectionData(typed), length: collectionLength(typed))
-	dropBytes(typed)
+	readTypedLine("[stdin]", room: stdinRoom)
 	let input = openConsole(consoleInputPath, how: openToRead)
 	let line = bytesNewWith(lineRoom)
 	while not endsLine(line) 'conin'
@@ -363,11 +413,28 @@ function consoleChild() returns Count
 	closeFile(input)
 	hexLine("[conin]", bytes: collectionData(line), length: collectionLength(line))
 	dropBytes(line)
+	// ConPTY takes UTF-8, so it cannot type an unpaired high surrogate. Leave one as a short ReadConsoleW would.
+	__Raw.storeWord16(__Raw.stdinAddress(), offset: slotPendingOffset + pendingSurrogateOffset, value: highSurrogateFloor)
+	readTypedLine("[unpaired]", room: 1)
+	readTypedLine("[embedded]", room: stdinRoom)
 	let ended = osReadStdin(lineRoom)
 	print("[eof] {collectionLength(ended)}\n")
 	dropBytes(ended)
 	panic("[panic] — {endMarker}")
 end 'consoleChild'
+
+function readTypedLine(marker String, room Count)
+	let typed = bytesNew()
+	while not endsLine(typed) 'stdin'
+		let got = osReadStdin(room)
+		let count = collectionLength(got)
+		if count != 0 then appendBytesOf(typed, address: collectionData(got), length: count)
+		dropBytes(got)
+		if count == 0 then break 'stdin'
+	end 'stdin'
+	hexLine(marker, bytes: collectionData(typed), length: collectionLength(typed))
+	dropBytes(typed)
+end 'readTypedLine'
 
 // exitCarryChild leaves the start of an astral character unfinished on standard output and returns.
 function exitCarryChild() returns Count
@@ -375,7 +442,7 @@ function exitCarryChild() returns Count
 	return 0
 end 'exitCarryChild'
 
-// pipeChild writes 0xFF and an em dash in two writes to standard output, a pipe.
+// pipeChild writes 0xFF and an em dash in two writes to redirected standard output.
 function pipeChild() returns Count
 	writeWith("", word: 0xFF, count: 1)
 	writeWith("", word: splitHead, count: 1)
@@ -391,6 +458,8 @@ function harness() returns Count
 	let length = __Raw.loadWord(run, offset: runLengthOffset)
 	let code = __Raw.loadWord(run, offset: runCodeOffset)
 	var all = true
+	all = report("asking for colour enables processed VT output and keeps the other flags", held: holds(output, length: length, text: "[colour] true")) and all
+	all = report("one long line reaches the console whole", held: longLineIntact(output, length: length)) and all
 	all = report("print writes its text", held: holds(output, length: length, text: "[print] —é")) and all
 	all = report("printError writes its text", held: holds(output, length: length, text: "[printError] ✓ ½")) and all
 	all = report("a sequence split across two writes is one character", held: holds(output, length: length, text: "[split] —")) and all
@@ -404,6 +473,8 @@ function harness() returns Count
 	all = report("a panic's message reaches the console", held: code == panicExitCode and holds(output, length: length, text: "panic at ") and holds(output, length: length, text: ": [panic] — {endMarker}")) and all
 	all = report("standard input reads typed text as UTF-8, a surrogate pair through a room of 3 bytes", held: holds(output, length: length, text: "[stdin] c3 a9 e2 80 94 f0 9d 84 9e 0d 0a")) and all
 	all = report("a File on CONIN$ reads typed text as UTF-8", held: holds(output, length: length, text: "[conin] c3 a9 e2 80 94 0d 0a")) and all
+	all = report("single-byte reads keep the replacement for an unpaired surrogate and the character after it", held: holds(output, length: length, text: "[unpaired] ef bf bd e2 82 ac 0d 0a")) and all
+	all = report("Ctrl-Z at the start of a short read within a line is data", held: holds(output, length: length, text: "[embedded] 61 1a 62 0d 0a")) and all
 	all = report("a line that starts with Ctrl-Z ends the input", held: holds(output, length: length, text: "[eof] 0")) and all
 	if not all then showOutput(output, length: length)
 	free(output)
@@ -416,7 +487,8 @@ function harness() returns Count
 	if not carried then showOutput(carryOutput, length: carryLength)
 	free(carryOutput)
 	free(run)
-	_ = report("a pipe gets the bytes as they were written", held: pipeHoldsBytes())
+	_ = report("a pipe gets the bytes as they were written", held: redirectedBytes(spawnOutputCollect, path: ""))
+	_ = report("a file gets the bytes as they were written", held: redirectedBytes(spawnOutputFile, path: "redirected-{osProcessId()}.bin"))
 	return 0
 end 'harness'
 
@@ -463,8 +535,7 @@ function holds(bytes Count, length Count, text String) returns bool
 	return false
 end 'holds'
 
-// pipeHoldsBytes runs the pipe child with its standard output collected, and says whether it holds the bytes written.
-function pipeHoldsBytes() returns bool
+function redirectedBytes(kind Count, path String) returns bool
 	var unset = 0 as Count
 	let executable = osExecutablePath(__Raw.addressOf(unset))
 	if unset != 0 then panic("the program's own path is unknown")
@@ -473,11 +544,20 @@ function pipeHoldsBytes() returns bool
 	appendLow(blob, word: 0, count: 1)
 	appendText(blob, text: pipeMode)
 	appendLow(blob, word: 0, count: 1)
-	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: kind, stdoutData: path, stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
 	dropBytes(blob)
 	if handle == 0xFFFFFFFFFFFFFFFF then panic("the pipe child did not start")
 	let result = subprocessWaitCollect(handle, ms: 0)
-	let out = subprocessResultStdout(result)
+	var out as Count
+	if kind == spawnOutputFile 'file'
+		var failure = 0 as Count
+		out = osReadBinary(path, errorAddress: __Raw.addressOf(failure))
+		if failure != 0 then panic("reading {path} failed: {failure}")
+		osDelete(path, errorAddress: __Raw.addressOf(failure))
+		if failure != 0 then panic("removing {path} failed: {failure}")
+	end 'file' else 'pipe'
+		out = subprocessResultStdout(result)
+	end 'pipe'
 	let expected = bytesWith("", word: pipeExpected, count: pipeExpectedBytes)
 	var same = collectionLength(out) == pipeExpectedBytes
 	for i in 0 upto collectionLength(out) 'bytes'
@@ -488,10 +568,10 @@ function pipeHoldsBytes() returns bool
 	subprocessResultRelease(result)
 	subprocessReleaseHandle(handle)
 	return same
-end 'pipeHoldsBytes'
+end 'redirectedBytes'
 
 // runOnPseudoConsole starts this program as a child of a mode on a pseudo console of its own and reads what the console renders
-// until it holds a text or the wait runs out; a child that types gets the three lines once it says it is ready. Into result it
+// until it holds a text or the wait runs out; a child that types gets the lines once it says it is ready. Into result it
 // stores the address of what was read, which the caller frees, its length and the child's exit code.
 function runOnPseudoConsole(mode String, typing bool, awaited String, nanos Count, result Count)
 	let outputEnds = alloc(pipeEndBytes)
@@ -562,12 +642,17 @@ function runOnPseudoConsole(mode String, typing bool, awaited String, nanos Coun
 	closeSystemHandle(ourInput)
 end 'runOnPseudoConsole'
 
-// typeLines types the three lines into the console's input: two of text and one of Ctrl-Z alone.
 function typeLines(entry Count)
 	let typed = bytesNew()
 	appendText(typed, text: typedFirst)
 	appendLow(typed, word: carriageReturn, count: 1)
 	appendText(typed, text: typedSecond)
+	appendLow(typed, word: carriageReturn, count: 1)
+	appendText(typed, text: "€")
+	appendLow(typed, word: carriageReturn, count: 1)
+	appendText(typed, text: "a")
+	appendLow(typed, word: controlZ, count: 1)
+	appendText(typed, text: "b")
 	appendLow(typed, word: carriageReturn, count: 1)
 	appendLow(typed, word: controlZ, count: 1)
 	appendLow(typed, word: carriageReturn, count: 1)

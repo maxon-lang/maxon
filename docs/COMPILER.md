@@ -956,6 +956,11 @@ On Windows the gate starts a Linux program that the compiler under test built, i
 line, under a launcher that the same compiler builds, `tools/wsllauncher/` (into `bin/`): a program that calls
 `Wsl.serveLaunch()` and nothing else, since a program serves as WSL's launcher only where its code reaches that call. A launcher that does not build fails the step.
 
+When the launcher reports what the program left running, it also frames any signal that ended the program before raising
+that signal itself. Windows receives only an exit code from `wsl.exe`. After checking for a refused start and a deadline,
+`driver.exitedRun` uses the signal from `Wsl.leftRunning` to reconstruct `TerminationStatus.signalled`. This preserves the
+distinction between a signal and an explicit exit with the same number until the runner converts the status to a shell code.
+
 Every command of `tools/gate/` takes the machine-wide lock for its whole run, `selftime` among them (the landing holds it only while a step runs, and `selftime --follow` only while it measures one commit; `passedrows` and `selftime union`, a merge of text that a landing's rebase runs, `selftime accept`, which writes one row of text, and `settled`, which asks git alone, take none): the lock of
 `maxon-heavy.lock` in the directory of temporary files, as the library's `FileLock` takes it (`LockFileEx` of every byte on Windows, `flock` elsewhere; `tools/gate/sys/machinelock.maxon`), so that one gate or build runs on the machine
 at a time, in whichever checkout (two at once take every core each and fail the tests that have deadlines). A process started under the holder,

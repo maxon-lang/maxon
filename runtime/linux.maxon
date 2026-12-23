@@ -35,6 +35,8 @@
 
 	let epipe = linuxEpipe
 
+	let eio = linuxEio
+
 	let statRecordBytes = linuxStatBytes
 
 	let statSizeOffset = linuxStatSizeOffset
@@ -641,19 +643,17 @@
 		return nonblockingEntry(fd)
 	end 'fileEntryOf'
 
-	// readSlot is the one reader of an fd: one read of up to length bytes of an open file's fd that does not wait on the event queue, in the
-	// blocking bracket, made again after a signal: its count, 0 at the end of the file, or 0 with the errno at osErrorAddress.
-	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
-		let fd = slotHandle(slot)
-		enterBlocking()
-		let result = readRetrying(fd, buffer: buffer, length: length)
-		exitBlocking()
-		if failed(result) 'refused'
-			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(result))
-			return 0
-		end 'refused'
-		return result
-	end 'readSlot'
+	// A null timeout waits for the fd. A probe supplies a timespec of zero instead.
+	function pollLinux(fd Count, events Count, block Count, timeout Count) returns Count
+		__Raw.storeWord32(block, offset: 0, value: fd)
+		__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: events)
+		return __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
+	end 'pollLinux'
+
+	function pollStream(fd Count, writing bool) returns Count
+		var pollfd = 0 as Count
+		return pollLinux(fd, events: linuxPollOut if writing else linuxPollIn, block: __Raw.addressOf(pollfd), timeout: 0)
+	end 'pollStream'
 
 	function sysSync(fd Count, directory bool) returns Count
 		return __Raw.syscall1(linuxSysFsync, arg1: fd)

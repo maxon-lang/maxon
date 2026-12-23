@@ -165,11 +165,12 @@
 
 	let launchFailedEnd = "\n"
 
-	// launchFailedReport is the line of the frame that a launcher that could not execute its program writes (the library's
-	// wslLauncherRefusedFrame), a decimal errno after it, and launchFailedReportBytes the room of the line.
+	// The library reads these prefixes as wslLauncherRefusedFrame and wslSignalFrame, each followed by a decimal number.
 	let launchFailedReport = "start-failed errno "
 
-	let launchFailedReportBytes = 64 as Count
+	let launchSignalReport = "signal "
+
+	let launchNumberReportBytes = 64 as Count
 
 	// The signals that a reaper and a launcher keep blocked. The launcher reads each from its signalfd, SIGCHLD its own and the others its
 	// program's; the reaper's reads SIGCHLD alone, and any other sent to it stays pending.
@@ -878,12 +879,16 @@
 		writeText(slot, text: launchFailedErrno)
 		writeNumber(slot, n: errno, unsigned: true)
 		writeText(slot, text: launchFailedEnd)
-		let report = __Raw.frameBuffer(launchFailedReportBytes)
-		let reportEnd = storeNextDecimal(report, offset: storeNextText(report, offset: 0, text: launchFailedReport), n: errno)
-		__Raw.storeByte(report, offset: reportEnd, value: lineFeedByte)
-		writeFramedLines(slot, report: report, length: __Raw.wrappingAdd(reportEnd, right: 1), token: token, tokenLength: cLength(token))
+		launchNumber(slot, prefix: launchFailedReport, n: errno, token: token)
 		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
 	end 'launchFailed'
+
+	function launchNumber(slot Count, prefix String, n Count, token Count)
+		let report = __Raw.frameBuffer(launchNumberReportBytes)
+		let reportEnd = storeNextDecimal(report, offset: storeNextText(report, offset: 0, text: prefix), n: n)
+		__Raw.storeByte(report, offset: reportEnd, value: lineFeedByte)
+		writeFramedLines(slot, report: report, length: __Raw.wrappingAdd(reportEnd, right: 1), token: token, tokenLength: cLength(token))
+	end 'launchNumber'
 
 	// launchLoop serves the program until it has ended, and then ends the launcher as it ended (endAsProgram), once the ending form
 	// has ended the tree the program left and reported it with its token. Each wake reaps every other child and passes on each signal
@@ -910,6 +915,14 @@
 					deadlineEnded(errors, token: reporting)
 				end 'inTheGrace' else if reporting != noToken 'atTheExit'
 					_ = belowEnded(osProcessId(), errors: errors, token: reporting, eachFramed: true)
+					// As in Go's syscall/syscall_linux.go WaitStatus.Signal, read the signal from the wait status.
+					// wsl.exe can give Windows the same exit code for this signal and an ordinary exit of that number.
+					let signal = signalOf(status)
+					if signal != noSignal 'signalled'
+						let slot = __Raw.frameBuffer(slotBytes)
+						initSlot(slot, handle: errors)
+						launchNumber(slot, prefix: launchSignalReport, n: signal, token: reporting)
+					end 'signalled'
 				end 'atTheExit'
 				endAsProgram(run, status: status)
 			end 'ended'
@@ -1023,7 +1036,7 @@
 		end 'complete'
 	end 'launchEndIncomplete'
 
-	// endAsProgram ends the launcher as its program ended, which WSL reports for it: with its exit code, or by the signal that ended
+	// endAsProgram ends the launcher as its program ended: with its exit code, or by the signal that ended
 	// it, with no core file of the launcher's.
 	function endAsProgram(run Count, status Count)
 		let signal = signalOf(status)

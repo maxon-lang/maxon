@@ -131,6 +131,60 @@
 		return got
 	end 'readRetrying'
 
+	let slotNonblocking = 1 as Count
+
+	let slotBlocking = 2 as Count
+
+	// Go's os/file_unix.go newFileFromNewFile keeps the inherited O_NONBLOCK flag. Look it up only on the first
+	// EAGAIN, so that a write that never needs to wait and a fatal report never need an extra system call.
+	function nonblockingSlot(slot Count) returns bool
+		let verdict = __Raw.loadAcquire(slot, offset: slotVerdictOffset)
+		if verdict != 0 then return verdict == slotNonblocking
+		let fd = slotHandle(slot)
+		var flags = fdStatusFlags(fd)
+		while interrupted(flags) 'again'
+			flags = fdStatusFlags(fd)
+		end 'again'
+		if failed(flags) then return false
+		let waits = (flags and openNonblock) != 0
+		__Raw.storeRelease(slot, offset: slotVerdictOffset, value: slotNonblocking if waits else slotBlocking)
+		return waits
+	end 'nonblockingSlot'
+
+	// Go's internal/poll/fd_unix.go FD.Read retries after readiness. A standard stream must work without a
+	// scheduler, so the thread polls one fd inside the read's blocking bracket, where its processor can be taken.
+	// On macOS a FIFO with no writer can give no event, so even a quiet poll must lead back to read (readWithoutWaitingForClose).
+	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
+		if length == 0 then return 0
+		let fd = slotHandle(slot)
+		enterBlocking()
+		var result = readRetrying(fd, buffer: buffer, length: length)
+		#if os(macOS)
+			var timeout = fifoPollFirstMs
+		#endif
+		while unready(result) 'again'
+			#if os(Linux)
+				if slot != __Raw.stdinAddress() or not nonblockingSlot(slot) then break 'again'
+				let ready = pollStream(fd, writing: false)
+			#else
+				if slot == __Raw.stdinAddress() and not nonblockingSlot(slot) then break 'again'
+				let ready = pollMac(fd, events: macosPollIn, timeoutMs: timeout)
+				timeout = fifoPollMostMs if timeout >= fifoPollMostMs / 2 else timeout * 2
+			#endif
+			if failed(ready) and not interrupted(ready) 'refused'
+				result = ready
+				break 'again'
+			end 'refused'
+			result = readRetrying(fd, buffer: buffer, length: length)
+		end 'again'
+		exitBlocking()
+		if failed(result) 'refused'
+			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(result))
+			return 0
+		end 'refused'
+		return result
+	end 'readSlot'
+
 	// readFileHandleAt is a pread of an open file's fd, made again after a signal, in the blocking bracket: the count it read, 0
 	// at the end, or 0 with the errno at osErrorAddress. The fd's position stays where it was. The call asks for at most
 	// callBytes of the length.
@@ -149,17 +203,24 @@
 		return got
 	end 'readFileHandleAt'
 
-	// writeAll writes the bytes at an address to an fd, as many calls as the kernel takes, each asking for at most callBytes
-	// of what is left, and gives the errno that stopped it, or 0.
-	function writeAll(fd Count, data Count, length Count) returns Count
+	// Go's internal/poll/fd_unix.go FD.Write waits for room after EAGAIN and retries only the unwritten suffix.
+	// Only program output through a standard slot waits here. The runtime and a child after fork pass no slot.
+	function writeAll(fd Count, data Count, length Count, standard Count = 0) returns Count
 		var done = 0 as Count
 		while done < length 'write'
 			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: callBytes(length - done))
 			if failed(written) 'failed'
 				if interrupted(written) then continue 'write'
-				return errnoOf(written)
+				if not unready(written) or standard == 0 or not nonblockingSlot(standard) then return errnoOf(written)
+				#if os(Linux)
+					let ready = pollStream(fd, writing: true)
+				#else
+					let ready = pollMac(fd, events: macosPollOut, timeoutMs: pollForever)
+				#endif
+				if failed(ready) and not interrupted(ready) then return errnoOf(ready)
+				continue 'write'
 			end 'failed'
-			done = __Raw.wrappingAdd(done, right: written)
+			if not advanceWrite(done, written: written) then return eio
 		end 'write'
 		return 0
 	end 'writeAll'

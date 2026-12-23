@@ -1,0 +1,33 @@
+// A file slot and an event entry can each own the descriptor that stdout gave up. Only a write through the
+// standard stream itself may turn EPIPE into a signal.
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// expect-stderr: both writes to the broken pipe failed
+
+function main() returns ExitCode
+	let writer = greenSpawn(__Raw.codeAddress("testBrokenPipe"))
+	greenReady(writer)
+	_ = greenAwait(writer)
+	return 0
+end 'main'
+
+function testBrokenPipe(g Count) returns Count
+	closeFd(stdinFd)
+	closeFd(stdoutFd)
+	let ends = __Raw.frameBuffer(pipeEndBytes)
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let fd = endOf(ends, writeEnd: true)
+	if fd != stdoutFd then panic("the ordinary pipe did not take the descriptor of standard output")
+	let entry = eventRegister(fd, kind: entryKindHandle)
+	if entry == noEntry then panic("cannot register the pipe writer")
+	closeFd(endOf(ends, writeEnd: false))
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: fd)
+	if writeSlotBlocking(slot, data: ends, length: wordBytes) != epipe then panic("the file write did not give EPIPE")
+	let result = eventTransfer(entry, mode: eventWrite, buffer: ends, length: wordBytes, deadline: eventNoDeadline)
+	if result != transferFailed then panic("the event write did not fail")
+	eventForget(entry)
+	closeFd(fd)
+	write(standardErrorStream, text: "both writes to the broken pipe failed\n")
+	return 0
+end 'testBrokenPipe'

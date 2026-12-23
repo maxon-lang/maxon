@@ -1421,12 +1421,26 @@ let nanosPerFileTimeStep = 100 as Count
 		return file
 	end 'openWide'
 
-	// fileTypeChar is GetFileType's answer for a character device: a console, which a redirect to a file or a pipe is not.
+	// fileTypeChar is GetFileType's answer for a character device, including NUL.
 	let fileTypeChar = 2
 
 	function stdoutIsCharacterDevice() returns bool
 		return dword(__Raw.callImport1("GetFileType", arg1: slotHandle(__Raw.stdoutAddress()))) == fileTypeChar
 	end 'stdoutIsCharacterDevice'
+
+	// ENABLE_VIRTUAL_TERMINAL_PROCESSING needs ENABLE_PROCESSED_OUTPUT on the same handle.
+	let processedOutput = 1 as Count
+
+	let virtualTerminalProcessing = 4 as Count
+
+	function enableConsoleColor(handle Count) returns bool
+		var mode = 0 as Count
+		// NUL is a character device for the colour predicate and has no console mode.
+		if dword(__Raw.callImport2("GetConsoleMode", arg1: handle, arg2: __Raw.addressOf(mode))) == 0 then return true
+		let wanted = dword(mode) or processedOutput or virtualTerminalProcessing
+		if wanted == dword(mode) then return true
+		return dword(__Raw.callImport2("SetConsoleMode", arg1: handle, arg2: wanted)) != 0
+	end 'enableConsoleColor'
 
 	// readFileRoom is the whole content of a file in a room that readRoomToEnd makes as owned says: it stores the length at lengthAddress
 	// and gives the room, or sets the error word and gives nothing to use.

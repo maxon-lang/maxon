@@ -1,0 +1,35 @@
+// The only other party is in readStandardInput when the monitor takes its processor. The writer gives
+// it a byte then, and keeps the pipe open when the program exits with the next read outstanding.
+// with: runtime/drains
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// expect-exit: 23
+//> standard input waited for its byte
+
+let exitWithReadPending = 23 as Count
+
+function main() returns ExitCode
+	let ends = __Raw.frameBuffer(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make the input pipe")
+	initSlot(__Raw.stdinAddress(), handle: endOf(ends, writeEnd: false))
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	claimQueue(scheduler)
+	let reader = startParty(__Raw.codeAddress("readOne"), argument: 0)
+	awaitPlaced(scheduler, watching: 1)
+	let byte = "x"
+	if writeAll(endOf(ends, writeEnd: true), data: __Raw.stringBytes(byte), length: 1) != 0 then panic("cannot feed standard input")
+	if greenAwait(reader) != byte.byteAt(0) as Count then panic("standard input gave another byte")
+	write(standardOutputStream, text: "standard input waited for its byte\n")
+	_ = startParty(__Raw.codeAddress("readOne"), argument: 0)
+	awaitPlaced(scheduler, watching: 1)
+	giveClaimBack(scheduler)
+	osExitAtOnce(exitWithReadPending)
+	panic("exit returned")
+end 'main'
+
+function readOne(g Count) returns Count
+	let room = __Raw.frameBuffer(wordBytes)
+	if readStandardInput(room, count: 1) != 1 then panic("standard input ended while a writer held the empty pipe")
+	return __Raw.loadByte(room, offset: 0) as Count
+end 'readOne'

@@ -1,0 +1,57 @@
+// The reader only starts draining the pipe once the monitor has taken the writer's processor.
+// Every chunk must come from its own place in the write, even after a partial transfer.
+// with: runtime/drains
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the reader got every byte of the write in order
+
+let payloadBytes = 1048576 as Count
+
+let readChunk = 4096 as Count
+
+function main() returns ExitCode
+	let ends = __Raw.frameBuffer(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: false) != 0 then panic("cannot make the output pipe")
+	let reader = endOf(ends, writeEnd: false)
+	let writer = endOf(ends, writeEnd: true)
+	let output = __Raw.stdoutAddress()
+	let saved = slotHandle(output)
+	initSlot(output, handle: writer)
+	let data = alloc(payloadBytes)
+	for i in 0 upto payloadBytes / wordBytes 'words'
+		__Raw.storeWord(data, offset: i * wordBytes, value: i)
+	end 'words'
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	claimQueue(scheduler)
+	let writing = startParty(__Raw.codeAddress("writePayload"), argument: data)
+	awaitPlaced(scheduler, watching: 1)
+	giveClaimBack(scheduler)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	let chunk = alloc(readChunk)
+	var done = 0 as Count
+	while done < payloadBytes 'drain'
+		enterBlocking()
+		let got = readRetrying(reader, buffer: chunk, length: readChunk)
+		exitBlocking()
+		if got == 0 or got > readChunk then panic("the pipe ended before the write did")
+		if got > payloadBytes - done then panic("the write exceeded its payload")
+		if not bytesEqual(__Raw.wrappingAdd(data, right: done), other: chunk, count: got) then panic("the pipe lost or repeated bytes")
+		done = __Raw.wrappingAdd(done, right: got)
+	end 'drain'
+	_ = greenAwait(writing)
+	initSlot(output, handle: saved)
+	if readRetrying(reader, buffer: chunk, length: readChunk) != 0 then panic("the write gave extra bytes")
+	closeFd(reader)
+	free(chunk)
+	free(data)
+	write(standardOutputStream, text: "the reader got every byte of the write in order\n")
+	return 0
+end 'main'
+
+function writePayload(g Count) returns Count
+	let slot = standardSlot(standardOutputStream)
+	if writeSlotBlocking(slot, data: greenArgument(g, index: 0), length: payloadBytes) != 0 then panic("standard output failed on a full pipe")
+	closeFd(slotHandle(slot))
+	return 0
+end 'writePayload'

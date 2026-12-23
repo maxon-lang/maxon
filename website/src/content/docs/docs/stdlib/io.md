@@ -521,13 +521,22 @@ It prints `true`, then `a.txt false` and `nested true` in the order the OS lists
 ## Console
 
 `Console.stdin()` returns a [StreamReader](#stream) over standard input, a `StdinReader`. Keep one reader for
-the life of the program: a new reader does not see input an earlier one already buffered. On Windows a console's input
-is read as UTF-8 whatever its code page, and a line that starts with Ctrl-Z ends it.
+the life of the program so that each read can use the bytes already buffered. On Windows a console's input
+is read as UTF-8 whatever its code page. Ctrl-Z at the start of a line ends input. Within a line it is data,
+even when it is the first character of a read.
+
+On Linux and macOS a program can inherit a nonblocking standard stream. A read waits for data or the end
+of input. A write to standard output or error waits for room and continues with the remaining bytes after
+a partial write. The stream keeps its inherited flags.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Console.stdin()` | `StdinReader` | — | A reader over standard input with nothing buffered. Its source is a `StdinSource`, whose `readSome(most ReadCapacity)` reads up to `most` bytes of standard input, an empty array at its end. |
-| `Console.stdoutWantsColor()` | `bool` | — | True when standard output is a terminal, `NO_COLOR` is unset and `TERM` is other than `dumb` (compared case-insensitively): output may then carry ANSI escapes. `NO_COLOR` set to any value turns colour off; Windows reads an empty value as unset. `false` on `wasm32-wasi`. |
+| `Console.stdoutWantsColor()` | `bool` | — | True for a character device when `NO_COLOR` is unset and `TERM` differs from `dumb` (compared case-insensitively). On a Windows console the call also enables processed output and virtual terminal processing, returning `false` if that fails. Always `false` on `wasm32-wasi`. |
+
+An ordinary file or pipe gives `false`. The Windows `NUL` device and Unix `/dev/null` count as character devices.
+Setting `NO_COLOR` to any value, including an empty string, turns automatic colour off. A program that writes
+an escape character directly to a Windows console also asks the console to process ANSI escapes.
 
 `readLine()` answers `LineOrEnd.line(text)` without the `\n` or a `\r` before it, a last line with no
 terminator included, and `ended` once input has ended; `readBytes(n)` answers up to `n` bytes, unchanged, from
@@ -1399,7 +1408,7 @@ names, and starts in the Windows working directory as WSL translates it.
 | `Wsl.executable()` | `Executable` | `wsl.exe`, by name. |
 | `Wsl.maxonRun(program, launcher:, arguments:, token:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the launcher at `launcher`, a path of the same kind: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()` (below): one that does nothing else serves any program, and a program that calls it can be given as both paths. The launcher starts first, starts the program and ends as it ends (`runtime/README.md`, `linux_reaper.maxon`). WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with `token` whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` where either path has no drive. |
 | `Wsl.serveLaunch()` | — | Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a launcher serves there before `main` runs and ends there; in every process that reaches this call it returns at once. Only a program whose code reaches a call of it holds the launcher's code: any other, started as a launcher, exits 127 with a message that names the reserved argument. Only Linux has a launcher. |
-| `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | The standard error of a program that `maxonRun` ran with `token`, split: `stderr` is every byte the program wrote, `left` (a `DescendantProcessArray`) each process the launcher ended once the program had ended (`WslLauncherEnds.atExit` or `atExitOrDeadline`), its id and its name, `timedOut` whether the launcher ended the program's tree at the deadline it holds, which it frames as `deadline`, and `startFailure` why the program did not start (`WslStartFailure`), which a run of any `ends` reports. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token, and may follow output the program wrote on that line; a frame with another token, or none, is the program's own output and stays. |
+| `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | Extracts the launcher's reports from standard error. The [result](#wslleftrunning) holds the program's output, the processes left running and any signal, timeout or start failure. A frame runs from the last `@@maxon-spec@@!` on a line to a tab and the token at the end of that line. It may follow output on the same line. A frame with another token or no token stays in `stderr`. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Such a program runs under no launcher, so it is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
 | `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 60 s for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges the exit code with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
 | `Wsl.readinessOf(exitCode)` | `WslReadiness` | What a probe's exit code says: `ready` for 0, and `noDistribution(exitCode)` for any other, as `wsl.exe` exits on a host with no distribution installed. |
@@ -1469,7 +1478,8 @@ What WSL's launcher of a Maxon program ends besides its whole tree on WSL's hang
 (`Wsl.maxonRun`). `atHangup` ends nothing else: what the program left running runs on until then. `atExit` ends every process
 the program left running once it has ended, as a run with `Configuration.endsTreeAtExit` does (the trees of the program's own
 attached runs end with it, and are not named), and names each in a frame with the token at the end of the program's standard
-error (`Wsl.leftRunning`). `atExitOrDeadline(deadlineMs, dumpGrace)` does that and
+error (`Wsl.leftRunning`). If a signal ended the program, the launcher also reports its number in a frame with the token
+before raising the signal itself. `atExitOrDeadline(deadlineMs, dumpGrace)` does that and
 holds the run's deadline, `deadlineMs` counted from the program's start inside Linux, so WSL's own start and end of its session
 count for nothing: at the deadline the program is sent SIGQUIT for the dump of its runtime's state where `dumpGrace` is `within`,
 and given that long to write it and end, then its whole tree is ended and a frame of the deadline is written with the token, which
@@ -1485,7 +1495,8 @@ What `Wsl.leftRunning` found in the standard error of a program whose tree WSL's
 | `left` | `DescendantProcessArray` | Each process the launcher ended once the program had ended. |
 | `timedOut` | `bool` | Whether the launcher ended the program's tree at the deadline it holds (`WslLauncherEnds.atExitOrDeadline`). |
 | `startFailure` | `Option with WslStartFailure` | Why the program did not start, where it did not: the frame of the refusal that carries the run's token, written by the shell or the launcher alone. A program that exits 126 or 127 itself has none. |
-| `WslLeftRunning.create(stderr String, left DescendantProcessArray, timedOut bool, startFailure Option with WslStartFailure)` | `WslLeftRunning` | Takes all four. |
+| `signal` | `Option with Count` | The Linux signal that ended the program, reported by `atExit` or `atExitOrDeadline`. An ordinary exit, a refused start and a timeout have no signal frame. |
+| `WslLeftRunning.create(stderr String, left DescendantProcessArray, timedOut bool, startFailure Option with WslStartFailure, signal Option with Count = Option.none)` | `WslLeftRunning` | Constructs the report. The signal defaults to `none`. |
 
 ### WslStartFailure
 

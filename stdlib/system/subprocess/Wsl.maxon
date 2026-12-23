@@ -77,7 +77,8 @@ public type Wsl
 	/// The standard error of a Maxon program that `maxonRun` ran, with the frames of its launcher and of its shell taken out:
 	/// `stderr` is the rest, byte for byte what the program wrote, `left` the processes the launcher ended once the program had ended
 	/// (`WslLauncherEnds.atExit` or `atExitOrDeadline`), each its id and its name, `timedOut` whether the launcher ended the program's
-	/// tree at its deadline, and `startFailure` why the program did not start (`WslStartFailure`), which any `ends` reports. A frame
+	/// tree at its deadline, `signal` the Linux signal that ended the program before any deadline in either reporting mode,
+	/// and `startFailure` why the program did not start (`WslStartFailure`), which any `ends` reports. A frame
 	/// is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token, or none, is the
 	/// program's own output and stays.
 	public static function leftRunning(stderr String, token String) returns WslLeftRunning
@@ -86,6 +87,7 @@ public type Wsl
 		var kept = ByteArray.create(0)
 		var report = ByteArray.create(0)
 		var timedOut = false
+		var signal = core.Option.none as core.Option with Count
 		var startFailure = core.Option.none as core.Option with WslStartFailure
 		let length = stderr.byteLength()
 		var lineStart = 0 as Count
@@ -108,7 +110,10 @@ public type Wsl
 						timedOut = true
 					end 'deadline' else if refused.isSome() 'refusal'
 						startFailure = refused.clone()
-					end 'refusal' else 'process'
+					end 'refusal' else if body.startsWith(wslSignalFrame) 'signalled'
+						if signal.isSome() then panic("Wsl.leftRunning: the launcher reported two signals")
+						signal = core.Option.some(wslSignalOf(body))
+					end 'signalled' else 'process'
 						report.append(body.toByteArray())
 						report.push(wslNewlineByte)
 					end 'process'
@@ -118,7 +123,7 @@ public type Wsl
 			kept.append(stderr.sliceBytes(lineStart, endPos: keptStop).toByteArray())
 			lineStart = next
 		end 'lines'
-		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut, startFailure: startFailure)
+		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut, startFailure: startFailure, signal: signal)
 	end 'leftRunning'
 
 	/// Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution
@@ -165,9 +170,12 @@ public type WslLeftRunning
 	public let left as process.DescendantProcessArray
 	public let timedOut as bool
 	public let startFailure as core.Option with WslStartFailure
+	/// The Linux signal that ended the program, when the launcher reports it (`atExit` or `atExitOrDeadline`).
+	/// A program that exited with the signal's number, or whose deadline ended its tree, gives `none`.
+	public let signal = core.Option.none as core.Option with Count
 
-	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool, startFailure core.Option with WslStartFailure) returns WslLeftRunning
-		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut, startFailure: startFailure.clone()}
+	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool, startFailure core.Option with WslStartFailure, signal core.Option with Count = core.Option.none) returns WslLeftRunning
+		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut, startFailure: startFailure.clone(), signal: signal.clone()}
 	end 'create'
 end 'WslLeftRunning'
 
@@ -267,6 +275,10 @@ let wslDeadlineLauncherMarker = "\"$(printf '\\001maxon-launch-deadline')\""
 // wslDeadlineFrame is the body of the frame that the deadline form writes once the deadline has ended the tree
 // (runtime, launchDeadlineReport): no process's, whose body starts with its id.
 let wslDeadlineFrame = "deadline"
+
+let wslSignalFrame = "signal "
+
+let wslLastSignal = 64 as Count
 
 // wslTransportBoundMs is how long the transport of a run that its launcher holds the deadline of may take past that deadline and
 // its grace, for WSL's start of its session before the program and its end after: Go's testKillTimeout, a minute past the
@@ -376,14 +388,21 @@ function wslStartFailureOf(body String) returns core.Option with WslStartFailure
 	return core.Option.none
 end 'wslStartFailureOf'
 
+function wslSignalOf(body String) returns Count
+	let digits = body.sliceBytes(wslSignalFrame.byteLength(), endPos: body.byteLength())
+	let number = wslFrameNumber(digits)
+	if digits.byteAt(0) == wslDigitZero or number > wslLastSignal then panic("Wsl.leftRunning: a signal frame holds no Linux signal")
+	return number
+end 'wslSignalOf'
+
 // wslFrameNumber is the number that the decimal digits of a frame's body are, which hold at least one.
 function wslFrameNumber(digits String) returns Count
-	if digits.byteLength() == 0 then panic("Wsl.leftRunning: a start failure's frame holds no number")
+	if digits.byteLength() == 0 then panic("Wsl.leftRunning: a frame holds no number")
 	var value = 0 as Count
 	for i in 0 upto digits.byteLength() 'digits'
 		let digit = digits.byteAt(i)
-		if digit < wslDigitZero or digit > wslDigitNine then panic("Wsl.leftRunning: a start failure's frame holds a byte that is no digit")
-		value = try value * wslDecimalBase + (digit as Count) - (wslDigitZero as Count) otherwise panic("Wsl.leftRunning: a start failure's frame holds a number past a word")
+		if digit < wslDigitZero or digit > wslDigitNine then panic("Wsl.leftRunning: a frame holds a byte that is no digit")
+		value = try value * wslDecimalBase + (digit as Count) - (wslDigitZero as Count) otherwise panic("Wsl.leftRunning: a frame holds a number past a word")
 	end 'digits'
 	return value
 end 'wslFrameNumber'

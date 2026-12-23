@@ -751,7 +751,7 @@ test 'a Linux executable that cannot be started is reported as not started, and 
 	made.ended()
 end 'a Linux executable that cannot be started is reported as not started, and one that exits 126 or 127 is not'
 
-// wslToken is the token of the runs that the test of WSL's refusals reads frames of.
+// wslToken identifies the frames of the run being tested.
 let wslToken = "42-7"
 
 // startOf is what a run of wsl.exe that ended as status, having written stderr, says of its program's start.
@@ -1139,10 +1139,33 @@ end 'endedKind'
 
 function wslStart(runEnd Option with RunEnd.handle) returns RunStart
 	let runner = TargetRunner.wsl("C:\\Dev\\launcher")
-	let launch = runnerLaunch(runner, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), forwarded: StringArray.create(0), token: "42-7", deadlineMs: outlivedDeadlineMs)
+	let launch = runnerLaunch(runner, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), forwarded: StringArray.create(0), token: wslToken, deadlineMs: outlivedDeadlineMs)
 	let exe = try FilePath.from("C:\\Dev\\prog.exe") otherwise panic("runners: no path")
-	return RunStart.make(exe, module: "C:\\Dev\\prog.exe", launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: runner, token: "42-7", runEnd: runEnd)
+	return RunStart.make(exe, module: "C:\\Dev\\prog.exe", launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: runner, token: wslToken, runEnd: runEnd)
 end 'wslStart'
+
+function requireWslEnd(code ExitInt, frame String, signal bool)
+	let run = exitedRun(wslStart(Option.none), status: TerminationStatus.exited(code), stdout: "", stderr: "message{frame}", treeEnd: ExitTreeEnd.notAsked, held: ast.StringList.create(0))
+	let (status, kept) = match consumes run 'run'
+		exited(ending, _, text, _) gives (ending, text)
+		unstarted(reason) gives panic("runners: WSL refused the run: {reason}")
+		outlived gives panic("runners: WSL reported a deadline")
+	end 'run'
+	let signalled = match status 'status'
+		exited gives false
+		signalled gives true
+	end 'status'
+	let expected = (13 as ExitInt) if signal else code
+	if signalled != signal or status.code() != expected or kept != "message" then panic("runners: WSL exit {code} with frame '{frame}' gave code {status.code()}, signalled {signalled}, stderr '{kept}'")
+end 'requireWslEnd'
+
+test 'WSL distinguishes SIGPIPE from a program that exits with its number or its shell status'
+	let frame = "@@maxon-spec@@!signal 13\t{wslToken}\n"
+	requireWslEnd(13, frame: frame, signal: true)
+	requireWslEnd(141, frame: frame, signal: true)
+	requireWslEnd(13, frame: "", signal: false)
+	requireWslEnd(141, frame: "", signal: false)
+end 'WSL distinguishes SIGPIPE from a program that exits with its number or its shell status'
 
 // Through WSL the Windows run's own deadline is the transport's backstop: a run it ends is a wsl.exe that did not end, never the
 // program's time out, which its launcher frames; a run whose RunEnd was asked is the RunEnd's end.

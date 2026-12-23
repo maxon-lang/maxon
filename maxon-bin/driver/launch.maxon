@@ -556,6 +556,7 @@ end 'runEndAsked'
 function exitedRun(start RunStart, status TerminationStatus, stdout String, stderr String, treeEnd ExitTreeEnd, held ast.StringList) returns StartedRun
 	var left = ast.StringList.create(0)
 	var kept = stderr.clone()
+	var ended = status.clone()
 	let throughWsl = match start.runner 'runner'
 		native or
 		wasmtime gives false
@@ -568,6 +569,13 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 			none then break
 		end 'refused'
 		if launched.timedOut then return StartedRun.outlived("", stdout: stdout.clone(), stderr: launched.stderr.clone())
+		#if bootstrap(false)
+			// wsl.exe can give a signal and an ordinary exit the same code. Only the launcher saw the wait status.
+			match launched.signal 'cause'
+				some(number) then ended = TerminationStatus.signalled(try number as ExitInt otherwise panic("test: WSL's signal {number} is no signal"))
+				none then break
+			end 'cause'
+		#endif
 		pushProcesses(left, processes: launched.left)
 		kept = launched.stderr.clone()
 	end 'launched'
@@ -584,7 +592,7 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 	for entry in held 'held'
 		left.push(entry.clone())
 	end 'held'
-	return StartedRun.exited(status.clone(), stdout: stdout.clone(), stderr: kept, left: left)
+	return StartedRun.exited(ended, stdout: stdout.clone(), stderr: kept, left: left)
 end 'exitedRun'
 
 // wslRefusedStart is why the run of wsl.exe that left launched ended with status started no program, or none where its program ran.

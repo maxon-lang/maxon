@@ -60,6 +60,10 @@ last output of a process it reaps among orphans it adopted, then has one child, 
 launcher's, so the program's parent is `maxon-launch` under WSL as it is `maxon-reaper` in a run on Linux. A start that is
 refused is reported as not started: as a native start says it where the launcher could not execute the program, and naming
 the run's launcher, with the shell's status and message, where WSL's shell could not execute the launcher.
+When a signal ends the program before its deadline, the launcher reports the signal number with the run's token before
+raising the signal itself. The runner removes that report from standard error. This lets it distinguish a program that
+exited with code 13 from one that died from SIGPIPE, even when `wsl.exe` returns 13 for both. The corpus expects 141 for
+SIGPIPE (128 + 13). A dump requested at the deadline still counts as a timeout.
 The executables' count of workers
 reaches WSL through `WSLENV=MAXON_MAX_PROCS`, which the caller sets, and `--verify-ir` has `test` compile every program with
 it. A program that the target cannot run says so with `// unsupported-targets: x64-linux` (maxon's directive of a spec

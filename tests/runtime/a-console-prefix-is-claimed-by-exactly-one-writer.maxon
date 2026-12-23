@@ -1,0 +1,45 @@
+// An incomplete first character fills the carry without reaching WriteConsoleW. Release both writers at the
+// same count and check the packed prefix itself, independent of which writer gets it.
+// with: runtime/lots
+// with: runtime/watches
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> one writer claimed the whole prefix
+
+let testCharacter = "𝄞"
+
+let testWriters = 2 as Count
+
+let testReadyOffset = slotBytes
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let slot = alloc(slotBytes + wordBytes)
+	initSlot(slot, handle: invalidHandle)
+	__Raw.storeWord(slot, offset: slotVerdictOffset, value: consoleYes)
+	__Raw.storeRelease(slot, offset: testReadyOffset, value: 0)
+	let result = writeSlot(slot, data: __Raw.stringBytes(testCharacter), length: heldBytesMost)
+	if result != 0 then panic("the incomplete character reached the handle")
+	let writers = lotStarted(__Raw.codeAddress("testClaim"), argument: slot, count: testWriters)
+	if lotAwaited(writers, count: testWriters) != 1 then panic("the prefix did not have exactly one owner")
+	if takeCarry(slot) != 0 then panic("the slot still holds a claimed prefix")
+	free(slot)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	write(standardOutputStream, text: "one writer claimed the whole prefix\n")
+	return 0
+end 'main'
+
+function testClaim(g Count) returns Count
+	let slot = greenArgument(g, index: 0)
+	countTold(slot, offset: testReadyOffset)
+	awaitCount(slot, offset: testReadyOffset, count: testWriters)
+	var prefix = takeCarry(slot)
+	if prefix == 0 then return 0
+	let packed = __Raw.addressOf(prefix)
+	if byteAt(packed, offset: 0) != heldBytesMost then panic("the claim has the wrong length")
+	for i in 0 upto heldBytesMost 'bytes'
+		let byte = byteAt(packed, offset: __Raw.wrappingAdd(i, right: 1))
+		if byte != byteAt(__Raw.stringBytes(testCharacter), offset: i) then panic("the prefix is torn")
+	end 'bytes'
+	return 1
+end 'testClaim'

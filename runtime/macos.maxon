@@ -179,6 +179,8 @@
 
 	let epipe = macosEpipe
 
+	let eio = macosEio
+
 	let statRecordBytes = macosStatBytes
 
 	let statSizeOffset = macosStatSizeOffset
@@ -442,40 +444,23 @@
 		setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
 	end 'readWithoutWaitingForClose'
 
-	// readSlot is the one reader of an fd: one read of up to length bytes of an open file's fd that does not wait on the event queue, in the
-	// blocking bracket, made again after a signal: its count, 0 at the end of the file, or 0 with the errno at osErrorAddress. A
-	// FIFO's fd is non-blocking (readWithoutWaitingForClose): where it has nothing yet, the read waits in poll(2), whose
-	// timeout grows from fifoPollFirstMs to fifoPollMostMs, and reads again, so that data ends the wait at once and the end of
-	// the file, which macOS gives no poll event for, is read within one timeout. It never cancels a call in progress, and checks
-	// for none between polls, as a blocking read does not. The call asks for at most callBytes of the length.
-	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
-		let fd = slotHandle(slot)
-		let asked = callBytes(length)
-		enterBlocking()
-		var result = sysRead(fd, buffer: buffer, length: asked)
-		var timeout = fifoPollFirstMs
-		while failed(result) and (interrupted(result) or unready(result)) 'again'
-			if unready(result) 'nothing'
-				_ = pollReadable(fd, timeoutMs: timeout)
-				timeout = fifoPollMostMs if timeout >= fifoPollMostMs / 2 else timeout * 2
-			end 'nothing'
-			result = sysRead(fd, buffer: buffer, length: asked)
-		end 'again'
-		exitBlocking()
-		if failed(result) 'refused'
-			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(result))
-			return 0
-		end 'refused'
-		return result
-	end 'readSlot'
+	// pollMac gives the events that came, zero at the timeout, or -errno.
+	function pollMac(fd Count, events Count, timeoutMs Count) returns Count
+		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
+		var pollfd = __Raw.wrappingAdd(fd and lowHalfMask, right: (events and 0xFFFF) shl 32)
+		let ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: timeoutMs))
+		if failed(ready) then return ready
+		return pollfd shr pollReventsShift
+	end 'pollMac'
+
+	// poll takes an int timeout, with -1 for no deadline.
+	let pollForever = 0xFFFFFFFF as Count
 
 	// pollReadable waits up to timeoutMs in poll(2) for data on fd, or its end, and says whether either came: a read after it does not
 	// wait then.
 	function pollReadable(fd Count, timeoutMs Count) returns bool
-		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
-		var pollfd = __Raw.wrappingAdd(fd and 0xFFFFFFFF, right: macosPollIn shl 32)
-		_ = __Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: timeoutMs)
-		return (pollfd shr pollReventsShift) != 0
+		let ready = pollMac(fd, events: macosPollIn, timeoutMs: timeoutMs)
+		return not failed(ready) and ready != 0
 	end 'pollReadable'
 
 	let pollReventsShift = 48 as Count
