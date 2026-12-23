@@ -326,6 +326,8 @@ end 'Built'
 
 // FnError is a function row, or the rows of an intrinsic, that a check refuses.
 export union FnError implements Error
+	help(source String, key String, required bool)
+	messageName(source String, key String)
 	typeCell(error TypeError)
 	throwsNoEnum(name String, thrown String)
 	noOwner(name String, owner String)
@@ -388,6 +390,8 @@ export union FnError implements Error
 	export function text() returns String
 		return match self 'error'
 			typeCell(error) gives error.text()
+			messageName(source, key) gives "{source}: only Service.post and Service.notifyStopped take a message parameter and both must give it the same name ({key})"
+			help(source, key, required) gives "{source}: {key} needs help text" if required else "{source}: {key} is internal or a proof twin and takes no help text"
 			throwsNoEnum(name, thrown) gives "{name} throws {thrown}, which is no enum row of the table"
 			noOwner(name, owner) gives "{name} is a method of {owner}, which the table does not declare"
 			unprovidedOwner(line, name, owner) gives "unprovided row {line}: {name} is a member of {owner}, which the table does not declare"
@@ -541,8 +545,28 @@ function loadAll(types Types, rows Functions, unprovided Unprovideds, families F
 	built.interpRuns = try interpRuns(runtime, funcs: built.rtFuncs) otherwise (error) 'interp'
 		throw BuiltinError.entries(error)
 	end 'interp'
+	var message = ""
+	for f in built.fns 'help'
+		let required = needsHelp(types, f: f, built: built)
+		if required == (f.row.help == "") then throw BuiltinError.functions(FnError.help(f.row.source.clone(), key: f.row.key(), required: required))
+		let posted = f.row.intrinsic == "ServicePost" or f.row.intrinsic == "ServiceNotifyStopped"
+		if posted != (f.row.message != "") or (posted and message != "" and message != f.row.message) then throw BuiltinError.functions(FnError.messageName(f.row.source.clone(), key: f.row.key()))
+		if posted then message = f.row.message.clone()
+	end 'help'
 	return built
 end 'loadAll'
+
+// A program can call an instance method through a value even where the type's own name is raw.
+// A call that the checker proves safe keeps the help of the checked row.
+function needsHelp(types Types, f Fn, built Built) returns bool
+	let row = f.row.clone()
+	if row.raw or row.runtimeOnly or rawCalls(types, owner: row.owner) or built.isTwin(f) then return false
+	for owner in types.builtins 'owners'
+		if not row.owner.holds(owner.key) then continue 'owners'
+		return not owner.named.isSome() if row.isStatic else not owner.methods.isSome()
+	end 'owners'
+	return true
+end 'needsHelp'
 
 // checkUnprovided holds the rows of the members that are not provided to owners the tables declare, each member once, and each
 // with the words a refusal of it says.

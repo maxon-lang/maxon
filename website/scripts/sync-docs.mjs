@@ -88,6 +88,11 @@ const SOURCES = [
     notPublished: ['The Runtime Tier'],
   },
   {
+    source: 'docs/BUILTINS_gen.md',
+    pages: [{ page: 'stdlib/builtins.md', sections: EVERY_SECTION }],
+    notPublished: [],
+  },
+  {
     source: 'docs/STDLIB_REFERENCE.md',
     pages: [
       { page: 'stdlib/index.md', sections: ['Overview', 'Core Functions'] },

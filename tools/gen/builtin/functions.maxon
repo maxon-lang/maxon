@@ -16,6 +16,8 @@ end 'FunctionRowKind'
 
 let hiddenWord = "hidden"
 
+let messageFact = "message"
+
 let paramSeparator = ", "
 
 let factSeparator = "="
@@ -126,6 +128,9 @@ end 'parseSystems'
 // FunctionRow is a function row: the cells of a built-in function or method, a list's words apart, with its raw row's. A cell
 // or a fact that the row leaves out is none.
 type FunctionRow
+	export var source as String
+	export var help as String
+	export var message as String
 	export var owner as Option with String
 	export var name as String
 	export var isStatic as bool
@@ -165,7 +170,8 @@ type FunctionRow
 	export var familyFacts as StringArray
 
 	static function fromRow(row tsv.Row, path String) returns FunctionRow throws FunctionError
-		var f = FunctionRow{owner: row.optional(1), name: row.column(2), isStatic: false, receiver: Option.none, params: paramList(row.column(4)), result: row.optional(5), generic: Option.none, bounds: StringArray.create(0), thrown: row.optional(6), intrinsic: row.column(7), lends: false, place: false, field: Option.none, checked: false, first: Option.none, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, atCall: false, instead: row.optional(9), raw: false, rawSurface: Option.none, rawHidden: false, requirement: Option.none, count: Option.none, measure: Option.none, width: Option.none, proven: Option.none, spans: Option.none, whole: Ints.create(0), entry: Option.none, reaches: Option.none, lower: Option.none, constant: Option.none, on: Option.none, familyFacts: StringArray.create(0)}
+		let help = row.text(10).trim().clone() if row.count() == 11 else ""
+		var f = FunctionRow{source: "{path}:{row.line}", help: help, message: "", owner: row.optional(1), name: row.column(2), isStatic: false, receiver: Option.none, params: paramList(row.column(4)), result: row.optional(5), generic: Option.none, bounds: StringArray.create(0), thrown: row.optional(6), intrinsic: row.column(7), lends: false, place: false, field: Option.none, checked: false, first: Option.none, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, atCall: false, instead: row.optional(9), raw: false, rawSurface: Option.none, rawHidden: false, requirement: Option.none, count: Option.none, measure: Option.none, width: Option.none, proven: Option.none, spans: Option.none, whole: Ints.create(0), entry: Option.none, reaches: Option.none, lower: Option.none, constant: Option.none, on: Option.none, familyFacts: StringArray.create(0)}
 		let receiverCell = row.column(3)
 		if receiverCell != tsv.noneCell 'receiver'
 			let receiver = try Receiver.fromRawValue(receiverCell) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(3, words: receiverWords()))
@@ -200,6 +206,11 @@ type FunctionRow
 		end 'flag'
 		if not filled(fact.after) then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
 		let value = fact.rest()
+		if key == messageFact 'message'
+			if message != "" then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
+			message = value.clone()
+			return
+		end 'message'
 		if key == genericFact then generic = Option.some(value.replace(boundSeparator, with: wordSeparator))
 		if key == boundFact then bounds.push(value.replace(boundSeparator, with: wordSeparator))
 		if key == fieldFact then field = Option.some(value.clone())
@@ -367,7 +378,8 @@ end 'readFunctions'
 function parseFunctions(mutates fs Functions, mutates unprovided Unprovideds, mutates families Families, src String, path String) throws FunctionError
 	for row in tsv.rows(src) 'rows'
 		let kind = try FunctionRowKind.fromName(row.column(0)) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(0, words: FunctionRowKind.allCaseNames))
-		try row.shaped(kind.rawValue) otherwise (error) 'shape'
+		let shape = tsv.Shape.of(11) if kind == FunctionRowKind.function and row.count() == 11 else kind.rawValue
+		try row.shaped(shape) otherwise (error) 'shape'
 			throw FunctionError.cell(path.clone(), error: error)
 		end 'shape'
 		match kind 'kind'

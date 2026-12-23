@@ -203,25 +203,28 @@ function paramsOf(mutates m Body, t Types, f Fn, scope Scope) returns String
 	m.line("var {v} = ParamSpecList.create(0)")
 	for (i, p) in f.params.enumerated() 'params'
 		let ty = try tys.get(i) otherwise panic("builtin: a parameter has no type")
-		if p.defaultCase.isSome() 'default'
-			let index = defaultIndex(t, p: p, defaultCase: p.defaultCase.clone().unwrap())
-			m.line("{v}.push(ParamSpec.withCaseDefault({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}, defaultCase: {index}))")
-			continue 'params'
-		end 'default'
 		var maker = "make"
 		if p.labelled then maker = "labelledFirst"
 		if p.mayOmitLabel then maker = "omittingLabel"
 		if p.byteBuffer then maker = "ofByteBuffer"
 		if p.anyArray then maker = "ofAnyArray"
 		if takesView(f, i: i as Count, p: p) then maker = "ofByteBufferView" if p.byteBuffer else "viewable"
-		if p.ty.brand.isSome() 'brand'
+		var extra = ""
+		if p.defaultCase.isSome() 'default'
+			let index = defaultIndex(t, p: p, defaultCase: p.defaultCase.clone().unwrap())
+			maker = "withCaseDefault"
+			extra = ", defaultCase: {index}"
+		end 'default'
+		let made = "ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}{extra})"
+		if p.ty.brand.isSome() or p.positionalOnly 'marked'
 			let spec = m.fresh("spec")
-			m.line("var {spec} = ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)})")
-			m.line("{spec}.brand = b.{p.ty.brand.clone().unwrap()}")
+			m.line("var {spec} = {made}")
+			if p.ty.brand.isSome() then m.line("{spec}.brand = b.{p.ty.brand.clone().unwrap()}")
+			if p.positionalOnly then m.line("{spec}.set(ParamFlag.positionalOnly, on: true)")
 			m.line("{v}.push({spec})")
 			continue 'params'
-		end 'brand'
-		m.line("{v}.push(ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}))")
+		end 'marked'
+		m.line("{v}.push({made})")
 	end 'params'
 	return v
 end 'paramsOf'
@@ -458,6 +461,11 @@ function declareText(t Types, built Built, runtime RuntimeTable) returns String 
 	for e in t.enums 'enums'
 		sb = "{sb}{caseConstants(e.cases)}"
 	end 'enums'
+	for f in built.fns 'postedMessage'
+		if f.row.intrinsic != "ServicePost" then continue 'postedMessage'
+		sb = "{sb}let postedMessageParamName = {output.quoted(f.row.message)}\n\n"
+		break
+	end 'postedMessage'
 	sb = "{sb}enum Intrinsic\n\tintrNone\n"
 	var runtimeOnly = StringArray.create(0)
 	var needsAvx2 = StringArray.create(0)
@@ -481,6 +489,7 @@ function declareText(t Types, built Built, runtime RuntimeTable) returns String 
 	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nfunction intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
 	sb = "{sb}// intrinsicJudgedAtCall is whether the checker judges a call of the intrinsic on what only the call shows: its element,\n// its arguments, its receiver or the module and target that make it. A call through a bound shows none of these.\nfunction intrinsicJudgedAtCall(op Intrinsic) returns bool\n{trueIfs(judgedAtCall)}\treturn false\nend 'intrinsicJudgedAtCall'\n\n"
 	sb = "{sb}{missingEntriesText(runtime, built: built)}{columnsText(built)}{rawSurfaceText(t, built: built)}"
+	sb = "{sb}{builtinHelpText(t, built: built)}"
 	var groups = StringArray.create(0)
 	for f in built.fns 'groups'
 		let group = groupFunction(f.row.owner)

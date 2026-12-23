@@ -1,0 +1,54 @@
+let sliceRow = "function\tArray\tslice\t-\tstart ElementIndex, endIndex ElementIndex\tArrayView with Element\tArrayError\tArrayMakeView\trequires=range proven=ArrayMakeViewProven\t-"
+
+let keysRow = "function\tTable\tkeys\t-\t-\tKeyRange with K\t-\tTableKeys\t-\t-"
+
+let keysFromRow = "function\tTable\tkeys\t-\tfrom: K\tKeyRange with K\t-\tTableKeysFrom\tfield=TableKeysFrom\t-"
+
+function replaceHelpRow(mutates tables Tables, text String) returns String
+	let parsed = try parsedTable("{text}\n") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	let row = try parsed.rows.first() otherwise panic("the fixture has no function row")
+	let i = tables.at(textOr(row.owner, fallback: ""), name: row.name, field: textOr(row.field, fallback: tsv.noneCell))
+	tables.put(i, f: row)
+	return row.key()
+end 'replaceHelpRow'
+
+test 'each public signature needs its own nonblank help'
+	let tables = Tables.read()
+	let initRow = "function\tArray\tinit\tstatic\tconsumes managed ManagedMemory with Element\tSelf\t-\tArrayFromMemory\t-\t-"
+	let enabledRow = "function\tDebugStream\tenabled\tstatic\t-\tBool\t-\tDebugStreamEnabled\tlower=DebugStream member=enabled\t-"
+	let maxRow = "function\t-\tmax\t-\t_ Float, _ Float\tFloat\t-\tFloatMax\tlower=FloatPick op=max\t-"
+	let getRow = "function\tTable\tget\t-\tkey K\tElement\t-\tArrayGetProven\tlends place requires=indexBelow lower=ArrayLend at=argument access=proven\t-"
+	for text in [keysFromRow, "{keysFromRow}\t-", "{keysFromRow}\t   ", sliceRow, initRow, enabledRow, maxRow, getRow] 'rows'
+		var edited = tables.clone()
+		let key = replaceHelpRow(edited, text: text)
+		let problem = edited.problem()
+		if not problem.contains(key) or not problem.contains("help") then panic("expected a refusal naming {key} and its missing help, got {problem}")
+	end 'rows'
+end 'each public signature needs its own nonblank help'
+
+test 'the generated declarations and reference carry the same help for overloads and one reference entry per checked pair'
+	var tables = Tables.read()
+	let allKeys = "Visit every test key."
+	let someKeys = "Visit test keys starting at from."
+	let slice = "Borrow the test interval."
+	_ = replaceHelpRow(tables, text: "{keysRow}\t{allKeys}")
+	_ = replaceHelpRow(tables, text: "{keysFromRow}\t{someKeys}")
+	_ = replaceHelpRow(tables, text: "{sliceRow}\t{slice}")
+	_ = replaceHelpRow(tables, text: "function\tArray\tslice\t-\tstart ElementIndex, endIndex ElementIndex\tArrayView with Element\t-\tArrayMakeViewProven\tfield=ArrayMakeViewProven requires=range\t-")
+	let built = tables.loaded()
+	let files = try outputs(repositoryRoot, t: tables.types, runtime: tables.runtime, built: built) otherwise (error) 'emit'
+		panic("{error.text()}")
+	end 'emit'
+	let reference = "docs/BUILTINS_gen.md"
+	let entries = [allKeys, someKeys, slice]
+	for path in [declareOutput, reference.clone()] 'paths'
+		let i = try files.findFirstWhere(function(file output.Output) gives file.path == path) otherwise panic("missing {path}")
+		let file = try files.get(i) otherwise panic("the output found is past the files")
+		for help in entries 'entries'
+			if not file.code.contains(help) then panic("{path} lacks {help}")
+			if path == reference and file.code.split(help).count() != 2 then panic("{path} repeats {help}")
+		end 'entries'
+	end 'paths'
+end 'the generated declarations and reference carry the same help for overloads and one reference entry per checked pair'

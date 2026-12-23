@@ -13,7 +13,7 @@ Positions are `StringIndex` values, which carry both a grapheme index and a byte
 never rescans the string.
 
 `String` implements `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Iterable`
-(over `Character`) and `Cloneable`.
+(over borrowed `String` views) and `Cloneable`.
 
 ```maxon
 function main() returns ExitCode
@@ -38,60 +38,48 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 
 ### Construction and conversion
 
+For conversions between `String` and `ByteArray`, see [`String.from` and `toByteArray`](/docs/stdlib/builtins/#string).
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `String.from(bytes ByteArray)` | `String` | A string over the bytes. The bytes are not validated as UTF-8. |
 | `String.init(managed)` | `String` | The compiler's literal initializer, over library-tier storage; programs write a literal. |
-| `toByteArray()` | `ByteArray` | The UTF-8 bytes as a new, independent array. |
 | `cstr()` | `cstring` | Library tier (E3185 elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
 | `clone()` | `String` | An independent copy; writes to either never show through the other. |
 | `toString()` | `String` | The string's own text, a copy: what `Stringable` asks of every type. |
 
 ### Properties
 
+On non-ASCII text, `count()` takes O(n) time. Cache the result if you need it repeatedly. The `==` operator
+calls `equals`. The [String builtins](/docs/stdlib/builtins/#string) also include `byteLength`, `isEmpty`, `isAscii`
+and the `readWord64`, `readWord32` and `readWord16` methods. A [`ByteArray`](/docs/stdlib/builtins/#array) has
+matching reads, writes and appends for each word size.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `count()` | `GraphemeIndex` | Number of grapheme clusters. O(n) for non-ASCII text; cache it if you need it repeatedly. |
-| `byteLength()` | `BytePos` | Number of UTF-8 bytes. |
-| `isEmpty()` | `bool` | True when the string has no bytes. |
-| `isAscii()` | `bool` | True when every byte is below 128. |
 | `hash()` | `HashValue` | The [`Hasher`](/docs/stdlib/data/#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
-| `equals(other String)` | `bool` | Byte-wise equality; `==` calls it. |
 | `compare(other String)` | `Ordering` | Orders by the bytes, a shorter string that the other starts with first; `<`, `<=`, `>` and `>=` call it. |
-| `readWord64(at)`, `readWord32(at)`, `readWord16(at)` | `Word64`, `Word32`, `Word16` | The 8, 4 or 2 bytes from byte `at` on as one word. The word is little-endian on every target: the byte at `at` is its least significant byte. A `ByteArray` has the same reads, and `writeWord64(at, value:)`, `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` for writing. |
 
 ### Search
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `contains(needle String)` | `bool` | Substring test. |
-| `containsCharacter(character Character)` | `bool` | Character test. |
-| `startsWith(prefix String)` | `bool` | Prefix test. |
-| `endsWith(suffix String)` | `bool` | Suffix test. |
-| `findFirst(needle String)` | `StringIndex` | First occurrence. Throws `StringError.notFound`. |
-| `findLast(needle String)` | `StringIndex` | Last occurrence. Throws `StringError.notFound`. |
+See the [String search methods](/docs/stdlib/builtins/#string) for `contains`, `containsCharacter`, `startsWith`,
+`endsWith`, `findFirst` and `findLast`.
 
 ### Indexing and Slicing
 
+The [String builtins](/docs/stdlib/builtins/#string) cover `startIndex`, `endIndex`, `indexAfter`, `charAt` and
+the three slicing methods `slice`, `sliceLength` and `sliceBytes`. To walk backwards, use `indexBefore`.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `startIndex()` | `StringIndex` | Index of the first grapheme. |
-| `endIndex()` | `StringIndex` | One past the last grapheme. |
-| `indexAfter(idx StringIndex)` | `StringIndex` | Next grapheme boundary. Throws `StringError` at `endIndex()`. |
 | `indexBefore(idx StringIndex)` | `StringIndex` | Previous grapheme boundary. Throws `StringError` at `startIndex()`. |
-| `charAt(idx StringIndex)` | `Character` | The grapheme at `idx`. |
-| `slice(start StringIndex, endIndex StringIndex)` | `borrowed String` | A view of the graphemes in `[start, endIndex)`. |
-| `sliceLength(start StringIndex, length GraphemeIndex)` | `borrowed String` | A view of `length` graphemes starting at `start`. |
-| `sliceBytes(start Count, endPos Count)` | `borrowed String` | A view of the bytes from byte `start` to byte `endPos`. |
 
 A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
 
-`StringIndex` implements `Equatable` and `Comparable`:
+For `charIndex()` and `bytePos()`, see the [StringIndex builtins](/docs/stdlib/builtins/#stringindex).
+`StringIndex` implements `Equatable` and `Comparable`.
 
 | `StringIndex` member | Returns | Description |
 |----------------------|---------|-------------|
-| `charIndex()` | `GraphemeIndex` | Grapheme position. |
-| `bytePos()` | `BytePos` | UTF-8 byte offset. |
 | `equals(other StringIndex)` | `bool` | True when both have the same grapheme index. |
 | `compare(other StringIndex)` | `Ordering` | Orders by grapheme index. |
 
@@ -112,19 +100,18 @@ Output: `olléh`.
 
 ### Transforming
 
+The [String builtins](/docs/stdlib/builtins/#string) include `replace`, `replaceFirst`, `toLower` and `toUpper`.
+For example, `"Héllo".toUpper()` gives `"HéLLO"`.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `split(delimiter String)` | `StringArray` | The pieces between delimiters, empty pieces included. An empty delimiter, or an empty string, gives a one-element array. |
-| `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
-| `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
 | `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
 | `cutPrefix(prefix String)` | `borrowed String` | The string after `prefix`, as Go's `strings.CutPrefix` cuts it, a view of the receiver. Throws `StringError.notFound` where the string does not start with `prefix`; Go's `TrimPrefix` is `try text.cutPrefix(prefix) otherwise text`. |
 | `cutSuffix(suffix String)` | `borrowed String` | The string before `suffix`, as `strings.CutSuffix` cuts it. Throws `StringError.notFound` where the string does not end with `suffix`. |
 | `lines()` | `StringArray` | The lines as Go's `bufio.ScanLines` reads them: cut at each LF, a CR before it dropped, no line after a final LF (an empty string has none), a CR inside a line kept. Each line is a copy. |
 | `repeated(count Count)` | `String` | The string written `count` times. |
 | `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
-| `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |
-| `toUpper()` | `String` | ASCII `a`–`z` raised; other characters are unchanged (`"Héllo".toUpper()` is `"HéLLO"`). |
 
 ### Trimming
 
@@ -139,12 +126,11 @@ Trimming walks grapheme clusters, so
 
 ### Views
 
+Use [`bytes()`, `codepoints()` or `utf16()`](/docs/stdlib/builtins/#string) to iterate in units other than grapheme clusters.
+
 | Member | Returns | Iterates |
 |--------|---------|----------|
-| `bytes()` | `ByteView` | Each UTF-8 `Byte` |
-| `codepoints()` | `CodepointView` | Each `Codepoint` |
-| `utf16()` | `UTF16View` | Each UTF-16 code unit |
-| `createIterator()` | `StringIterator` | Each `Character` (what `for c in s` uses) |
+| `createIterator()` | `StringIterator` | Each grapheme cluster as a borrowed `String` |
 
 Each view has `count()` and `createIterator()`, and works in `for`-`in`. A `ByteView`'s `count()` is a
 `BytePos`; a `CodepointView`'s and a `UTF16View`'s is a `Count`. A view reads the string's own bytes in place.
@@ -187,21 +173,18 @@ end 'StringError'
 
 ## Character
 
-`Character` is one grapheme cluster: a character literal such as `'é'` or `'👍🏽'`, or what iterating a
-`String` yields. It implements `Hashable`, `Equatable`, `Comparable` (byte-wise), `Stringable` and
+`Character` is one grapheme cluster, such as the literal `'é'` or `'👍🏽'`, or the result of
+`String.charAt`. It implements `Hashable`, `Equatable`, `Comparable` (byte-wise), `Stringable` and
 `Cloneable`, and it works as the bound of a range: `for c in 'a' to 'e'`.
+
+See the [Character builtins](/docs/stdlib/builtins/#character) for byte and codepoint access, `asciiValue`,
+`advanceBy` and `equals`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `byteLength()` | `Count` | UTF-8 bytes in the cluster. |
-| `codepoint()` | `Codepoint` | The first codepoint of the cluster. |
-| `codepoints()` | `CodepointView` | Every codepoint of the cluster. |
-| `bytes()` | `ByteView` | The UTF-8 bytes. |
-| `asciiValue()` | `AsciiValue` | The value 0–127 of a single-byte ASCII character. Throws `CharacterError.notAscii` otherwise. |
-| `advanceBy(n CodepointDelta)` | `Character` | The character `n` scalar values away, in either direction; the surrogate block U+D800 to U+DFFF is not counted. |
 | `Character.fromString(input String)` | `Character` | The character the text is, when the text is exactly one grapheme cluster; an empty text, or one of several clusters, throws `ParseError.invalidFormat`. |
 | `clone()` | `Character` | An independent copy. |
-| `equals(other Character)`, `compare(other Character)`, `hash()` | | Interface conformances. `hash()` is the `String.hash()` of the cluster's UTF-8 bytes. |
+| `compare(other Character)`, `hash()` | | Interface conformances. `hash()` is the `String.hash()` of the cluster's UTF-8 bytes. |
 
 ```maxon
 enum CharacterError implements Error

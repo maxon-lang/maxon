@@ -1,0 +1,93 @@
+let referenceOutput = "docs/BUILTINS_gen.md"
+
+let freeSection = "Functions"
+
+function referenceText(t Types, built Built) returns String
+	var sections = StringArray.create(0)
+	for f in built.fns 'owners'
+		if f.row.help == "" then continue 'owners'
+		let owner = textOr(f.row.owner, fallback: freeSection)
+		if not sections.contains(owner) then sections.push(owner.clone())
+	end 'owners'
+	var sb = "# Built-in functions and methods\n\nA colon marks an argument label. Pass arguments without a colon by position.\n"
+	sb = "{sb}`mutates` and `consumes` before a method describe how it takes its receiver.\n"
+	for owner in sections 'sections'
+		let heading = sourceNameOf(t, key: owner) if owner == "DebugStream" else owner.clone()
+		sb = "{sb}\n## {heading}\n"
+		for f in built.fns 'functions'
+			if f.row.help == "" or textOr(f.row.owner, fallback: freeSection) != owner then continue 'functions'
+			let integer = integerSignature(f)
+			let alternative = "" if integer == "" else " or `{integer}`"
+			sb = "{sb}\n- `{referenceSignature(t, f: f, owner: owner)}`{alternative} {f.row.help}\n"
+		end 'functions'
+	end 'sections'
+	return sb
+end 'referenceText'
+
+// The checker keeps integers intact for these three functions (maxon-bin/check/floats.maxon).
+function integerSignature(f Fn) returns String
+	let op = f.row.intrinsic.clone()
+	if op != "FloatMin" and op != "FloatMax" and op != "FloatTrunc" then return ""
+	var params = StringArray.create(0)
+	for p in f.params 'params'
+		params.push("{p.name} int")
+	end 'params'
+	return "{f.row.name}({params.joined(separator: paramSeparator)}) returns int"
+end 'integerSignature'
+
+function referenceType(t Types, owner String, ty TypeExpr) returns String
+	if owner == "DebugStream" and ty.name == "FullRangeInt" then return "int"
+	if ty.name == "Float" then return "float"
+	return sourceType(t, owner: owner, ty: ty)
+end 'referenceType'
+
+function referenceName(t Types, owner String, row FunctionRow) returns String
+	if row.intrinsic == "ReplyLater" then return "reply.later"
+	if not row.owner.isSome() then return row.name.clone()
+	var receiver = sourceNameOf(t, key: owner)
+	if owner == "Service" then receiver = "T.handle"
+	if owner == "ServiceOwner" then receiver = "T.owner"
+	let prefix = "static" if row.isStatic else textOr(row.receiver, fallback: "")
+	if prefix == "" then return "{receiver}.{row.name}"
+	return "{prefix} {receiver}.{row.name}"
+end 'referenceName'
+
+function referenceSignature(t Types, f Fn, owner String) returns String
+	var params = StringArray.create(0)
+	for (i, p) in f.params.enumerated() 'params'
+		let convention = "" if p.conv == letConvention else "{p.conv} "
+		let label = ":" if p.labelled or (i > 0 and not p.positionalOnly and not p.mayOmitLabel) else ""
+		let ty = referenceType(t, owner: owner, ty: p.ty)
+		let defaultValue = " = {ty}.{p.defaultCase.clone().unwrap()}" if p.defaultCase.isSome() else ""
+		params.push("{convention}{p.name}{label} {ty}{defaultValue}")
+	end 'params'
+	// The checker supplies the message and completion types at the call site.
+	var result = ""
+	if f.row.intrinsic == "ServicePost" 'post'
+		params.push("consumes {f.row.message} T.Message")
+		result = "services.PostedMessage"
+	end 'post' else if f.row.intrinsic == "ServiceNotifyStopped" 'notify'
+		params.push("consumes {f.row.message} services.PostedMessage")
+	end 'notify' else if f.row.intrinsic == "ServiceStopped" 'stopped'
+		result = "Promise with void"
+	end 'stopped' else if f.row.intrinsic == "FloatTrunc" 'trunc'
+		result = "int"
+	end 'trunc' else if f.result.name != voidName 'value'
+		let borrowed = "borrowed " if f.row.lends else ""
+		result = "{borrowed}{referenceType(t, owner: owner, ty: f.result)}"
+	end 'value'
+	var signature = "{referenceName(t, owner: owner, row: f.row)}({output.joined(params, separator: paramSeparator)})"
+	var bounds = StringArray.create(0)
+	if f.generic.isSome() and f.row.intrinsic != "ReplyLater" 'generic'
+		let param = f.generic.clone().unwrap()
+		signature = "{signature} uses {param.name}"
+		if param.bound.isSome() then bounds.push("{param.name} implements {param.bound.clone().unwrap()}")
+	end 'generic'
+	for b in f.bounds 'bounds'
+		bounds.push("{b.param} implements {b.iface}")
+	end 'bounds'
+	if result != "" then signature = "{signature} returns {result}"
+	if f.row.thrown.isSome() then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown.clone().unwrap())}"
+	if bounds.count() > 0 then signature = "{signature} where {output.joined(bounds, separator: paramSeparator)}"
+	return signature
+end 'referenceSignature'

@@ -44,64 +44,52 @@ Output: `1 5 9` and `4 9 -1 true`.
 
 ### Creating
 
+Call [`Array.create`](/docs/stdlib/builtins/#array) through an alias. Even an empty array states its capacity
+(`ScoreArray.create(0)`, E3195 if omitted). A buffer of at most 232 bytes fits in the same allocation as the array.
+The `zeroed:` argument must be a literal. Use `create(n, zeroed: false)` for a struct, a `String`, a nested
+container, a `Promise`, a ranged alias that excludes zero or an enum or union with no zero raw value.
+Zero-initializing those elements is E3106.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Array.create(0)` | `Array` | An empty array. A call with no argument is refused at compile time (E3195): every array states its capacity. |
-| `Array.create(n)` | `Array` | `n` zero-valued elements, in one allocation when they take at most 232 bytes. `n` is an `ElementIndex`. Refused at compile time (E3106) for an element type with no zero value — a struct, a `String`, a nested container, a `Promise`, a ranged alias that excludes 0, or an enum or union whose raw values include no 0; create those with `create(n, zeroed: false)`. `create(n, zeroed: true)` follows the same rule. |
-| `Array.create(n, zeroed: false)` | `Array` | An empty array with room for `n` elements, in one allocation when they take at most 232 bytes; append with `push`. `n` is an `ElementIndex` and `zeroed:` is a literal `true` or `false`. Available for every element type. |
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
-| `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141, here and at `slice` and `append`. |
+| `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
 | `Array.ElementArray` | alias | `Array with Element`, the array of the same element; declared where `Element` is `Equatable`. A program's extension of `Array` may name it bare. |
-| `Array.init(managed)` | `Array` | Wrap raw compiler-managed storage; used by the compiler and the library. |
 | `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |
 
 ### Reading
 
+See the [Array builtins](/docs/stdlib/builtins/#array) for `count`, `isEmpty`, `capacity`, `get`, `first`, `last`
+and `slice`. Use `.clone()` to keep a copy of a borrowed element. A [slice](#arrayview) can be read, iterated
+or passed to a `let` parameter of the view's type. To keep its elements beyond the borrow, use `toArray()`.
+
+`contains` and `containsSequence` require `Element implements Equatable`.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `count()` | `Count` | Number of elements. |
-| `isEmpty()` | `bool` | True when `count()` is 0. |
-| `capacity()` | `int(i64.min to i64.max)` | Slots allocated. Negative when the storage is not this array's own yet: `-1` for a slice view that has not been written, other negative values for a literal's or a module-level constant's read-only storage. Treat any negative value as "not owned yet". A `clone` owns its storage and reports its length, which is 0 for an empty array. |
-| `get(index)` | `borrowed Element` | Lends the element, so the array still owns it; a copy is `.clone()`. Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
-| `first()` | `borrowed Element` | Lends the element. Throws like `get(0)`. |
-| `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
-| `slice(start, endIndex)` | `ArrayView with Element` | A view of the elements `[start, endIndex)` that owns nothing and holds a borrow of the array. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. A view is read, iterated and passed to a `let` parameter of the view's type; keeping or changing one, storing it or returning it past the array is refused, and `toArray()` is the copy. |
 | `findFirst(element Element)` | `ElementIndex` | The index of the first element equal to `element`; throws `ArraySearchError.notFound`. Requires `Element implements Equatable`. |
 | `findFirstWhere(keep function(Element) returns bool)` | `ElementIndex` | The index of the first element `keep` holds for, as Go's `slices.IndexFunc` finds it; throws `ArraySearchError.notFound`. Any element type. `containsWhere(keep)`, Go's `slices.ContainsFunc`, is the iterable's. |
 | `binarySearch(target Element)` | `(ElementIndex, bool)` | In a sorted array, where `target` is or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers: the first index whose element is not below `target`, and whether that element equals it. Requires `Element implements Comparable`. |
 | `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | `binarySearch` for an array sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`: `probe` says how an element compares to a target it captures (`lessThan` before it, `equalTo`, `greaterThan` after it). Any element type. |
 | `joined(separator String = "")` | `String` | The elements written one after another as interpolation writes them, with `separator` between each two. Requires `Element implements Stringable`. |
-| `contains(element Element)` | `bool` | Element test. Requires `Element implements Equatable`. |
-| `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element implements Equatable`. |
 
 ### Writing
 
+The [Array mutation methods](/docs/stdlib/builtins/#array) include `set`, `push`, `append`, `pop`, `insert`,
+`remove`, `swapRemove`, `dropEmpty` and `clear`. For an array of promises, `awaitAny` requires a `var`
+array or a `mutates` parameter or receiver because each promise can have only one waiter.
+
 | Member | Description |
 |--------|-------------|
-| `set(index, consumes value Element)` | Replace an element. Throws `indexOutOfBounds` at or past `count()`, even when capacity exists there. |
-| `push(consumes value Element)` | Move one element in at the end. |
-| `append(other Array)` | Append every element of another array. |
 | `appendMemory(source)` | Append every element of raw storage (another array's `managed`) without wrapping it in an `Array`. Its argument is library-tier storage, so library code calls it; a program appends another array with `append`. |
-| `pop()` | Remove and return the last element. Throws `indexOutOfBounds` when empty. |
-| `insert(at, consumes value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
-| `remove(at)` | Remove and return the element at `at`. Throws `indexOutOfBounds`. |
-| `swapRemove(at)` | Remove and return the element at `at` in constant time by moving the last element into the gap, so the order of the rest changes. Throws as `remove` does. |
-| `awaitAny(mutates self)` | Wait for a promise to finish and return its `ElementIndex`. Each promise can have only one waiter, so use a `var` array or a `mutates` parameter or receiver. All promises remain in the array. An empty array panics. |
-| `dropEmpty(consumes self)` | End an empty array whose elements cannot be dropped. |
-| `clear()` | Remove every element, keeping the capacity. |
 
 ### Capacity and length
 
-| Member | Description |
-|--------|-------------|
-| `reserve(minCapacity)` | Ensure an existing array has at least `minCapacity` slots; a new array is sized by `create(n, zeroed: false)`. A capacity no allocation can satisfy (`u64.max`) panics. |
-| `resize(newLength)` | Set the length. Growing exposes zero-valued elements, and which half a call is is known only when it runs, so the call is refused at compile time (E3106), a shrink included, for an element type that is not a plain value — a struct, a `String`, a nested container, a `Promise` — and for a ranged alias that excludes 0 or an enum or union whose raw values include no 0, as `create(n)` is. Use `growFilled` or `truncate` for those. |
-| `truncate(newLength)` | Shorten to `newLength`, releasing the removed elements. A longer `newLength` does nothing. |
-| `growFilled(newLength, value Element)` | Lengthen to `newLength`, setting only the added elements to `value`. Grows capacity geometrically, so repeated small extensions stay amortized linear. A shorter `newLength` does nothing. |
-| `refill(newLength, value Element)` | Set the length to `newLength` and write `value` into every element, growing or shrinking. |
-
 An array grows by doubling while small and eases toward 1.25x once it is large.
+See [Array capacity and length operations](/docs/stdlib/builtins/#array) for `reserve`, `resize`, `truncate`,
+`growFilled` and `refill`. For elements with no zero value, even a call to `resize` that only shrinks the
+array is E3106. Use `growFilled` for a `Copyable` element and `truncate` for a `Droppable` element.
 
 ### Sorting
 
@@ -133,8 +121,8 @@ enum ArrayError implements Error
 end 'ArrayError'
 ```
 
-`indexOutOfBounds`: the index was outside `[0, count())`. `emptySlot`: the index was inside and the slot
-there was never filled.
+`indexOutOfBounds` means the index lies outside `[0, count())`. `emptySlot` identifies a missing element
+in a collection with slots, such as a removed entry in a [`SlotMap`](#slotmap).
 
 ### ArraySearchError
 
@@ -148,7 +136,8 @@ end 'ArraySearchError'
 
 ### ArrayView
 
-A view that `Array.slice` returns searches as the array does, over the run it sees, and its indexes are in the view:
+The [ArrayView builtins](/docs/stdlib/builtins/#arrayview) operate on the elements of a slice. Search results
+are indexes relative to the view.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -467,19 +456,10 @@ end 'main'
 
 Output: `0=a 1=c 2`.
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `Table.create()` | `Table` | — | An empty table, called through a typealias of the instance. There is no `create(n)`. |
-| `count()` / `isEmpty()` | `Count` / `bool` | — | How many elements the table holds. |
-| `reserve(mutates self, minCapacity ElementIndex)` | — | — | Makes room for at least `minCapacity` elements. |
-| `push(mutates self, consumes value T)` | `K` | — | Adds the element and gives its key. |
-| `get(key K)` | `borrowed T` | — | Lends the element, to change where the table may change. |
-| `set(mutates self, key K, consumes value T)` | — | — | Replaces the element. `T` is `Droppable`. |
-| `check(key K)` | `K` | `ArrayError` | Gives `key` back as a key of this table; `indexOutOfBounds` at or past the count. |
-| `keys()` | `KeyRange with K` | — | The run of keys from 0 up to the count. |
-| `keys(from: a)` | `KeyRange with K` | — | The run from `a` up to the count. |
-| `keys(from: a, to: b)` | `KeyRange with K` | — | The run from `a` up to `b`, with `a <= b <= count()` proven where it is made (**E3057**). |
-| `side(consumes value V)` | `SideTable with (K, V)` | — | A side table with a copy of `value` for each key. `V` is `Copyable`. |
+Call [`Table.create()`](/docs/stdlib/builtins/#table) through the table's type alias. To preallocate space,
+call `reserve` on the new table. `set` requires `T implements Droppable`, and `side` requires
+`V implements Copyable`. For `keys(from: a, to: b)`, the compiler must prove `a <= b <= count()`
+where the range is made (**E3057**).
 
 `for x in table` lends each element, as an array's loop does. Nothing removes an element, so a key stays a key of its table
 while the table lives. A lent element does not outlive a change of the table (**E3186**).
@@ -561,14 +541,8 @@ These are **E3057**:
 ### SideTable
 
 `SideTable with (K, V)` holds one value for each key of the table it was made from, such as a mark for each node of a graph.
-`table.side(value)` makes it.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `count()` | `Count` | How many values it holds. |
-| `get(key K)` | `borrowed V` | Lends the value for the key. |
-| `set(mutates self, key K, consumes value V)` | — | Replaces the value. `V` is `Droppable`. |
-| `extend(mutates self, to: table)` | — | Grows it to the table's count, each new value a copy of the one it was made with. |
+`table.side(value)` makes it. Of the [SideTable methods](/docs/stdlib/builtins/#sidetable), `set` requires
+`V implements Droppable`.
 
 A key of the table reads and writes a side table only where `side()` made it, or `extend(to:)` grew it, after the table last
 grew; otherwise `get` and `set` are **E3057**. A function that takes a side table beside the one table of its key requires
@@ -639,21 +613,17 @@ holds exactly three elements, and `countof(Vec3)` is the constant `3`. A `FixedA
 is [runtime-sized](/docs/language/expressions/#runtime-sized-fixed-arrays): its length is given to `create(n)`. It
 implements `Iterable`. The growable array is [`Array`](#array).
 
+Choose the [`FixedArray.create` overload](/docs/stdlib/builtins/#fixedarray) that matches the alias.
+Give a length only for a runtime-sized alias (**E3194**). For example, use `Vec3.create(value: v)`
+for a sized alias and `Buf.create(n, value: v)` for `typealias Buf = FixedArray with Coord`.
+Supply `value:` for managed elements, aliases excluding zero and enums or unions without a zero raw
+value (**E3106**). Each slot of a managed element holds its own reference to `v`. A fixed array
+takes one allocation at any size. Its length stays fixed for its lifetime.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FixedArray.create()` | `FixedArray` | Every element zero; refused (E3106) for a managed element (a `String`, a record, an array or a union), for an element alias whose range excludes 0 and for an enum or union whose raw values include no 0. A fixed array is one allocation at any size. Called through an alias that states a count (`Vec3.create()`); a length argument is **E3194**. |
-| `FixedArray.create(n)` | `FixedArray` | Through a runtime-sized alias (`typealias Buf = FixedArray with Coord`): `n` zero elements in one allocation, `n` an `ElementIndex`. A constant `n` gives the sized type `FixedArray with n Coord`. The length is fixed at creation, so `push` and `reserve` are refused; an argument other than `n` and `value:`, or no `n`, is **E3194**. |
-| `FixedArray.create(value: v)` | `FixedArray` | Through an alias that states a count (`Vec3.create(value: v)`): every element starts as `v`. The element may be a managed value, a ranged alias that excludes 0 or an enum whose raw values include no 0, which `Vec3.create()` refuses (E3106); each slot of a managed element holds its own reference to `v`. A length argument is **E3194**. |
-| `FixedArray.create(n, value: v)` | `FixedArray` | Through a runtime-sized alias: `n` elements, each starting as `v`, in one allocation. Legal for an element with no zero value, as `create(value: v)` is. A constant `n` gives the sized type `FixedArray with n Coord`. |
 | `FixedArray from [a, b, c]` | `FixedArray` | A literal; the count is the literal's length, through a runtime-sized alias too. |
-| `count()` | `Count` | The fixed size: answered from the type, and for a runtime-sized value read from the record's length. |
-| `get(index)` | `Element` | Throws `ArrayError.indexOutOfBounds` at or past the fixed size, unless the index is proven inside it. |
-| `set(index, value Element)` | — | Throws `ArrayError.indexOutOfBounds` at or past the fixed size, unless the index is proven inside it. |
-| `refill(value Element)` | — | Writes `value` into every element in place; the length is unchanged. |
 | `clone()` | `FixedArray` | An independent copy. A fixed array of scalars shares its storage copy-on-write, which separates on the first write to either; a fixed array of managed elements clones each element. |
-
-A fixed array's length is set when it is built, by the count its type states or by `create(n)`, and holds for
-its whole life; the members above are all it has.
 
 An index the compiler proves inside `0 to N-1` makes `get` and `set` total: the call cannot throw, is
 written without `try`, and a `try` on it is **E3944**. A proven index is a constant, a value whose ranged
@@ -808,7 +778,7 @@ Output: `1 20 40` and `50 -1`.
 | `ListIterator` | `List.createIterator()` | the list's element |
 | `MapIterator` | `Map.createIterator()` | `(Key, Value)` |
 | `SetIterator` | `Set.createIterator()` | the set's element |
-| `StringIterator` | `String.createIterator()` | `Character` |
+| `StringIterator` | `String.createIterator()` | `borrowed String` |
 | `RangeIterator` | `Range`/`OpenRange.createIterator()` | `RangeBound` |
 
 Each has `current()` and `advance()`, listed with its collection ([List](#list), [Map](#map), [Set](#set),

@@ -8,9 +8,9 @@ category: math-intrinsic
 
 ## Documentation
 
-Returns the larger of two floating-point values.
+Returns the larger of two numbers.
 
-**Signature:** `max(a float, b float) float`
+**Signatures:** `max(a float, b float) float` and `max(a int, b int) int`
 
 **Parameters:**
 - `a` - First value to compare
@@ -29,7 +29,9 @@ let z = max(-1.0, 1.0) // 1.0
 ```
 
 **Notes:**
-- For integer inputs, values are automatically promoted to float
+- With two integers, `max` compares them in an integer word that holds both. The result
+  uses the operands' compatible integer alias or, for two anonymous types, the exact
+  range of the larger value. Aliases without a common ancestor are rejected (`E3005`).
 - If both values are equal, returns that value
 - Works with negative numbers
 

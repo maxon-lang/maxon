@@ -1,5 +1,5 @@
 // hover-builtins.maxtest — hover over what the LANGUAGE provides rather than what the author wrote:
-// an intrinsic and a keyword.
+// intrinsic signatures, math and collection help, and a keyword.
 //
 // The harness and the release discipline are `hover-probe.maxtest`'s;
 // `hover-values.maxtest` holds the five that hover over an author's own names.
@@ -10,7 +10,11 @@
 // the spec and then passing it.
 //
 // ⚠ Every fixture below is a `b"…"` byte literal, closing quote IMMEDIATELY after the last source
-// character: byte-exact, no indentation stripped or added, no trailing newline.
+// character: byte-exact, no indentation stripped or added, only explicit newlines.
+
+let StringCountHelp = "Returns the number of grapheme clusters in the string."
+
+let ArrayCountHelp = "Returns the number of elements in the array."
 
 test 'hover shows intrinsic signature'
 	// Line 3: "    return min(lower, upper)" - 'min' starts at position 11
@@ -24,7 +28,56 @@ test 'hover shows intrinsic signature'
 	let rendering = hoverRendering(document, line: 3, character: 16)
 	Expect.contains(rendering, needle: "function", message: "an intrinsic hovers as a function, like any other callable.")
 	Expect.contains(rendering, needle: "min", message: "the rendering names the intrinsic it resolved.")
+	Expect.contains(rendering, needle: "min(value int, other int) returns int", message: "Two integer arguments keep the integer form.")
 end 'hover shows intrinsic signature'
+
+test 'hover shows math builtin signature and help text'
+	let document = sqrtTruncDocument()
+	let rendering = hoverRendering(document, line: 1, character: 10)
+	Expect.contains(rendering, needle: "sqrt", message: "the rendering names the builtin.")
+	Expect.contains(rendering, needle: "float", message: "a builtin's hover carries its signature, so the type is in it.")
+	Expect.contains(rendering, needle: "square root", message: "a builtin's hover carries HELP TEXT, not only a signature — that is what makes hovering a builtin worth doing at all.")
+end 'hover shows math builtin signature and help text'
+
+test 'hover shows trunc builtin with help text'
+	let document = truncDocument()
+	let rendering = hoverRendering(document, line: 1, character: 14)
+	Expect.contains(rendering, needle: "trunc", message: "the rendering names the builtin.")
+	Expect.contains(rendering, needle: "value", message: "the signature carries the parameter's NAME, so the registry holds names and not only types.")
+	Expect.contains(rendering, needle: "float", message: "the parameter's type is in the signature.")
+	Expect.contains(rendering, needle: "int", message: "`trunc` returns an int, and the return type is in the signature.")
+	Expect.contains(rendering, needle: "Truncates", message: "the builtin's help text is in the rendering, capitalised exactly as the registry must carry it.")
+	Expect.contains(rendering, needle: "trunc(value float) returns int", message: "The displayed name and type come from the positional parameter.")
+end 'hover shows trunc builtin with help text'
+
+test 'hover distinguishes String and Array count help'
+	let document = String.from(b"function test(text String, nums Array with Count)\n	let n = text.count()\n	let m = nums.count()\nend 'test'\n")
+	expectHoverRendersButNot(document, line: 1, character: 14, needle: StringCountHelp, absent: ArrayCountHelp, note: "String.count counts grapheme clusters.", absentNote: "String.count inherited Array.count help.")
+	expectHoverRendersButNot(document, line: 2, character: 14, needle: ArrayCountHelp, absent: StringCountHelp, note: "Array.count counts elements.", absentNote: "Array.count inherited String.count help.")
+end 'hover distinguishes String and Array count help'
+
+test 'hover distinguishes overloads and keeps help on a proven call'
+	let document = String.from(b"typealias Numbers = Array with Count\nfunction test()\n	let a = Numbers.create(1)\n	let b = Numbers.create(4, zeroed: false)\n	if a.count() > 0 then print(\"{a.get(0)}\")\nend 'test'\n")
+	let plain = hoverRendering(document, line: 2, character: 18)
+	let reserved = hoverRendering(document, line: 3, character: 18)
+	let proven = hoverRendering(document, line: 4, character: 35)
+	Expect.contains(plain, needle: "zero-valued elements", message: "The one-argument constructor initializes its elements.")
+	Expect.contains(reserved, needle: "returns an empty array", message: "The overload explains the zeroed flag.")
+	Expect.contains(proven, needle: "Lends the element", message: "The proven read keeps the checked row's help.")
+end 'hover distinguishes overloads and keeps help on a proven call'
+
+test 'hover shows the label of the starting key'
+	let document = String.from(b"typealias Key = int(0 to i64.max) implements TableKey\nfunction test(t Table with (Key, Count), k Key)\n	let keys = t.keys(from: k)\nend 'test'\n")
+	let rendering = hoverRendering(document, line: 2, character: 15)
+	Expect.contains(rendering, needle: "keys(from:", message: "The row names the starting key.")
+end 'hover shows the label of the starting key'
+
+test 'hover keeps authored count free of builtin help'
+	let rendering = hoverRendering(extendedBufferSource(), line: 10, character: 14)
+	Expect.contains(rendering, needle: "function count() returns ExitCode", message: "self.count() resolves to Tray's own method.")
+	Expect.isFalse(rendering.contains(StringCountHelp), message: "Tray.count inherited String.count help.")
+	Expect.isFalse(rendering.contains(ArrayCountHelp), message: "Tray.count inherited Array.count help.")
+end 'hover keeps authored count free of builtin help'
 
 test 'hover shows keyword info'
 	// Pairs with `definition on keyword returns nothing`, which asks the SAME token at the SAME position
@@ -37,6 +90,14 @@ end 'hover shows keyword info'
 function minBuiltinDocument() returns String
 	return String.from(b"function test()\n	let lower = 3.0\n	let upper = 9.0\n	let smaller = min(lower, upper)\nend 'test'\n")
 end 'minBuiltinDocument'
+
+function sqrtTruncDocument() returns String
+	return String.from(b"function test()\n	let x = sqrt(16.0)\n	let whole = trunc(x)\nend 'test'\n")
+end 'sqrtTruncDocument'
+
+function truncDocument() returns String
+	return String.from(b"function test()\n	let whole = trunc(3.7)\nend 'test'\n")
+end 'truncDocument'
 
 function returnFortyTwoDocument() returns String
 	return String.from(b"function test() returns ExitCode\n	return 42\nend 'test'\n")

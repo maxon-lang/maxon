@@ -55,13 +55,19 @@ union ParamNames
 
 	function positionOf(label String, p ast.Project, ms ast.ModuleState) returns Count throws ast.MissingMember
 		match self 'names'
-			declared(fn) then return try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().positionOfName(label)
+			declared(fn) then return try parameterForLabel(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), label: label)
 			payload(owner, caseIndex) then return try caseOf(p, ms: ms, owner: owner, caseIndex: caseIndex).payloadRoster().positionOfName(label)
 			single(form) then return try form.positionOf(label)
 			unnamed then throw ast.MissingMember.noneNamed
 		end 'names'
 	end 'positionOf'
 end 'ParamNames'
+
+function parameterForLabel(entry ast.FuncEntry, label String) returns Count throws ast.MissingMember
+	let at = try entry.paramRoster().positionOfName(label)
+	if entry.paramAt(at).has(ast.ParamFlag.positionalOnly) then throw ast.MissingMember.noneNamed
+	return at
+end 'parameterForLabel'
 
 // Arguments is what a call's arguments are given to: a function's parameters, or a union case's payloads, one of which that
 // does not fit is refused at close, the parenthesis that closes the construction, as maxon does. The call finds close once for
@@ -94,7 +100,7 @@ enum FormParam
 	function paramName() returns String
 		return match self 'form'
 			printed gives "text"
-			posted gives "message"
+			posted gives ast.postedMessageParamName.clone()
 			placed gives positionalName.clone()
 		end 'form'
 	end 'paramName'
@@ -130,8 +136,11 @@ function argumentCount(c Checker, p ast.Project, ms ast.ModuleState, call ast.No
 	return ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call))
 end 'argumentCount'
 
-// positionalName is the name of a parameter of a built-in function that its argument fills by its place, never by a label.
 let positionalName = "_"
+
+function takesByPosition(spec ast.ParamSpec) returns bool
+	return spec.has(ast.ParamFlag.positionalOnly) or spec.name == positionalName
+end 'takesByPosition'
 
 // expectedArguments is how many arguments a call of specs takes, as the author counts them: every parameter, or the range from
 // the ones with no default to all of them where a default may be left out, and the receiver where it is written among them.
@@ -171,7 +180,7 @@ end 'refusesArgCount'
 // argument before the count is known. A built-in that takes its arguments by their places has its count refused instead.
 function refusesUnlabelledSurplus(c Checker, p ast.Project, ms ast.ModuleState, argsRef diag.U32, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
 	for spec in specs 'positional'
-		if spec.name == positionalName then return false
+		if takesByPosition(spec) then return false
 	end 'positional'
 	for ai in 1 upto ms.tree().listLen(argsRef) 'args'
 		let arg = ms.tree().listAt(argsRef, index: ai) as ast.NodeID
@@ -204,7 +213,7 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		let arg = ms.tree().listAt(argsRef, index: ai) as ast.NodeID
 		let label = ast.argLabel(ms.tree(), id: arg)
 		var slot = seen
-		if seen < specs.count() and specs.get(seen).name == positionalName and (label == "" or not specs.get(seen).has(ast.ParamFlag.discard)) 'positional'
+		if seen < specs.count() and takesByPosition(specs.get(seen)) and (label == "" or not specs.get(seen).has(ast.ParamFlag.discard)) 'positional'
 			if label != "" 'labelled'
 				checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: arg), code: diag.errBuiltinArgNamed, msg: diag.builtinArgNamed(), fix: labelDroppedFix(ms.tree(), arg: arg), errs: errs)
 				return false
@@ -638,10 +647,9 @@ function argumentLabel(name String) returns String
 	return "'{name}'"
 end 'argumentLabel'
 
-// argumentMismatch is how a refusal of the argument of spec words its place: by the parameter, or by callee for a built-in's
-// parameter, which has no name of its own. A parameter that a program names `_` is told by its flag, and is named as written.
+// Diagnostics identify a positional built-in operand by its callee. A program's discard is named as written.
 function argumentMismatch(spec ast.ParamSpec, callee String, element bool) returns Mismatch
-	if spec.name == positionalName and not spec.has(ast.ParamFlag.discard) then return Mismatch.operand(callee.clone(), element: element)
+	if takesByPosition(spec) and not spec.has(ast.ParamFlag.discard) then return Mismatch.operand(callee.clone(), element: element)
 	return Mismatch.argument(argumentLabel(spec.name), element: element)
 end 'argumentMismatch'
 

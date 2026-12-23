@@ -93,7 +93,7 @@ function describe(p ast.Project, module Count, site NameSite) returns String
 	var described as String
 	match consumes placeOf(p, referent: referent) 'place'
 		some(place) then described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(moduleOf(p, id: place.module).tree, at: place.at))
-		none then described = codeOf(tableSignature(p, referent: referent))
+		none then described = tableHover(p, referent: referent)
 	end 'place'
 	let stated = withProse(described, prose: factsOf(p, referent: referent))
 	let captured = capturedFlowLines(p, module: module, referent: referent, at: site.at)
@@ -187,30 +187,58 @@ function localSignature(p ast.Project, entry ast.LocalEntry, written String) ret
 	return "{written}\n{entry.name} as {typed}"
 end 'localSignature'
 
-// tableSignature is the signature the tables give a referent that no name of the source declares: a function, a type, a
+// tableHover describes a referent that no name of the source declares: a function, a type, a
 // field, a case or a view that the compiler declares, or a receiver.
-function tableSignature(p ast.Project, referent Referent) returns String
+function tableHover(p ast.Project, referent Referent) returns String
 	return match referent 'referent'
-		function(func) gives functionSignature(p, entry: funcEntryOf(p, func: func))
-		type(t) gives "type {typeNameOf(p, t: t)}"
-		field(owner, index) gives memberSignature(p, owner: owner, index: index, field: true)
-		caseOf(owner, index) gives memberSignature(p, owner: owner, index: index, field: false)
-		view(_, index, viewed) gives viewSignature(p, index: index, viewed: viewed)
-		declaration panic("tableSignature: a declaration of the tree has a place")
-		local(module, local) gives localSignature(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count), written: "")
+		function(func) gives withProse(codeOf(functionSignature(p, entry: funcEntryOf(p, func: func))), prose: ast.builtinHelp(p, func: func))
+		type(t) gives codeOf("type {typeNameOf(p, t: t)}")
+		field(owner, index) gives codeOf(memberSignature(p, owner: owner, index: index, field: true))
+		caseOf(owner, index) gives codeOf(memberSignature(p, owner: owner, index: index, field: false))
+		view(_, index, viewed) gives codeOf(viewSignature(p, index: index, viewed: viewed))
+		declaration panic("tableHover: a declaration of the tree has a place")
+		local(module, local) gives codeOf(localSignature(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count), written: ""))
 	end 'referent'
-end 'tableSignature'
+end 'tableHover'
 
 // functionSignature is the signature of a function as the tables give it.
 function functionSignature(p ast.Project, entry ast.FuncEntry) returns String
 	var params = ast.StringList.create(0)
-	for param in entry.params 'params'
-		params.push("{param.name} {brandedName(p, t: param.ty, brand: param.brand)}")
+	if entry.hasReceiver and entry.selfConv != ast.Convention.convLet then params.push("{entry.selfConv.keyword()} self")
+	for (i, param) in entry.params.enumerated() 'params'
+		let convention = "" if param.conv == ast.Convention.convLet else "{param.conv.keyword()} "
+		let labelled = param.has(ast.ParamFlag.labelled) or (i > 0 and param.name != "_" and not param.has(ast.ParamFlag.positionalOnly) and not param.has(ast.ParamFlag.mayOmitLabel))
+		let label = ":" if labelled else ""
+		let ty = "int" if entry.ownerTy == p.builtins.debugStreamTy and param.ty == p.builtins.fullRangeIntTy else signatureType(p, t: param.ty, brand: param.brand)
+		params.push("{convention}{param.name}{label} {ty}")
 	end 'params'
+	// The checker supplies the message parameter and the service results at the call.
+	let op = entry.intrinsic
+	if op == ast.Intrinsic.intrServicePost or op == ast.Intrinsic.intrServiceNotifyStopped 'message'
+		let message = "T.{ast.messageUnionMember}" if op == ast.Intrinsic.intrServicePost else ast.libraryPostedName.clone()
+		params.push("consumes {ast.postedMessageParamName} {message}")
+	end 'message'
 	let lead = "static function" if entry.isStatic else "function"
-	let returned = "" if entry.retTy == ast.noType else " returns {brandedName(p, t: entry.retTy, brand: entry.retBrand)}"
-	return "{lead} {entry.name}({params.joined(separator: ", ")}){returned}"
+	let name = "reply.later" if op == ast.Intrinsic.intrReplyLater else entry.name.clone()
+	let thrown = "" if entry.errTy == ast.noType else " throws {brandedName(p, t: entry.errTy, brand: entry.errBrand)}"
+	let integer = ast.integerAlternative(op)
+	let alternative = "" if integer == "" else "\nfunction {integer}"
+	return "{lead} {name}({params.joined(separator: ", ")}){signatureResult(p, entry: entry)}{thrown}{alternative}"
 end 'functionSignature'
+
+function signatureResult(p ast.Project, entry ast.FuncEntry) returns String
+	if entry.intrinsic == ast.Intrinsic.intrServicePost then return " returns {ast.libraryPostedName}"
+	if entry.intrinsic == ast.Intrinsic.intrServiceStopped then return " returns Promise with void"
+	if entry.retTy == ast.noType or entry.retTy == p.builtins.voidTy then return ""
+	if entry.intrinsic == ast.Intrinsic.intrFloatTrunc then return " returns int"
+	let borrowed = "{ast.borrowedWord} " if entry.result == ast.ResultConv.resultBorrowed else ""
+	return " returns {borrowed}{signatureType(p, t: entry.retTy, brand: entry.retBrand)}"
+end 'signatureResult'
+
+function signatureType(p ast.Project, t ast.TypeID, brand ast.Brand) returns String
+	if t == p.builtins.anonFloatTy and brand == ast.noBrand then return "float"
+	return brandedName(p, t: t, brand: brand)
+end 'signatureType'
 
 function viewSignature(p ast.Project, index Count, viewed ast.TypeID) returns String
 	let view = try p.builtins.views.get(index) otherwise panic("viewSignature: a view past those of the built-in table")

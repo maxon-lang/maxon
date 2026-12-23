@@ -17,6 +17,8 @@ let labelledSuffix = ":"
 
 let mayOmitLabelSuffix = "?"
 
+let positionalOnlySuffix = "!"
+
 let letConvention = "let"
 
 let mutatesConvention = "mutates"
@@ -54,7 +56,8 @@ typealias TypeExprs = Array with TypeExpr
 
 // Param is a parameter of a built-in: its convention, its name and its type. labelled is a parameter that a call names with
 // its label even where it is the first, written `name:`; mayOmitLabel one after the first that a call may name by its place
-// too, written `name?`. defaultCase is the case of an enum parameter that a call leaving the argument out gives, written
+// too, written `name?`. A `name!` names a parameter only its place can fill.
+// defaultCase is the case of an enum parameter that a call leaving the argument out gives, written
 // `= case`, none for a parameter a call always gives. byteBuffer and anyArray are parameters written byteBufferType and
 // anyArrayType.
 type Param
@@ -63,12 +66,13 @@ type Param
 	export var ty as TypeExpr
 	export var labelled as bool
 	export var mayOmitLabel as bool
+	export var positionalOnly as bool
 	export var defaultCase as Option with String
 	export var byteBuffer as bool
 	export var anyArray as bool
 
-	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, byteBuffer bool, anyArray bool) returns Param
-		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, defaultCase: Option.none, byteBuffer: byteBuffer, anyArray: anyArray}
+	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, positionalOnly bool, byteBuffer bool, anyArray bool) returns Param
+		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: Option.none, byteBuffer: byteBuffer, anyArray: anyArray}
 	end 'make'
 end 'Param'
 
@@ -177,10 +181,16 @@ function parseSignature(text String, aliases TypeAliases) returns Param throws T
 		tyText = second.rest()
 	end 'convention'
 	let labelled = label.endsWith(labelledSuffix)
-	var name = (try label.cutSuffix(labelledSuffix) otherwise label)
-	let mayOmitLabel = name.endsWith(mayOmitLabelSuffix)
-	name = (try name.cutSuffix(mayOmitLabelSuffix) otherwise name)
-	if labelled and mayOmitLabel then throw TypeError.bothLabels(text.clone())
+	let mayOmitLabel = label.endsWith(mayOmitLabelSuffix)
+	let positionalOnly = label.endsWith(positionalOnlySuffix)
+	var name = label
+	for suffix in [labelledSuffix, mayOmitLabelSuffix, positionalOnlySuffix] 'suffixes'
+		if not name.endsWith(suffix) then continue 'suffixes'
+		name = (try name.cutSuffix(suffix) otherwise panic("builtin: missing parameter suffix")).clone()
+		break
+	end 'suffixes'
+	if name == "" or (positionalOnly and name == "_") then throw TypeError.notParam(text.clone())
+	if name.contains(labelledSuffix) or name.contains(mayOmitLabelSuffix) or name.contains(positionalOnlySuffix) then throw TypeError.bothLabels(text.clone())
 	let byteBuffer = tyText == byteBufferType
 	if byteBuffer then tyText = byteBufferAs.clone()
 	if byteBuffer and (labelled or mayOmitLabel) then throw TypeError.labelledBuffer(text.clone())
@@ -188,5 +198,5 @@ function parseSignature(text String, aliases TypeAliases) returns Param throws T
 	if anyArray then tyText = anyArrayAs.clone()
 	if anyArray and (labelled or mayOmitLabel or conv == consumesConvention) then throw TypeError.anyArrayParam(text.clone())
 	let ty = try parseType(tyText, aliases: aliases)
-	return Param.make(conv, name: name.clone(), ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, byteBuffer: byteBuffer, anyArray: anyArray)
+	return Param.make(conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, byteBuffer: byteBuffer, anyArray: anyArray)
 end 'parseSignature'

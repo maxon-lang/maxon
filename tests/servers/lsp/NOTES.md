@@ -141,7 +141,3 @@ Literals the current language refuses as written:
 ## UN-SKIPPED
 
 (none)
-
-## Open
-
-- `hover-builtins`, `hover shows math builtin signature and help text` and `hover shows trunc builtin with help text`: a built-in function has no help text to render (#474).

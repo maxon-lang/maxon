@@ -218,6 +218,8 @@ export let errorNoSuchRawValue = 0 as Count
 
 export let errorNoSuchCaseName = 1 as Count
 
+export let postedMessageParamName = "message"
+
 export enum Intrinsic
 	intrNone
 	intrArrayCreate
@@ -5708,6 +5710,207 @@ function declareBuiltinViews(mutates b Builtins)
 	b.views.push(BuiltinView.make(b.promiseOrigin, name: "inner", read: ViewRead.promiseHandle, origin: b.countTy, surface: RawSurface.make("a promise's raw green-thread handle is reachable", instead: "use 'isComplete()' or 'await'")))
 end 'declareBuiltinViews'
 
+export function builtinHelp(p Project, func FuncID) returns String
+	if func == noFunc then return ""
+	let slot = FuncSlot.none()
+	let origin = funcOrigin(slot, funcReads: p.funcs, f: func)
+	let entry = funcEntry(slot, funcReads: p.funcs, f: origin)
+	if entry.intrinsic == Intrinsic.intrNone then return ""
+	let owner = noType if entry.ownerTy == noType else originOf(TypeSlot.none(), reads: p.types, t: entry.ownerTy)
+	return helpForBuiltin(p.builtins, entry: entry, owner: owner)
+end 'builtinHelp'
+
+function helpForBuiltin(b Builtins, entry FuncEntry, owner TypeID) returns String
+	if entry.id == b.arrayCreateZeroedFunc then return "With the literal `false`, returns an empty array with room for `count` elements of any type. With the literal `true`, returns the same zero-filled array as `create(count)`."
+	if entry.id == b.arrayGetFunc or entry.id == b.arrayGetProvenFunc then return "Lends the element at the zero-based index, leaving ownership with the array. Throws `ArrayError.indexOutOfBounds` at or past `count()`."
+	if entry.id == b.arraySetFunc or entry.id == b.arraySetProvenFunc then return "Replaces the element at the index and drops the old element. At or past `count()`, drops the supplied value and throws `ArrayError.indexOutOfBounds`."
+	if entry.id == b.arrayRemoveFunc or entry.id == b.arrayRemoveProvenFunc then return "Removes and returns the element at the index, shifting later elements left. Throws `ArrayError.indexOutOfBounds` at or past `count()`."
+	if entry.id == b.arraySwapRemoveFunc or entry.id == b.arraySwapRemoveProvenFunc then return "Removes and returns the element in constant time by moving the last element into the gap. Throws `ArrayError.indexOutOfBounds` at or past `count()`."
+	if entry.id == b.arrayPopFunc or entry.id == b.arrayPopProvenFunc then return "Removes and returns the last element. Throws `ArrayError.indexOutOfBounds` if the array is empty."
+	if entry.id == b.arraySliceFunc or entry.id == b.arrayMakeViewProvenFunc then return "Returns a read-only view of the elements from `start` up to but excluding `endIndex`, without copying them. Throws `ArrayError.indexOutOfBounds` if the range is reversed or extends past the array."
+	if entry.id == b.arrayFirstFunc or entry.id == b.arrayFirstProvenFunc then return "Lends the first element. Throws `ArrayError.indexOutOfBounds` if the array is empty."
+	if entry.id == b.arrayLastFunc or entry.id == b.arrayLastProvenFunc then return "Lends the last element. Throws `ArrayError.indexOutOfBounds` if the array is empty."
+	if entry.id == b.arrayReadWord64Func or entry.id == b.arrayReadWord64ProvenFunc then return "Returns the 64-bit little-endian word starting at byte offset `at` in the array. Throws `ArrayError.indexOutOfBounds` if any of the 8 bytes fall outside the array."
+	if entry.id == b.arrayReadWord32Func or entry.id == b.arrayReadWord32ProvenFunc then return "Returns the 32-bit little-endian word starting at byte offset `at` in the array. Throws `ArrayError.indexOutOfBounds` if any of the 4 bytes fall outside the array."
+	if entry.id == b.arrayReadWord16Func or entry.id == b.arrayReadWord16ProvenFunc then return "Returns the 16-bit little-endian word starting at byte offset `at` in the array. Throws `ArrayError.indexOutOfBounds` if any of the 2 bytes fall outside the array."
+	if entry.id == b.arrayWriteWord64Func or entry.id == b.arrayWriteWord64ProvenFunc then return "Overwrites 8 bytes starting at offset `at` with the word in little-endian order. Throws `ArrayError.indexOutOfBounds` if any of the 8 bytes fall outside the array."
+	if entry.id == b.arrayWriteWord32Func or entry.id == b.arrayWriteWord32ProvenFunc then return "Overwrites 4 bytes starting at offset `at` with the word in little-endian order. Throws `ArrayError.indexOutOfBounds` if any of the 4 bytes fall outside the array."
+	if entry.id == b.arrayWriteWord16Func or entry.id == b.arrayWriteWord16ProvenFunc then return "Overwrites 2 bytes starting at offset `at` with the word in little-endian order. Throws `ArrayError.indexOutOfBounds` if any of the 2 bytes fall outside the array."
+	if entry.id == b.arrayViewGetFunc or entry.id == b.arrayViewGetProvenFunc then return "Lends the element for reading at a zero-based index relative to the view. Throws `ArrayError.indexOutOfBounds` at or past the view's count."
+	if entry.id == b.arrayViewFirstFunc or entry.id == b.arrayViewFirstProvenFunc then return "Lends the first element for reading. Throws `ArrayError.indexOutOfBounds` if the view is empty."
+	if entry.id == b.arrayViewLastFunc or entry.id == b.arrayViewLastProvenFunc then return "Lends the last element for reading. Throws `ArrayError.indexOutOfBounds` if the view is empty."
+	if entry.id == b.arrayViewReadWord64Func or entry.id == b.arrayViewReadWord64ProvenFunc then return "Returns the 64-bit little-endian word starting at byte offset `at` in the view. Throws `ArrayError.indexOutOfBounds` if any of the 8 bytes fall outside the view."
+	if entry.id == b.arrayViewReadWord32Func or entry.id == b.arrayViewReadWord32ProvenFunc then return "Returns the 32-bit little-endian word starting at byte offset `at` in the view. Throws `ArrayError.indexOutOfBounds` if any of the 4 bytes fall outside the view."
+	if entry.id == b.arrayViewReadWord16Func or entry.id == b.arrayViewReadWord16ProvenFunc then return "Returns the 16-bit little-endian word starting at byte offset `at` in the view. Throws `ArrayError.indexOutOfBounds` if any of the 2 bytes fall outside the view."
+	if entry.id == b.tableKeysFromFunc then return "Returns the range of keys starting at `from` and ending just before the table's current count."
+	if entry.id == b.tableKeysBetweenFunc then return "Returns the range of keys from `from` up to but excluding `to`. The compiler must be able to prove `from <= to <= count()`."
+	if entry.id == b.fixedArrayCreateFilledFunc then return "Returns an array of the length specified by the type, filled with copies of `value`."
+	if entry.id == b.fixedArrayCreateCountedFunc then return "Returns a fixed array of `count` zero-valued elements. A constant count becomes part of the result type."
+	if entry.id == b.fixedArrayCreateCountedFilledFunc then return "Returns a fixed array of `count` copies of `value`. A constant count becomes part of the result type."
+	if entry.id == b.fixedArrayGetFunc or entry.id == b.fixedArrayGetProvenFunc then return "Lends the element at the zero-based index. Throws `ArrayError.indexOutOfBounds` at or past the fixed length."
+	if entry.id == b.fixedArraySetFunc or entry.id == b.fixedArraySetProvenFunc then return "Replaces the element at the index and drops the old element. At or past the fixed length, drops the supplied value and throws `ArrayError.indexOutOfBounds`."
+	if entry.id == b.stringReadWord64Func or entry.id == b.stringReadWord64ProvenFunc then return "Returns the 8 bytes starting at the given byte offset as a little-endian word. Throws StringError.invalidIndex if the full word does not fit."
+	if entry.id == b.stringReadWord32Func or entry.id == b.stringReadWord32ProvenFunc then return "Returns the 4 bytes starting at the given byte offset as a little-endian word. Throws StringError.invalidIndex if the full word does not fit."
+	if entry.id == b.stringReadWord16Func or entry.id == b.stringReadWord16ProvenFunc then return "Returns the 2 bytes starting at the given byte offset as a little-endian word. Throws StringError.invalidIndex if the full word does not fit."
+	if entry.id == b.replyLaterFunc then return "Defers the current message's reply and returns a Reply to answer later. Dropping it unanswered fails the sender's await with serviceStopped."
+	if entry.intrinsic == Intrinsic.intrArrayCreate and owner == b.arrayOrigin and entry.name == "create" then return "Returns an array of `count` zero-valued elements. The element type must have a zero value unless the count is the literal `0`."
+	if entry.intrinsic == Intrinsic.intrArrayFromMemory and owner == b.arrayOrigin and entry.name == "init" then return "Returns an array that takes ownership of the managed buffer without copying its elements."
+	if entry.intrinsic == Intrinsic.intrArrayFilled and owner == b.arrayOrigin and entry.name == "filled" then return "Returns an array of `count` copies of `value`."
+	if entry.intrinsic == Intrinsic.intrArrayCount and owner == b.arrayOrigin and entry.name == "count" then return "Returns the number of elements in the array."
+	if entry.intrinsic == Intrinsic.intrArrayIsEmpty and owner == b.arrayOrigin and entry.name == "isEmpty" then return "Returns true if the array has no elements."
+	if entry.intrinsic == Intrinsic.intrArrayCapacity and owner == b.arrayOrigin and entry.name == "capacity" then return "Returns the number of elements the current buffer can hold before it needs to grow."
+	if entry.intrinsic == Intrinsic.intrArrayPush and owner == b.arrayOrigin and entry.name == "push" then return "Appends one element, transferring ownership to the array."
+	if entry.intrinsic == Intrinsic.intrArrayAppend and owner == b.arrayOrigin and entry.name == "append" then return "Consumes the other array and moves its elements to the end of this array in order."
+	if entry.intrinsic == Intrinsic.intrArrayInsert and owner == b.arrayOrigin and entry.name == "insert" then return "Inserts the value at the given index, shifting later elements right. An index at or past the end appends the value."
+	if entry.intrinsic == Intrinsic.intrArrayDropEmpty and owner == b.arrayOrigin and entry.name == "dropEmpty" then return "Consumes an empty array, even when its elements cannot be dropped. Panics if any elements remain."
+	if entry.intrinsic == Intrinsic.intrArrayClear and owner == b.arrayOrigin and entry.name == "clear" then return "Drops every element and keeps the allocated capacity."
+	if entry.intrinsic == Intrinsic.intrArrayTruncate and owner == b.arrayOrigin and entry.name == "truncate" then return "Drops all elements at or beyond `newLength`. A longer length leaves the array unchanged."
+	if entry.intrinsic == Intrinsic.intrArrayReserve and owner == b.arrayOrigin and entry.name == "reserve" then return "Makes room for at least `minCapacity` elements without changing the count. Panics if the requested capacity is too large to allocate."
+	if entry.intrinsic == Intrinsic.intrArrayResize and owner == b.arrayOrigin and entry.name == "resize" then return "Sets the length to `newLength`, dropping excess elements or adding zero-valued ones. The element type must have a zero value even when shrinking."
+	if entry.intrinsic == Intrinsic.intrArrayGrowFilled and owner == b.arrayOrigin and entry.name == "growFilled" then return "Appends copies of `value` until the array reaches `newLength`. A shorter length leaves the array unchanged."
+	if entry.intrinsic == Intrinsic.intrArrayRefill and owner == b.arrayOrigin and entry.name == "refill" then return "Drops the current elements and fills the array with `newLength` copies of `value`."
+	if entry.intrinsic == Intrinsic.intrArrayContains and owner == b.arrayOrigin and entry.name == "contains" then return "Returns true if any element in the array equals the given element."
+	if entry.intrinsic == Intrinsic.intrArrayContainsSequence and owner == b.arrayOrigin and entry.name == "containsSequence" then return "Returns true if the sequence occurs contiguously in the array. An empty sequence always matches."
+	if entry.intrinsic == Intrinsic.intrArrayEquals and owner == b.arrayOrigin and entry.name == "equals" then return "Returns true if the arrays have the same length and equal elements at each index."
+	if entry.intrinsic == Intrinsic.intrArrayAppendWord64 and owner == b.arrayOrigin and entry.name == "appendWord64" then return "Appends the 8 bytes of the word in little-endian order, least significant byte first."
+	if entry.intrinsic == Intrinsic.intrArrayAppendWord32 and owner == b.arrayOrigin and entry.name == "appendWord32" then return "Appends the 4 bytes of the word in little-endian order, least significant byte first."
+	if entry.intrinsic == Intrinsic.intrArrayAppendWord16 and owner == b.arrayOrigin and entry.name == "appendWord16" then return "Appends the 2 bytes of the word in little-endian order, least significant byte first."
+	if entry.intrinsic == Intrinsic.intrArrayViewCount and owner == b.arrayViewOrigin and entry.name == "count" then return "Returns the number of elements in the view."
+	if entry.intrinsic == Intrinsic.intrArrayViewIsEmpty and owner == b.arrayViewOrigin and entry.name == "isEmpty" then return "Returns true if the view has no elements."
+	if entry.intrinsic == Intrinsic.intrArrayViewToArray and owner == b.arrayViewOrigin and entry.name == "toArray" then return "Returns a new array containing copies of the elements in the view, in order."
+	if entry.intrinsic == Intrinsic.intrArrayViewSlice and owner == b.arrayViewOrigin and entry.name == "slice" then return "Returns a view of the same array from `start` up to but excluding `endIndex`, relative to this view. Throws `ArrayError.indexOutOfBounds` if the range is reversed or extends past this view."
+	if entry.intrinsic == Intrinsic.intrArrayViewEquals and owner == b.arrayViewOrigin and entry.name == "equals" then return "Returns true if the views have the same length and equal elements at each index."
+	if entry.intrinsic == Intrinsic.intrArrayViewContains and owner == b.arrayViewOrigin and entry.name == "contains" then return "Returns true if any element in the view equals the given element."
+	if entry.intrinsic == Intrinsic.intrTableCreate and owner == b.tableOrigin and entry.name == "create" then return "Returns an empty table."
+	if entry.intrinsic == Intrinsic.intrArrayCount and owner == b.tableOrigin and entry.name == "count" then return "Returns the number of elements in the table."
+	if entry.intrinsic == Intrinsic.intrArrayIsEmpty and owner == b.tableOrigin and entry.name == "isEmpty" then return "Returns true if the table has no elements."
+	if entry.intrinsic == Intrinsic.intrArrayGetProven and owner == b.tableOrigin and entry.name == "get" then return "Lends the element for the given key. The compiler must be able to prove that the key belongs to this table."
+	if entry.intrinsic == Intrinsic.intrArraySetProven and owner == b.tableOrigin and entry.name == "set" then return "Replaces the element for the given key and drops the old element. The compiler must be able to prove that the key belongs to this table."
+	if entry.intrinsic == Intrinsic.intrTablePush and owner == b.tableOrigin and entry.name == "push" then return "Adds the element and returns its key, which stays valid for the life of the table."
+	if entry.intrinsic == Intrinsic.intrTableCheck and owner == b.tableOrigin and entry.name == "check" then return "Returns the given key as a key of this table. Throws `ArrayError.indexOutOfBounds` if the key is at or past the table's count."
+	if entry.intrinsic == Intrinsic.intrSideTableCount and owner == b.sideTableOrigin and entry.name == "count" then return "Returns the number of keys the side table covers."
+	if entry.intrinsic == Intrinsic.intrSideTableGet and owner == b.sideTableOrigin and entry.name == "get" then return "Lends the value for the given key. The compiler must be able to prove that the key is below the side table's count."
+	if entry.intrinsic == Intrinsic.intrSideTableSet and owner == b.sideTableOrigin and entry.name == "set" then return "Replaces the value for the given key and drops the old value. The compiler must be able to prove that the key is below the side table's count."
+	if entry.intrinsic == Intrinsic.intrSideTableExtend and owner == b.sideTableOrigin and entry.name == "extend" then return "Grows the side table to cover any new keys in the given table. Each new entry gets a copy of the original fill value."
+	if entry.intrinsic == Intrinsic.intrTableKeys and owner == b.tableOrigin and entry.name == "keys" then return "Returns the range of all current keys in insertion order. You can add elements while iterating without extending the range."
+	if entry.intrinsic == Intrinsic.intrTableSide and owner == b.tableOrigin and entry.name == "side" then return "Returns a side table with a copy of `value` for each current key. The side table also keeps the value to fill new entries on extension."
+	if entry.intrinsic == Intrinsic.intrArrayReserve and owner == b.tableOrigin and entry.name == "reserve" then return "Makes room for at least `minCapacity` elements without changing the count. Panics if the requested capacity is too large to allocate."
+	if entry.intrinsic == Intrinsic.intrFixedArrayCreate and owner == b.fixedArrayOrigin and entry.name == "create" then return "Returns a zero-filled array of the length specified by the type. The element type must have a zero value."
+	if entry.intrinsic == Intrinsic.intrFixedArrayCount and owner == b.fixedArrayOrigin and entry.name == "count" then return "Returns the fixed number of elements in the array."
+	if entry.intrinsic == Intrinsic.intrFixedArrayRefill and owner == b.fixedArrayOrigin and entry.name == "refill" then return "Replaces every element with a copy of `value`, keeping the same length."
+	if entry.intrinsic == Intrinsic.intrStringByteLength and owner == b.stringTy and entry.name == "byteLength" then return "Returns the number of UTF-8 bytes in the string."
+	if entry.intrinsic == Intrinsic.intrStringByteAt and owner == b.stringTy and entry.name == "byteAt" then return "Returns the byte at the zero-based offset index. Panics if index is at or beyond the byte length."
+	if entry.intrinsic == Intrinsic.intrWord64ByteSwapped and owner == b.word64Ty and entry.name == "byteSwapped" then return "Returns the word with its 8 bytes in reverse order."
+	if entry.intrinsic == Intrinsic.intrWord32ByteSwapped and owner == b.word32Ty and entry.name == "byteSwapped" then return "Returns the word with its 4 bytes in reverse order."
+	if entry.intrinsic == Intrinsic.intrWord16ByteSwapped and owner == b.word16Ty and entry.name == "byteSwapped" then return "Returns the word with its 2 bytes in reverse order."
+	if entry.intrinsic == Intrinsic.intrStringSliceBytes and owner == b.stringTy and entry.name == "sliceBytes" then return "Returns a borrowed view of the bytes from start up to but excluding endPos. Panics if start exceeds endPos or endPos exceeds the byte length."
+	if entry.intrinsic == Intrinsic.intrStringToByteArray and owner == b.stringTy and entry.name == "toByteArray" then return "Returns a new array containing a copy of the string's UTF-8 bytes."
+	if entry.intrinsic == Intrinsic.intrStringFrom and owner == b.stringTy and entry.name == "from" then return "Returns a string by copying the bytes without validating them as UTF-8."
+	if entry.intrinsic == Intrinsic.intrStringByteAt and owner == b.stringTy and entry.name == "byteAtOrPanic" then return "Returns the byte at the zero-based offset index. Panics if index is at or beyond the byte length."
+	if entry.intrinsic == Intrinsic.intrStringBytes and owner == b.stringTy and entry.name == "bytes" then return "Returns a view for iterating over the string's UTF-8 bytes."
+	if entry.intrinsic == Intrinsic.intrStringCodepoints and owner == b.stringTy and entry.name == "codepoints" then return "Returns a view for iterating over the string's Unicode code points."
+	if entry.intrinsic == Intrinsic.intrStringUtf16 and owner == b.stringTy and entry.name == "utf16" then return "Returns a view for iterating over the string's UTF-16 code units."
+	if entry.intrinsic == Intrinsic.intrByteViewCreateIterator and owner == b.byteViewTy and entry.name == "createIterator" then return "Returns an iterator positioned at the first byte. Throws IterationError.exhausted if the view is empty."
+	if entry.intrinsic == Intrinsic.intrByteViewCount and owner == b.byteViewTy and entry.name == "count" then return "Returns the number of bytes in the view."
+	if entry.intrinsic == Intrinsic.intrByteIteratorCurrent and owner == b.byteIteratorTy and entry.name == "current" then return "Returns the current byte without advancing the iterator."
+	if entry.intrinsic == Intrinsic.intrByteIteratorAdvance and owner == b.byteIteratorTy and entry.name == "advance" then return "Moves to the next byte. Throws IterationError.exhausted if the iterator is already at the last byte."
+	if entry.intrinsic == Intrinsic.intrCodepointViewCreateIterator and owner == b.codepointViewTy and entry.name == "createIterator" then return "Returns an iterator positioned at the first Unicode code point. Throws IterationError.exhausted if the view is empty."
+	if entry.intrinsic == Intrinsic.intrCodepointViewCount and owner == b.codepointViewTy and entry.name == "count" then return "Returns the number of Unicode code points in the view."
+	if entry.intrinsic == Intrinsic.intrCodepointIteratorCurrent and owner == b.codepointIteratorTy and entry.name == "current" then return "Returns the current Unicode code point without advancing the iterator."
+	if entry.intrinsic == Intrinsic.intrCodepointIteratorAdvance and owner == b.codepointIteratorTy and entry.name == "advance" then return "Moves to the next Unicode code point. Throws IterationError.exhausted if the iterator is already at the last Unicode code point."
+	if entry.intrinsic == Intrinsic.intrUtf16ViewCreateIterator and owner == b.utf16ViewTy and entry.name == "createIterator" then return "Returns an iterator positioned at the first UTF-16 code unit. Throws IterationError.exhausted if the view is empty."
+	if entry.intrinsic == Intrinsic.intrUtf16ViewCount and owner == b.utf16ViewTy and entry.name == "count" then return "Returns the number of UTF-16 code units in the view."
+	if entry.intrinsic == Intrinsic.intrUtf16IteratorCurrent and owner == b.utf16IteratorTy and entry.name == "current" then return "Returns the current UTF-16 code unit without advancing the iterator."
+	if entry.intrinsic == Intrinsic.intrUtf16IteratorAdvance and owner == b.utf16IteratorTy and entry.name == "advance" then return "Moves to the next UTF-16 code unit. Throws IterationError.exhausted if the iterator is already at the last UTF-16 code unit."
+	if entry.intrinsic == Intrinsic.intrStringIsEmpty and owner == b.stringTy and entry.name == "isEmpty" then return "Returns true if the string has no bytes."
+	if entry.intrinsic == Intrinsic.intrStringIsAscii and owner == b.stringTy and entry.name == "isAscii" then return "Returns true if every byte in the string is below 128."
+	if entry.intrinsic == Intrinsic.intrStringEquals and owner == b.stringTy and entry.name == "equals" then return "Returns true if both strings have identical bytes."
+	if entry.intrinsic == Intrinsic.intrStringCount and owner == b.stringTy and entry.name == "count" then return "Returns the number of grapheme clusters in the string."
+	if entry.intrinsic == Intrinsic.intrStringContains and owner == b.stringTy and entry.name == "contains" then return "Returns true if the string contains the bytes of needle. An empty needle always matches."
+	if entry.intrinsic == Intrinsic.intrStringStartsWith and owner == b.stringTy and entry.name == "startsWith" then return "Returns true if the string begins with the bytes of prefix."
+	if entry.intrinsic == Intrinsic.intrStringEndsWith and owner == b.stringTy and entry.name == "endsWith" then return "Returns true if the string ends with the bytes of suffix."
+	if entry.intrinsic == Intrinsic.intrStringFindFirst and owner == b.stringTy and entry.name == "findFirst" then return "Returns the index of the first occurrence of needle's bytes, or the start index for an empty needle. Throws StringError.notFound if there is no match."
+	if entry.intrinsic == Intrinsic.intrStringFindLast and owner == b.stringTy and entry.name == "findLast" then return "Returns the index of the last occurrence of needle's bytes, or the end index for an empty needle. Throws StringError.notFound if there is no match."
+	if entry.intrinsic == Intrinsic.intrStringIndexAfter and owner == b.stringTy and entry.name == "indexAfter" then return "Returns the next grapheme boundary after idx. Throws StringError.invalidIndex if idx is at or beyond the end of the string."
+	if entry.intrinsic == Intrinsic.intrStringStartIndex and owner == b.stringTy and entry.name == "startIndex" then return "Returns the index of the first grapheme cluster, equal to the end index for an empty string."
+	if entry.intrinsic == Intrinsic.intrStringEndIndex and owner == b.stringTy and entry.name == "endIndex" then return "Returns the index one past the last grapheme cluster."
+	if entry.intrinsic == Intrinsic.intrStringSlice and owner == b.stringTy and entry.name == "slice" then return "Returns a borrowed view from start up to but excluding endIndex. Panics if the byte offsets are reversed or extend past the string."
+	if entry.intrinsic == Intrinsic.intrStringSliceLength and owner == b.stringTy and entry.name == "sliceLength" then return "Returns a borrowed view of up to length grapheme clusters from start, stopping at the end of the string. Panics if start is past the end."
+	if entry.intrinsic == Intrinsic.intrStringReplace and owner == b.stringTy and entry.name == "replace" then return "Returns a copy with every non-overlapping occurrence of old replaced by the supplied text. If old is empty, the copy is unchanged."
+	if entry.intrinsic == Intrinsic.intrStringReplaceFirst and owner == b.stringTy and entry.name == "replaceFirst" then return "Returns a copy with the first occurrence of old replaced by the supplied text. If old is empty, the copy is unchanged."
+	if entry.intrinsic == Intrinsic.intrStringToLower and owner == b.stringTy and entry.name == "toLower" then return "Returns a copy with ASCII letters A through Z converted to lowercase and all other bytes unchanged."
+	if entry.intrinsic == Intrinsic.intrStringToUpper and owner == b.stringTy and entry.name == "toUpper" then return "Returns a copy with ASCII letters a through z converted to uppercase and all other bytes unchanged."
+	if entry.intrinsic == Intrinsic.intrCharacterByteLength and owner == b.characterTy and entry.name == "byteLength" then return "Returns the number of UTF-8 bytes in the character."
+	if entry.intrinsic == Intrinsic.intrCharacterBytes and owner == b.characterTy and entry.name == "bytes" then return "Returns a view for iterating over the character's UTF-8 bytes."
+	if entry.intrinsic == Intrinsic.intrCharacterCodepoints and owner == b.characterTy and entry.name == "codepoints" then return "Returns a view for iterating over the character's Unicode code points."
+	if entry.intrinsic == Intrinsic.intrCharacterCodepoint and owner == b.characterTy and entry.name == "codepoint" then return "Returns the first Unicode code point of the grapheme cluster."
+	if entry.intrinsic == Intrinsic.intrCharacterAsciiValue and owner == b.characterTy and entry.name == "asciiValue" then return "Returns the ASCII value of a single-byte ASCII character. Throws CharacterError.notAscii for any other character."
+	if entry.intrinsic == Intrinsic.intrCharacterEquals and owner == b.characterTy and entry.name == "equals" then return "Returns true if both characters have identical UTF-8 bytes."
+	if entry.intrinsic == Intrinsic.intrCharacterAdvanceBy and owner == b.characterTy and entry.name == "advanceBy" then return "Returns the character obtained by moving n Unicode scalar values from the first code point, skipping surrogates. Panics if the first code point is a surrogate or the step leaves the scalar range."
+	if entry.intrinsic == Intrinsic.intrCharacterFromCodepoint and owner == b.characterTy and entry.name == "fromCodepoint" then return "Returns the character encoded by the given Unicode code point. Panics if the code point is a surrogate."
+	if entry.intrinsic == Intrinsic.intrStringCharAt and owner == b.stringTy and entry.name == "charAt" then return "Returns the grapheme cluster starting at `idx`, or a zero-byte character at the end index. Panics if the byte offset is past the end of the string."
+	if entry.intrinsic == Intrinsic.intrStringContainsCharacter and owner == b.stringTy and entry.name == "containsCharacter" then return "Returns true if the string contains the character's UTF-8 byte sequence."
+	if entry.intrinsic == Intrinsic.intrStringIndexCharIndex and owner == b.stringIndexTy and entry.name == "charIndex" then return "Returns the zero-based grapheme position of this index."
+	if entry.intrinsic == Intrinsic.intrStringIndexBytePos and owner == b.stringIndexTy and entry.name == "bytePos" then return "Returns the zero-based UTF-8 byte offset of this index."
+	if entry.intrinsic == Intrinsic.intrFreeze and owner == noType and entry.name == "freeze" then return "Moves x into an immutable value that multiple threads can share."
+	if entry.intrinsic == Intrinsic.intrShare and owner == noType and entry.name == "share" then return "Returns another owner of the same frozen value without copying its contents."
+	if entry.intrinsic == Intrinsic.intrThaw and owner == noType and entry.name == "thaw" then return "Returns an owned, mutable deep copy of the frozen contents."
+	if entry.intrinsic == Intrinsic.intrFloatTrunc and owner == noType and entry.name == "trunc" then return "Truncates a float toward zero and returns an int. An integer argument keeps its value and type."
+	if entry.intrinsic == Intrinsic.intrFloatRound and owner == noType and entry.name == "round" then return "Rounds value to the nearest integer as a float. Halfway cases round to even."
+	if entry.intrinsic == Intrinsic.intrFloatFloor and owner == noType and entry.name == "floor" then return "Rounds value toward negative infinity to the nearest whole number as a float."
+	if entry.intrinsic == Intrinsic.intrFloatCeil and owner == noType and entry.name == "ceil" then return "Rounds value toward positive infinity to the nearest whole number as a float."
+	if entry.intrinsic == Intrinsic.intrFloatSqrt and owner == noType and entry.name == "sqrt" then return "Returns the square root of value as a float. Negative inputs give NaN."
+	if entry.intrinsic == Intrinsic.intrFloatAbs and owner == noType and entry.name == "abs" then return "Returns the absolute value as a float."
+	if entry.intrinsic == Intrinsic.intrFloatMin and owner == noType and entry.name == "min" then return "Returns the smaller of value and other. The result is an int for two integers and a float otherwise."
+	if entry.intrinsic == Intrinsic.intrFloatMax and owner == noType and entry.name == "max" then return "Returns the larger of value and other. The result is an int for two integers and a float otherwise."
+	if entry.intrinsic == Intrinsic.intrExchange and owner == noType and entry.name == "exchange" then return "Moves value into place and returns the previous value without dropping it."
+	if entry.intrinsic == Intrinsic.intrCommandLineArgs and owner == b.commandLineTy and entry.name == "args" then return "Returns a fresh array of command-line arguments with the program path first."
+	if entry.intrinsic == Intrinsic.intrProcessEnvironmentVariable and owner == b.processTy and entry.name == "environmentVariable" then return "Returns the named environment variable's value, including an empty string if set to one. Throws variableUnset if the name is absent."
+	if entry.intrinsic == Intrinsic.intrProcessId and owner == b.processTy and entry.name == "id" then return "Returns the current process ID."
+	if entry.intrinsic == Intrinsic.intrProcessSetExitCode and owner == b.processTy and entry.name == "setExitCode" then return "Sets the exit code to use when main returns. The last code set takes precedence over main's return value."
+	if entry.intrinsic == Intrinsic.intrProcessExitAtOnce and owner == b.processTy and entry.name == "exit" then return "Ends the process immediately with the given code, skipping drops and any remaining work."
+	if entry.intrinsic == Intrinsic.intrClockNowNanos and owner == b.clockTy and entry.name == "nowNanos" then return "Returns a high-resolution clock reading in nanoseconds for measuring elapsed time."
+	if entry.intrinsic == Intrinsic.intrSchedulerProcessorCount and owner == b.schedulerTy and entry.name == "processorCount" then return "Returns the number of processors the scheduler uses, including any override from MAXON_MAX_PROCS."
+	if entry.intrinsic == Intrinsic.intrSchedulerYield and owner == b.schedulerTy and entry.name == "yield" then return "Lets waiting coroutines on the caller's strand run first, or yields to other runnable green threads. Returns promptly if none are ready."
+	if entry.intrinsic == Intrinsic.intrSchedulerPinToMachine and owner == b.schedulerTy and entry.name == "pinToMachine" then return "Pins the calling green thread to its current OS thread and returns true on success. Each pin needs a matching unpin."
+	if entry.intrinsic == Intrinsic.intrSchedulerUnpinFromMachine and owner == b.schedulerTy and entry.name == "unpinFromMachine" then return "Releases one pin, freeing the green thread to move after the last release. The runtime aborts if the caller holds no pin."
+	if entry.intrinsic == Intrinsic.intrSchedulerPinDepth and owner == b.schedulerTy and entry.name == "pinDepth" then return "Returns the number of pins the calling green thread holds on its OS thread."
+	if entry.intrinsic == Intrinsic.intrSchedulerCurrentMachine and owner == b.schedulerTy and entry.name == "currentMachine" then return "Returns the number of the OS thread running the caller, starting at 1."
+	if entry.intrinsic == Intrinsic.intrSchedulerMachineCpuCount and owner == b.schedulerTy and entry.name == "machineCpuCount" then return "Returns the logical processor count, at least 1, regardless of MAXON_MAX_PROCS."
+	if entry.intrinsic == Intrinsic.intrSchedulerCounters and owner == b.schedulerTy and entry.name == "counters" then return "Returns the scheduler's event counts since program start. Each counter is read separately."
+	if entry.intrinsic == Intrinsic.intrSchedulerQuiesce and owner == b.schedulerTy and entry.name == "quiesce" then return "Waits until no other work can run and returns the number of other live green threads and behaviours. A second simultaneous waiter triggers runtime abort 123."
+	if entry.intrinsic == Intrinsic.intrServiceShutdown and owner == b.serviceOrigin and entry.name == "shutdown" then return "Closes the mailbox to new messages and lets queued messages run. Later sends fail with serviceStopped."
+	if entry.intrinsic == Intrinsic.intrServiceStopNow and owner == b.serviceOrigin and entry.name == "stopNow" then return "Closes the mailbox of a StopsNow service and lets the current message finish. Drops queued messages and fails their replies with serviceStopped."
+	if entry.intrinsic == Intrinsic.intrServiceStopped and owner == b.serviceOrigin and entry.name == "stopped" then return "Returns a promise that completes when the service ends, or immediately if it has already ended."
+	if entry.intrinsic == Intrinsic.intrServicePost and owner == b.serviceOrigin and entry.name == "post" then return "Consumes a message that needs no reply and returns a PostedMessage for later delivery to this service."
+	if entry.intrinsic == Intrinsic.intrServiceNotifyStopped and owner == b.serviceOrigin and entry.name == "notifyStopped" then return "Consumes a PostedMessage and queues it for its destination when this service ends, or immediately if it has already ended."
+	if entry.intrinsic == Intrinsic.intrServiceIsStopRequested and owner == b.serviceOrigin and entry.name == "isStopRequested" then return "Returns true once a stop has been requested or the service has ended. Queued messages may still be running."
+	if entry.intrinsic == Intrinsic.intrServiceOwnerWait and owner == b.serviceOwnerOrigin and entry.name == "wait" then return "Consumes the owner and waits for the service to end without requesting a stop."
+	if entry.intrinsic == Intrinsic.intrServiceOwnerShutdown and owner == b.serviceOwnerOrigin and entry.name == "shutdown" then return "Consumes the owner and closes the mailbox to new messages. Queued messages still run."
+	if entry.intrinsic == Intrinsic.intrServiceOwnerStopNow and owner == b.serviceOwnerOrigin and entry.name == "stopNow" then return "Consumes the owner and closes the mailbox of a StopsNow service. The current message finishes, but queued messages are dropped and their replies fail with serviceStopped."
+	if entry.intrinsic == Intrinsic.intrPromiseCancel and owner == b.promiseOrigin and entry.name == "cancel" then return "Consumes the promise, waits for completion and drops the result. Prevents an unstarted coroutine from running and ends a running coroutine's sleeps early."
+	if entry.intrinsic == Intrinsic.intrReplyAnswer and owner == b.replyOrigin and entry.name == "answer" then return "Consumes the deferred reply and delivers value to the waiting sender without blocking. Drops value if the sender discarded the reply."
+	if entry.intrinsic == Intrinsic.intrArrayAwaitAny and owner == b.arrayOrigin and entry.name == "awaitAny" then return "Waits for a promise to finish and returns the first completed index without consuming any promise. Skips empty slots and panics if the array holds no promise."
+	if entry.intrinsic == Intrinsic.intrPromiseIsComplete and owner == b.promiseOrigin and entry.name == "isComplete" then return "Returns whether the promise has finished without waiting or consuming it."
+	if entry.intrinsic == Intrinsic.intrPromiseRequestCancel and owner == b.promiseOrigin and entry.name == "requestCancel" then return "Asks a coroutine to finish early without waiting or consuming its promise. Awaiting still gives the coroutine's result."
+	if entry.intrinsic == Intrinsic.intrCollectedOutputExitCode and owner == b.collectedOutputTy and entry.name == "exitCode" then return "Returns the subprocess's exit code."
+	if entry.intrinsic == Intrinsic.intrCollectedOutputSucceeded and owner == b.collectedOutputTy and entry.name == "succeeded" then return "Returns true if the subprocess exited with code 0."
+	if entry.intrinsic == Intrinsic.intrDebugStreamNameId and owner == b.debugStreamTy and entry.name == "nameId" then return "Returns the program's ID for a string literal without interpolation. Identical names share an ID and the empty name has ID 0."
+	if entry.intrinsic == Intrinsic.intrDebugStreamEnabled and owner == b.debugStreamTy and entry.name == "enabled" then return "Returns true when the program was built with --debugstream and a monitor is attached."
+	if entry.intrinsic == Intrinsic.intrDebugStreamPhaseBegin and owner == b.debugStreamTy and entry.name == "phaseBegin" then return "Records the start of the named phase for this unit when the debug stream is enabled."
+	if entry.intrinsic == Intrinsic.intrDebugStreamPhaseEnd and owner == b.debugStreamTy and entry.name == "phaseEnd" then return "Records the end of the named phase for this unit when the debug stream is enabled."
+	if entry.intrinsic == Intrinsic.intrDebugStreamEvent and owner == b.debugStreamTy and entry.name == "event" then return "Records a named event with its category, level, unit and two integer arguments when the debug stream is enabled."
+	if entry.intrinsic == Intrinsic.intrDebugStreamText and owner == b.debugStreamTy and entry.name == "text" then return "Logs a message with its category, level and unit when the debug stream is enabled. Copies at most 65,496 bytes."
+	return ""
+end 'helpForBuiltin'
+
+export function integerAlternative(op Intrinsic) returns String
+	if op == Intrinsic.intrFloatTrunc then return "trunc(value int) returns int"
+	if op == Intrinsic.intrFloatMin then return "min(value int, other int) returns int"
+	if op == Intrinsic.intrFloatMax then return "max(value int, other int) returns int"
+	return ""
+end 'integerAlternative'
+
 function declareStdAliases(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap, target Target)
 	b.exitCodeTy = registerStdAlias(tt, reads: reads, std: std, typeMap: typeMap, name: "ExitCode", range: TargetRange.over(target, bounds: function(system TargetSystem) gives IntBounds.make(I128.zero(), hi: I128.fromCount(exitCodeMax(system)))))
 	b.countTy = registerStdAlias(tt, reads: reads, std: std, typeMap: typeMap, name: "Count", range: TargetRange.over(target, bounds: function(system TargetSystem) gives IntBounds.make(I128.zero(), hi: I128.u64Max())))
@@ -7221,42 +7424,62 @@ function declareBuiltinFunctions(mutates tt TypeSlot, reads TypeTable, mutates f
 	let f13 = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrThaw, name: "thaw", generics: TypeIDList from [g10], ret: g10, params: ps12, declareInStd: true)
 	ft.openEntry(f13).mark(FuncMark.bound(ParamBound.make(g10, ifaceTy: b.copyableTy)))
 	var ps14 = ParamSpecList.create(0)
-	ps14.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
+	var spec15 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec15.set(ParamFlag.positionalOnly, on: true)
+	ps14.push(spec15)
 	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatTrunc, name: "trunc", generics: TypeIDList.create(0), ret: b.fullRangeIntTy, params: ps14, declareInStd: true)
-	var ps15 = ParamSpecList.create(0)
-	ps15.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatRound, name: "round", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps15, declareInStd: true)
 	var ps16 = ParamSpecList.create(0)
-	ps16.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatFloor, name: "floor", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps16, declareInStd: true)
-	var ps17 = ParamSpecList.create(0)
-	ps17.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatCeil, name: "ceil", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps17, declareInStd: true)
+	var spec17 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec17.set(ParamFlag.positionalOnly, on: true)
+	ps16.push(spec17)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatRound, name: "round", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps16, declareInStd: true)
 	var ps18 = ParamSpecList.create(0)
-	ps18.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatSqrt, name: "sqrt", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps18, declareInStd: true)
-	var ps19 = ParamSpecList.create(0)
-	ps19.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatAbs, name: "abs", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps19, declareInStd: true)
+	var spec19 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec19.set(ParamFlag.positionalOnly, on: true)
+	ps18.push(spec19)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatFloor, name: "floor", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps18, declareInStd: true)
 	var ps20 = ParamSpecList.create(0)
-	ps20.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	ps20.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatMin, name: "min", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps20, declareInStd: true)
-	var ps21 = ParamSpecList.create(0)
-	ps21.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	ps21.push(ParamSpec.make("_", ty: b.anonFloatTy, conv: Convention.convLet))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatMax, name: "max", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps21, declareInStd: true)
-	var tp22 = TypeEntry.make(TypeKind.typeParam, name: "T")
-	let g23 = allocType(tt, module: diag.stdlibID, e: tp22)
+	var spec21 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec21.set(ParamFlag.positionalOnly, on: true)
+	ps20.push(spec21)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatCeil, name: "ceil", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps20, declareInStd: true)
+	var ps22 = ParamSpecList.create(0)
+	var spec23 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec23.set(ParamFlag.positionalOnly, on: true)
+	ps22.push(spec23)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatSqrt, name: "sqrt", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps22, declareInStd: true)
 	var ps24 = ParamSpecList.create(0)
-	ps24.push(ParamSpec.make("place", ty: g23, conv: Convention.convMutates))
-	ps24.push(ParamSpec.make("value", ty: g23, conv: Convention.convConsumes))
-	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrExchange, name: "exchange", generics: TypeIDList from [g23], ret: g23, params: ps24, declareInStd: true)
-	var tp25 = TypeEntry.make(TypeKind.typeParam, name: "T")
-	let g26 = allocType(tt, module: diag.stdlibID, e: tp25)
-	let ty27 = instantiateType(tt, reads: reads, origin: b.replyOrigin, args: TypeIDList from [g26])
-	let f28 = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrReplyLater, name: "replyLater", generics: TypeIDList from [g26], ret: ty27, params: ParamSpecList.create(0), declareInStd: false)
-	b.replyLaterFunc = f28
+	var spec25 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec25.set(ParamFlag.positionalOnly, on: true)
+	ps24.push(spec25)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatAbs, name: "abs", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps24, declareInStd: true)
+	var ps26 = ParamSpecList.create(0)
+	var spec27 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec27.set(ParamFlag.positionalOnly, on: true)
+	ps26.push(spec27)
+	var spec28 = ParamSpec.make("other", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec28.set(ParamFlag.positionalOnly, on: true)
+	ps26.push(spec28)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatMin, name: "min", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps26, declareInStd: true)
+	var ps29 = ParamSpecList.create(0)
+	var spec30 = ParamSpec.make("value", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec30.set(ParamFlag.positionalOnly, on: true)
+	ps29.push(spec30)
+	var spec31 = ParamSpec.make("other", ty: b.anonFloatTy, conv: Convention.convLet)
+	spec31.set(ParamFlag.positionalOnly, on: true)
+	ps29.push(spec31)
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrFloatMax, name: "max", generics: TypeIDList.create(0), ret: b.anonFloatTy, params: ps29, declareInStd: true)
+	var tp32 = TypeEntry.make(TypeKind.typeParam, name: "T")
+	let g33 = allocType(tt, module: diag.stdlibID, e: tp32)
+	var ps34 = ParamSpecList.create(0)
+	ps34.push(ParamSpec.make("place", ty: g33, conv: Convention.convMutates))
+	ps34.push(ParamSpec.make("value", ty: g33, conv: Convention.convConsumes))
+	_ = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrExchange, name: "exchange", generics: TypeIDList from [g33], ret: g33, params: ps34, declareInStd: true)
+	var tp35 = TypeEntry.make(TypeKind.typeParam, name: "T")
+	let g36 = allocType(tt, module: diag.stdlibID, e: tp35)
+	let ty37 = instantiateType(tt, reads: reads, origin: b.replyOrigin, args: TypeIDList from [g36])
+	let f38 = registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: Intrinsic.intrReplyLater, name: "replyLater", generics: TypeIDList from [g36], ret: ty37, params: ParamSpecList.create(0), declareInStd: false)
+	b.replyLaterFunc = f38
 end 'declareBuiltinFunctions'
 
 function declareCommandLineMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
@@ -8854,31 +9077,61 @@ end 'declareBuiltinsMethodsPart9'
 
 function declareDebugStreamMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps1 = ParamSpecList.create(0)
-	ps1.push(ParamSpec.make("_", ty: b.stringTy, conv: Convention.convLet))
+	var spec2 = ParamSpec.make("name", ty: b.stringTy, conv: Convention.convLet)
+	spec2.set(ParamFlag.positionalOnly, on: true)
+	ps1.push(spec2)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamNameId, name: "nameId", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps1, listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamEnabled, name: "enabled", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ParamSpecList.create(0), listed: true)
-	var ps2 = ParamSpecList.create(0)
-	ps2.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps2.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamPhaseBegin, name: "phaseBegin", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps2, listed: true)
 	var ps3 = ParamSpecList.create(0)
-	ps3.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps3.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamPhaseEnd, name: "phaseEnd", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps3, listed: true)
-	var ps4 = ParamSpecList.create(0)
-	ps4.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps4.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps4.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps4.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps4.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps4.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamEvent, name: "event", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps4, listed: true)
-	var ps5 = ParamSpecList.create(0)
-	ps5.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps5.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps5.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
-	ps5.push(ParamSpec.make("_", ty: b.stringTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamText, name: "text", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps5, listed: true)
+	var spec4 = ParamSpec.make("nameId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec4.set(ParamFlag.positionalOnly, on: true)
+	ps3.push(spec4)
+	var spec5 = ParamSpec.make("unitId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec5.set(ParamFlag.positionalOnly, on: true)
+	ps3.push(spec5)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamPhaseBegin, name: "phaseBegin", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps3, listed: true)
+	var ps6 = ParamSpecList.create(0)
+	var spec7 = ParamSpec.make("nameId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec7.set(ParamFlag.positionalOnly, on: true)
+	ps6.push(spec7)
+	var spec8 = ParamSpec.make("unitId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec8.set(ParamFlag.positionalOnly, on: true)
+	ps6.push(spec8)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamPhaseEnd, name: "phaseEnd", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps6, listed: true)
+	var ps9 = ParamSpecList.create(0)
+	var spec10 = ParamSpec.make("nameId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec10.set(ParamFlag.positionalOnly, on: true)
+	ps9.push(spec10)
+	var spec11 = ParamSpec.make("category", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec11.set(ParamFlag.positionalOnly, on: true)
+	ps9.push(spec11)
+	var spec12 = ParamSpec.make("level", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec12.set(ParamFlag.positionalOnly, on: true)
+	ps9.push(spec12)
+	var spec13 = ParamSpec.make("unitId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec13.set(ParamFlag.positionalOnly, on: true)
+	ps9.push(spec13)
+	var spec14 = ParamSpec.make("first", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec14.set(ParamFlag.positionalOnly, on: true)
+	ps9.push(spec14)
+	var spec15 = ParamSpec.make("second", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec15.set(ParamFlag.positionalOnly, on: true)
+	ps9.push(spec15)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamEvent, name: "event", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps9, listed: true)
+	var ps16 = ParamSpecList.create(0)
+	var spec17 = ParamSpec.make("category", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec17.set(ParamFlag.positionalOnly, on: true)
+	ps16.push(spec17)
+	var spec18 = ParamSpec.make("level", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec18.set(ParamFlag.positionalOnly, on: true)
+	ps16.push(spec18)
+	var spec19 = ParamSpec.make("unitId", ty: b.fullRangeIntTy, conv: Convention.convLet)
+	spec19.set(ParamFlag.positionalOnly, on: true)
+	ps16.push(spec19)
+	var spec20 = ParamSpec.make("message", ty: b.stringTy, conv: Convention.convLet)
+	spec20.set(ParamFlag.positionalOnly, on: true)
+	ps16.push(spec20)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.debugStreamTy, op: Intrinsic.intrDebugStreamText, name: "text", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps16, listed: true)
 end 'declareDebugStreamMethods'
 
 function declareLogSinkMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)

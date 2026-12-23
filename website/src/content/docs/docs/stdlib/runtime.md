@@ -8,11 +8,10 @@ sidebar:
 ## Clock
 
 `Clock` is a monotonic stopwatch: only the difference between two readings means anything. For the date
-and time of day use `WallClock`.
+and time of day use `WallClock`. For the reading used by `elapsedNanos`, see [`Clock.nowNanos()`](/docs/stdlib/builtins/#clock).
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Clock.nowNanos()` | `InstantNanos` | A high-resolution reading in nanoseconds. |
 | `Clock.elapsedNanos(since InstantNanos)` | `DurationNanos` | Nanoseconds since a `nowNanos()` reading; `0` if the clock appears to go backwards. |
 | `Clock.nowMs()` | `InstantMs` | The same clock in milliseconds. |
 | `Clock.elapsedMs(since InstantMs)` | `DurationMs` | Milliseconds since a `nowMs()` reading. |
@@ -115,18 +114,20 @@ from the wall clock's counts; the core library makes it `Equatable`, `Comparable
 
 ## Scheduler
 
-`Scheduler` holds controls over the green-thread scheduler. It is a namespace with no fields.
+The [Scheduler builtins](/docs/stdlib/builtins/#scheduler) control green threads and report processor counts,
+machine affinity and scheduler events. `Scheduler` is a namespace with no fields.
 
-| Method | Description |
-|--------|-------------|
-| `Scheduler.yield()` | Let the next runnable green thread run. The caller resumes behind everything that was already runnable. When nothing else is runnable it returns promptly, so a loop that yields is a busy wait that lets others progress. It uses no timer, unlike `sleep(0)`, and is safe in a program that never starts a green thread. |
-| `Scheduler.processorCount()` | The number of processors the scheduler runs services on, as a `WorkerCount` (`int(1 to u64.max)`, a `Count`, so it compares with a collection's `count()` with no cast, and `@workers Scheduler.processorCount()` needs no conversion): the processors available to the process, or the count `MAXON_MAX_PROCS` sets (1 to 2147483647, above the available count as well as below it). The count is resolved before `main` runs, so it is the same before the first `spawn` as after it. |
-| `Scheduler.machineCpuCount()` | The machine's logical processor count, at least 1, whatever `MAXON_MAX_PROCS` sets: every active processor in every processor group on Windows, the processors this process may run on under Linux. A `SchedulerProcessorCount`. |
-| `Scheduler.counters()` | The scheduler's event counters since the program started, as a `SchedulerCounters`, each read once. |
-| `Scheduler.quiesce()` | Park the caller until every machine is idle and nothing pending can run again, and answer how many other green threads are still owned — a service still running, or a promise neither awaited nor dropped — as a `GreenThreadCount` (`int(0 to u64.max)`): `0` when every one has finished, or the count left. A machine waiting for its pinned thread's next turn counts as idle, and a coroutine still unwinding after its promise was dropped keeps the wait open until it finishes. A coroutine whose promise has been dropped answers at once, with the count at that moment. The program carries on afterwards unchanged; services stay running. It waits on every other green thread, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is E3221. |
-| `Scheduler.pinToMachine()` | Bind the calling green thread to the machine (OS thread) running it, and answer whether it did. A pinned thread that parks resumes on the same machine. Pins nest: each one taken is released once. |
-| `Scheduler.unpinFromMachine()` | Release one pin the calling green thread took; the last release frees it from its machine. Called by a green thread that holds no pin, it is a fatal runtime error. |
-| `Scheduler.currentMachine()` | The machine running the calling green thread, as a `MachineIndex` (`int(0 to u64.max)`); `0` is no machine. |
+`Scheduler.processorCount()` can be used directly in `@workers Scheduler.processorCount()`. The runtime
+resolves the count before `main` runs. `MAXON_MAX_PROCS` accepts values from 1 to 2147483647, even above
+the available processor count. `machineCpuCount()` counts active processors in every processor group
+on Windows and processors available to this process on Linux.
+
+A loop that calls `Scheduler.yield()` is a busy wait and uses no timer.
+
+Call `Scheduler.quiesce()` from `main`, a test body or a coroutine. A message or `spawn` factory that
+reaches it is E3221. A machine waiting for its pinned thread counts as idle. A coroutine unwinding after
+its promise was dropped keeps the wait open until it finishes. If that coroutine itself calls `quiesce`,
+it gets the current count immediately. Services remain running after the call.
 
 Green threads, `async` and `await` are described under Concurrency in [LANGUAGE_REFERENCE.md](/docs/language/overview/).
 
@@ -500,12 +501,8 @@ end 'main'
 
 Output: `42`.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `answer(value T)` | — | Complete the caller's reply with `value` and consume the `Reply`. A send that never waits, so any message may call it. |
-
-A `Reply` is [noncopyable](/docs/language/ownership-and-borrowing/#destructors): it lives in a service's state, in a container or in a message
-argument, and is answered at most once.
+A `Reply` is [noncopyable](/docs/language/ownership-and-borrowing/#destructors). It lives in a service's state, in a container
+or in a message argument. Any message may call [`answer(value)`](/docs/stdlib/builtins/#reply). Each reply can be answered only once.
 
 ### ReplyStopped
 

@@ -5,6 +5,7 @@
 The standard library is a directory of ordinary Maxon source files, `stdlib/`, that ships beside the
 compiler. Every program is compiled together with it, so there is nothing to import: `print`, `String`,
 `Array`, `File`, `Json` and everything else on these pages are in scope in every file.
+The [built-in reference](BUILTINS_gen.md) lists the signatures and behavior of functions the compiler provides.
 
 Most modules are a type used as a namespace (`File.readText`, `Clock.nowNanos`, `Json.parse`) or a type
 with instance methods (`String`, `Array`, `FilePath`). A handful of names are free functions (`print`,
@@ -236,19 +237,12 @@ character. A pipe or a file gets the bytes as they were written.
 
 ### Numeric builtins
 
-| Function | Returns | Description |
-|----------|---------|-------------|
-| `abs(x float)` | `float` | Absolute value. A value of an integer alias is converted to `float`. |
-| `sqrt(x float)` | `float` | Square root. A value of an integer alias is converted. |
-| `floor(x float)` | `float` | Round toward negative infinity. |
-| `ceil(x float)` | `float` | Round toward positive infinity. |
-| `round(x float)` | `float` | Round to nearest; halfway cases round to even (`round(2.5)` is `2.0`). |
-| `trunc(x float)` | `FullRangeInt` | Truncate toward zero; the way to turn a `float` into an integer. Cast the result to reach a narrower alias. |
-| `min(a float, b float)` | `float` | The smaller value. |
-| `max(a float, b float)` | `float` | The larger value. |
-| `min(a int, b int)`, `max(a int, b int)` | integer | Of two integers, an integer of the operands' alias, or of the exact range of the result, so the integers need no `trunc` and no cast back. A float on either side is the float function. |
+The [numeric builtins](BUILTINS_gen.md#functions) include `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`,
+`min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
+For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
 
-Their float result is a `FullRangeFloat`, which a narrower float alias takes through `as`.
+With two integer arguments, `min` and `max` preserve the operands' alias or infer the exact range of the result.
+The result needs neither `trunc` nor a cast back to the alias.
 
 Trigonometry, logarithms and powers are in [Math](#math).
 
@@ -341,7 +335,7 @@ Positions are `StringIndex` values, which carry both a grapheme index and a byte
 never rescans the string.
 
 `String` implements `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Iterable`
-(over `Character`) and `Cloneable`.
+(over borrowed `String` views) and `Cloneable`.
 
 ```maxon
 function main() returns ExitCode
@@ -366,60 +360,48 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 
 ### Construction and conversion
 
+For conversions between `String` and `ByteArray`, see [`String.from` and `toByteArray`](BUILTINS_gen.md#string).
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `String.from(bytes ByteArray)` | `String` | A string over the bytes. The bytes are not validated as UTF-8. |
 | `String.init(managed)` | `String` | The compiler's literal initializer, over library-tier storage; programs write a literal. |
-| `toByteArray()` | `ByteArray` | The UTF-8 bytes as a new, independent array. |
 | `cstr()` | `cstring` | Library tier (E3185 elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
 | `clone()` | `String` | An independent copy; writes to either never show through the other. |
 | `toString()` | `String` | The string's own text, a copy: what `Stringable` asks of every type. |
 
 ### Properties
 
+On non-ASCII text, `count()` takes O(n) time. Cache the result if you need it repeatedly. The `==` operator
+calls `equals`. The [String builtins](BUILTINS_gen.md#string) also include `byteLength`, `isEmpty`, `isAscii`
+and the `readWord64`, `readWord32` and `readWord16` methods. A [`ByteArray`](BUILTINS_gen.md#array) has
+matching reads, writes and appends for each word size.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `count()` | `GraphemeIndex` | Number of grapheme clusters. O(n) for non-ASCII text; cache it if you need it repeatedly. |
-| `byteLength()` | `BytePos` | Number of UTF-8 bytes. |
-| `isEmpty()` | `bool` | True when the string has no bytes. |
-| `isAscii()` | `bool` | True when every byte is below 128. |
 | `hash()` | `HashValue` | The [`Hasher`](#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
-| `equals(other String)` | `bool` | Byte-wise equality; `==` calls it. |
 | `compare(other String)` | `Ordering` | Orders by the bytes, a shorter string that the other starts with first; `<`, `<=`, `>` and `>=` call it. |
-| `readWord64(at)`, `readWord32(at)`, `readWord16(at)` | `Word64`, `Word32`, `Word16` | The 8, 4 or 2 bytes from byte `at` on as one word. The word is little-endian on every target: the byte at `at` is its least significant byte. A `ByteArray` has the same reads, and `writeWord64(at, value:)`, `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` for writing. |
 
 ### Search
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `contains(needle String)` | `bool` | Substring test. |
-| `containsCharacter(character Character)` | `bool` | Character test. |
-| `startsWith(prefix String)` | `bool` | Prefix test. |
-| `endsWith(suffix String)` | `bool` | Suffix test. |
-| `findFirst(needle String)` | `StringIndex` | First occurrence. Throws `StringError.notFound`. |
-| `findLast(needle String)` | `StringIndex` | Last occurrence. Throws `StringError.notFound`. |
+See the [String search methods](BUILTINS_gen.md#string) for `contains`, `containsCharacter`, `startsWith`,
+`endsWith`, `findFirst` and `findLast`.
 
 ### Indexing and Slicing
 
+The [String builtins](BUILTINS_gen.md#string) cover `startIndex`, `endIndex`, `indexAfter`, `charAt` and
+the three slicing methods `slice`, `sliceLength` and `sliceBytes`. To walk backwards, use `indexBefore`.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `startIndex()` | `StringIndex` | Index of the first grapheme. |
-| `endIndex()` | `StringIndex` | One past the last grapheme. |
-| `indexAfter(idx StringIndex)` | `StringIndex` | Next grapheme boundary. Throws `StringError` at `endIndex()`. |
 | `indexBefore(idx StringIndex)` | `StringIndex` | Previous grapheme boundary. Throws `StringError` at `startIndex()`. |
-| `charAt(idx StringIndex)` | `Character` | The grapheme at `idx`. |
-| `slice(start StringIndex, endIndex StringIndex)` | `borrowed String` | A view of the graphemes in `[start, endIndex)`. |
-| `sliceLength(start StringIndex, length GraphemeIndex)` | `borrowed String` | A view of `length` graphemes starting at `start`. |
-| `sliceBytes(start Count, endPos Count)` | `borrowed String` | A view of the bytes from byte `start` to byte `endPos`. |
 
 A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
 
-`StringIndex` implements `Equatable` and `Comparable`:
+For `charIndex()` and `bytePos()`, see the [StringIndex builtins](BUILTINS_gen.md#stringindex).
+`StringIndex` implements `Equatable` and `Comparable`.
 
 | `StringIndex` member | Returns | Description |
 |----------------------|---------|-------------|
-| `charIndex()` | `GraphemeIndex` | Grapheme position. |
-| `bytePos()` | `BytePos` | UTF-8 byte offset. |
 | `equals(other StringIndex)` | `bool` | True when both have the same grapheme index. |
 | `compare(other StringIndex)` | `Ordering` | Orders by grapheme index. |
 
@@ -440,19 +422,18 @@ Output: `olléh`.
 
 ### Transforming
 
+The [String builtins](BUILTINS_gen.md#string) include `replace`, `replaceFirst`, `toLower` and `toUpper`.
+For example, `"Héllo".toUpper()` gives `"HéLLO"`.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `split(delimiter String)` | `StringArray` | The pieces between delimiters, empty pieces included. An empty delimiter, or an empty string, gives a one-element array. |
-| `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
-| `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
 | `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
 | `cutPrefix(prefix String)` | `borrowed String` | The string after `prefix`, as Go's `strings.CutPrefix` cuts it, a view of the receiver. Throws `StringError.notFound` where the string does not start with `prefix`; Go's `TrimPrefix` is `try text.cutPrefix(prefix) otherwise text`. |
 | `cutSuffix(suffix String)` | `borrowed String` | The string before `suffix`, as `strings.CutSuffix` cuts it. Throws `StringError.notFound` where the string does not end with `suffix`. |
 | `lines()` | `StringArray` | The lines as Go's `bufio.ScanLines` reads them: cut at each LF, a CR before it dropped, no line after a final LF (an empty string has none), a CR inside a line kept. Each line is a copy. |
 | `repeated(count Count)` | `String` | The string written `count` times. |
 | `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
-| `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |
-| `toUpper()` | `String` | ASCII `a`–`z` raised; other characters are unchanged (`"Héllo".toUpper()` is `"HéLLO"`). |
 
 ### Trimming
 
@@ -467,12 +448,11 @@ Trimming walks grapheme clusters, so
 
 ### Views
 
+Use [`bytes()`, `codepoints()` or `utf16()`](BUILTINS_gen.md#string) to iterate in units other than grapheme clusters.
+
 | Member | Returns | Iterates |
 |--------|---------|----------|
-| `bytes()` | `ByteView` | Each UTF-8 `Byte` |
-| `codepoints()` | `CodepointView` | Each `Codepoint` |
-| `utf16()` | `UTF16View` | Each UTF-16 code unit |
-| `createIterator()` | `StringIterator` | Each `Character` (what `for c in s` uses) |
+| `createIterator()` | `StringIterator` | Each grapheme cluster as a borrowed `String` |
 
 Each view has `count()` and `createIterator()`, and works in `for`-`in`. A `ByteView`'s `count()` is a
 `BytePos`; a `CodepointView`'s and a `UTF16View`'s is a `Count`. A view reads the string's own bytes in place.
@@ -515,21 +495,18 @@ end 'StringError'
 
 ## Character
 
-`Character` is one grapheme cluster: a character literal such as `'é'` or `'👍🏽'`, or what iterating a
-`String` yields. It implements `Hashable`, `Equatable`, `Comparable` (byte-wise), `Stringable` and
+`Character` is one grapheme cluster, such as the literal `'é'` or `'👍🏽'`, or the result of
+`String.charAt`. It implements `Hashable`, `Equatable`, `Comparable` (byte-wise), `Stringable` and
 `Cloneable`, and it works as the bound of a range: `for c in 'a' to 'e'`.
+
+See the [Character builtins](BUILTINS_gen.md#character) for byte and codepoint access, `asciiValue`,
+`advanceBy` and `equals`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `byteLength()` | `Count` | UTF-8 bytes in the cluster. |
-| `codepoint()` | `Codepoint` | The first codepoint of the cluster. |
-| `codepoints()` | `CodepointView` | Every codepoint of the cluster. |
-| `bytes()` | `ByteView` | The UTF-8 bytes. |
-| `asciiValue()` | `AsciiValue` | The value 0–127 of a single-byte ASCII character. Throws `CharacterError.notAscii` otherwise. |
-| `advanceBy(n CodepointDelta)` | `Character` | The character `n` scalar values away, in either direction; the surrogate block U+D800 to U+DFFF is not counted. |
 | `Character.fromString(input String)` | `Character` | The character the text is, when the text is exactly one grapheme cluster; an empty text, or one of several clusters, throws `ParseError.invalidFormat`. |
 | `clone()` | `Character` | An independent copy. |
-| `equals(other Character)`, `compare(other Character)`, `hash()` | | Interface conformances. `hash()` is the `String.hash()` of the cluster's UTF-8 bytes. |
+| `compare(other Character)`, `hash()` | | Interface conformances. `hash()` is the `String.hash()` of the cluster's UTF-8 bytes. |
 
 ```maxon
 enum CharacterError implements Error
@@ -854,64 +831,52 @@ Output: `1 5 9` and `4 9 -1 true`.
 
 ### Creating
 
+Call [`Array.create`](BUILTINS_gen.md#array) through an alias. Even an empty array states its capacity
+(`ScoreArray.create(0)`, E3195 if omitted). A buffer of at most 232 bytes fits in the same allocation as the array.
+The `zeroed:` argument must be a literal. Use `create(n, zeroed: false)` for a struct, a `String`, a nested
+container, a `Promise`, a ranged alias that excludes zero or an enum or union with no zero raw value.
+Zero-initializing those elements is E3106.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Array.create(0)` | `Array` | An empty array. A call with no argument is refused at compile time (E3195): every array states its capacity. |
-| `Array.create(n)` | `Array` | `n` zero-valued elements, in one allocation when they take at most 232 bytes. `n` is an `ElementIndex`. Refused at compile time (E3106) for an element type with no zero value — a struct, a `String`, a nested container, a `Promise`, a ranged alias that excludes 0, or an enum or union whose raw values include no 0; create those with `create(n, zeroed: false)`. `create(n, zeroed: true)` follows the same rule. |
-| `Array.create(n, zeroed: false)` | `Array` | An empty array with room for `n` elements, in one allocation when they take at most 232 bytes; append with `push`. `n` is an `ElementIndex` and `zeroed:` is a literal `true` or `false`. Available for every element type. |
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
-| `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141, here and at `slice` and `append`. |
+| `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
 | `Array.ElementArray` | alias | `Array with Element`, the array of the same element; declared where `Element` is `Equatable`. A program's extension of `Array` may name it bare. |
-| `Array.init(managed)` | `Array` | Wrap raw compiler-managed storage; used by the compiler and the library. |
 | `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |
 
 ### Reading
 
+See the [Array builtins](BUILTINS_gen.md#array) for `count`, `isEmpty`, `capacity`, `get`, `first`, `last`
+and `slice`. Use `.clone()` to keep a copy of a borrowed element. A [slice](#arrayview) can be read, iterated
+or passed to a `let` parameter of the view's type. To keep its elements beyond the borrow, use `toArray()`.
+
+`contains` and `containsSequence` require `Element implements Equatable`.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `count()` | `Count` | Number of elements. |
-| `isEmpty()` | `bool` | True when `count()` is 0. |
-| `capacity()` | `int(i64.min to i64.max)` | Slots allocated. Negative when the storage is not this array's own yet: `-1` for a slice view that has not been written, other negative values for a literal's or a module-level constant's read-only storage. Treat any negative value as "not owned yet". A `clone` owns its storage and reports its length, which is 0 for an empty array. |
-| `get(index)` | `borrowed Element` | Lends the element, so the array still owns it; a copy is `.clone()`. Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
-| `first()` | `borrowed Element` | Lends the element. Throws like `get(0)`. |
-| `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
-| `slice(start, endIndex)` | `ArrayView with Element` | A view of the elements `[start, endIndex)` that owns nothing and holds a borrow of the array. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. A view is read, iterated and passed to a `let` parameter of the view's type; keeping or changing one, storing it or returning it past the array is refused, and `toArray()` is the copy. |
 | `findFirst(element Element)` | `ElementIndex` | The index of the first element equal to `element`; throws `ArraySearchError.notFound`. Requires `Element implements Equatable`. |
 | `findFirstWhere(keep function(Element) returns bool)` | `ElementIndex` | The index of the first element `keep` holds for, as Go's `slices.IndexFunc` finds it; throws `ArraySearchError.notFound`. Any element type. `containsWhere(keep)`, Go's `slices.ContainsFunc`, is the iterable's. |
 | `binarySearch(target Element)` | `(ElementIndex, bool)` | In a sorted array, where `target` is or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers: the first index whose element is not below `target`, and whether that element equals it. Requires `Element implements Comparable`. |
 | `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | `binarySearch` for an array sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`: `probe` says how an element compares to a target it captures (`lessThan` before it, `equalTo`, `greaterThan` after it). Any element type. |
 | `joined(separator String = "")` | `String` | The elements written one after another as interpolation writes them, with `separator` between each two. Requires `Element implements Stringable`. |
-| `contains(element Element)` | `bool` | Element test. Requires `Element implements Equatable`. |
-| `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element implements Equatable`. |
 
 ### Writing
 
+The [Array mutation methods](BUILTINS_gen.md#array) include `set`, `push`, `append`, `pop`, `insert`,
+`remove`, `swapRemove`, `dropEmpty` and `clear`. For an array of promises, `awaitAny` requires a `var`
+array or a `mutates` parameter or receiver because each promise can have only one waiter.
+
 | Member | Description |
 |--------|-------------|
-| `set(index, consumes value Element)` | Replace an element. Throws `indexOutOfBounds` at or past `count()`, even when capacity exists there. |
-| `push(consumes value Element)` | Move one element in at the end. |
-| `append(other Array)` | Append every element of another array. |
 | `appendMemory(source)` | Append every element of raw storage (another array's `managed`) without wrapping it in an `Array`. Its argument is library-tier storage, so library code calls it; a program appends another array with `append`. |
-| `pop()` | Remove and return the last element. Throws `indexOutOfBounds` when empty. |
-| `insert(at, consumes value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
-| `remove(at)` | Remove and return the element at `at`. Throws `indexOutOfBounds`. |
-| `swapRemove(at)` | Remove and return the element at `at` in constant time by moving the last element into the gap, so the order of the rest changes. Throws as `remove` does. |
-| `awaitAny(mutates self)` | Wait for a promise to finish and return its `ElementIndex`. Each promise can have only one waiter, so use a `var` array or a `mutates` parameter or receiver. All promises remain in the array. An empty array panics. |
-| `dropEmpty(consumes self)` | End an empty array whose elements cannot be dropped. |
-| `clear()` | Remove every element, keeping the capacity. |
 
 ### Capacity and length
 
-| Member | Description |
-|--------|-------------|
-| `reserve(minCapacity)` | Ensure an existing array has at least `minCapacity` slots; a new array is sized by `create(n, zeroed: false)`. A capacity no allocation can satisfy (`u64.max`) panics. |
-| `resize(newLength)` | Set the length. Growing exposes zero-valued elements, and which half a call is is known only when it runs, so the call is refused at compile time (E3106), a shrink included, for an element type that is not a plain value — a struct, a `String`, a nested container, a `Promise` — and for a ranged alias that excludes 0 or an enum or union whose raw values include no 0, as `create(n)` is. Use `growFilled` or `truncate` for those. |
-| `truncate(newLength)` | Shorten to `newLength`, releasing the removed elements. A longer `newLength` does nothing. |
-| `growFilled(newLength, value Element)` | Lengthen to `newLength`, setting only the added elements to `value`. Grows capacity geometrically, so repeated small extensions stay amortized linear. A shorter `newLength` does nothing. |
-| `refill(newLength, value Element)` | Set the length to `newLength` and write `value` into every element, growing or shrinking. |
-
 An array grows by doubling while small and eases toward 1.25x once it is large.
+See [Array capacity and length operations](BUILTINS_gen.md#array) for `reserve`, `resize`, `truncate`,
+`growFilled` and `refill`. For elements with no zero value, even a call to `resize` that only shrinks the
+array is E3106. Use `growFilled` for a `Copyable` element and `truncate` for a `Droppable` element.
 
 ### Sorting
 
@@ -943,8 +908,8 @@ enum ArrayError implements Error
 end 'ArrayError'
 ```
 
-`indexOutOfBounds`: the index was outside `[0, count())`. `emptySlot`: the index was inside and the slot
-there was never filled.
+`indexOutOfBounds` means the index lies outside `[0, count())`. `emptySlot` identifies a missing element
+in a collection with slots, such as a removed entry in a [`SlotMap`](#slotmap).
 
 ### ArraySearchError
 
@@ -958,7 +923,8 @@ end 'ArraySearchError'
 
 ### ArrayView
 
-A view that `Array.slice` returns searches as the array does, over the run it sees, and its indexes are in the view:
+The [ArrayView builtins](BUILTINS_gen.md#arrayview) operate on the elements of a slice. Search results
+are indexes relative to the view.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -1277,19 +1243,10 @@ end 'main'
 
 Output: `0=a 1=c 2`.
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `Table.create()` | `Table` | — | An empty table, called through a typealias of the instance. There is no `create(n)`. |
-| `count()` / `isEmpty()` | `Count` / `bool` | — | How many elements the table holds. |
-| `reserve(mutates self, minCapacity ElementIndex)` | — | — | Makes room for at least `minCapacity` elements. |
-| `push(mutates self, consumes value T)` | `K` | — | Adds the element and gives its key. |
-| `get(key K)` | `borrowed T` | — | Lends the element, to change where the table may change. |
-| `set(mutates self, key K, consumes value T)` | — | — | Replaces the element. `T` is `Droppable`. |
-| `check(key K)` | `K` | `ArrayError` | Gives `key` back as a key of this table; `indexOutOfBounds` at or past the count. |
-| `keys()` | `KeyRange with K` | — | The run of keys from 0 up to the count. |
-| `keys(from: a)` | `KeyRange with K` | — | The run from `a` up to the count. |
-| `keys(from: a, to: b)` | `KeyRange with K` | — | The run from `a` up to `b`, with `a <= b <= count()` proven where it is made (**E3057**). |
-| `side(consumes value V)` | `SideTable with (K, V)` | — | A side table with a copy of `value` for each key. `V` is `Copyable`. |
+Call [`Table.create()`](BUILTINS_gen.md#table) through the table's type alias. To preallocate space,
+call `reserve` on the new table. `set` requires `T implements Droppable`, and `side` requires
+`V implements Copyable`. For `keys(from: a, to: b)`, the compiler must prove `a <= b <= count()`
+where the range is made (**E3057**).
 
 `for x in table` lends each element, as an array's loop does. Nothing removes an element, so a key stays a key of its table
 while the table lives. A lent element does not outlive a change of the table (**E3186**).
@@ -1371,14 +1328,8 @@ These are **E3057**:
 ### SideTable
 
 `SideTable with (K, V)` holds one value for each key of the table it was made from, such as a mark for each node of a graph.
-`table.side(value)` makes it.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `count()` | `Count` | How many values it holds. |
-| `get(key K)` | `borrowed V` | Lends the value for the key. |
-| `set(mutates self, key K, consumes value V)` | — | Replaces the value. `V` is `Droppable`. |
-| `extend(mutates self, to: table)` | — | Grows it to the table's count, each new value a copy of the one it was made with. |
+`table.side(value)` makes it. Of the [SideTable methods](BUILTINS_gen.md#sidetable), `set` requires
+`V implements Droppable`.
 
 A key of the table reads and writes a side table only where `side()` made it, or `extend(to:)` grew it, after the table last
 grew; otherwise `get` and `set` are **E3057**. A function that takes a side table beside the one table of its key requires
@@ -1449,21 +1400,17 @@ holds exactly three elements, and `countof(Vec3)` is the constant `3`. A `FixedA
 is [runtime-sized](LANGUAGE_REFERENCE.md#runtime-sized-fixed-arrays): its length is given to `create(n)`. It
 implements `Iterable`. The growable array is [`Array`](#array).
 
+Choose the [`FixedArray.create` overload](BUILTINS_gen.md#fixedarray) that matches the alias.
+Give a length only for a runtime-sized alias (**E3194**). For example, use `Vec3.create(value: v)`
+for a sized alias and `Buf.create(n, value: v)` for `typealias Buf = FixedArray with Coord`.
+Supply `value:` for managed elements, aliases excluding zero and enums or unions without a zero raw
+value (**E3106**). Each slot of a managed element holds its own reference to `v`. A fixed array
+takes one allocation at any size. Its length stays fixed for its lifetime.
+
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FixedArray.create()` | `FixedArray` | Every element zero; refused (E3106) for a managed element (a `String`, a record, an array or a union), for an element alias whose range excludes 0 and for an enum or union whose raw values include no 0. A fixed array is one allocation at any size. Called through an alias that states a count (`Vec3.create()`); a length argument is **E3194**. |
-| `FixedArray.create(n)` | `FixedArray` | Through a runtime-sized alias (`typealias Buf = FixedArray with Coord`): `n` zero elements in one allocation, `n` an `ElementIndex`. A constant `n` gives the sized type `FixedArray with n Coord`. The length is fixed at creation, so `push` and `reserve` are refused; an argument other than `n` and `value:`, or no `n`, is **E3194**. |
-| `FixedArray.create(value: v)` | `FixedArray` | Through an alias that states a count (`Vec3.create(value: v)`): every element starts as `v`. The element may be a managed value, a ranged alias that excludes 0 or an enum whose raw values include no 0, which `Vec3.create()` refuses (E3106); each slot of a managed element holds its own reference to `v`. A length argument is **E3194**. |
-| `FixedArray.create(n, value: v)` | `FixedArray` | Through a runtime-sized alias: `n` elements, each starting as `v`, in one allocation. Legal for an element with no zero value, as `create(value: v)` is. A constant `n` gives the sized type `FixedArray with n Coord`. |
 | `FixedArray from [a, b, c]` | `FixedArray` | A literal; the count is the literal's length, through a runtime-sized alias too. |
-| `count()` | `Count` | The fixed size: answered from the type, and for a runtime-sized value read from the record's length. |
-| `get(index)` | `Element` | Throws `ArrayError.indexOutOfBounds` at or past the fixed size, unless the index is proven inside it. |
-| `set(index, value Element)` | — | Throws `ArrayError.indexOutOfBounds` at or past the fixed size, unless the index is proven inside it. |
-| `refill(value Element)` | — | Writes `value` into every element in place; the length is unchanged. |
 | `clone()` | `FixedArray` | An independent copy. A fixed array of scalars shares its storage copy-on-write, which separates on the first write to either; a fixed array of managed elements clones each element. |
-
-A fixed array's length is set when it is built, by the count its type states or by `create(n)`, and holds for
-its whole life; the members above are all it has.
 
 An index the compiler proves inside `0 to N-1` makes `get` and `set` total: the call cannot throw, is
 written without `try`, and a `try` on it is **E3944**. A proven index is a constant, a value whose ranged
@@ -1618,7 +1565,7 @@ Output: `1 20 40` and `50 -1`.
 | `ListIterator` | `List.createIterator()` | the list's element |
 | `MapIterator` | `Map.createIterator()` | `(Key, Value)` |
 | `SetIterator` | `Set.createIterator()` | the set's element |
-| `StringIterator` | `String.createIterator()` | `Character` |
+| `StringIterator` | `String.createIterator()` | `borrowed String` |
 | `RangeIterator` | `Range`/`OpenRange.createIterator()` | `RangeBound` |
 
 Each has `current()` and `advance()`, listed with its collection ([List](#list), [Map](#map), [Set](#set),
@@ -2417,9 +2364,10 @@ It prints `one two` and a newline.
 
 ## CommandLine
 
+For the full argument list, see [`CommandLine.args()`](BUILTINS_gen.md#commandline).
+
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `CommandLine.args()` | `StringArray` | — | Every argument, the program path first. A fresh array each call. |
 | `CommandLine.optionValue(arg String)` | `String` | `StringError.notFound` | Everything after the first `=` of `--key=value`, later `=` included. |
 | `CommandLine.getOptionValue(name String)` | `String` | `StringError.notFound` | The value of the first `--name=value` argument. |
 | `CommandLine.readOptionalIntArgument(position Count, otherwise Count)` | `Count` | `ParseError.invalidFormat` | The non-negative integer in the argument at `position` (0 is the program path, 1 the first argument after it), or `otherwise` when there is no argument at `position`. An argument present but not a non-negative integer, or beyond `i64.max`, throws. |
@@ -2767,17 +2715,20 @@ which builds on every target; a value of `ExitCode` is taken to lie anywhere in 
 
 ### Members
 
+See [`Process.id()` and `Process.environmentVariable(name)`](BUILTINS_gen.md#process). Windows matches
+environment names without regard to case (`Path` matches `PATH`). Other systems match them exactly.
+A name containing a NUL raises `ProcessIntrospectionError.variableUnset`, as does a name containing `=`
+on Linux and macOS.
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Process.executablePath()` | `FilePath` | `ProcessIntrospectionError.pathUnavailable` | Absolute path of the running executable. |
-| `Process.id()` | `Pid` | — | This process's id. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: on Linux the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the kernel's boot id, the one part a reboot changes), `/` and the `/proc/self/ns/pid` link target; the platform UUID (`gethostuuid`) on macOS, in upper case, such as `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`; the machine's `MachineGuid` on Windows. Two processes may probe each other's ids when their namespaces are equal: both draw ids from one space on one machine, and on Linux, macOS and Windows, where a reboot keeps the name, an id may name a later process that reused it, after a reboot as within one boot. `""` when the host withholds it: the process may then judge no id it read from elsewhere. |
 | `Process.hostname()` | `String` | `HostnameError.unavailable` | The name of the machine, in UTF-8, as Go's `os.Hostname` gives it: `uname`'s nodename on Linux, or the first read of `/proc/sys/kernel/hostname` where that is empty or 64 bytes or more, `kern.hostname` on macOS, and the physical DNS host name on Windows. Throws `unavailable` where the host gives none. |
 | `Process.endDescendants()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.unfinished`, `.survived(pid)` | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out, and so is a Linux run's reaper: that of a run of this program is left, and any other is ended with the rest. On Windows the system's console host (`conhost.exe`) of a descendant's console is ended with it and not answered: no process started it. On macOS, which keeps no record of a process's descendants past its parent's end, a descendant is a live member of a process group this process holds (a group that a child it started leads, held while the child is unreaped, a zombie too, as a run's anchor is, [MxSubprocessError](#mxsubprocesserror)), so a member of a run whose anchor another process ended is still found, so a process this one started is found, and so is what a child starts in its group whatever became of its parent; a process that leaves its group (a detach) is found while this process is its parent, and not once its parent has ended; the child of another Maxon program's run is in the group of that run's anchor, which this process does not hold, so it is never answered, and the anchor ends it when that program ends, which an end that kills the program waits for. Throws `unlisted` when the host cannot list every descendant, `unfinished` when its bound passes before it is done with none it found still running (a start of this process still on its way, or the tree still changing), and `survived` with the id of the first that has not ended five seconds after its kill; the bound is five seconds to the first kill and five more from it, which no later kill extends; each way it has ended every other descendant it found. Panics when the answer needs more than 64 KiB, which it reports after ending them all. An end takes its last look only when no start of this process is on its way, so the child of a start that has begun is ended too. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.endDescendantsForExit()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.unfinished`, `.survived(pid)` | The end of the descendants that a process makes as it is about to exit, which answers and throws as `Process.endDescendants()` does: it first closes the process to new starts, so that every start after it waits until the process exits and never begins, then waits until no start is on its way, so that every child already started is found, and ends them all within the bound of `Process.endDescendants()`. A `maxon` command given `--exit-on-stdin-eof` makes it when its standard input ends (see [CLI_REFERENCE](CLI_REFERENCE.md#commands)). |
 | `Process.setPriority(level ProcessPriority)` | — | `ProcessPriorityError.notPermitted`, `.refused`, `.unsettled`, `.unexplained` | Set this process's scheduling priority, for every thread it has and the threads and processes it starts afterwards, to `idle`, `background`, `normal` or `high`: on Windows the priority classes IDLE, BELOW_NORMAL, NORMAL and ABOVE_NORMAL, on Linux and macOS the nice values 19, 10, 0 and -10. A level above the process's own needs privilege on Linux and macOS (`notPermitted`), `refused` is any other refusal, and `unsettled` is Linux's where threads kept starting while each was set, and `unexplained` an answer of the runtime that is none of these; nothing is substituted for a refused level. Not run by the interpreter. |
 | `Process.priority()` | `PriorityReading` | — | This process's scheduling priority: `level(priority)` where the host's value is one of the levels, or `other(raw)` with the host's raw value (a priority class, or a nice value). Not run by the interpreter. |
-| `Process.environmentVariable(name String)` | `String` | `ProcessIntrospectionError.variableUnset`, `.environmentUnreadable` | The variable's value. Names are case-insensitive on Windows (`Path` answers to `PATH`) and exact elsewhere. A name that holds a NUL names no variable, and on Linux and macOS neither does one that holds an `=`, which no entry's name does: either throws as an unset variable does. An unset variable throws; a variable set to `""` returns `""`. |
 | `Process.setEnvironmentVariable(name String, value String)` | — | `ProcessEnvironmentError.invalidName`, `.invalidValue`, `.changeFailed` | Set a variable of this process's own environment, as Go's `os.Setenv` does: every later `environmentVariable` and `currentEnvironmentEntries` gives the value, and so does every child started with `Environment.inherit` or `inheritUpdating`. A variable set before is replaced in place, a new one is added last. A name that is empty or holds `=` or a NUL is `invalidName`, a value with a NUL `invalidValue`; `changeFailed` is the host's refusal (Windows, for a value past 32,767 characters). Safe beside readers on other threads. The interpreter changes the run's own table of variables, never its process's. |
 | `Process.removeEnvironmentVariable(name String)` | — | `ProcessEnvironmentError.invalidName`, `.changeFailed` | Remove a variable from this process's own environment, as Go's `os.Unsetenv` does; every later read, and every child that inherits the environment, finds it unset. Removing a variable that is not set changes nothing and does not throw. The interpreter changes the run's own table of variables, never its process's. |
 | `Process.currentEnvironmentEntries()` | `StringArray` | `ProcessIntrospectionError.environmentUnreadable` | Every `NAME=VALUE` entry, in the order the OS reports them. Throws when the OS fails to hand the environment over. |
@@ -7964,11 +7915,10 @@ end 'HashSeedError'
 ## Clock
 
 `Clock` is a monotonic stopwatch: only the difference between two readings means anything. For the date
-and time of day use `WallClock`.
+and time of day use `WallClock`. For the reading used by `elapsedNanos`, see [`Clock.nowNanos()`](BUILTINS_gen.md#clock).
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Clock.nowNanos()` | `InstantNanos` | A high-resolution reading in nanoseconds. |
 | `Clock.elapsedNanos(since InstantNanos)` | `DurationNanos` | Nanoseconds since a `nowNanos()` reading; `0` if the clock appears to go backwards. |
 | `Clock.nowMs()` | `InstantMs` | The same clock in milliseconds. |
 | `Clock.elapsedMs(since InstantMs)` | `DurationMs` | Milliseconds since a `nowMs()` reading. |
@@ -8071,18 +8021,20 @@ from the wall clock's counts; the core library makes it `Equatable`, `Comparable
 
 ## Scheduler
 
-`Scheduler` holds controls over the green-thread scheduler. It is a namespace with no fields.
+The [Scheduler builtins](BUILTINS_gen.md#scheduler) control green threads and report processor counts,
+machine affinity and scheduler events. `Scheduler` is a namespace with no fields.
 
-| Method | Description |
-|--------|-------------|
-| `Scheduler.yield()` | Let the next runnable green thread run. The caller resumes behind everything that was already runnable. When nothing else is runnable it returns promptly, so a loop that yields is a busy wait that lets others progress. It uses no timer, unlike `sleep(0)`, and is safe in a program that never starts a green thread. |
-| `Scheduler.processorCount()` | The number of processors the scheduler runs services on, as a `WorkerCount` (`int(1 to u64.max)`, a `Count`, so it compares with a collection's `count()` with no cast, and `@workers Scheduler.processorCount()` needs no conversion): the processors available to the process, or the count `MAXON_MAX_PROCS` sets (1 to 2147483647, above the available count as well as below it). The count is resolved before `main` runs, so it is the same before the first `spawn` as after it. |
-| `Scheduler.machineCpuCount()` | The machine's logical processor count, at least 1, whatever `MAXON_MAX_PROCS` sets: every active processor in every processor group on Windows, the processors this process may run on under Linux. A `SchedulerProcessorCount`. |
-| `Scheduler.counters()` | The scheduler's event counters since the program started, as a `SchedulerCounters`, each read once. |
-| `Scheduler.quiesce()` | Park the caller until every machine is idle and nothing pending can run again, and answer how many other green threads are still owned — a service still running, or a promise neither awaited nor dropped — as a `GreenThreadCount` (`int(0 to u64.max)`): `0` when every one has finished, or the count left. A machine waiting for its pinned thread's next turn counts as idle, and a coroutine still unwinding after its promise was dropped keeps the wait open until it finishes. A coroutine whose promise has been dropped answers at once, with the count at that moment. The program carries on afterwards unchanged; services stay running. It waits on every other green thread, so it is called from `main`, a test body or a coroutine; a message or a `spawn` factory that reaches it is E3221. |
-| `Scheduler.pinToMachine()` | Bind the calling green thread to the machine (OS thread) running it, and answer whether it did. A pinned thread that parks resumes on the same machine. Pins nest: each one taken is released once. |
-| `Scheduler.unpinFromMachine()` | Release one pin the calling green thread took; the last release frees it from its machine. Called by a green thread that holds no pin, it is a fatal runtime error. |
-| `Scheduler.currentMachine()` | The machine running the calling green thread, as a `MachineIndex` (`int(0 to u64.max)`); `0` is no machine. |
+`Scheduler.processorCount()` can be used directly in `@workers Scheduler.processorCount()`. The runtime
+resolves the count before `main` runs. `MAXON_MAX_PROCS` accepts values from 1 to 2147483647, even above
+the available processor count. `machineCpuCount()` counts active processors in every processor group
+on Windows and processors available to this process on Linux.
+
+A loop that calls `Scheduler.yield()` is a busy wait and uses no timer.
+
+Call `Scheduler.quiesce()` from `main`, a test body or a coroutine. A message or `spawn` factory that
+reaches it is E3221. A machine waiting for its pinned thread counts as idle. A coroutine unwinding after
+its promise was dropped keeps the wait open until it finishes. If that coroutine itself calls `quiesce`,
+it gets the current count immediately. Services remain running after the call.
 
 Green threads, `async` and `await` are described under Concurrency in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md).
 
@@ -8456,12 +8408,8 @@ end 'main'
 
 Output: `42`.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `answer(value T)` | — | Complete the caller's reply with `value` and consume the `Reply`. A send that never waits, so any message may call it. |
-
-A `Reply` is [noncopyable](LANGUAGE_REFERENCE.md#destructors): it lives in a service's state, in a container or in a message
-argument, and is answered at most once.
+A `Reply` is [noncopyable](LANGUAGE_REFERENCE.md#destructors). It lives in a service's state, in a container
+or in a message argument. Any message may call [`answer(value)`](BUILTINS_gen.md#reply). Each reply can be answered only once.
 
 ### ReplyStopped
 

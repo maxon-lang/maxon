@@ -97,6 +97,8 @@ re-run the sync. `node website/scripts/sync-docs.mjs` builds every page under `c
 - `docs/CLI_REFERENCE.md`, `docs/LANGUAGE_REFERENCE.md` and `docs/STDLIB_REFERENCE.md` are **split at
   their `## ` headings** by the section map (`SOURCES`) at the top of the script, several pages each.
 - `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md` and `docs/BEST_PRACTICES.md` are one page each.
+- `docs/BUILTINS_gen.md` supplies `stdlib/builtins.md`. Edit the function rows in `maxon-bin/ast/builtins_*.tsv`
+  and run `gate generate` before syncing the pages.
 - `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of
   `codes.tsv` names.
 - Four pages of `cli/` are written by hand, because no document is their source (`HAND_WRITTEN_PAGES` in the script): `compiler-development`,

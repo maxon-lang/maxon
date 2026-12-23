@@ -10,6 +10,7 @@ sidebar:
 The standard library is a directory of ordinary Maxon source files, `stdlib/`, that ships beside the
 compiler. Every program is compiled together with it, so there is nothing to import: `print`, `String`,
 `Array`, `File`, `Json` and everything else on these pages are in scope in every file.
+The [built-in reference](/docs/stdlib/builtins/) lists the signatures and behavior of functions the compiler provides.
 
 Most modules are a type used as a namespace (`File.readText`, `Clock.nowNanos`, `Json.parse`) or a type
 with instance methods (`String`, `Array`, `FilePath`). A handful of names are free functions (`print`,
@@ -241,19 +242,12 @@ character. A pipe or a file gets the bytes as they were written.
 
 ### Numeric builtins
 
-| Function | Returns | Description |
-|----------|---------|-------------|
-| `abs(x float)` | `float` | Absolute value. A value of an integer alias is converted to `float`. |
-| `sqrt(x float)` | `float` | Square root. A value of an integer alias is converted. |
-| `floor(x float)` | `float` | Round toward negative infinity. |
-| `ceil(x float)` | `float` | Round toward positive infinity. |
-| `round(x float)` | `float` | Round to nearest; halfway cases round to even (`round(2.5)` is `2.0`). |
-| `trunc(x float)` | `FullRangeInt` | Truncate toward zero; the way to turn a `float` into an integer. Cast the result to reach a narrower alias. |
-| `min(a float, b float)` | `float` | The smaller value. |
-| `max(a float, b float)` | `float` | The larger value. |
-| `min(a int, b int)`, `max(a int, b int)` | integer | Of two integers, an integer of the operands' alias, or of the exact range of the result, so the integers need no `trunc` and no cast back. A float on either side is the float function. |
+The [numeric builtins](/docs/stdlib/builtins/#functions) include `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`,
+`min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
+For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
 
-Their float result is a `FullRangeFloat`, which a narrower float alias takes through `as`.
+With two integer arguments, `min` and `max` preserve the operands' alias or infer the exact range of the result.
+The result needs neither `trunc` nor a cast back to the alias.
 
 Trigonometry, logarithms and powers are in [Math](/docs/stdlib/runtime/#math).
 
