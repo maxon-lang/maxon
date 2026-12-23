@@ -254,10 +254,14 @@ function requireFaultWhileListing(what String, source String, consumes listing S
 	if out.stderr.split(traceHeaderLead).count() > 2 then panic("panic trace: {what} lists twice: {out.stderr}")
 end 'requireFaultWhileListing'
 
+// unmappedAddress is past what 48 bits address, where no system maps memory for a program, and so above every stack: arm64 Linux gives a
+// program all of the 48 bits, and its stacks lie near their end.
+let unmappedAddress = "0x1000000000000"
+
 // failsInTheDump is a test of the runtime whose dump, which main asks for once it has done claimed, faults: the list of green threads,
 // which the dump reads last, leads to an address that no system maps.
 function failsInTheDump(claimed String) returns String
-	return "function main() returns ExitCode\n\tsleepMs(0)\n\tlet scheduler = schedulerOfThread()\n{claimed}\t__Raw.storeWord(scheduler, offset: schedAllGreensOffset, value: 0x800000000000)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
+	return "function main() returns ExitCode\n\tsleepMs(0)\n\tlet scheduler = schedulerOfThread()\n{claimed}\t__Raw.storeWord(scheduler, offset: schedAllGreensOffset, value: {unmappedAddress})\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
 end 'failsInTheDump'
 
 // claimHeld takes the exit claim for nobody, as a thread that the freeze stopped in its own ending holds it.
@@ -273,7 +277,7 @@ end 'a fault inside the dump writes its line and ends the program, whoever holds
 // brokenChain is a test of the runtime that panics on a stack whose top it has moved far up (raised) and whose own frame record
 // leads to an address below that top, which no system maps, so that the walk of the chain faults.
 function brokenChain(raised String) returns String
-	return "let unmapped = 0x800000000000 as Count\n\nlet farTop = 0x1000000000000 as Count\n\nfunction main() returns ExitCode\n{raised}\t__Raw.storeWord(__Raw.framePointer(), offset: 0, value: unmapped)\n\tpanic(\"listed\")\nend 'main'\n"
+	return "let unmapped = {unmappedAddress} as Count\n\nlet farTop = 0x2000000000000 as Count\n\nfunction main() returns ExitCode\n{raised}\t__Raw.storeWord(__Raw.framePointer(), offset: 0, value: unmapped)\n\tpanic(\"listed\")\nend 'main'\n"
 end 'brokenChain'
 
 let threadRaised = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: farTop)\n"
