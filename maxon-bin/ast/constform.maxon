@@ -18,16 +18,18 @@ typealias WalkedDefaults = Array with Count
 // FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and the forms other
 // constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
 // typing and body, with the parameters of the literal factory being read bound to the forms of its arguments. open are the
-// assumed constants it is inside the values of, and defaults the field's defaults, each by its module and node.
+// assumed constants it is inside the values of, and defaults the field's defaults, each by its module and node; endless is
+// whether it met one of open again.
 type FormWalk
 	var whole as bool
 	var params as LocalIDList
 	var args as ConstFormList
 	var open as DeclRefList
 	var defaults as WalkedDefaults
+	var endless as bool
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0), open: DeclRefList.create(0), defaults: WalkedDefaults.create(0)}
+		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0), open: DeclRefList.create(0), defaults: WalkedDefaults.create(0), endless: false}
 	end 'make'
 end 'FormWalk'
 
@@ -46,10 +48,18 @@ end 'constantForm'
 // constantFormIn is constantForm asked from the module of typing and tree, whose typing need not be a product yet, as it is
 // not while the module is checked. Every module that the walk then reads is one the module names, through others or not,
 // whose check has ended; and none of those names it, so a walk that leaves the module never comes back to it.
-export function constantFormIn(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
+function constantFormIn(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
 	var w = FormWalk.make(true)
 	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
 end 'constantFormIn'
+
+// isMadeWhereRead is whether the constant ref, asked as constantFormIn is, is built by each read of it, so that no read lends a
+// place that lasts. One that holds itself is not: it has no value, which the build of its module refuses
+// (ir.refuseEndlessConstants) only where nothing else was refused.
+export function isMadeWhereRead(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns bool
+	var w = FormWalk.make(true)
+	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref) == ConstForm.built and not w.endless
+end 'isMadeWhereRead'
 
 // resolvedForm is constantFormIn as the walk w meets ref. A constant met inside its own value holds itself without end, which
 // no datum does, so it is built, and so is all that holds it. The build of its module refuses it (ir.refuseEndlessConstants),
@@ -58,7 +68,9 @@ function resolvedForm(mutates w FormWalk, p Project, ms ModuleState, typing Typi
 	let form = storedForm(p, ms: ms, ref: ref)
 	if form != ConstForm.assumed then return form
 	for outer in w.open 'open'
-		if outer.module == ref.module and outer.ordinal == ref.ordinal then return ConstForm.built
+		if outer.module != ref.module or outer.ordinal != ref.ordinal then continue 'open'
+		w.endless = true
+		return ConstForm.built
 	end 'open'
 	let node = constantValueNode(p, ref: ref)
 	if ref.module != typing.module then enterExpr(p, module: ref.module, node: node)
