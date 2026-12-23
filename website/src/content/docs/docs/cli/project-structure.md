@@ -264,7 +264,7 @@ This project was last built with maxon 0.4.0. Breaking changes since then:
   Fix: use `Count`.
 ```
 
-Each entry is one bullet of a `### Breaking changes` section of the [release notes](/docs/release-notes/) of a release after
+Each entry is one bullet of a `### Breaking changes` section of the [release notes](https://maxon.dev/docs/release-notes/) of a release after
 the recorded one, up to this compiler's, newest first, with its fix. A project that has no record, or whose record names this
 compiler's release or a later one, reports nothing. A compiler whose version is no release (`dev`, one built from a checkout)
 records the newest release the notes name and reports every change after the recorded release, those under `## Unreleased`

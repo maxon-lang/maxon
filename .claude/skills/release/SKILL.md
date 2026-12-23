@@ -66,7 +66,8 @@ language server and `maxon breaking-changes`), so a vague fix fails that project
 ⛔ **THE VS CODE EXTENSION SHIPS UNDER ITS OWN VERSION, SET HERE.** Run `tools/scripts/extension-release-gate.sh`.
 `skip` means nothing under `vscode-extension/` but its CHANGELOG changed, and there is nothing to do. Otherwise set
 `"version"` in `vscode-extension/package.json` to the year and month the release ships, `YEAR.MONTH.0` (PATCH one past
-the last if a version already shipped that month; no leading zeros), and rename `vscode-extension/CHANGELOG.md`'s
+the last if a version already shipped that month; no leading zeros) with `npm version <version> --no-git-tag-version`
+run in `vscode-extension/`, which sets `package-lock.json` too, and rename `vscode-extension/CHANGELOG.md`'s
 `## Unreleased` to `## YEAR.MONTH.PATCH`, the same version, so the gate answers `publish`. It refuses a version that did not
 move or is malformed, a newest heading that is not that version and a `## Unreleased` left anywhere, and `guard` asks it
 again at the tag.

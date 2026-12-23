@@ -470,7 +470,8 @@ each commit did. See **The release notes** above: rename `## Unreleased` to `## 
 
 When `tools/scripts/extension-release-gate.sh` does not answer `skip`, the extension ships with this release: set
 `vscode-extension/package.json`'s `"version"` to this month's `YEAR.MONTH.0` (PATCH one past the last if a version
-already shipped this month) and rename its CHANGELOG's `## Unreleased` to that version (**The VS Code extension's
+already shipped this month), by `npm version <version> --no-git-tag-version` run in `vscode-extension/`, which sets
+`package-lock.json` too, and rename its CHANGELOG's `## Unreleased` to that version (**The VS Code extension's
 version** above), until the gate answers `publish`.
 
 ### 3. Write the website's release material
