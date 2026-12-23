@@ -1358,6 +1358,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 09:38:49 | ba4dad50 | A panic prints its calls as offsets, with the build ID of its executable | 373031 | 6305 | 7706 | 7388 | 16943396 | 1540.4 | 1606.2 | eric-pc x64-windows | C2 +12.5% since a255eb91, Cached +27.7% since c1b215c0, Peak MB +4.1% since 9fc50c13, Lint +12.9% since 110dad17 | 4868 | 90552 | 2.2 | 1.3 | 2.0 | 18234 | — |
 | 2026-12-23 10:58:29 | a04791fd | The head of a literal names its brand, and constants carry one | 377474 | 6639 | 7456 | 7390 | 17196772 | 1545.9 | 1616.6 | eric-pc x64-windows | C2 +11.5% since a255eb91, Cached +32.3% since c1b215c0, Peak MB +3.4% since 9fc50c13, Lint +10.1% since 110dad17 | 5093 | 90552 | 1.0 | 1.7 | 1.9 | 17952 | — | 187770667303 (index 100.000000) |
 | 2026-12-23 11:23:52 | ba87fcbe | Merge tag 'v0.7.0' into main | 377478 | 6802 | 7656 | 7672 | 17192804 | 1545.1 | 1616.0 | eric-pc x64-windows | C2 +15.7% since a255eb91, Cached +30.3% since c1b215c0, Peak MB +3.4% since 9fc50c13, Lint +10.1% since 110dad17 | 5016 | 90552 | 3.3 | 0.3 | 1.6 | 17957 | — | 187734047492 (index 99.982901, a04791fd) |
+| 2026-12-23 11:27:44 | 5cdbc06d | A var of an enum reads the raw value of the case it holds, not of the one it began with | 377478 | 6507 | 7482 | 7473 | 17192676 | 1548.8 | 1618.6 | eric-pc x64-windows | C2 +12.7% since a255eb91, Cached +30.0% since c1b215c0, Peak MB +3.6% since 9fc50c13, Lint +9.0% since 110dad17 | 5003 | 90552 | 0.3 | 0.5 | 0.9 | 17782 | — | 187764771120 (index 99.980943, ba87fcbe) |
 
 ## Accepted rises
 
@@ -1875,6 +1876,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 09:38:49 | ba4dad50 | eric-pc x64-windows | 6 | 81637985 | 11184.0 | 13203 | 1208.6 | 2.022 | 2.18 | 1.84 | — | 59887593 | 2.027 |
 | 2026-12-23 10:58:29 | a04791fd | eric-pc x64-windows | 6 | 83273897 | 11238.8 | 13453 | 1206.9 | 2.021 | 2.18 | 1.85 | — | 61357667 | 2.026 |
 | 2026-12-23 11:23:52 | ba87fcbe | eric-pc x64-windows | 6 | 83273897 | 11238.8 | 13062 | 1206.8 | 2.021 | 2.09 | 1.84 | — | 61357667 | 2.026 |
+| 2026-12-23 11:27:44 | 5cdbc06d | eric-pc x64-windows | 6 | 83273897 | 11238.8 | 12953 | 1206.8 | 2.021 | 2.16 | 1.83 | — | 61357667 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
