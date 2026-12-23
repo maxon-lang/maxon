@@ -5567,12 +5567,20 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   object that is live is never given back, so a leak is reported. The handle that `p.inner` gives as a number keeps its promise
   for the rest of the run. A sweep runs before an instruction, once about as many bytes were made as the last one went
   through and at least a mebibyte, and draws no random number, moves no clock and counts no step. A report names an object by its
-  creation number, which no other object has. The records of the threads, promises, messages and services that have ended are kept.
-  `maxon-bin/interp/roots.maxtest` says of every field that a `Vm` reaches what it holds of the heap, and fails for one that it does
-  not name. A run under `MAXON_INTERP_SWEEP=every-instruction` (CLI_REFERENCE.md, "Environment Variables") sweeps before every
+  creation number, which no other object has. The same sweep gives back the rows of what has finished (`maxon-bin/interp/rows.maxon`):
+  threads, messages, promises, strands, parallel loops, services, pairs of a sender and a receiver, timers, interrupt watches, views and
+  the race oracle's racers, each once nothing that is left names its id. What walks such rows walks them in the order the things
+  were made, never of the rows, so a seed's run is the same whatever was given back. A service's handle is a number that a
+  sweep does not follow, so the row of the service table has a generation above it, as the record of the runtime's has, and a handle
+  that outlives its service is stale whatever has the row; while a number of the run is the handle of an ended service that slowed a
+  sender, or whose end orders what the race oracle judges, the service is kept, since a stale handle reads that of it. The oracle
+  keeps a racer for as long as a history names it or a racer that it was joined by, and takes the clock of one that it gives back out
+  of what every other has. The backpressure oracle judges a service's queue as the service completes. The rows of files, sockets,
+  descriptors, processes, log sinks and reservations of pages are kept for the whole run.
+  `maxon-bin/interp/roots.maxtest` says of every field that a `Vm` reaches what it names of the heap and of these tables, and fails for
+  one that it does not name. A run under `MAXON_INTERP_SWEEP=every-instruction` (CLI_REFERENCE.md, "Environment Variables") sweeps before every
   instruction, takes nothing again and writes what it gives back out of range, so that a use of it, or a word that a sweep
   did not follow, ends in an internal error.
-  A freed object keeps its row, for the report of a use after the free.
 - **Frame areas and frame boxes.** A frame area (`framearea`) and a frame box are each one record for the whole frame,
   so a reference to one carries a version that says when it was made: each run of the instruction gives a reference of a
   new version, from the counter of the structures' versions, which travels beside the record's handle through registers,

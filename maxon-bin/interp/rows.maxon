@@ -1,0 +1,137 @@
+// The rows of the run's tables that a sweep gives back (reclaim.maxon), besides the objects and the cells of the heap: a thread,
+// a message's behaviour, a promise and the like have one each, whose number is their id. Each table keeps which of its rows are
+// given back, and a new thing takes one of those before the table grows.
+
+// RowKind is a table whose rows a sweep gives back once nothing names them.
+enum RowKind
+	threads
+	behaviours
+	promises
+	strands
+	loops
+	services
+	pairs
+	holds
+	timers
+	watches
+	views
+	racers
+end 'RowKind'
+
+// rowBytes is what a row of a table is taken to hold, with what it owns, toward the next sweep.
+function rowBytes(kind RowKind) returns Count
+	return match kind 'kind'
+		threads gives 640
+		loops gives 512
+		behaviours gives 256
+		promises or
+		strands or
+		racers gives 128
+		timers or
+		watches or
+		views or
+		pairs gives 96
+		services or
+		holds gives 24
+	end 'kind'
+end 'rowBytes'
+
+// RowPool is which rows of one table are given back. Row 0 of a table is no thing of it, and is never given back.
+type RowPool
+	var given as BoolList
+	var free as project.CountList
+
+	static function new() returns RowPool
+		return RowPool{given: [false] as BoolList, free: project.CountList.create(0)}
+	end 'new'
+
+	// count is the rows that the table has, row 0 and those given back among them.
+	function count() returns Count
+		return given.count()
+	end 'count'
+
+	// take is the row of a new thing: one that was given back, or the next.
+	function take(mutates self) returns Count
+		let row = takeRow(free, next: given.count())
+		putRow(given, at: row, value: false)
+		return row
+	end 'take'
+
+	// giveBack gives the row back, for a new thing where again says so.
+	function giveBack(mutates self, row Count, again bool)
+		table.setItemAt(given, at: self.held(row), value: true)
+		if again then free.push(row)
+	end 'giveBack'
+
+	// has is whether row is one that something of the table has.
+	function has(row Count) returns bool
+		return row > 0 and row < given.count() and not given.get(row)
+	end 'has'
+
+	// held is row, which was not given back: what is read of one that was is of nothing, or of the thing that took it.
+	function held(row Count) returns Count
+		if (try given.get(row) otherwise panic("interp: no table has the row {row}")) then panic("interp: the row {row} is used after it was given back")
+		return row
+	end 'held'
+
+	// flagAt is a flag of a row, which no value in a column can mark as one that was given back.
+	function flagAt(column BoolList, at Count) returns bool
+		return try column.get(self.held(at)) otherwise panic("interp: the row {at} is past a column of its table")
+	end 'flagAt'
+end 'RowPool'
+
+// takeOut takes the first place that holds value out of a list, and says whether one did.
+function takeOut(mutates list project.CountList, value Count) returns bool
+	var at = 0 as Count
+	while at < list.count() and list.get(at) != value 'search'
+		at = table.successor(at)
+	end 'search'
+	if at >= list.count() then return false
+	_ = list.remove(at)
+	return true
+end 'takeOut'
+
+// PutRow writes a row of a table as the next one or over one that was given back, whichever it is: a test at each column, for
+// the tables that no instruction's cost rests on.
+enum PutRow implements RowWrite
+	row
+
+	function count(mutates column project.CountList, at Count, value Count)
+		putRow(column, at: at, value: value)
+	end 'count'
+
+	function flag(mutates column BoolList, at Count, value bool)
+		putRow(column, at: at, value: value)
+	end 'flag'
+
+	function number(mutates column ir.WordList, at Count, value ir.Word)
+		putRow(column, at: at, value: value)
+	end 'number'
+
+	function words(mutates column cells.Words, at Count)
+		if at == column.count() then column.push()
+		column.set(at, n: 0, r: 0, lent: false)
+	end 'words'
+end 'PutRow'
+
+// PoisonedRow writes noRow over a row that is given back in a run that takes none again, whatever the value, so that what acts on
+// what a read of it gives panics by its index.
+enum PoisonedRow implements RowWrite
+	row
+
+	function count(mutates column project.CountList, at Count, value Count)
+		table.setItemAt(column, at: at, value: noRow)
+	end 'count'
+
+	function flag(mutates column BoolList, at Count, value bool)
+		table.setItemAt(column, at: at, value: value)
+	end 'flag'
+
+	function number(mutates column ir.WordList, at Count, value ir.Word)
+		table.setItemAt(column, at: at, value: noRow as ir.Word)
+	end 'number'
+
+	function words(mutates column cells.Words, at Count)
+		column.set(at, n: 0, r: handleWord(noRow), lent: false)
+	end 'words'
+end 'PoisonedRow'

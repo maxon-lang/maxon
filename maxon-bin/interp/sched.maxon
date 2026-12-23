@@ -28,14 +28,49 @@ end 'burstLimit'
 
 let burstLimitCount = 3 as Count
 
+// ThreadRole is what a thread is run for: itself, as main is, the body of a behaviour, a coroutine's function, or the chunks of a
+// parallel loop.
+enum ThreadRole
+	itself
+	behaviour
+	coroutine
+	worker
+end 'ThreadRole'
+
+// ThreadName is what a report names a thread by, which is kept where its row may be given back: its function, what it is run
+// for, and the number of its behaviour, 0 for none.
+type ThreadName
+	var fn as Count
+	var role as ThreadRole
+	var number as Count
+
+	static function of(vm Vm, t Count) returns ThreadName
+		let b = vm.threadAt(t).behaviour
+		var role = ThreadRole.itself
+		if vm.threadAt(t).job != 0 'worker'
+			role = ThreadRole.worker
+		end 'worker' else if vm.threadAt(t).promise != 0 'coroutine'
+			role = ThreadRole.coroutine
+		end 'coroutine' else if b != 0 'behaviour'
+			role = ThreadRole.behaviour
+		end 'behaviour'
+		return ThreadName{fn: vm.threadAt(t).name, role: role, number: vm.behaviours.seqAt(b)}
+	end 'of'
+
+	function text(vm Vm) returns String
+		let name = vm.prog.symbolAt(fn).clone()
+		return match role 'role'
+			itself gives name
+			behaviour gives "{name} (behaviour #{number})"
+			coroutine gives "{name} (coroutine)"
+			worker gives "{name} (a worker of a parallel loop)"
+		end 'role'
+	end 'text'
+end 'ThreadName'
+
 // describeThread names a thread for a report.
 function describeThread(vm Vm, t Count) returns String
-	let name = vm.prog.symbolAt(vm.threadAt(t).name).clone()
-	let b = vm.threadAt(t).behaviour
-	if vm.threadAt(t).job != 0 then return "{name} (a worker of a parallel loop)"
-	if vm.threadAt(t).promise != 0 then return "{name} (coroutine)"
-	if b == 0 then return name
-	return "{name} (behaviour #{vm.behaviours.seqAt(b)})"
+	return ThreadName.of(vm, t: t).text(vm)
 end 'describeThread'
 
 // A value belongs to the thread, the service or the frozen value that owns it, found by following its owners up to a frame's
@@ -136,9 +171,8 @@ end 'requireMutable'
 // schedule is a message's `when`: the behaviour joins the queue of its service and holds a count on it until it has run.
 function schedule(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try behaviourService(vm, f: f, x: x)
-	let b = try addBehaviour(vm, f: f, x: x)
+	let b = try addBehaviour(vm, f: f, x: x, svc: svc)
 	noteMessage(vm, b: b, svc: svc)
-	vm.behaviours.services.push(svc)
 	queueBehaviour(vm, b: b, posted: false)
 end 'schedule'
 
@@ -151,8 +185,8 @@ function behaviourService(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Co
 	return o
 end 'behaviourService'
 
-// addBehaviour makes the row of the behaviour a `when` makes, with what it captured, whose service its caller then adds.
-function addBehaviour(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
+// addBehaviour makes the behaviour on the service svc that a `when` makes, with what it captured.
+function addBehaviour(mutates vm Vm, f ir.IrFunction, x ir.Instr, svc Count) returns Count throws Halt
 	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.whenBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
 	let capturesStart = ir.whenCapturesStart(x)
 	let capturesCount = ir.whenCapturesCount(x)
@@ -171,17 +205,9 @@ function addBehaviour(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count 
 		capturesN.push(vm.regNAt(at))
 		capturesR.push(vm.regRAt(at))
 	end 'captures'
-	let b = vm.behaviours.body.count()
-	vm.behaviours.body.push(body)
-	vm.behaviours.capturesN.push(capturesN)
-	vm.behaviours.capturesR.push(capturesR)
-	vm.behaviours.seq.push(vm.scheduled)
-	vm.behaviours.queuing.push(0)
-	vm.behaviours.started.push(false)
-	vm.behaviours.mute.push(muteNone)
-	vm.behaviours.pair.push(0)
-	vm.behaviours.pairSeq.push(0)
-	vm.behaviours.handled.push(0)
+	vm.chargeRow(RowKind.behaviours)
+	let b = vm.behaviours.add(body, svc: svc, order: vm.scheduled)
+	vm.behaviours.capture(b, ns: capturesN, rs: capturesR)
 	vm.scheduled = table.successor(vm.scheduled)
 	raceRelease(vm, kind: PointKind.message, id: b)
 	return b
@@ -267,9 +293,7 @@ function releaseBehaviour(mutates vm Vm, b Count, svc Count) throws Halt
 	if vm.h.sharedAt(at).queueAt(0) != b then panic("interp: a behaviour finished that was not first in the queue of its service")
 	vm.queueMoves = try vm.queueMoves + vm.h.sharedAt(at).queuePop() otherwise panic("interp: a count past a word")
 	vm.h.sharedAt(at).running = 0
-	// The words name objects that a sweep may give back from here on.
-	table.setItemAt(vm.behaviours.capturesN, at: b, value: ir.WordList.create(0))
-	table.setItemAt(vm.behaviours.capturesR, at: b, value: ir.WordList.create(0))
+	vm.behaviours.capture(b, ns: ir.WordList.create(0), rs: ir.WordList.create(0))
 	if vm.h.sharedAt(at).queueCount() > 0 'next'
 		let next = vm.h.sharedAt(at).queueAt(0)
 		vm.fronts.insert(frontPlace(vm, b: next), value: next)
@@ -564,6 +588,6 @@ end 'holdsState'
 // waitsOn is whether something of the program has not run to its end: a thread that has not finished, a behaviour queued,
 // or one that backpressure keeps muted.
 function waitsOn(vm Vm) returns bool
-	if vm.pending > 0 or mutedBehaviours(vm).count() > 0 then return true
+	if vm.pending > 0 or mutedCount(vm) > 0 then return true
 	return vm.live.nextAt(0) != 0
 end 'waitsOn'

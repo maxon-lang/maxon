@@ -51,21 +51,31 @@ end 'holdsService'
 // HeldBodies are the holds of the run, from 1, each a frame that ran a factory or a finish: its function, and whether the
 // oracle failed it.
 type HeldBodies
+	var pool as RowPool
 	var fn as project.CountList
 	var failed as BoolList
 
 	static function new() returns HeldBodies
-		var held = HeldBodies{fn: project.CountList.create(0), failed: BoolList.create(0)}
-		// Row 0 is no hold.
-		_ = held.add(0)
+		var held = HeldBodies{pool: RowPool.new(), fn: project.CountList.create(0), failed: BoolList.create(0)}
+		held.writeRow(PutRow.row, at: 0, fnIndex: 0)
 		return held
 	end 'new'
 
 	function add(mutates self, fnIndex Count) returns Count
-		fn.push(fnIndex)
-		failed.push(false)
-		return fn.count() - 1
+		let at = pool.take()
+		self.writeRow(PutRow.row, at: at, fnIndex: fnIndex)
+		return at
 	end 'add'
+
+	function writeRow(mutates self, row Row, at Count, fnIndex Count) uses Row where Row implements RowWrite
+		row.count(fn, at: at, value: fnIndex)
+		row.flag(failed, at: at, value: false)
+	end 'writeRow'
+
+	function giveBack(mutates self, at Count, poisoning bool)
+		pool.giveBack(at, again: not poisoning)
+		if poisoning then self.writeRow(PoisonedRow.row, at: at, fnIndex: 0)
+	end 'giveBack'
 
 	function fnAt(at Count) returns borrowed Count
 		return try fn.get(at) otherwise panic("HeldBodies.fn: an index past the end")
@@ -73,7 +83,7 @@ type HeldBodies
 
 	// firstFailure marks the hold at row failed, and is whether it had not failed before.
 	function firstFailure(mutates self, row Count) returns bool
-		let before = try failed.get(row) otherwise panic("HeldBodies.failed: an index past the end")
+		let before = pool.flagAt(failed, at: row)
 		if before then return false
 		try failed.set(row, value: true) otherwise panic("HeldBodies.failed: an index past the end")
 		return true
@@ -86,11 +96,16 @@ end 'HeldBodies'
 function holdOfCall(mutates vm Vm, fn Count) returns Count
 	return match vm.prog.fnHolderAt(fn) 'holder'
 		factory or
-		finish gives vm.heldBodies.add(fn)
+		finish gives newHold(vm, fn: fn)
 		message or
 		notRoot gives holdOfRunning(vm)
 	end 'holder'
 end 'holdOfCall'
+
+function newHold(mutates vm Vm, fn Count) returns Count
+	vm.chargeRow(RowKind.holds)
+	return vm.heldBodies.add(fn)
+end 'newHold'
 
 // holdOfRunning is the hold of the frame that runs, or of a thread that has no frame yet the one it was started in.
 function holdOfRunning(vm Vm) returns Count

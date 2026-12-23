@@ -148,16 +148,16 @@ type SharedData
 	// which no arm toward it is made (posted.maxon).
 	var posted as Count
 	var armedEnded as bool
-	// generation is a service's generation in the service table, as the runtime's record holds it beside its index
-	// (runtime/servicetable.maxon): 1 when it is made, stepped once as it completes, so a handle, which holds the generation
-	// it was made with, is stale once it has (strands.maxon, "Handles"). ownEnded is whether it has ended itself, children
-	// how many services it ended as their owner have not completed, and parent the service that ended it as its owner in a
-	// message, a factory or a finish, whose children count it until it completes, or 0.
-	var generation as Count
+	// arms are the posted records armed on a timer, a socket or an interrupt watch that would post to the service, which its
+	// end takes back (posted.maxon).
+	var arms as project.CountList
+	// ownEnded is whether a service has ended itself, children how many services it ended as their owner have not completed, and
+	// parent the service that ended it as its owner in a message, a factory or a finish, whose children count it until it
+	// completes, or 0, as it is from then on.
 	var ownEnded as bool
 	var children as Count
 	var parent as Count
-	// tableIndex is the service's index in the interpreter's service table (Vm.services).
+	// tableIndex is the service's row of the service table (Vm.services), or 0 for the ended record.
 	var tableIndex as Count
 	// released is whether a service's last drop has come before its completion, which then frees its record (keepsRecord).
 	var released as bool
@@ -166,7 +166,7 @@ type SharedData
 	var nameDatum as Count
 
 	static function new() returns SharedData
-		return SharedData{count: 1, holders: project.CountList.create(0), queue: project.CountList.create(0), queueHead: 0, running: 0, ending: 0, cell: 0, owned: BoolList.create(0), gate: 0, behind: false, muted: false, turn: 0, senders: project.CountList.create(0), marks: project.CountList.create(0), handled: 0, most: 0, listedOn: 0, kept: 0, pending: project.CountList.create(0), sheds: false, stoppedNow: false, watchers: project.CountList.create(0), posted: 0, armedEnded: false, generation: firstGeneration, ownEnded: false, children: 0, parent: 0, tableIndex: 0, released: false, nameDatum: 0}
+		return SharedData{count: 1, holders: project.CountList.create(0), queue: project.CountList.create(0), queueHead: 0, running: 0, ending: 0, cell: 0, owned: BoolList.create(0), gate: 0, behind: false, muted: false, turn: 0, senders: project.CountList.create(0), marks: project.CountList.create(0), handled: 0, most: 0, listedOn: 0, kept: 0, pending: project.CountList.create(0), sheds: false, stoppedNow: false, watchers: project.CountList.create(0), posted: 0, armedEnded: false, arms: project.CountList.create(0), ownEnded: false, children: 0, parent: 0, tableIndex: 0, released: false, nameDatum: 0}
 	end 'new'
 
 	function holderAt(at Count) returns borrowed Count
@@ -273,12 +273,13 @@ function takeRow(mutates free project.CountList, next Count) returns Count
 	return next
 end 'takeRow'
 
-// RowWrite is how a row of the heap's columns is written: as the next one, or over one that was given back. What writes a
-// row takes one of the two as its parameter, so that the columns of a row are listed once, and it is compiled once for each
-// with no test at each column.
+// RowWrite is how a row of columns is written: as the next one, over one that was given back, as whichever of the two it is, or
+// as one that nothing may use again. What writes a row takes one of them as its parameter, so that the columns of a row are
+// listed once, and it is compiled once for each: the heap's rows take the first two, with no test at each column.
 interface RowWrite
 	function count(mutates column project.CountList, at Count, value Count)
 	function flag(mutates column BoolList, at Count, value bool)
+	function number(mutates column ir.WordList, at Count, value ir.Word)
 	function words(mutates column cells.Words, at Count)
 end 'RowWrite'
 
@@ -292,6 +293,10 @@ enum NextRow implements RowWrite
 	function flag(mutates column BoolList, at Count, value bool)
 		column.push(value)
 	end 'flag'
+
+	function number(mutates column ir.WordList, at Count, value ir.Word)
+		column.push(value)
+	end 'number'
 
 	function words(mutates column cells.Words, at Count)
 		column.push()
@@ -309,6 +314,10 @@ enum TakenRow implements RowWrite
 		table.setItemAt(column, at: at, value: value)
 	end 'flag'
 
+	function number(mutates column ir.WordList, at Count, value ir.Word)
+		table.setItemAt(column, at: at, value: value)
+	end 'number'
+
 	function words(mutates column cells.Words, at Count)
 		column.set(at, n: 0, r: 0, lent: false)
 	end 'words'
@@ -322,7 +331,7 @@ function takeContents(mutates data project.CountList, o Count, mutates free proj
 	return row
 end 'takeContents'
 
-// putRow writes value in the row at of a table of contents, the next row where at is its count.
+// putRow writes value in the row at of a column, the next row where at is its count.
 function putRow(mutates column Array with Element, at Count, consumes value Element) uses Element where Element implements Droppable
 	if at == column.count() 'next'
 		column.push(value)
@@ -1113,19 +1122,9 @@ type Heap
 
 	// poisonRow writes noRow in every column of the reclaimed row o but its flags and its number.
 	function poisonRow(mutates self, o Count)
-		table.setItemAt(oKind, at: o, value: noRow)
-		table.setItemAt(oStamps, at: o, value: noRow)
-		table.setItemAt(oType, at: o, value: noRow)
-		table.setItemAt(oOwner, at: o, value: noRow)
-		table.setItemAt(oVersion, at: o, value: noRow)
-		table.setItemAt(oBorn, at: o, value: noRow)
-		table.setItemAt(oLender, at: o, value: noRow)
-		table.setItemAt(oLentVersion, at: o, value: noRow)
-		table.setItemAt(oData, at: o, value: noRow)
-		table.setItemAt(oSize, at: o, value: noRow)
-		table.setItemAt(oCapacity, at: o, value: noRow)
-		table.setItemAt(oAlloc, at: o, value: noRow)
-		table.setItemAt(oFreedAt, at: o, value: noRow)
+		self.writeRow(PoisonedRow.row, o: o, kind: 0, number: 0, born: 0, site: 0)
+		table.setItemAt(oFreed, at: o, value: true)
+		table.setItemAt(oNumber, at: o, value: 0)
 	end 'poisonRow'
 
 	// giveCells gives back count cells from first on.
@@ -1134,13 +1133,7 @@ type Heap
 			cellRuns.give(first, length: count)
 			return
 		end 'kept'
-		for i in 0 upto count 'each'
-			let c = try first + i otherwise panic("interp: a cell past memory")
-			cellWords.set(c, n: 0, r: handleWord(noRow), lent: false)
-			table.setItemAt(cellHolder, at: c, value: noRow)
-			table.setItemAt(cellFrame, at: c, value: noRow)
-			table.setItemAt(cellIndex, at: c, value: noRow)
-		end 'each'
+		self.writeCells(PoisonedRow.row, first: first, count: count, holder: noRow)
 	end 'giveCells'
 
 	// giveListed gives back each cell of a list, which holds 0 where it has none.

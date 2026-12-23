@@ -1,7 +1,7 @@
-// Every field of everything that a Vm holds, by what it holds of the heap: a sweep (reclaim.maxon) that misses a handle gives the
-// object back while something names it, and a later use of that name reports, or silently takes, another object. A field that
-// is declared and not here, or here and gone, fails the test below, so that whoever adds one says which it is, and gives the
-// sweep what it has to follow.
+// Every field of everything that a Vm holds, by what it names of the heap and of the run's tables: a sweep (reclaim.maxon) that
+// misses a handle or an id gives back what it names while something names it, and a later use of that name reports, or silently
+// takes, another object, thread or message. A field that is declared and not here, or here and gone, fails the test below, so
+// that whoever adds one says which it is, and gives the sweep what it has to follow.
 
 // heldFields are a type, a class and the fields of the type that are of the class. A case of a union has a field for each part of
 // its payload. The classes are:
@@ -10,25 +10,34 @@
 // - words: reference words, which the sweep follows (Sweep.word);
 // - objects: handles of objects, which it marks;
 // - cells: handles of cells, whose holders it marks or whose words it follows;
-// - services: handles of services, in a column as they are or encoded (senderTag), every one of which Vm.services keeps for the
-//   whole run, or the ended record, which is immortal;
-// - constants: handles of objects of the executable, which are immortal and are never given back;
-// - keys: columns and maps by handle, which are cleared as the object is given back (forget);
+// - senders: keys of senders, a service's object or a thread's id, each told by senderTag, which it decodes and marks;
+// - threads, behaviours, promises, strands, loops, services, pairs, holds, timers, watches, views and racers: ids of rows of the
+//   table of the name (RowKind), which it marks, or which a list of the run's keeps only while the row is one that it marks
+//   (rowRoots);
+// - constants: handles of objects of the executable or of the run's ended record, which are immortal and are never given back;
+// - keys: columns and maps by handle or by id, which are cleared as what has the handle or the id is given back (forget,
+//   giveRowBack);
+// - weak: ids that name nothing for a sweep, which takes them off with what they name (Sweep.pairs, Race.giveBack);
+// - pools: which rows of a table are given back;
 // - free: places that nothing names, which are taken again;
 // - residue: handles that only an instruction reads, emptied before a sweep (dropResidue);
-// - rows: rows of another table of the Vm's or of the machine's, a thread, a behaviour or a file, which are no handles;
+// - rows: rows of a table of the Vm's or of the machine's that no sweep gives back, a frame, a file or a child, which are no
+//   handles;
 // - plain: numbers, flags and texts. A number that a register or a place holds may be the handle that `p.inner` gave, whose
-//   object Promises.exposed keeps.
+//   object Promises.exposed keeps, a posted record, a timer, a watch or a view, whose row is kept until it is ended, or the
+//   handle of a service, which its generation tells from the row's next service (Sweep.handles).
 function heldFields() returns ast.StringList
 	var rows = ast.StringList.create(0)
-	rows.push("Vm records h prog fr windows violations rng threads live behaviours strands promises parallels posted timers postedWatches hash deliveries oracleFailures heldBodies files logSinks race pages machine halted children writeOrder descriptors environment socketWaits roots heldWaiters watches transfers listings sealedArguments")
+	rows.push("Vm records h prog fr windows violations rng threads threadPool live behaviours strands promises parallels posted timers postedWatches services views hash deliveries oracleFailures heldBodies files logSinks race pages machine halted children writeOrder descriptors environment socketWaits roots heldWaiters watches transfers listings sealedArguments")
 	rows.push("Vm words regR endingR")
-	rows.push("Vm objects services viewArrays")
-	rows.push("Vm services endedService")
+	rows.push("Vm constants endedService")
 	rows.push("Vm keys nativeBoxes")
 	rows.push("Vm free slotBlocks")
 	rows.push("Vm residue argR kept")
-	rows.push("Vm rows frames top cur fronts sleepers quiescer quiesced dropWaits heldWaits views")
+	rows.push("Vm threads cur sleepers quiescer quiesced")
+	rows.push("Vm behaviours fronts heldWaits")
+	rows.push("Vm promises dropWaits")
+	rows.push("Vm rows frames top")
 	rows.push("Vm plain calls regN regLent curFn curBlock curPc curIdx paramBase regBase slotBase stackTop post failTo switched yielded ticked argN stdout stderr stdin stdinRead exitCode fatal steps limit pauseAt argv keepsFrees frees sweeps endingFn endingN turns visits queueMoves pending queuings scheduled concurrent tracking mainExit setExit setExitValue clockNanos idleNanos quiesceAnswer burst turnLimit seed hookNames hookRuns pid depth startNanos working workingText stopAt spawnFailure stdinHeld priority choices splitLoops")
 	rows.push("Heap records cellWords stamps cellRuns stampRuns shareds")
 	rows.push("Heap objects oLender")
@@ -43,10 +52,13 @@ function heldFields() returns ast.StringList
 	rows.push("FreeRuns free singles longer")
 	rows.push("SharedData objects pending")
 	rows.push("SharedData cells holders cell")
-	rows.push("SharedData services senders listedOn parent")
+	rows.push("SharedData objects listedOn parent")
+	rows.push("SharedData senders senders")
 	rows.push("SharedData constants nameDatum")
-	rows.push("SharedData rows queue running kept watchers tableIndex")
-	rows.push("SharedData plain count queueHead ending owned gate behind muted turn marks handled most sheds stoppedNow posted armedEnded generation ownEnded children released")
+	rows.push("SharedData behaviours queue running kept arms")
+	rows.push("SharedData promises watchers")
+	rows.push("SharedData services tableIndex")
+	rows.push("SharedData plain count queueHead ending owned gate behind muted turn marks handled most sheds stoppedNow posted armedEnded ownEnded children released")
 	rows.push("Program records places roles infos")
 	rows.push("Program plain symbols fnSlots fnRegs fnFrameBoxes fnAccesses fnChildren fnTakesClosure fnCaptureOwned fnHasReceiver fnSelfByAddress fnPlacesResult fnHolder fnHook fnHookKey fnLendsResult fnEndsState fnWaitName fnByFunc tables tableMethods tableSources wordIdentities tableTypes typeWords wordsByLink tableCopies tableMaps fnCaptureMap fnFirstRole letFields registerSeals fnFirstSeal infoBuilt mainFn")
 	rows.push("PlaceMaps plain rows elements words first sizes cases names lends inPlace boxes copies byElement faults")
@@ -55,7 +67,8 @@ function heldFields() returns ast.StringList
 	rows.push("Frames objects boxes")
 	rows.push("Frames cells slotBase")
 	rows.push("Frames free free")
-	rows.push("Frames rows thread hold")
+	rows.push("Frames threads thread")
+	rows.push("Frames holds hold")
 	rows.push("Frames plain fn epoch block pc idx paramBase regBase retDst retErr post")
 	rows.push("Window objects obj")
 	rows.push("Window cells cell")
@@ -65,68 +78,102 @@ function heldFields() returns ast.StringList
 	rows.push("Rng plain hi lo")
 	rows.push("Thread records windows")
 	rows.push("Thread words retR errR startR regR")
-	rows.push("Thread objects parkSubject")
-	rows.push("Thread services svc sendTo")
-	rows.push("Thread rows behaviour promise strand frames dropWaits job joining reportJob hold collecting")
+	rows.push("Thread objects parkSubject svc sendTo")
+	rows.push("Thread behaviours behaviour")
+	rows.push("Thread promises promise dropWaits")
+	rows.push("Thread strands strand")
+	rows.push("Thread loops job joining reportJob")
+	rows.push("Thread holds hold")
+	rows.push("Thread rows frames collecting")
 	rows.push("Thread plain name done begun finished ticked parked parkedOn parkRow woke yielding awaits pins sendHold wakeAt stackTop retN errN startN moved movedWide regN regLent ranChunk reportChunk")
-	rows.push("LiveThreads rows next prev")
+	rows.push("LiveThreads threads next prev")
 	rows.push("LiveThreads plain linked")
 	rows.push("Behaviours words capturesR")
-	rows.push("Behaviours services services")
-	rows.push("Behaviours rows pair")
+	rows.push("Behaviours objects services")
+	rows.push("Behaviours pairs pair")
+	rows.push("Behaviours pools pool")
 	rows.push("Behaviours plain body capturesN seq queuing started mute pairSeq handled")
-	rows.push("Strands rows root holder queue")
+	rows.push("Strands threads root holder queue")
+	rows.push("Strands pools pool")
 	rows.push("Promises words valueR errR")
-	rows.push("Promises objects exposed")
-	rows.push("Promises services watches replyService")
-	rows.push("Promises rows thread waiter")
-	rows.push("Promises plain finished cancelled unwanted started valueN errN replyBody")
+	rows.push("Promises objects exposed watches replyService")
+	rows.push("Promises threads thread waiter")
+	rows.push("Promises pools pool")
+	rows.push("Promises plain made number finished cancelled unwanted started valueN errN replyBody")
 	rows.push("ParallelJobs records reports")
 	rows.push("ParallelJobs words failR")
 	rows.push("ParallelJobs objects parts")
-	rows.push("ParallelJobs rows caller rows")
+	rows.push("ParallelJobs threads caller")
+	rows.push("ParallelJobs promises rows")
+	rows.push("ParallelJobs racers racers")
+	rows.push("ParallelJobs pools pool")
 	rows.push("ParallelJobs plain code count size chunks next failIndex failN")
-	rows.push("LoopReports rows outerJob")
+	rows.push("LoopReports loops outerJob")
 	rows.push("LoopReports plain outerChunk turn ended queues")
-	rows.push("PostedRecords services services")
-	rows.push("PostedRecords rows timers sockets watches")
+	rows.push("PostedRecords objects services")
+	rows.push("PostedRecords timers timers")
+	rows.push("PostedRecords watches watches")
+	rows.push("PostedRecords rows sockets")
 	rows.push("PostedRecords plain marks")
-	rows.push("Timers rows armedRecords inFlights heap dead")
-	rows.push("Timers plain whens periods onList seqs heapPlaces deadMarks listed next armedCount")
-	rows.push("PostedWatches services watched")
-	rows.push("PostedWatches rows records")
+	rows.push("Timers behaviours armedRecords inFlights")
+	rows.push("Timers timers heap dead")
+	rows.push("Timers pools pool")
+	rows.push("Timers plain ended whens periods onList seqs heapPlaces deadMarks listed next armedCount")
+	rows.push("PostedWatches objects watched")
+	rows.push("PostedWatches behaviours records")
+	rows.push("ServiceTable objects objects")
+	rows.push("ServiceTable pools pool")
+	rows.push("ServiceTable plain generations")
+	rows.push("Views behaviours held")
+	rows.push("Views objects arrays")
+	rows.push("Views pools pool")
+	rows.push("Views plain open")
+	rows.push("RowPool free free")
+	rows.push("RowPool plain given")
 	rows.push("HashState records rng pinning")
 	rows.push("HashState plain made secret seed pinned draws")
 	rows.push("HashPinning plain pinned.seed pinned.tier")
-	rows.push("Deliveries services sender receiver")
-	rows.push("Deliveries rows by")
-	rows.push("Deliveries plain sent handled run most")
+	rows.push("Deliveries records traffic")
+	rows.push("Deliveries senders sender")
+	rows.push("Deliveries objects receiver disputed")
+	rows.push("Deliveries keys pairs")
+	rows.push("Deliveries pools pool")
+	rows.push("Deliveries weak by")
+	rows.push("Deliveries plain sent handled run most made")
+	rows.push("Traffic senders feeder")
+	rows.push("Traffic pairs fedBy")
+	rows.push("Traffic plain senders tasks receivers tellsItself place judged")
 	rows.push("OracleFailure plain oracle found process")
 	rows.push("HeldBodies plain fn failed")
+	rows.push("HeldBodies pools pool")
 	rows.push("OpenFiles records rows")
 	rows.push("OpenFile rows node")
 	rows.push("OpenFile plain position way asks")
 	rows.push("LogSinks objects writers")
-	rows.push("LogSinks rows nodes holders")
+	rows.push("LogSinks threads holders")
+	rows.push("LogSinks rows nodes")
 	rows.push("LogSinks plain kinds ended dropped")
 	rows.push("Race records clocks points cells objects spans writers racers")
-	rows.push("Race rows current firstChunks")
-	rows.push("Race plain enabled on failed forked")
+	rows.push("Race racers current")
+	rows.push("Race pools pool")
+	rows.push("Race keys forked")
+	rows.push("Race plain enabled on failed")
 	rows.push("Clocks records known")
-	rows.push("Clocks rows family joiner")
+	rows.push("Clocks racers family joiner")
 	rows.push("Clocks plain clock open joinedAt floor")
-	rows.push("Known rows racers")
+	rows.push("Known weak racers")
 	rows.push("Known plain clocks")
-	rows.push("Shadow keys writeT writeC readT readC reads")
-	rows.push("Shadow rows readsT")
+	rows.push("Shadow keys writeC readC reads")
+	rows.push("Shadow racers writeT readT readsT")
 	rows.push("Shadow plain readsC otherWrote")
 	rows.push("ReadSpans records lists")
 	rows.push("ReadSpans keys listOf")
 	rows.push("ReadSpans plain looked")
-	rows.push("SpanLayer rows racers")
+	rows.push("SpanLayer racers racers")
 	rows.push("SpanLayer plain starts stops readAt")
-	rows.push("Racer rows thread.t chunk.job")
-	rows.push("Racer plain chunk.index")
+	rows.push("Racer records thread.name chunk.name")
+	rows.push("ThreadName plain fn role number")
+	rows.push("ChunkName plain fn low past")
 	rows.push("PageRegions plain bases bytes words held")
 	rows.push("Machine records files loopback locks")
 	rows.push("Machine plain nextPid rootSeed arch")
@@ -143,7 +190,8 @@ function heldFields() returns ast.StringList
 	rows.push("LoopSocket rows peer backlog connectors")
 	rows.push("LoopSocket plain kind local localPort remote remotePort inbound datagramBytes readEnded sendEnded refused readDeadline writeDeadline timedOut keepAliveMs")
 	rows.push("Datagram plain bytes sender senderPort")
-	rows.push("Readiness rows armed waiter")
+	rows.push("Readiness behaviours armed")
+	rows.push("Readiness threads waiter")
 	rows.push("Readiness plain kept owner")
 	rows.push("FileLocks records holds")
 	rows.push("FileLock rows handle node")
@@ -151,7 +199,8 @@ function heldFields() returns ast.StringList
 	rows.push("Halted plain reason text")
 	rows.push("Children records rows slots")
 	rows.push("Child records environment output errors")
-	rows.push("Child rows working collector")
+	rows.push("Child threads collector")
+	rows.push("Child rows working")
 	rows.push("Child plain pid phase row argv workingText input inputBytes endsTree dumpGrace spawnedAt stopAt statusKind statusCode endedAt collectedAt userNanos")
 	rows.push("MachineEnvironment plain names values windows")
 	rows.push("Destination rows node")
@@ -163,22 +212,31 @@ function heldFields() returns ast.StringList
 	rows.push("Descriptors records rows")
 	rows.push("Descriptor rows row")
 	rows.push("Descriptor plain kind held")
-	rows.push("SocketWaits rows sockets")
-	rows.push("SocketWaits plain modes ends")
+	rows.push("SocketWaits keys sockets modes ends")
 	rows.push("KeptRoots plain status certificates subjects")
-	rows.push("HeldWaiter rows thread key")
+	rows.push("HeldWaiter threads thread")
+	rows.push("HeldWaiter rows key")
 	rows.push("HeldWaiter plain kind")
 	rows.push("InterruptWatches records rows draws")
-	rows.push("InterruptWatches rows waitWatches")
-	rows.push("InterruptWatches plain words waitEnds deadlines")
-	rows.push("Watch rows waiter record")
-	rows.push("Watch plain mask pending posted live")
+	rows.push("InterruptWatches keys waitWatches waitEnds deadlines")
+	rows.push("InterruptWatches pools pool")
+	rows.push("InterruptWatches plain made words")
+	rows.push("Watch threads waiter")
+	rows.push("Watch behaviours record")
+	rows.push("Watch plain number mask pending posted live")
 	rows.push("SealedArgument residue cell obj")
 	rows.push("SealedArgument plain word")
 	return rows
 end 'heldFields'
 
-let fieldClasses = ["records", "words", "objects", "cells", "services", "constants", "keys", "free", "residue", "rows", "plain"] as ast.StringList
+// fieldClasses are the classes: those of the heap and of the run, and a class for each table that a sweep gives rows back of.
+function fieldClasses() returns ast.StringList
+	var classes = ["records", "words", "objects", "cells", "senders", "constants", "keys", "weak", "pools", "free", "residue", "rows", "plain"] as ast.StringList
+	for kind in RowKind.allCases 'tables'
+		classes.push("{kind.name}")
+	end 'tables'
+	return classes
+end 'fieldClasses'
 
 // vmTypeName is the type whose fields, and those of every type that they name, the table lists.
 let vmTypeName = "Vm"
@@ -300,10 +358,11 @@ test 'every field that a Vm reaches says what it holds of the heap'
 	declared.read("../cells", prefix: "cells.")
 	let held = declared.reached(vmTypeName)
 	var listed = NamesOf.new()
+	let classes = fieldClasses()
 	for row in heldFields() 'rows'
 		let parts = row.split(" ")
 		if parts.count() < 3 then panic("roots: '{row}' is no type, class and fields")
-		if not fieldClasses.contains(parts.get(1)) then panic("roots: '{parts.get(1)}' is no class")
+		if not classes.contains(parts.get(1)) then panic("roots: '{parts.get(1)}' is no class")
 		if not held.contains(parts.get(0)) then panic("roots: {parts.get(0)} is listed, and no {vmTypeName} holds one")
 		var fields = listed.getOr(parts.get(0), fallback: ast.StringList.create(0)).clone()
 		for i in 2 upto parts.count() 'fields'
@@ -316,7 +375,7 @@ test 'every field that a Vm reaches says what it holds of the heap'
 	for owner in held 'types'
 		let fields = listed.getOr(owner, fallback: ast.StringList.create(0)).clone()
 		for name in try declared.fields.get(owner) otherwise panic("roots: no fields") 'fields'
-			if not fields.contains(name) then panic("roots: {owner}.{name} is in no row of heldFields: say what of the heap it holds, and where that is a handle, have the sweep follow it (Sweep.roots, reclaim.maxon)")
+			if not fields.contains(name) then panic("roots: {owner}.{name} is in no row of heldFields: say what of the heap or of the tables it names, and have the sweep follow it (reclaim.maxon)")
 		end 'fields'
 	end 'types'
 end 'every field that a Vm reaches says what it holds of the heap'

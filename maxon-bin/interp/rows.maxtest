@@ -1,0 +1,625 @@
+// The rows of the run's tables that a sweep gives back (rows.maxon): a run holds no more of them however long it runs, and nothing
+// that a finished thread, message or service did is told of the one that takes its row.
+
+// Work is what a pass of a loop starts and is done with before the next, or, for a message, without waiting for it.
+enum Work
+	coroutine
+	send
+	awaitedSend
+	spawn
+	loop
+	sender
+	timer
+	interruptWatch
+end 'Work'
+
+// manyPasses are enough for several sweeps, whatever a pass makes.
+let manyPasses = 2000 as ir.Word
+
+// sweepsHeld is the fewest sweeps that a run whose rows are to be taken again makes.
+let sweepsHeld = 2 as Count
+
+// Working is a program being built that works on a service of its own, in passes.
+type Working
+	var b as Fn
+	var handle as ir.Reg
+	var others as ir.IrFunctionList
+
+	static function start(mutates p ast.Project) returns Working
+		var b = Fn.main(p)
+		let handle = b.service(1)
+		return Working{b: b, handle: handle, others: ir.IrFunctionList.create(0)}
+	end 'start'
+
+	// passes does the work count times.
+	function passes(mutates self, mutates p ast.Project, work Work, count ir.Word)
+		let loop = Loop.start(b, count: count)
+		self.pass(p, work: work)
+		loop.goesOn(b)
+	end 'passes'
+
+	function pass(mutates self, mutates p ast.Project, work Work)
+		let none = ir.RegList.create(0)
+		if work == Work.coroutine 'coroutine'
+			let started = self.function(idleFunction(p, name: "started", convs: ir.convs0()))
+			let promise = startAsync(b, target: started, args: none)
+			awaitPromise(b, promise: promise)
+		end 'coroutine' else if work == Work.send 'send'
+			b.send(plainMessage(p, name: "sent"), handle: handle, captures: none)
+		end 'send' else if work == Work.awaitedSend 'awaitedSend'
+			awaitsReply(b, get: giver(p, name: "get"), handle: handle)
+		end 'awaitedSend' else if work == Work.spawn 'spawn'
+			let spawned = b.service(1)
+			awaitsReply(b, get: giver(p, name: "get"), handle: spawned)
+			shutDown(p, b: b, handle: spawned)
+		end 'spawn' else if work == Work.loop 'loop'
+			var w = Walk.start(p)
+			_ = runLoop(b, body: w.done(), count: 2)
+		end 'loop' else if work == Work.sender 'sender'
+			var s = Fn.new(p, name: "sender", convs: convs1(ast.Convention.convLet))
+			let to = s.param(0, kind: ir.IrKind.kindScalar)
+			s.send(plainMessage(p, name: "sent"), handle: to, captures: none)
+			let sender = self.function(s.idle())
+			let promise = startAsync(b, target: sender, args: ir.regs1(handle))
+			awaitPromise(b, promise: promise)
+		end 'sender' else if work == Work.timer 'timer'
+			let record = recordTo(p, b: b, handle: handle)
+			let timer = newTimer(b, record: record, ms: settles)
+			_ = b.runtime(ir.Rt.rtTimerCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(timer))
+			awaitsReply(b, get: giver(p, name: "get"), handle: handle)
+		end 'timer' else if work == Work.interruptWatch 'interruptWatch'
+			let record = recordTo(p, b: b, handle: handle)
+			let watch = watchOf(b, mask: ir.wordOfBits(signalBit(windowsConsoleSignal)), record: record)
+			cancelsWatch(b, watch: watch)
+			awaitsReply(b, get: giver(p, name: "get"), handle: handle)
+		end 'interruptWatch' else 'unknown'
+			panic("no work {work.name}")
+		end 'unknown'
+	end 'pass'
+
+	// function is the name of a function that the program runs.
+	function function(mutates self, consumes f ir.IrFunction) returns ast.FuncID
+		let named = f.decl
+		others.push(f)
+		return named
+	end 'function'
+
+	// run ends the service and gives the run.
+	function run(mutates self, mutates p ast.Project, sweeping Sweeping) returns Outcome
+		shutDown(p, b: b, handle: handle)
+		return runSweeping(p, main: b.idle(), others: others, sweeping: sweeping)
+	end 'run'
+end 'Working'
+
+function tableRowsOf(out Outcome, kind RowKind) returns Count
+	return try out.tableRows.get(kind.ordinal) otherwise panic("the outcome has no rows of {kind.name}")
+end 'tableRowsOf'
+
+// passRows is more than the rows of any one table that a pass makes: a longer run has a sweep fall elsewhere in a pass.
+let passRows = 32 as Count
+
+let workPasses = 3000 as ir.Word
+
+test 'a run that starts and finishes four times as much holds no more rows of any table'
+	for work in Work.allCases 'works'
+		let once = workRun(work, count: workPasses)
+		let more = workRun(work, count: 4 * workPasses)
+		for kind in RowKind.allCases 'tables'
+			requireNoMore("{work.name}, {kind.name}", rows: tableRowsOf(once, kind: kind), more: tableRowsOf(more, kind: kind))
+		end 'tables'
+		requireNoMore("{work.name}, objects", rows: once.objectRows, more: more.objectRows)
+		requireNoMore("{work.name}, cells", rows: once.cellRows, more: more.cellRows)
+	end 'works'
+end 'a run that starts and finishes four times as much holds no more rows of any table'
+
+function workRun(work Work, count ir.Word) returns Outcome
+	var p = ir.irProject()
+	var w = Working.start(p)
+	w.passes(p, work: work, count: count)
+	let out = w.run(p, sweeping: Sweeping.whenDue)
+	expectClean("{work.name}", out: out, exit: 0)
+	if out.sweeps < sweepsHeld then panic("{work.name}: {out.sweeps} sweeps in {count} passes")
+	return out
+end 'workRun'
+
+function requireNoMore(label String, rows Count, more Count)
+	if more > rows and more - rows > passRows then panic("{label}: {rows} rows grew to {more}")
+end 'requireNoMore'
+
+test 'a run that starts and finishes things ends as it does with no sweep, with a sweep between every two instructions'
+	var texts = ast.StringList.create(0)
+	for sweeping in [Sweeping.whenDue, Sweeping.everyInstruction] 'sweeps'
+		var p = ir.irProject()
+		var w = Working.start(p)
+		for work in Work.allCases 'works'
+			w.passes(p, work: work, count: 3)
+		end 'works'
+		let out = w.run(p, sweeping: sweeping)
+		expectClean(sweeping.name, out: out, exit: 0)
+		texts.push("{out.steps} steps, {out.turns} turns, {out.visits} visits, {out.behaviours} behaviours, {out.queueMoves} moves")
+	end 'sweeps'
+	table.assertEqStr(texts.get(1), expected: texts.get(0), label: "a sweep between every two instructions")
+end 'a run that starts and finishes things ends as it does with no sweep, with a sweep between every two instructions'
+
+// A timer that has fired and a watch that holds no record are named by their owner's number alone.
+test 'a spent timer and an idle interrupt watch are kept until their owner ends them'
+	var p = ir.irProject()
+	var w = Working.start(p)
+	let first = recordTo(p, b: w.b, handle: w.handle)
+	let timer = newTimer(w.b, record: first, ms: 1)
+	let nothing = w.b.konst(0)
+	let watch = watchOf(w.b, mask: ir.wordOfBits(signalBit(windowsConsoleSignal)), record: nothing)
+	w.b.sleep(settles)
+	w.passes(p, work: Work.timer, count: manyPasses)
+	w.passes(p, work: Work.interruptWatch, count: manyPasses)
+	var again = postedMessage(p, name: "again", convs: convs1(ast.Convention.convMutates))
+	again.write("fired ")
+	let second = postedFor(w.b, body: again.idle(), handle: w.handle, captures: ir.RegList.create(0))
+	let soon = w.b.konst(1)
+	var args = regs3(timer, b: soon, c: nothing)
+	args.push(second)
+	_ = w.b.runtime(ir.Rt.rtTimerRearm, kind: ir.IrKind.kindScalar, args: args)
+	waitsNext(w.b, watch: watch, ms: settles)
+	_ = w.b.runtime(ir.Rt.rtTimerCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(timer))
+	cancelsWatch(w.b, watch: watch)
+	let out = w.run(p, sweeping: Sweeping.whenDue)
+	expectClean("kept", out: out, exit: 0)
+	if out.stdout != "fired 0 " or out.sweeps < sweepsHeld then panic("the timer and the watch say '{out.stdout}' after {out.sweeps} sweeps")
+end 'a spent timer and an idle interrupt watch are kept until their owner ends them'
+
+// comesAndGoes is a function that spawns a service, sends it a message, ends it and waits for its end, so that a coroutine of it
+// makes and finishes a row of most tables, and its thread's clock passes to others and back.
+function comesAndGoes(mutates p ast.Project) returns ir.IrFunction
+	var f = Fn.new(p, name: "comesAndGoes", convs: ir.convs0())
+	let s = f.boxedSlot()
+	let handle = f.service(1)
+	f.send(plainMessage(p, name: "sent"), handle: handle, captures: ir.RegList.create(0))
+	shutDown(p, b: f, handle: handle)
+	return f.endWith(s)
+end 'comesAndGoes'
+
+// manyComeAndGo has b run body as a coroutine count times, one after another, each awaited.
+function manyComeAndGo(mutates b Fn, body ast.FuncID, count ir.Word)
+	let loop = Loop.start(b, count: count)
+	let promise = startAsync(b, target: body, args: ir.RegList.create(0))
+	awaitPromise(b, promise: promise)
+	loop.goesOn(b)
+end 'manyComeAndGo'
+
+// requireRowsTaken holds a run of so many passes to have taken the rows of the threads and of the racers again.
+function requireRowsTaken(label String, out Outcome, passes Count)
+	for kind in [RowKind.threads, RowKind.racers] 'tables'
+		if tableRowsOf(out, kind: kind) >= passes then panic("{label}: {tableRowsOf(out, kind: kind)} rows of {kind.name} after {passes} passes, so none was taken again")
+	end 'tables'
+end 'requireRowsTaken'
+
+// fewerPasses are enough for a run to take again the rows of all that comes and goes in a pass (comesAndGoes).
+let fewerPasses = 1000 as ir.Word
+
+// longFinishedRun is a run of a crossing whose coroutine finished long before main reads, the rows of many others taken again since.
+function longFinishedRun(label String, crossing Crossing, flaw Flaw) returns Outcome
+	let out = crossingRun(crossing, flaw: flaw, seed: 0, between: fewerPasses)
+	requireWhole(label, out: out)
+	requireRowsTaken(label, out: out, passes: fewerPasses as Count)
+	return out
+end 'longFinishedRun'
+
+test 'a race with a thread that finished before many others is reported after their rows were taken again'
+	for crossing in crossings 'crossings'
+		for flaw in [Flaw.writesAfter, Flaw.readsBefore] 'flaws'
+			let label = "{crossing.name}, {flaw.name}"
+			let out = longFinishedRun(label, crossing: crossing, flaw: flaw)
+			for fragment in ["reads slot s0 of main", "which writer (coroutine) wrote"] 'fragments'
+				expectOracle(label, out: out, oracle: Oracle.dataRace, fragment: fragment)
+			end 'fragments'
+		end 'flaws'
+	end 'crossings'
+end 'a race with a thread that finished before many others is reported after their rows were taken again'
+
+test 'what a thread that finished before many others passed on orders what came before it after their rows were taken again'
+	for crossing in crossings 'crossings'
+		for failure in longFinishedRun(crossing.name, crossing: crossing, flaw: Flaw.none).oracleFailures 'failures'
+			if failure.oracle == Oracle.dataRace then panic("{crossing.name}: {failure.found}")
+		end 'failures'
+	end 'crossings'
+end 'what a thread that finished before many others passed on orders what came before it after their rows were taken again'
+
+// forksAndReplies is a message that gives its reply while a coroutine that it started, of the function body, has still to be
+// awaited, so that who takes the reply has the clock of its thread, which nothing joins.
+function forksAndReplies(mutates p ast.Project, body ast.FuncID) returns ir.IrFunction
+	var b = message(p, name: "forks", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let reply = b.param(1, kind: ir.IrKind.kindManaged)
+	let promise = startAsync(b, target: body, args: ir.RegList.create(0))
+	givesZero(b, reply: reply)
+	awaitPromise(b, promise: promise)
+	return b.idle()
+end 'forksAndReplies'
+
+// OpenFamily is a program being built whose main lends a slot of its own, and whose family never closes: a coroutine of main's sleeps
+// to the end, which main awaits with waited as it ends.
+type OpenFamily
+	var b as Fn
+	var slot as Count
+	var lent as ir.Reg
+	var waited as ir.RegList
+	var others as ir.IrFunctionList
+	var writer as ast.FuncID
+
+	static function start(mutates p ast.Project) returns OpenFamily
+		let holder = sleeper(p, name: "holder", convs: ir.convs0(), before: "", ms: longWait, after: "")
+		let writer = lentWriter(p)
+		var b = Fn.main(p)
+		let (slot, lent) = lentSlot(b)
+		let held = startAsync(b, target: holder.decl, args: ir.RegList.create(0))
+		return OpenFamily{b: b, slot: slot, lent: lent, waited: ir.regs1(held), others: twoFunctions(holder, b: writer), writer: writer.decl}
+	end 'start'
+
+	function reads(mutates self)
+		_ = b.load(slot)
+	end 'reads'
+
+	// run ends the program and gives its run, which took the rows of what came and went in so many passes again.
+	function run(mutates self, p ast.Project, passes Count) returns Outcome
+		for promise in waited 'waited'
+			awaitPromise(b, promise: promise)
+		end 'waited'
+		let out = runOracles(p, main: b.idle(), others: others, seed: 0)
+		requireRowsTaken("an open family", out: out, passes: passes)
+		return out
+	end 'run'
+end 'OpenFamily'
+
+// takenRacerRun is a run of an open family. In each of many passes main joins a
+// coroutine, and has the clock of a thread that nothing joins (forksAndReplies). A coroutine started after them, once others have
+// taken as many ids as earlier says, has the id of one of those, and writes a slot of main's, which main reads before it awaits it,
+// or after.
+function takenRacerRun(beforeAwait bool, earlier Count) returns Outcome
+	var p = ir.irProject()
+	let started = idleFunction(p, name: "started", convs: ir.convs0())
+	var family = OpenFamily.start(p)
+	family.others.push(started.clone())
+	let handle = family.b.service(1)
+	let loop = Loop.start(family.b, count: manyPasses)
+	let promise = startAsync(family.b, target: started.decl, args: ir.RegList.create(0))
+	awaitPromise(family.b, promise: promise)
+	awaitsReply(family.b, get: forksAndReplies(p, body: started.decl), handle: handle)
+	loop.goesOn(family.b)
+	for _ in 0 upto earlier 'earlier'
+		let other = startAsync(family.b, target: started.decl, args: ir.RegList.create(0))
+		family.waited.push(other)
+	end 'earlier'
+	let written = startAsync(family.b, target: family.writer, args: ir.regs1(family.lent))
+	family.b.sleep(settles)
+	if beforeAwait then family.reads()
+	awaitPromise(family.b, promise: written)
+	if not beforeAwait then family.reads()
+	shutDown(p, b: family.b, handle: handle)
+	return family.run(p, passes: manyPasses as Count)
+end 'takenRacerRun'
+
+// idsOfPass is more than the ids of racers that a pass of takenRacerRun takes, so that one of as many runs gives the writer the id
+// of a thread of each kind.
+let idsOfPass = 5 as Count
+
+test 'a thread that takes the row of one that finished is ordered by nothing that the finished one did'
+	for earlier in 0 upto idsOfPass 'ids'
+		expectOracle("{earlier} earlier, before the await", out: takenRacerRun(true, earlier: earlier), oracle: Oracle.dataRace, fragment: "reads slot s0 of main")
+		expectRaceFree("{earlier} earlier, after the await", out: takenRacerRun(false, earlier: earlier))
+	end 'ids'
+end 'a thread that takes the row of one that finished is ordered by nothing that the finished one did'
+
+// The racer old releases a point, which the racer reader acquires, and is given back once root has joined it. The racer that takes
+// its id writes a place, which reader then reads.
+test 'the clock of a racer leaves what the others and the points have of it before another has its id'
+	var race = Race.new()
+	let root = race.pool.take()
+	let reader = race.pool.take()
+	let old = race.pool.take()
+	for id in 1 upto race.pool.count() 'racers'
+		race.racers.push(Racer.nobody)
+	end 'racers'
+	race.clocks.fork(root, k: reader)
+	race.clocks.fork(root, k: old)
+	var has = Known.none()
+	race.clocks.release(old, into: has)
+	race.clocks.acquire(reader, from: has)
+	let point = pointKey(PointKind.turn, id: 1)
+	race.putPoint(point, has: has)
+	race.clocks.join(root, k: old)
+	var named = BoolList.filled(race.pool.count(), value: true)
+	table.setItemAt(named, at: old, value: false)
+	race.giveBack(named, poisoning: false)
+	let taken = race.pool.take()
+	if taken != old then panic("the racer {taken} has the id of none, and not {old}")
+	race.clocks.fork(root, k: taken)
+	if race.clocks.ordered(taken, c: race.clocks.now(taken), t: reader) then panic("the reader has what a racer did that took the id of one that it had the clock of")
+	if race.takePoint(point).of(taken) != 0 then panic("a point has the clock of a racer that took the id of one that released it")
+	if race.clocks.joinerOf(taken) != 0 then panic("a racer is joined before it ends")
+end 'the clock of a racer leaves what the others and the points have of it before another has its id'
+
+// starting is a function that starts body as a coroutine with the address it is given and awaits it, and then sleeps for ms, where
+// that is not 0. Once it has returned no register names the coroutine's promise.
+function starting(mutates p ast.Project, name String, body ast.FuncID, ms ir.Word) returns ir.IrFunction
+	var (f, place) = oneParam(p, name: name, conv: ast.Convention.convMutates, kind: ir.IrKind.kindScalar)
+	let promise = startAsync(f, target: body, args: ir.regs1(place))
+	awaitPromise(f, promise: promise)
+	if ms > 0 then f.sleep(ms)
+	return f.idle()
+end 'starting'
+
+// joinedByAnotherRun is a run of an open family in which a coroutine of main's, the middle, calls a function that awaits a coroutine
+// of its own, which writes main's slot. Many come and go, and main reads the slot: before it awaits the middle, which sleeps
+// meanwhile, or after.
+function joinedByAnotherRun(beforeAwait bool) returns Outcome
+	var p = ir.irProject()
+	var family = OpenFamily.start(p)
+	let passing = comesAndGoes(p)
+	let caller = starting(p, name: "caller", body: family.writer, ms: 0)
+	var (middle, place) = oneParam(p, name: "middle", conv: ast.Convention.convMutates, kind: ir.IrKind.kindScalar)
+	middle.call(caller.decl, args: ir.regs1(place))
+	if beforeAwait then middle.sleep(settles)
+	let middleFn = middle.idle()
+	let outer = starting(p, name: "outer", body: middleFn.decl, ms: 0)
+	family.others.append(twoFunctions(passing, b: caller))
+	family.others.append(twoFunctions(middleFn, b: outer))
+	if beforeAwait 'startsMiddle'
+		let started = startAsync(family.b, target: middleFn.decl, args: ir.regs1(family.lent))
+		family.waited.push(started)
+	end 'startsMiddle' else 'awaitsMiddle'
+		family.b.call(outer.decl, args: ir.regs1(family.lent))
+	end 'awaitsMiddle'
+	family.b.sleep(1)
+	manyComeAndGo(family.b, body: passing.decl, count: fewerPasses)
+	family.reads()
+	return family.run(p, passes: fewerPasses as Count)
+end 'joinedByAnotherRun'
+
+test 'what a thread did is ordered by the joins of those that joined it, long after they finished'
+	expectOracle("before the await", out: joinedByAnotherRun(true), oracle: Oracle.dataRace, fragment: "which writer (coroutine) wrote")
+	expectRaceFree("after the await", out: joinedByAnotherRun(false))
+end 'what a thread did is ordered by the joins of those that joined it, long after they finished'
+
+// Each message of the service has its coroutine write one place of the state, which the last one's thread wrote. The messages are
+// of families of their own, so a thread that took the id of the last message's would race with what its coroutine wrote.
+test 'a message whose thread takes the row of an earlier one is of a family of its own'
+	var p = ir.irProject()
+	let writer = lentWriter(p)
+	var m = message(p, name: "writes", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let state = m.param(0, kind: ir.IrKind.kindScalar)
+	let reply = m.param(1, kind: ir.IrKind.kindManaged)
+	let box = m.loadAt(state, kind: ir.IrKind.kindManaged)
+	let place = firstWordAddress(m, obj: box)
+	let promise = startAsync(m, target: writer.decl, args: ir.regs1(place))
+	awaitPromise(m, promise: promise)
+	givesZero(m, reply: reply)
+	var b = Fn.main(p)
+	let handle = b.service(1)
+	let loop = Loop.start(b, count: manyPasses)
+	awaitsReply(b, get: m.idle(), handle: handle)
+	loop.goesOn(b)
+	shutDown(p, b: b, handle: handle)
+	let out = runOracles(p, main: b.idle(), others: others1(writer), seed: 0)
+	expectRaceFree("one place", out: out)
+	requireRowsTaken("one place", out: out, passes: manyPasses as Count)
+end 'a message whose thread takes the row of an earlier one is of a family of its own'
+
+// lostRun is a run in which a coroutine sends a message whose handler never starts, and passes others come and go after it has
+// finished.
+function lostRun(passes ir.Word) returns Outcome
+	var p = ir.irProject()
+	let passing = comesAndGoes(p)
+	var teller = Fn.new(p, name: "teller", convs: convs1(ast.Convention.convLet))
+	let told = teller.param(0, kind: ir.IrKind.kindScalar)
+	teller.send(idleFunction(p, name: "never", convs: convs1(ast.Convention.convMutates)), handle: told, captures: ir.RegList.create(0))
+	let tellerFn = teller.idle()
+	let telling = starting(p, name: "telling", body: tellerFn.decl, ms: 1)
+	var b = Fn.main(p)
+	let handle = b.service(1)
+	b.call(telling.decl, args: ir.regs1(handle))
+	manyComeAndGo(b, body: passing.decl, count: passes)
+	return runOracles(p, main: b.idle(), others: ir.IrFunctionList from [passing, tellerFn, telling], seed: 0)
+end 'lostRun'
+
+test 'a message that was lost before the rows of its sender and its thread were taken again is reported as it was'
+	let before = lostRun(1)
+	let after = lostRun(fewerPasses)
+	requireRowsTaken("lost", out: after, passes: fewerPasses as Count)
+	expectOracle("lost", out: before, oracle: Oracle.exactlyOnce, fragment: "message 1 of the task teller (coroutine) to service#")
+	table.assertEqStr(oracleFailuresText(after.oracleFailures), expected: oracleFailuresText(before.oracleFailures), label: "a lost message")
+end 'a message that was lost before the rows of its sender and its thread were taken again is reported as it was'
+
+// Sending is a run of main's thread alone, which a test sweeps where it says.
+type Sending
+	var vm as Vm
+
+	static function start() returns Sending
+		var vm = vmOfSeed(0)
+		let main = vm.addThread(Thread.new(0, behaviour: 0))
+		vm.cur = main
+		return Sending{vm: vm}
+	end 'start'
+
+	function service(mutates self) returns Count
+		let svc = vm.h.newSharedBox(kindService, site: reclaimSite)
+		_ = tableService(vm, svc: svc)
+		return svc
+	end 'service'
+
+	// ends completes the service, whose last drop has come.
+	function ends(mutates self, svc Count)
+		vm.h.sharedAt(vm.h.oDataAt(svc)).released = true
+		completed(vm, svc: svc)
+	end 'ends'
+
+	function bound(svc Count) returns Count
+		let stated = queueBound(vm.deliveries, svc: svc, turn: 1)
+		return stated.unwrap() if stated.isSome() else 0
+	end 'bound'
+end 'Sending'
+
+test 'the pair of a sender that may send again and the one sender of a queue that is not judged are kept'
+	var s = Sending.start()
+	let main = taskSender(s.vm.cur)
+	let relay = s.service()
+	let consumer = s.service()
+	let fed = pairOf(s.vm, from: main, to: relay)
+	let brief = s.vm.addThread(Thread.new(0, behaviour: 0))
+	let b = s.vm.behaviours.add(0, svc: relay, order: 0)
+	table.setItemAt(s.vm.behaviours.started, at: b, value: true)
+	let relayed = pairOf(s.vm, from: serviceSender(relay), to: consumer)
+	_ = s.vm.deliveries.send(relayed, from: b)
+	sweep(s.vm)
+	if pairOf(s.vm, from: main, to: relay) != fed or s.vm.deliveries.byAt(relayed) != 0 then panic("a pair that goes on is given back, or names a behaviour that was")
+	let consumed = s.bound(consumer)
+	s.ends(relay)
+	sweep(s.vm)
+	if s.vm.deliveries.pool.has(fed) or s.bound(consumer) != consumed or consumed == 0 then panic("a consumer whose relay ended has the bound {s.bound(consumer)}, and had {consumed}")
+	_ = pairOf(s.vm, from: taskSender(brief), to: consumer)
+	finishThread(s.vm, t: brief)
+	sweep(s.vm)
+	if s.vm.threadPool.has(brief) or s.vm.deliveries.trafficOf(consumer).senders != 2 then panic("a task that finished is kept for the pair of its messages, or is no sender any more")
+	s.ends(consumer)
+	sweep(s.vm)
+	if not s.vm.h.isReclaimed(relay) or not s.vm.h.isReclaimed(consumer) or s.vm.deliveries.traffic.count() != 0 then panic("what a judged queue was asked about is kept")
+end 'the pair of a sender that may send again and the one sender of a queue that is not judged are kept'
+
+test 'a queue is settled where no bound that its service may come to have is below what it held'
+	var d = Deliveries.new()
+	let turn = 1 as Count
+	_ = d.pairOf(taskSender(1), to: 7)
+	for (most, settled) in [(turn + 1, true), (turn + 2, false)] 'leaf'
+		if settledQueue(d, svc: 7, turn: turn, most: most, room: 0) != settled then panic("a leaf of one task that held {most}")
+	end 'leaf'
+	if not settledQueue(d, svc: 7, turn: turn, most: turn + 2, room: 1) then panic("a leaf with a pending word")
+	// Service 8 sends to 9 and no message has come to it: one task that sends to it makes it a relay.
+	_ = d.pairOf(serviceSender(8), to: 9)
+	for (most, settled) in [(consumerBound(turn), true), (table.successor(consumerBound(turn)), false)] 'consumer'
+		if queueBound(d, svc: 9, turn: turn).isSome() then panic("the consumer of no relay has a bound")
+		if settledQueue(d, svc: 9, turn: turn, most: most, room: 0) != settled then panic("a consumer that held {most} of a service that may become a relay")
+	end 'consumer'
+	_ = d.pairOf(serviceSender(7), to: 8)
+	if not settledQueue(d, svc: 9, turn: turn, most: table.successor(consumerBound(turn)), room: 0) then panic("the consumer of a service that no task alone sends to has no bound")
+end 'a queue is settled where no bound that its service may come to have is below what it held'
+
+// staleHandleRun is a run that ends a service, which places messages came to at once besides the one that ran, then spawns and ends
+// count services, one after another, and then lasting ones that go on together, more than there are rows to take again, and asks each
+// entry that takes a handle what it says of the first one's. It writes the answers, and how many of the services that go on have
+// the row of the first, which it asks for a reply before it ends them all.
+function staleHandleRun(places Count, count ir.Word, lasting ir.Word) returns Outcome
+	var p = ir.irProject()
+	let ender = endsService(p, places: places)
+	var b = Fn.main(p)
+	let into = b.alloc(1)
+	b.call(ender.decl, args: ir.regs1(into))
+	let stale = numberAt(b, obj: into, offset: 0)
+	let ending = Loop.start(b, count: count)
+	let brief = b.service(1)
+	shutDown(p, b: b, handle: brief)
+	ending.goesOn(b)
+	let handles = b.newArray()
+	let making = Loop.start(b, count: lasting)
+	let made = b.service(1)
+	b.insertFront(handles, v: made)
+	making.goesOn(b)
+	asksStaleHandle(p, b: b, handle: stale)
+	let taken = b.slot(ir.IrKind.kindScalar)
+	let zero = b.konst(0)
+	b.store(taken, v: zero)
+	let rowMask = b.konst((handleGenerationUnit - 1) as ir.Word)
+	let row = b.binary(ir.BinOp.binAnd, left: stale, right: rowMask, fail: ir.noBlock)
+	let asking = Loop.start(b, count: lasting)
+	let handle = b.elemLoad(handles, index: asking.passed, filled: false)
+	let its = b.binary(ir.BinOp.binAnd, left: handle, right: rowMask, fail: ir.noBlock)
+	let (same, after) = branchOn(b, op: ir.CmpOp.cmpEq, left: its, right: row)
+	b.cur = same
+	awaitsReply(b, get: giver(p, name: "get"), handle: handle)
+	let seen = b.load(taken)
+	let one = b.konst(1)
+	let more = b.binary(ir.BinOp.binAdd, left: seen, right: one, fail: ir.noBlock)
+	b.store(taken, v: more)
+	goOn(b, after: after)
+	shutDown(p, b: b, handle: handle)
+	asking.goesOn(b)
+	b.write("taken ")
+	let found = b.load(taken)
+	b.writeNumber(found)
+	b.drop(handles)
+	b.drop(into)
+	return runSweeping(p, main: b.idle(), others: others1(ender), sweeping: Sweeping.whenDue)
+end 'staleHandleRun'
+
+// endsService is a function that leaves in the box it is given the handle of a service that has ended, whose record no register
+// names once it has returned.
+function endsService(mutates p ast.Project, places Count) returns ir.IrFunction
+	var b = Fn.new(p, name: "ends", convs: convs1(ast.Convention.convLet))
+	let into = b.param(0, kind: ir.IrKind.kindManaged)
+	let handle = b.service(1)
+	b.send(sleeper(p, name: "sleeps", convs: convs1(ast.Convention.convMutates), before: "", ms: 1, after: ""), handle: handle, captures: ir.RegList.create(0))
+	for _ in 0 upto places 'messages'
+		b.send(plainMessage(p, name: "sent"), handle: handle, captures: ir.RegList.create(0))
+	end 'messages'
+	shutDown(p, b: b, handle: handle)
+	b.storeField(into, src: handle)
+	return b.idle()
+end 'endsService'
+
+// asksStaleHandle writes what each entry that is given a handle answers for that of a service that has ended: a send and a send that
+// asks a policy are refused, a shutdown and a stop at once close nothing, a stop is told as asked for, a watch of its stop is given
+// at once, a posted message is dropped unhandled, and the messages it holds, and the most that it held, are read of what it left.
+function asksStaleHandle(mutates p ast.Project, mutates b Fn, handle ir.Reg)
+	let zero = b.konst(0)
+	for symbol in [ir.Rt.rtServiceReserve, ir.Rt.rtServiceTryReserve, ir.Rt.rtServiceShutdown, ir.Rt.rtServiceStopNow, ir.Rt.rtServiceIsStopRequested, ir.Rt.rtServiceQueued, ir.Rt.rtServiceMostQueued] 'entries'
+		let answer = b.runtime(symbol, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+		b.write("{ir.rtText(symbol)} ")
+		b.writeAnswer(answer)
+	end 'entries'
+	let pending = b.runtime(ir.Rt.rtServicePendingHeld, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: zero))
+	b.write("pending ")
+	b.writeAnswer(pending)
+	let watch = watchEnd(b, handle: handle)
+	let given = b.runtime(ir.Rt.rtAsyncComplete, kind: ir.IrKind.kindScalar, args: ir.regs1(watch))
+	awaitPromise(b, promise: watch)
+	b.write("watch ")
+	b.writeAnswer(given)
+	let record = postedBox(b, body: told(p), handle: handle)
+	_ = newTimer(b, record: record, ms: 1)
+	b.sleep(settles)
+end 'asksStaleHandle'
+
+test 'a handle whose service ended says what it said before another service took the row'
+	let before = staleHandleRun(0, count: 0, lasting: 0)
+	let after = staleHandleRun(0, count: manyPasses, lasting: 2 * manyPasses)
+	expectClean("before", out: before, exit: 0)
+	expectClean("after", out: after, exit: 0)
+	if not after.stdout.endsWith("taken 1") then panic("no service took the row: {after.stdout}")
+	table.assertEqStr(after.stdout.replace("taken 1", with: "taken 0"), expected: before.stdout, label: "a stale handle")
+end 'a handle whose service ended says what it said before another service took the row'
+
+// A service that slowed a sender left the most messages it held, which its handle reads for as long as something holds that, so no
+// other service has its row meanwhile.
+test 'a handle whose service slowed a sender reads the most messages it held whatever comes after'
+	let slowing = turnLimits + 1
+	let before = staleHandleRun(slowing, count: 0, lasting: 0)
+	let after = staleHandleRun(slowing, count: manyPasses, lasting: 2 * manyPasses)
+	expectClean("after", out: after, exit: 0)
+	if before.stdout.contains("rt.service.mostQueued 0 ") then panic("no sender was slowed: {before.stdout}")
+	if tableRowsOf(after, kind: RowKind.services) >= (3 * manyPasses) as Count then panic("no row of a service was taken again")
+	table.assertEqStr(after.stdout, expected: before.stdout, label: "a stale handle")
+end 'a handle whose service slowed a sender reads the most messages it held whatever comes after'
+
+test 'a row of the service table is retired once its generation is the last'
+	var services = ServiceTable.new()
+	let row = services.add(1)
+	let first = services.handleAt(row)
+	services.complete(row)
+	services.giveBack(row, poisoning: false)
+	if services.named(first) != 0 then panic("a handle names what was given back")
+	if services.add(2) != row or services.handleAt(row) == first then panic("the row is not taken again, or its next service has the handle of the last")
+	if services.named(first) != 0 then panic("a handle of an ended service names the row's next")
+	table.setItemAt(services.generations, at: row, value: lastGeneration - 1)
+	let last = services.handleAt(row)
+	services.complete(row)
+	services.giveBack(row, poisoning: false)
+	if services.add(3) == row then panic("a row whose generation is the last is taken again")
+	if services.named(last) != 0 then panic("the last handle of a retired row names a service")
+end 'a row of the service table is retired once its generation is the last'
