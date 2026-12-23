@@ -595,11 +595,20 @@ let boxValueWord = (ir.ifaceValueOffset / wordBytes) as Count
 // copy where the table does.
 function setBoxTable(mutates vm Vm, o Count, t ir.WitnessTable)
 	let index = try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
-	vm.h.cellWords.set(vm.h.field(o, i: boxTableWord), n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0, lent: false)
+	let c = vm.h.field(o, i: boxTableWord)
+	raceCell(vm, c: c, write: true)
+	vm.h.cellWords.set(c, n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0, lent: false)
 	vm.h.setType(o, m: try vm.prog.tableMaps.get(index) otherwise panic("Program.tableMaps: an index past the end"))
 	let copies = try vm.prog.tableCopies.get(index) otherwise panic("Program.tableCopies: an index past the end")
 	try vm.h.oTrapsCopy.set(o, value: not copies) otherwise panic("Heap.oTrapsCopy: an index past the end")
 end 'setBoxTable'
+
+// readBoxTable is the index of the table that the box o of an interface value names.
+function readBoxTable(mutates vm Vm, o Count) returns Count
+	let c = vm.h.field(o, i: boxTableWord)
+	raceCell(vm, c: c, write: false)
+	return try vm.h.cellWords.nAt(c) as Count otherwise panic("interp: an interface value with no table")
+end 'readBoxTable'
 
 // execBox makes an interface value on the heap, which owns the value: it must be in flight, or a scalar.
 function execBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -625,6 +634,7 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	setBoxTable(vm, o: o, t: ir.frameBoxTable(f, x: x))
 	let c = vm.h.field(o, i: boxValueWord)
 	try requireWrites(vm, f: f, src: src, c: c, what: "a value that an interface value borrows")
+	raceCell(vm, c: c, write: true)
 	copyFromReg(vm, c: c, src: src)
 	vm.setRef(x.dst, o: o)
 end 'execFrameBox'
@@ -658,7 +668,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let start = ir.callWitnessArgsStart(x)
 	let count = ir.callWitnessArgsCount(x)
 	let o = try live(vm, o: vm.ref(f.argAt(start)), what: "a call through an interface value")
-	let index = try vm.h.cellWords.nAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
+	let index = readBoxTable(vm, o: o)
 	let callee = try vm.prog.tableMethodAt(index).get(ir.callWitnessSlot(x)) otherwise panic("tableMethodAt: index out of range")
 	var c = vm.h.field(o, i: boxValueWord)
 	let conv = ir.callWitnessRecv(x)
@@ -673,6 +683,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	requireCallOwnership(vm, f: f, x: x, callee: callee, start: start, from: 1 as Count, unpassed: 0 as Count, count: count)
 	clearArguments(vm)
 	try requirePlaceHeld(vm, c: c, what: "a call through an interface value")
+	raceCell(vm, c: c, write: conv == ir.ReceiverConv.receiverMoved)
 	vm.argN.push(vm.h.cellWords.nAt(c))
 	vm.argR.push(vm.h.cellWords.rAt(c))
 	if conv == ir.ReceiverConv.receiverMoved 'moved'
@@ -691,7 +702,7 @@ end 'execCallWitness'
 // execIsType tests the type of the value an interface value holds, which its table names.
 function execIsType(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try live(vm, o: vm.ref(ir.isTypeSrc(x)), what: "a cast of an interface value")
-	let index = try vm.h.cellWords.nAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
+	let index = readBoxTable(vm, o: o)
 	if vm.prog.tableTypeAt(index) == vm.prog.typeWordAt(ir.isTypeTy(f, x: x)) 'same'
 		vm.setNum(x.dst, n: 1)
 	end 'same' else 'other'

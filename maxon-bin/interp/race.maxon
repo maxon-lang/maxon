@@ -5,6 +5,14 @@
 // different racers, one of them a write, that nothing orders is a failure, which the run makes an internal error
 // naming the place, the two racers and the seed.
 //
+// A whole read is a native read of many elements at once: of an array's elements, a byte array's bytes or a box's words. Every
+// one takes its contents through the door (readBytes, readCells and readBox), which a new entry that reads contents uses too:
+// it records a read of the array's structure and one span of what was read (racespans.maxon), and nothing for each element. A
+// write of an element is held to the spans that cover its index, and marks its racer as a writer of the object, which a whole
+// read looks for: only where a writer is unordered with it does it ask the last write of each cell of its span. A change of an
+// array's structure forgets its spans, since each whole read read the structure too, and keeps its writers, since a write
+// through an address that was lent did not.
+//
 // A racer (Racer) is what the oracle holds accesses apart by: a thread for its whole life, or a chunk of a parallel loop,
 // which its worker is while it runs it, so that the chunks one worker takes in turn are as unordered as the chunks of two.
 // The clocks and the histories are by racer, and know no thread.
@@ -301,13 +309,7 @@ type Shadow
 			otherWrote = true
 			return w
 		end 'writeRaces'
-		let r = try reads.get(at) otherwise panic("reads: index out of range")
-		let listed = r != 0 and (try readsT.get(r) otherwise panic("readsT: index out of range")).count() > 0
-		if listed and clocks.familyOf(try readsT.get(r).get(0) otherwise panic("readsT: index out of range")) != f 'otherReaders'
-			self.clearReads(at)
-		end 'otherReaders' else if not listed and (try readT.get(at) otherwise panic("readT: index out of range")) != 0 and clocks.familyOf(try readT.get(at) otherwise panic("readT: index out of range")) != f 'otherReader'
-			try readT.set(at, value: 0) otherwise panic("readT: index out of range")
-		end 'otherReader'
+		self.dropOtherReads(at, f: f, clocks: clocks)
 		if write 'write'
 			let raced = self.readRacing(at, t: t, clocks: clocks)
 			if raced != 0 'races'
@@ -322,6 +324,33 @@ type Shadow
 		self.addRead(at, t: t, now: now, clocks: clocks)
 		return 0
 	end 'access'
+
+	// dropOtherReads forgets the reads of a place since its last write where they are of another family than f.
+	function dropOtherReads(mutates self, at Count, f Count, clocks Clocks)
+		let r = try reads.get(at) otherwise panic("reads: index out of range")
+		if r != 0 and (try readsT.get(r) otherwise panic("readsT: index out of range")).count() > 0 'list'
+			if clocks.familyOf(try readsT.get(r).get(0) otherwise panic("readsT: index out of range")) != f then self.clearReads(at)
+			return
+		end 'list'
+		let u = try readT.get(at) otherwise panic("readT: index out of range")
+		if u != 0 and clocks.familyOf(u) != f then try readT.set(at, value: 0) otherwise panic("readT: index out of range")
+	end 'dropOtherReads'
+
+	// hasUnorderedRead is whether a read since the last write, of t's family, is unordered with what t does now.
+	function hasUnorderedRead(mutates self, at Count, t Count, clocks Clocks) returns bool
+		if at >= writeT.count() then return false
+		self.dropOtherReads(at, f: clocks.familyOf(t), clocks: clocks)
+		return self.readRacing(at, t: t, clocks: clocks) != 0
+	end 'hasUnorderedRead'
+
+	// unorderedWriter is the racer of the last write of a place, of t's family, that what t does now is unordered with.
+	function unorderedWriter(at Count, t Count, clocks Clocks) returns Option with Count
+		if at >= writeT.count() then return Option.none
+		let w = writeT.get(at)
+		if w == 0 or clocks.familyOf(w) != clocks.familyOf(t) then return Option.none
+		if clocks.ordered(w, c: try writeC.get(at) otherwise panic("writeC: index out of range"), t: t) then return Option.none
+		return Option.some(w)
+	end 'unorderedWriter'
 
 	// readRacing is a read since the last write that the write of t now is unordered with, or 0.
 	function readRacing(at Count, t Count, clocks Clocks) returns Count
@@ -392,7 +421,8 @@ let noRacer = 0 as Count
 
 // Race is the oracle's state: enabled for a run that asks for the oracle, on once such a run has forked a racer, the clocks,
 // what each point that a racer released has of them, by its pointKey, the history of cells and of objects (the structure of an
-// array), by promise row whether it is a fork that has not been joined, the racers by their ids, the id each thread is now,
+// array), the spans of the whole reads of objects and, as reads in a history by object, the racers that wrote an element of
+// each, by promise row whether it is a fork that has not been joined, the racers by their ids, the id each thread is now,
 // and the id of the first chunk of each loop's job, which the ids of its other chunks follow.
 type Race
 	var enabled as bool
@@ -402,13 +432,15 @@ type Race
 	var points as table.IntMap with Known
 	var cells as Shadow
 	var objects as Shadow
+	var spans as ReadSpans
+	var writers as Shadow
 	var forked as BoolList
 	var racers as Racers
 	var current as project.CountList
 	var firstChunks as table.IntMap with Count
 
 	static function new() returns Race
-		var race = Race{enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), forked: BoolList.create(0), racers: Racers.create(0), current: project.CountList.create(0), firstChunks: table.IntMap.new()}
+		var race = Race{enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), spans: ReadSpans.new(), writers: Shadow.new(), forked: BoolList.create(0), racers: Racers.create(0), current: project.CountList.create(0), firstChunks: table.IntMap.new()}
 		race.racers.push(Racer.nobody)
 		return race
 	end 'new'
@@ -492,7 +524,8 @@ function raceForkChunks(mutates vm Vm, job Count, chunks Count)
 end 'raceForkChunks'
 
 // raceTakeChunk makes worker t the racer of the chunk of its loop that it takes, until it takes another. Its part, which the
-// runtime writes again for each chunk and the chunk writes its failed index in, starts its history again.
+// runtime writes again for each chunk and the chunk writes its failed index in, starts its history again, the whole reads of
+// it too.
 function raceTakeChunk(mutates vm Vm, t Count, chunk Count, part Count)
 	if not vm.race.on then return
 	let first = vm.race.firstChunkOf(vm.threadAt(t).job)
@@ -501,6 +534,8 @@ function raceTakeChunk(mutates vm Vm, t Count, chunk Count, part Count)
 		raceFresh(vm, c: vm.h.field(part, i: i))
 	end 'words'
 	vm.race.objects.clear(part)
+	vm.race.spans.clear(part)
+	vm.race.writers.clear(part)
 end 'raceTakeChunk'
 
 // raceJoin records that the thread that runs has what finished the promise of row, once: what the coroutine did, or what came
@@ -598,6 +633,8 @@ function raceRuns(mutates vm Vm) returns bool
 	return vm.race.clocks.active(racer)
 end 'raceRuns'
 
+// raceAccess is every access that the oracle records of a cell or of an array's structure, so no write of either can go by
+// without what a write does to the whole reads.
 function raceAccess(mutates vm Vm, at Count, onCells bool, write bool)
 	if not raceRuns(vm) then return
 	let t = racerOf(vm, t: vm.cur)
@@ -610,15 +647,124 @@ function raceAccess(mutates vm Vm, at Count, onCells bool, write bool)
 		other = vm.race.objects.access(at, t: t, write: write, clocks: vm.race.clocks)
 		otherWrote = vm.race.objects.otherWrote
 	end 'objects'
-	if other == 0 then return
+	if other != 0 'raced'
+		var place as String
+		if onCells 'cellPlace'
+			place = cellText(vm, c: at)
+		end 'cellPlace' else 'objectPlace'
+			place = "the structure of {objectText(vm, o: at)}"
+		end 'objectPlace'
+		raceFails(vm, t: t, write: write, place: place, other: other, otherWrote: otherWrote)
+		return
+	end 'raced'
+	if not write then return
+	if onCells 'element'
+		raceWritten(vm, c: at, t: t)
+	end 'element' else 'structure'
+		vm.race.spans.clear(at)
+	end 'structure'
+end 'raceAccess'
+
+// raceFails reports that the access of place by t races with the earlier one by other, after which the oracle records nothing.
+function raceFails(mutates vm Vm, t Count, write bool, consumes place String, other Count, otherWrote bool)
 	vm.race.failed = true
-	var place as String
-	if onCells 'cellPlace'
-		place = cellText(vm, c: at)
-	end 'cellPlace' else 'objectPlace'
-		place = "the structure of {objectText(vm, o: at)}"
-	end 'objectPlace'
 	let verb = "writes" if write else "reads"
 	let before = "wrote" if otherWrote else "read"
 	oracleFails(vm, oracle: Oracle.dataRace, found: "{describeRacer(vm, id: t)} {verb} {place} at {siteText(vm, site: vm.site())}, which {describeRacer(vm, id: other)} {before} with no fork, join, await, message or lock that orders them")
-end 'raceAccess'
+end 'raceFails'
+
+// raceWritten holds t's write of the cell c, where it is a part of an object, to the whole reads of that object, and marks t a
+// writer of it, which a later whole read looks for. An element that the array no longer holds is in none of them.
+function raceWritten(mutates vm Vm, c Count, t Count)
+	let o = vm.h.cellHolderAt(c)
+	if o == 0 then return
+	_ = vm.race.writers.access(o, t: t, write: false, clocks: vm.race.clocks)
+	if not vm.race.spans.holds(o) then return
+	let index = indexInHolder(vm, o: o, c: c)
+	if not index.isSome() then return
+	let reader = vm.race.spans.unorderedReader(o, index: index.unwrap(), t: t, clocks: vm.race.clocks)
+	if reader.isSome() then raceFails(vm, t: t, write: true, place: cellText(vm, c: c), other: reader.unwrap(), otherWrote: false)
+end 'raceWritten'
+
+// indexInHolder is the index of the element, byte or word that the cell c of the object o is. The index of an element of an
+// array is kept in its cell, which an insert or a remove leaves stale, so it counts only where the array holds that cell there,
+// and else every cell of the array is given its index again.
+function indexInHolder(mutates vm Vm, o Count, c Count) returns Option with Count
+	let kind = vm.h.oKindAt(o)
+	if kind == kindBytes then return Option.some(vm.h.cellIndexAt(c))
+	if kind == kindBox then return Option.some(try c - vm.h.oDataAt(o) otherwise panic("interp: a word before its box"))
+	if kind != kindArray then panic("interp: a whole read of {objectText(vm, o: o)}")
+	let data = vm.h.oDataAt(o)
+	if hintHolds(vm, data: data, c: c) then return Option.some(vm.h.cellIndexAt(c))
+	for i in 0 upto vm.h.elementCountAt(data) 'elements'
+		let held = try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range")
+		try vm.h.cellIndex.set(held, value: i) otherwise panic("Heap.cellIndex: an index past the end")
+	end 'elements'
+	if hintHolds(vm, data: data, c: c) then return Option.some(vm.h.cellIndexAt(c))
+	return Option.none
+end 'indexInHolder'
+
+// hintHolds is whether the element list data holds the cell c at the index that c keeps.
+function hintHolds(vm Vm, data Count, c Count) returns bool
+	let hint = vm.h.cellIndexAt(c)
+	return hint < vm.h.elementCountAt(data) and vm.h.onePlaceAt(data, i: hint) == c
+end 'hintHolds'
+
+// readBytes is a copy of count bytes of the byte array b from start, and records the whole read of them.
+function readBytes(mutates vm Vm, b Count, start Count, count Count) returns ByteArray
+	let data = vm.h.oDataAt(b)
+	let stop = recordWholeRead(vm, o: b, start: start, count: count, length: vm.h.byteCountAt(data))
+	return copiedBytes(vm.h.unwatchedBufferAt(data), start: start, stop: stop)
+end 'readBytes'
+
+// readCells is a copy of the places of count elements of the array a from start, and records the whole read of them.
+function readCells(mutates vm Vm, a Count, start Count, count Count) returns project.CountList
+	let data = vm.h.oDataAt(a)
+	let stop = recordWholeRead(vm, o: a, start: start, count: count, length: vm.h.elementCountAt(data))
+	return copiedCells(vm.h.unwatchedElementsAt(data), start: start, stop: stop)
+end 'readCells'
+
+// readBox records a whole read of all the words of the box o, whose cells its caller then reads.
+function readBox(mutates vm Vm, o Count)
+	let words = vm.h.oSizeAt(o)
+	_ = recordWholeRead(vm, o: o, start: 0, count: words, length: words)
+end 'readBox'
+
+// recordWholeRead records a read of count elements, bytes or words from start of the object o, which holds length of them, and
+// gives where the read stops. An array's structure is read however few elements are.
+function recordWholeRead(mutates vm Vm, o Count, start Count, count Count, length Count) returns Count
+	let stop = try start + count otherwise panic("interp: a span past memory")
+	if stop > length then panic("interp: a whole read outside {objectText(vm, o: o)}")
+	if not raceRuns(vm) then return stop
+	if vm.h.oKindAt(o) != kindBox then raceStructure(vm, o: o, write: false)
+	if vm.race.failed or count == 0 then return stop
+	let t = racerOf(vm, t: vm.cur)
+	if vm.race.writers.hasUnorderedRead(o, t: t, clocks: vm.race.clocks) then raceEarlierWrites(vm, o: o, start: start, stop: stop, t: t)
+	if not vm.race.failed then vm.race.spans.add(o, t: t, start: start, stop: stop, clocks: vm.race.clocks)
+	return stop
+end 'recordWholeRead'
+
+// raceEarlierWrites reports the first cell of a span of the object o whose last write nothing orders before t's read of it.
+function raceEarlierWrites(mutates vm Vm, o Count, start Count, stop Count, t Count)
+	for i in start upto stop 'elements'
+		let found = cellAt(vm, o: o, i: i)
+		if not found.isSome() then continue 'elements'
+		let cell = found.unwrap()
+		let writer = vm.race.cells.unorderedWriter(cell, t: t, clocks: vm.race.clocks)
+		if writer.isSome() 'raced'
+			raceFails(vm, t: t, write: false, place: cellText(vm, c: cell), other: writer.unwrap(), otherWrote: true)
+			return
+		end 'raced'
+	end 'elements'
+end 'raceEarlierWrites'
+
+// cellAt is the cell of the element, byte or word at index i of the object o, none for a byte that has none, of which no write
+// was recorded.
+function cellAt(vm Vm, o Count, i Count) returns Option with Count
+	let kind = vm.h.oKindAt(o)
+	if kind == kindBox then return Option.some(vm.h.field(o, i: i))
+	let data = vm.h.oDataAt(o)
+	if kind == kindArray then return Option.some(try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range"))
+	if kind != kindBytes then panic("interp: a whole read of {objectText(vm, o: o)}")
+	return madeByteCell(vm, data: data, i: i)
+end 'cellAt'

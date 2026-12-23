@@ -125,6 +125,112 @@ test 'an access from another family starts the place again'
 	expectRace("right writes a fresh place", got: s.access(place, t: right, write: true, clocks: c), want: 0)
 end 'an access from another family starts the place again'
 
+// An object that whole reads are made of, by handle.
+let readObject = 7 as Count
+
+function expectReader(label String, mutates spans ReadSpans, index Count, t Count, clocks Clocks, want Count)
+	let found = spans.unorderedReader(readObject, index: index, t: t, clocks: clocks)
+	var got = noRacer
+	if found.isSome() then got = found.unwrap()
+	if got != want then panic("{label}: index {index} has the unordered reader {got}, wanted {want}")
+end 'expectReader'
+
+// expectSpans holds the spans of readObject to a count of layers and of the spans of the first.
+function expectSpans(label String, spans ReadSpans, layers Count, first Count)
+	let held = spans.layersAt(spans.listAt(readObject))
+	let n = (try held.get(0) otherwise panic("{label}: no layer")).starts.count()
+	if held.count() != layers or n != first then panic("{label}: {held.count()} layers, the first of {n} spans, wanted {layers} and {first}")
+end 'expectSpans'
+
+// readLeaves records a read of readObject and holds the spans to what it leaves.
+function readLeaves(label String, mutates spans ReadSpans, t Count, start Count, stop Count, clocks Clocks, layers Count, first Count)
+	spans.add(readObject, t: t, start: start, stop: stop, clocks: clocks)
+	expectSpans(label, spans: spans, layers: layers, first: first)
+end 'readLeaves'
+
+// expectLooks holds one lookup to the spans that halving 4096 of them looks at, at most.
+function expectLooks(mutates spans ReadSpans, index Count, clocks Clocks, want Count)
+	let mostLooks = 13 as Count
+	let before = spans.looked
+	expectReader("one of many", spans: spans, index: index, t: right, clocks: clocks, want: want)
+	let looks = try spans.looked - before otherwise panic("the count of spans looked at fell")
+	if looks == 0 or looks > mostLooks then panic("the write of index {index} looked at {looks} spans")
+end 'expectLooks'
+
+test 'a write of one element looks at the logarithm of the spans a racer has'
+	let count = 4096 as Count
+	let c = forkedTwo()
+	var s = ReadSpans.new()
+	for i in 0 upto count 'spans'
+		s.add(readObject, t: left, start: i * 2, stop: i * 2 + 1, clocks: c)
+	end 'spans'
+	expectSpans("disjoint", spans: s, layers: 1, first: count)
+	for i in 0 upto count 'writes'
+		expectLooks(s, index: i * 2, clocks: c, want: left)
+		expectLooks(s, index: i * 2 + 1, clocks: c, want: noRacer)
+	end 'writes'
+end 'a write of one element looks at the logarithm of the spans a racer has'
+
+// The child has what left had read by the fork, and nothing left read after it.
+test 'a later read of a racer trims, splits and joins its earlier ones'
+	var c = forkedTwo()
+	var s = ReadSpans.new()
+	let child = 4 as Count
+	s.add(readObject, t: left, start: 0, stop: 10, clocks: c)
+	c.fork(left, k: child)
+	readLeaves("split", spans: s, t: left, start: 3, stop: 5, clocks: c, layers: 1, first: 3)
+	expectReader("before the fork", spans: s, index: 2, t: child, clocks: c, want: noRacer)
+	expectReader("after the fork", spans: s, index: 3, t: child, clocks: c, want: left)
+	expectReader("the end of the later", spans: s, index: 4, t: child, clocks: c, want: left)
+	expectReader("past the later", spans: s, index: 5, t: child, clocks: c, want: noRacer)
+	expectReader("past every span", spans: s, index: 10, t: right, clocks: c, want: noRacer)
+	readLeaves("touching of one clock", spans: s, t: left, start: 5, stop: 7, clocks: c, layers: 1, first: 3)
+	expectReader("joined", spans: s, index: 6, t: child, clocks: c, want: left)
+	readLeaves("trimmed", spans: s, t: left, start: 1, stop: 4, clocks: c, layers: 1, first: 3)
+	readLeaves("covered", spans: s, t: left, start: 0, stop: 10, clocks: c, layers: 1, first: 1)
+	expectReader("covered", spans: s, index: 0, t: child, clocks: c, want: left)
+end 'a later read of a racer trims, splits and joins its earlier ones'
+
+test 'a read stands for what it covers of a racer it comes after, and for the reads of another family'
+	var c = Clocks.new()
+	var s = ReadSpans.new()
+	c.fork(root, k: stranger)
+	c.fork(root, k: left)
+	s.add(readObject, t: left, start: 1, stop: 3, clocks: c)
+	c.join(root, k: left)
+	c.fork(root, k: right)
+	readLeaves("covered in part", spans: s, t: right, start: 2, stop: 3, clocks: c, layers: 1, first: 2)
+	expectReader("what is left", spans: s, index: 1, t: stranger, clocks: c, want: left)
+	expectReader("what is covered", spans: s, index: 2, t: stranger, clocks: c, want: right)
+	readLeaves("covered", spans: s, t: right, start: 0, stop: 4, clocks: c, layers: 1, first: 1)
+	readLeaves("unordered", spans: s, t: stranger, start: 0, stop: 4, clocks: c, layers: 2, first: 1)
+	expectReader("the other layer", spans: s, index: 3, t: right, clocks: c, want: stranger)
+	let other = 20 as Count
+	expectReader("another family's write", spans: s, index: 3, t: other, clocks: c, want: noRacer)
+	readLeaves("another family", spans: s, t: other, start: 0, stop: 9, clocks: c, layers: 2, first: 1)
+	expectReader("a write after another family's read", spans: s, index: 3, t: right, clocks: c, want: noRacer)
+end 'a read stands for what it covers of a racer it comes after, and for the reads of another family'
+
+// A coroutine runs all along, so the readers of the loops that ended are ordered before the caller's writes and not before its.
+test 'a write looks at the logarithm of the spans that loop after loop read'
+	let loops = 4096 as Count
+	let firstReader = 100 as Count
+	var c = Clocks.new()
+	var s = ReadSpans.new()
+	c.fork(root, k: right)
+	for i in 0 upto loops 'loops'
+		let reader = firstReader + i
+		c.fork(root, k: reader)
+		s.add(readObject, t: reader, start: i, stop: i + 1, clocks: c)
+		c.join(root, k: reader)
+	end 'loops'
+	expectSpans("one loop after another", spans: s, layers: 1, first: loops)
+	for i in 0 upto loops 'writes'
+		expectLooks(s, index: i, clocks: c, want: firstReader + i)
+		expectReader("the caller", spans: s, index: i, t: root, clocks: c, want: noRacer)
+	end 'writes'
+end 'a write looks at the logarithm of the spans that loop after loop read'
+
 // lentWriter writes 7 through the address it is lent.
 function lentWriter(mutates p ast.Project) returns ir.IrFunction
 	var w = Fn.new(p, name: "writer", convs: convs1(ast.Convention.convMutates))
@@ -142,6 +248,21 @@ function lentSlot(mutates b Fn) returns (Count, ir.Reg)
 	let addr = b.addr(s)
 	return (s, addr)
 end 'lentSlot'
+
+// oneParam is a new function of one word, taken by conv, and that word.
+function oneParam(mutates p ast.Project, name String, conv ast.Convention, kind ir.IrKind) returns (Fn, ir.Reg)
+	var f = Fn.new(p, name: name, convs: convs1(conv))
+	let given = f.param(0, kind: kind)
+	return (f, given)
+end 'oneParam'
+
+// startedBy starts body as a coroutine with what main lends it, which where runsFirst says so has run when this returns:
+// main sleeps for it.
+function startedBy(mutates b Fn, body ir.IrFunction, args ir.RegList, runsFirst bool) returns ir.Reg
+	let promise = startAsync(b, target: body.decl, args: args)
+	if runsFirst then b.sleep(settles)
+	return promise
+end 'startedBy'
 
 // lendingMain lends a slot to an async call of writer and writes the slot itself, before the await or after it. The slot comes
 // after spare others, which puts its cell past the end of the table of objects, as the cell of an array's element is.
@@ -303,10 +424,19 @@ function borrowedArray(mutates w Walk) returns ir.Reg
 	return partWord(w.fn, obj: w.env, offset: 0, kind: ir.IrKind.kindManaged)
 end 'borrowedArray'
 
-// writesElement writes the index of the pass to the element of items at, and gives the element's address.
-function writesElement(mutates w Walk, items ir.Reg, at ir.Reg) returns ir.Reg
-	let element = w.fn.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(items, b: at))
-	w.fn.emit(ir.newStoreAt(element, src: w.index))
+// ownPart is the array that the environment holds first, the length of a part of it, and the first index of the part that
+// is the pass's own.
+function ownPart(mutates w Walk, length ir.Word) returns (ir.Reg, ir.Reg, ir.Reg)
+	let array = borrowedArray(w)
+	let each = w.fn.konst(length)
+	let start = w.fn.binary(ir.BinOp.binMul, left: w.index, right: each, fail: ir.noBlock)
+	return (array, each, start)
+end 'ownPart'
+
+// writesElement writes src to the element of items at, and gives the element's address.
+function writesElement(mutates f Fn, items ir.Reg, at ir.Reg, src ir.Reg) returns ir.Reg
+	let element = f.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(items, b: at))
+	f.emit(ir.newStoreAt(element, src: src))
 	return element
 end 'writesElement'
 
@@ -398,7 +528,7 @@ end 'a race of two iterations names the indices of their chunks'
 function ownElements(mutates p ast.Project, count ir.Word) returns ir.IrFunction
 	var w = Walk.start(p)
 	let items = borrowedArray(w)
-	let element = writesElement(w, items: items, at: w.index)
+	let element = writesElement(w.fn, items: items, at: w.index, src: w.index)
 	_ = w.fn.loadAt(element, kind: ir.IrKind.kindScalar)
 	let chunk = w.done()
 	var b = Fn.main(p)
@@ -500,12 +630,10 @@ function nestedLoops(mutates p ast.Project, sharing Sharing) returns ir.IrFuncti
 	var at = inner.fn.binary(ir.BinOp.binAdd, left: first, right: inner.index, fail: ir.noBlock)
 	if sharing == Sharing.innerIterations then at = first
 	if sharing == Sharing.outerIterations then at = inner.index
-	_ = writesElement(inner, items: items, at: at)
+	_ = writesElement(inner.fn, items: items, at: at, src: inner.index)
 	let innerChunk = inner.done()
 	var outer = Walk.start(p)
-	let array = borrowedArray(outer)
-	let each = outer.fn.konst(inners)
-	let base = outer.fn.binary(ir.BinOp.binMul, left: outer.index, right: each, fail: ir.noBlock)
+	let (array, _, base) = ownPart(outer, length: inners)
 	let passed = environment(outer.fn, words: ir.regs2(array, b: base))
 	_ = runLoop(outer.fn, body: innerChunk, count: inners, env: Option.some(passed))
 	if sharing == Sharing.none then _ = outer.fn.elemLoad(array, index: base, filled: false)
@@ -550,10 +678,9 @@ function coroutineLoopRuns(loop CoroutineLoop)
 	if loop.cancelled then w.fn.sleep(10)
 	var at = w.index
 	if loop.shares then at = w.fn.konst(0)
-	_ = writesElement(w, items: items, at: at)
+	_ = writesElement(w.fn, items: items, at: at, src: w.index)
 	let chunk = w.done()
-	var looper = Fn.new(p, name: "looper", convs: convs1(ast.Convention.convLet))
-	let given = looper.param(0, kind: ir.IrKind.kindManaged)
+	var (looper, given) = oneParam(p, name: "looper", conv: ast.Convention.convLet, kind: ir.IrKind.kindManaged)
 	loopOverArray(looper, chunk: chunk, count: 8, array: given)
 	let looperFn = looper.idle()
 	var b = Fn.main(p)
@@ -636,11 +763,16 @@ function writesThroughAddress(mutates f Fn, bytes ir.Reg, at ir.Reg, src ir.Reg)
 	f.emit(ir.newStoreByteAt(place, src: src))
 end 'writesThroughAddress'
 
+// callsWithLast calls an entry that gives a number with the registers of head and then the word last.
+function callsWithLast(mutates f Fn, symbol ir.Rt, head ir.RegList, last ir.Word)
+	var args = head.clone()
+	args.push(f.konst(last))
+	_ = f.runtime(symbol, kind: ir.IrKind.kindScalar, args: args)
+end 'callsWithLast'
+
 // writesWordAt writes a word of one byte over the byte at.
 function writesWordAt(mutates f Fn, bytes ir.Reg, at ir.Reg, src ir.Reg)
-	var args = regs3(bytes, b: at, c: src)
-	args.push(f.konst(1))
-	_ = f.runtime(ir.Rt.rtBytesWriteWord, kind: ir.IrKind.kindScalar, args: args)
+	callsWithLast(f, symbol: ir.Rt.rtBytesWriteWord, head: regs3(bytes, b: at, c: src), last: 1)
 end 'writesWordAt'
 
 function readsByte(mutates f Fn, bytes ir.Reg, at ir.Reg, way ByteRead)
@@ -721,9 +853,9 @@ function accessesBytes(mutates f Fn, bytes ir.Reg, access ByteAccess)
 end 'accessesBytes'
 
 function appendsByte(mutates f Fn, bytes ir.Reg)
-	var args = regs3(bytes, b: f.konst(0), c: f.konst(1))
-	args.push(f.konst(0))
-	_ = f.runtime(ir.Rt.rtBytesAppendWord, kind: ir.IrKind.kindScalar, args: args)
+	let at = f.konst(0)
+	let width = f.konst(1)
+	callsWithLast(f, symbol: ir.Rt.rtBytesAppendWord, head: regs3(bytes, b: at, c: width), last: 0)
 end 'appendsByte'
 
 // expectByteRace checks every schedule of a loop of two iterations over a byte array, each of which does its access.

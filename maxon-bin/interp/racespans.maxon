@@ -1,0 +1,201 @@
+// The whole reads that the race oracle remembers (race.maxon): the spans of each object, so that a write of one element finds by
+// binary search the reads that cover it, and walks no others.
+
+// SpanLayer is spans of one object, each from its start up to its stop, sorted and disjoint, with the racer that read it and the
+// racer's clock then.
+type SpanLayer
+	var starts as project.CountList
+	var stops as project.CountList
+	var racers as project.CountList
+	var readAt as project.CountList
+
+	static function new() returns SpanLayer
+		return SpanLayer{starts: project.CountList.create(0), stops: project.CountList.create(0), racers: project.CountList.create(0), readAt: project.CountList.create(0)}
+	end 'new'
+
+	function startAt(at Count) returns borrowed Count
+		return try starts.get(at) otherwise panic("SpanLayer.starts: an index past the end")
+	end 'startAt'
+
+	function stopAt(at Count) returns borrowed Count
+		return try stops.get(at) otherwise panic("SpanLayer.stops: an index past the end")
+	end 'stopAt'
+
+	function racerAt(at Count) returns borrowed Count
+		return try racers.get(at) otherwise panic("SpanLayer.racers: an index past the end")
+	end 'racerAt'
+
+	function clockAt(at Count) returns borrowed Count
+		return try readAt.get(at) otherwise panic("SpanLayer.readAt: an index past the end")
+	end 'clockAt'
+
+	// firstPast is the first span that stops past at, or the count of spans where none does, and how many spans the search looked
+	// at.
+	function firstPast(at Count) returns (Count, Count)
+		var low = 0 as Count
+		var high = stops.count()
+		var looked = 0 as Count
+		while low < high 'halve'
+			let middle = try (low + high) / 2 otherwise panic("interp: a span past memory")
+			looked = table.successor(looked)
+			if self.stopAt(middle) > at 'past'
+				high = middle
+			end 'past' else 'before'
+				low = table.successor(middle)
+			end 'before'
+		end 'halve'
+		return (low, looked)
+	end 'firstPast'
+
+	function insert(mutates self, at Count, start Count, stop Count, racer Count, clock Count)
+		starts.insert(at, value: start)
+		stops.insert(at, value: stop)
+		racers.insert(at, value: racer)
+		readAt.insert(at, value: clock)
+	end 'insert'
+
+	function remove(mutates self, at Count)
+		_ = try starts.remove(at) otherwise panic("SpanLayer.starts: an index past the end")
+		_ = try stops.remove(at) otherwise panic("SpanLayer.stops: an index past the end")
+		_ = try racers.remove(at) otherwise panic("SpanLayer.racers: an index past the end")
+		_ = try readAt.remove(at) otherwise panic("SpanLayer.readAt: an index past the end")
+	end 'remove'
+
+	// cut takes start up to stop out of the span at at, which reaches into it, and gives the place of the span after what is left.
+	function cut(mutates self, at Count, start Count, stop Count) returns Count
+		let first = self.startAt(at)
+		let past = self.stopAt(at)
+		if first >= start and past <= stop 'covered'
+			self.remove(at)
+			return at
+		end 'covered'
+		let next = table.successor(at)
+		if first >= start 'after'
+			try starts.set(at, value: stop) otherwise panic("SpanLayer.starts: an index past the end")
+			return next
+		end 'after'
+		if past > stop then self.insert(next, start: stop, stop: past, racer: self.racerAt(at), clock: self.clockAt(at))
+		try stops.set(at, value: start) otherwise panic("SpanLayer.stops: an index past the end")
+		return next
+	end 'cut'
+
+	// yields is whether t's read now stands for what it covers of the span at at: a read of its own, one it comes after, since what
+	// is unordered with the earlier read is unordered with this one, and one of another family.
+	function yields(at Count, t Count, clocks Clocks) returns bool
+		let racer = self.racerAt(at)
+		return racer == t or clocks.familyOf(racer) != clocks.familyOf(t) or clocks.ordered(racer, c: self.clockAt(at), t: t)
+	end 'yields'
+
+	// makeRoom takes what t's read from start up to stop stands for out of the spans, and says whether none is left there.
+	function makeRoom(mutates self, start Count, stop Count, t Count, clocks Clocks) returns bool
+		var free = true
+		var (at, _) = self.firstPast(start)
+		while at < starts.count() and self.startAt(at) < stop 'reached'
+			if self.yields(at, t: t, clocks: clocks) 'taken'
+				at = self.cut(at, start: start, stop: stop)
+			end 'taken' else 'kept'
+				free = false
+				at = table.successor(at)
+			end 'kept'
+		end 'reached'
+		return free
+	end 'makeRoom'
+
+	// joinNext makes the span at at one with the next where they touch and are of one racer and clock.
+	function joinNext(mutates self, at Count)
+		let next = table.successor(at)
+		if next >= starts.count() or self.stopAt(at) != self.startAt(next) then return
+		if self.racerAt(at) != self.racerAt(next) or self.clockAt(at) != self.clockAt(next) then return
+		try stops.set(at, value: self.stopAt(next)) otherwise panic("SpanLayer.stops: an index past the end")
+		self.remove(next)
+	end 'joinNext'
+
+	// put adds a span where makeRoom found that none is.
+	function put(mutates self, start Count, stop Count, racer Count, clock Count)
+		let (at, _) = self.firstPast(start)
+		self.insert(at, start: start, stop: stop, racer: racer, clock: clock)
+		self.joinNext(at)
+		if at > 0 then self.joinNext(table.predecessor(at))
+	end 'put'
+end 'SpanLayer'
+
+typealias SpanLayers = Array with SpanLayer
+
+typealias ObjectSpans = Array with SpanLayers
+
+// ReadSpans are the spans of every object that a whole read was made of: by object handle its layers, from 1, 0 for none. Spans
+// that cover one element are in different layers, and each is unordered with the others, so the layers are about as many as the
+// racers that read one element at once, however many have read the object. looked counts the spans that the lookups of writes have
+// looked at.
+type ReadSpans
+	var listOf as project.CountList
+	var lists as ObjectSpans
+	var looked as Count
+
+	static function new() returns ReadSpans
+		var s = ReadSpans{listOf: project.CountList.create(0), lists: ObjectSpans.create(0), looked: 0}
+		s.lists.push(SpanLayers.create(0))
+		return s
+	end 'new'
+
+	function layersAt(at Count) returns borrowed SpanLayers
+		return try lists.get(at) otherwise panic("ReadSpans.lists: an index past the end")
+	end 'layersAt'
+
+	function layerAt(at Count, i Count) returns borrowed SpanLayer
+		return try self.layersAt(at).get(i) otherwise panic("ReadSpans.lists: an index past the end")
+	end 'layerAt'
+
+	// listAt is the place of an object's layers, 0 for none.
+	function listAt(o Count) returns Count
+		if o >= listOf.count() then return 0
+		return listOf.get(o)
+	end 'listAt'
+
+	// holds is whether the object o has a span.
+	function holds(o Count) returns bool
+		let at = self.listAt(o)
+		return at != 0 and self.layersAt(at).count() > 0
+	end 'holds'
+
+	// clear forgets the spans of the object o.
+	function clear(mutates self, o Count)
+		if self.holds(o) then self.layersAt(self.listAt(o)).truncate(0)
+	end 'clear'
+
+	// add records a whole read of the object o by t from start up to stop, which is past it.
+	function add(mutates self, o Count, t Count, start Count, stop Count, clocks Clocks)
+		while listOf.count() <= o 'grow'
+			listOf.push(0)
+		end 'grow'
+		if listOf.get(o) == 0 'first'
+			listOf.set(o, value: lists.count())
+			lists.push(SpanLayers.create(0))
+		end 'first'
+		let at = listOf.get(o)
+		var room = Option.none as Option with Count
+		for i in 0 upto self.layersAt(at).count() 'layers'
+			let free = self.layerAt(at, i: i).makeRoom(start, stop: stop, t: t, clocks: clocks)
+			if free and not room.isSome() then room = Option.some(i)
+		end 'layers'
+		if not room.isSome() 'made'
+			room = Option.some(self.layersAt(at).count())
+			self.layersAt(at).push(SpanLayer.new())
+		end 'made'
+		self.layerAt(at, i: room.unwrap()).put(start, stop: stop, racer: t, clock: clocks.now(t))
+	end 'add'
+
+	// unorderedReader is a racer of t's family whose read of the element at index of the object o nothing orders before what t
+	// does now.
+	function unorderedReader(mutates self, o Count, index Count, t Count, clocks Clocks) returns Option with Count
+		if not self.holds(o) then return Option.none
+		let at = self.listAt(o)
+		for i in 0 upto self.layersAt(at).count() 'layers'
+			let (span, probed) = self.layerAt(at, i: i).firstPast(index)
+			looked = try looked + probed otherwise panic("interp: a count past a word")
+			if span >= self.layerAt(at, i: i).starts.count() or self.layerAt(at, i: i).startAt(span) > index then continue 'layers'
+			if not self.layerAt(at, i: i).yields(span, t: t, clocks: clocks) then return Option.some(self.layerAt(at, i: i).racerAt(span))
+		end 'layers'
+		return Option.none
+	end 'unorderedReader'
+end 'ReadSpans'

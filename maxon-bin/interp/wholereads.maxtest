@@ -1,0 +1,879 @@
+// The race oracle sees a read of a whole array or byte array, or of a span of one, that is no access of each element: IR in
+// which two iterations of a parallel loop, or a coroutine and its caller, write and read one array, which no accepted program
+// lowers to.
+
+// Source is what an array holds: bytes, words, or records held in place, of a word each.
+enum Source
+	bytes
+	words
+	records
+end 'Source'
+
+// WholeRead is a way an array is read without an access of each element: as the source of an append or of a span appended,
+// as a String, by a copy, by a hash, and by a write of it to a file or to a socket.
+enum WholeRead
+	appendSource
+	sliceBytes
+	sliceWords
+	toText
+	cloneBytes
+	cloneWords
+	cloneRecords
+	hashBytes
+	hashWords
+	hashWidened
+	fileWrite
+	socketSend
+end 'WholeRead'
+
+typealias WholeReads = Array with WholeRead
+
+let wholeReads = WholeReads from [WholeRead.appendSource, WholeRead.sliceBytes, WholeRead.sliceWords, WholeRead.toText, WholeRead.cloneBytes, WholeRead.cloneWords, WholeRead.cloneRecords, WholeRead.hashBytes, WholeRead.hashWords, WholeRead.hashWidened, WholeRead.fileWrite, WholeRead.socketSend]
+
+// spanReads are the reads that can take a part of an array; each of the others takes all of it.
+let spanReads = WholeReads from [WholeRead.sliceBytes, WholeRead.sliceWords, WholeRead.toText, WholeRead.hashBytes]
+
+function sourceOf(read WholeRead) returns Source
+	return match read 'read'
+		appendSource or
+		sliceBytes or
+		toText or
+		cloneBytes or
+		hashBytes or
+		hashWidened or
+		fileWrite or
+		socketSend gives Source.bytes
+		sliceWords or
+		cloneWords or
+		hashWords gives Source.words
+		cloneRecords gives Source.records
+	end 'read'
+end 'sourceOf'
+
+// regionOf is how a report names what holds an element of a source: the record of an element held in place is a box of its
+// own.
+function regionOf(source Source) returns String
+	return match source 'source'
+		bytes gives "byte array"
+		words gives "array"
+		records gives "record"
+	end 'source'
+end 'regionOf'
+
+// elementBytes is the size of an element of an array of words and of records.
+let elementBytes = 8 as ir.Word
+
+let arrayLength = 4 as ir.Word
+
+let lastElement = 3 as ir.Word
+
+function recordsOfZeros(mutates b Fn, count ir.Word) returns ir.Reg
+	let array = b.newArray()
+	fillRun(b, symbol: ir.Rt.rtRecsFill, a: array, count: count, word: elementBytes)
+	return array
+end 'recordsOfZeros'
+
+function arrayFor(mutates b Fn, source Source, length ir.Word) returns ir.Reg
+	return match source 'source'
+		bytes gives bytesOfZeros(b, count: length)
+		words gives arrayOfZeros(b, count: length)
+		records gives recordsOfZeros(b, count: length)
+	end 'source'
+end 'arrayFor'
+
+function writesAt(mutates f Fn, source Source, array ir.Reg, at ir.Reg)
+	match source 'source'
+		bytes then writesByte(f, bytes: array, at: at, way: ByteWrite.set)
+		words then _ = writesElement(f, items: array, at: at, src: at)
+		records then writesRecord(f, array: array, at: at)
+	end 'source'
+end 'writesAt'
+
+function writesRecord(mutates f Fn, array ir.Reg, at ir.Reg)
+	let size = f.konst(elementBytes)
+	let record = f.runtime(ir.Rt.rtRecsElem, kind: ir.IrKind.kindManaged, args: regs3(array, b: at, c: size))
+	f.storeField(record, src: at)
+end 'writesRecord'
+
+// Outlet is where a whole read writes what it read: an open file, a connection, or nowhere.
+union Outlet
+	nowhere
+	file(handle ir.Reg)
+	socket(link Connection)
+end 'Outlet'
+
+function openOutlet(mutates net Net, read WholeRead) returns Outlet
+	return match read 'read'
+		fileWrite gives Outlet.file(net.openCreated("whole"))
+		socketSend gives Outlet.socket(net.connected())
+		appendSource or
+		sliceBytes or
+		sliceWords or
+		toText or
+		cloneBytes or
+		cloneWords or
+		cloneRecords or
+		hashBytes or
+		hashWords or
+		hashWidened gives Outlet.nowhere
+	end 'read'
+end 'openOutlet'
+
+// outletWord is the word that names an outlet to who writes to it, 0 for none.
+function outletWord(mutates b Fn, outlet Outlet) returns ir.Reg
+	return match outlet 'outlet'
+		nowhere gives b.konst(0)
+		file(handle) gives handle
+		socket(link) gives link.client
+	end 'outlet'
+end 'outletWord'
+
+function closeOutlet(mutates net Net, outlet Outlet)
+	match outlet 'outlet'
+		nowhere then break
+		file(handle) then doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+		socket(link) then net.hangUp(link)
+	end 'outlet'
+end 'closeOutlet'
+
+// Stage is a main with an array that the sides of a case share and the outlet of a whole read of it, and a coroutine that main
+// awaits only at its end, so that the oracle records what main does meanwhile: it records nothing of a family with no fork
+// open.
+type Stage
+	var net as Net
+	var idle as ir.IrFunction
+	var open as ir.Reg
+	var array as ir.Reg
+	var outlet as Outlet
+	var word as ir.Reg
+
+	static function make(mutates p ast.Project, read WholeRead, length ir.Word) returns Stage
+		let idle = idleFunction(p, name: "open", convs: ir.convs0())
+		var net = Net.over(Fn.main(p))
+		let open = openFork(net.b, idle: idle)
+		let array = arrayFor(net.b, source: sourceOf(read), length: length)
+		let outlet = openOutlet(net, read: read)
+		let word = outletWord(net.b, outlet: outlet)
+		return Stage{net: net, idle: idle, open: open, array: array, outlet: outlet, word: word}
+	end 'make'
+
+	// end awaits the open coroutine, closes the outlet, drops the array and ends main.
+	function end(mutates self) returns ir.IrFunction
+		awaitPromise(net.b, promise: open)
+		closeOutlet(net, outlet: outlet)
+		net.b.drop(array)
+		return net.b.idle()
+	end 'end'
+
+	// others are the functions that the stage's main runs beside those the case gives.
+	function others() returns ir.IrFunctionList
+		return others1(idle)
+	end 'others'
+end 'Stage'
+
+// entryAlone calls an entry that sets an error word, in a slot of the function's own.
+function entryAlone(mutates f Fn, symbol ir.Rt, args ir.RegList)
+	let error = f.slot(ir.IrKind.kindScalar)
+	var all = args.clone()
+	all.push(f.addr(error))
+	_ = f.runtime(symbol, kind: ir.IrKind.kindScalar, args: all)
+end 'entryAlone'
+
+function emptyBytes(mutates f Fn) returns ir.Reg
+	return f.runtime(ir.Rt.rtBytesNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+end 'emptyBytes'
+
+function appendsAll(mutates f Fn, array ir.Reg)
+	let to = emptyBytes(f)
+	_ = f.runtime(ir.Rt.rtBytesAppend, kind: ir.IrKind.kindScalar, args: ir.regs2(to, b: array))
+	f.drop(to)
+end 'appendsAll'
+
+// appendsSpan appends a span of the array to a new array, or to a new byte array, which it drops.
+function appendsSpan(mutates f Fn, ofBytes bool, array ir.Reg, start ir.Reg, count ir.Reg)
+	var to as ir.Reg
+	var size as ir.Word
+	if ofBytes 'bytes'
+		to = emptyBytes(f)
+		size = 1
+	end 'bytes' else 'words'
+		to = f.newArray()
+		size = elementBytes
+	end 'words'
+	var head = regs3(to, b: array, c: start)
+	head.push(count)
+	callsWithLast(f, symbol: ir.Rt.rtArrayAppendSpan, head: head, last: size)
+	f.drop(to)
+end 'appendsSpan'
+
+function makesText(mutates f Fn, array ir.Reg, start ir.Reg, count ir.Reg)
+	let text = f.runtime(ir.Rt.rtBytesToStringSpan, kind: ir.IrKind.kindManaged, args: regs3(array, b: start, c: count))
+	f.drop(text)
+end 'makesText'
+
+function copiesArray(mutates f Fn, array ir.Reg)
+	let made = f.reg(ir.IrKind.kindManaged)
+	let copy = f.b.copy(made, src: array, ty: ast.noType)
+	f.emit(copy)
+	f.drop(made)
+end 'copiesArray'
+
+let hashSeed = 1 as ir.Word
+
+function hashesSpan(mutates f Fn, array ir.Reg, start ir.Reg, count ir.Reg)
+	callsWithLast(f, symbol: ir.Rt.rtHashBytes, head: regs3(array, b: start, c: count), last: hashSeed)
+end 'hashesSpan'
+
+function hashesAll(mutates f Fn, symbol ir.Rt, array ir.Reg)
+	let seed = f.konst(hashSeed)
+	_ = f.runtime(symbol, kind: ir.IrKind.kindScalar, args: ir.regs2(array, b: seed))
+end 'hashesAll'
+
+function sendsSpan(mutates f Fn, socket ir.Reg, array ir.Reg, start ir.Reg, count ir.Reg)
+	var args = regs3(socket, b: array, c: start)
+	args.push(count)
+	entryAlone(f, symbol: ir.Rt.rtSocketTrySend, args: args)
+end 'sendsSpan'
+
+// readsWhole reads the array by a way, from start for count where the way takes a part; the others take all of it.
+function readsWhole(mutates f Fn, read WholeRead, array ir.Reg, outlet ir.Reg, start ir.Reg, count ir.Reg)
+	match read 'read'
+		appendSource then appendsAll(f, array: array)
+		sliceBytes then appendsSpan(f, ofBytes: true, array: array, start: start, count: count)
+		sliceWords then appendsSpan(f, ofBytes: false, array: array, start: start, count: count)
+		toText then makesText(f, array: array, start: start, count: count)
+		cloneBytes or
+		cloneWords or
+		cloneRecords then copiesArray(f, array: array)
+		hashBytes then hashesSpan(f, array: array, start: start, count: count)
+		hashWords then hashesAll(f, symbol: ir.Rt.rtHashWords, array: array)
+		hashWidened then hashesAll(f, symbol: ir.Rt.rtHashWidenedBytes, array: array)
+		fileWrite then entryAlone(f, symbol: ir.Rt.rtFileWrite, args: ir.regs2(outlet, b: array))
+		socketSend then sendsSpan(f, socket: outlet, array: array, start: start, count: count)
+	end 'read'
+end 'readsWhole'
+
+// statsInto stores what rt.os.fileStat finds of the working directory: the size at size, and the other words in slots of the
+// function's own.
+function statsInto(mutates f Fn, size ir.Reg)
+	let path = f.text(".")
+	var args = ir.regs2(path, b: size)
+	for _ in 1 upto fileStatStoredWords 'others'
+		let slot = f.slot(ir.IrKind.kindScalar)
+		args.push(f.addr(slot))
+	end 'others'
+	entryAlone(f, symbol: ir.Rt.rtOsFileStat, args: args)
+end 'statsInto'
+
+// Act is what one side does to the array: nothing, a write of an element, an append of one, a whole read of a part of it, an
+// OS entry's store of a number in an element, a read of one element, or a reserve of room for a count of them.
+union Act
+	nothing
+	writes(at ir.Word)
+	appends
+	reads(start ir.Word, count ir.Word)
+	stats(at ir.Word)
+	loads(at ir.Word)
+	reserves(count ir.Word)
+end 'Act'
+
+function reservesRoom(mutates f Fn, source Source, array ir.Reg, count ir.Word)
+	match source 'source'
+		bytes then reserveWords(f, symbol: ir.Rt.rtBytesReserve, a: array, count: count)
+		words then reserveWords(f, symbol: ir.Rt.rtArrayReserve, a: array, count: count)
+		records then reservesRecords(f, array: array, count: count)
+	end 'source'
+end 'reservesRoom'
+
+function reservesRecords(mutates f Fn, array ir.Reg, count ir.Word)
+	let room = f.konst(count)
+	callsWithLast(f, symbol: ir.Rt.rtRecsReserve, head: ir.regs2(array, b: room), last: elementBytes)
+end 'reservesRecords'
+
+function writesOne(mutates f Fn, source Source, array ir.Reg, at ir.Word)
+	let index = f.konst(at)
+	writesAt(f, source: source, array: array, at: index)
+end 'writesOne'
+
+function appendsOne(mutates f Fn, source Source, array ir.Reg)
+	match source 'source'
+		bytes then appendsByte(f, bytes: array)
+		words then fillRun(f, symbol: ir.Rt.rtArrayFill, a: array, count: 1, word: 7)
+		records then panic("no case here appends a record")
+	end 'source'
+end 'appendsOne'
+
+function readsSpanAt(mutates f Fn, read WholeRead, array ir.Reg, outlet ir.Reg, start ir.Word, count ir.Word)
+	let from = f.konst(start)
+	let length = f.konst(count)
+	readsWhole(f, read: read, array: array, outlet: outlet, start: from, count: length)
+end 'readsSpanAt'
+
+function statsElement(mutates f Fn, array ir.Reg, at ir.Word)
+	let index = f.konst(at)
+	let element = f.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(array, b: index))
+	statsInto(f, size: element)
+end 'statsElement'
+
+function loadsElement(mutates f Fn, array ir.Reg, at ir.Word)
+	let index = f.konst(at)
+	_ = f.elemLoad(array, index: index, filled: false)
+end 'loadsElement'
+
+function performs(mutates f Fn, read WholeRead, act Act, array ir.Reg, outlet ir.Reg)
+	match act 'act'
+		nothing then break
+		writes(at) then writesOne(f, source: sourceOf(read), array: array, at: at)
+		appends then appendsOne(f, source: sourceOf(read), array: array)
+		reads(start, count) then readsSpanAt(f, read: read, array: array, outlet: outlet, start: start, count: count)
+		stats(at) then statsElement(f, array: array, at: at)
+		loads(at) then loadsElement(f, array: array, at: at)
+		reserves(count) then reservesRoom(f, source: sourceOf(read), array: array, count: count)
+	end 'act'
+end 'performs'
+
+// pairChunk is the chunk code of a loop over an array and an outlet, whose iteration of index 0 does first and whose
+// iteration of index 1 does second.
+function pairChunk(mutates p ast.Project, read WholeRead, first Act, second Act) returns ir.IrFunction
+	var w = Walk.start(p)
+	let array = borrowedArray(w)
+	let outlet = partWord(w.fn, obj: w.env, offset: wordBytes, kind: ir.IrKind.kindScalar)
+	performsAt(w, n: 0, read: read, act: first, array: array, outlet: outlet)
+	performsAt(w, n: 1, read: read, act: second, array: array, outlet: outlet)
+	return w.done()
+end 'pairChunk'
+
+function performsAt(mutates w Walk, n ir.Word, read WholeRead, act Act, array ir.Reg, outlet ir.Reg)
+	let after = whenEqual(w.fn, value: w.index, n: n)
+	performs(w.fn, read: read, act: act, array: array, outlet: outlet)
+	goOn(w.fn, after: after)
+end 'performsAt'
+
+function runsPair(mutates b Fn, consumes chunk ir.IrFunction, array ir.Reg, outlet ir.Reg, cap LoopCap)
+	let env = environment(b, words: ir.regs2(array, b: outlet))
+	_ = runLoop(b, body: chunk, count: 2, env: Option.some(env), cap: cap)
+end 'runsPair'
+
+// Order is which of a write and a read of two unordered iterations runs first: what the schedule says, or, with one worker,
+// which takes the chunks in order, the one named.
+enum Order
+	either
+	writeFirst
+	readFirst
+end 'Order'
+
+typealias Orders = Array with Order
+
+let orders = Orders from [Order.either, Order.writeFirst, Order.readFirst]
+
+let pinnedOrders = Orders from [Order.writeFirst, Order.readFirst]
+
+function capOf(order Order) returns LoopCap
+	return match order 'order'
+		either gives LoopCap.none
+		writeFirst or
+		readFirst gives LoopCap.some(oneWorker)
+	end 'order'
+end 'capOf'
+
+function loopInOrder(mutates p ast.Project, mutates b Fn, read WholeRead, writer Act, reader Act, order Order, array ir.Reg, outlet ir.Reg)
+	var chunk = pairChunk(p, read: read, first: writer, second: reader)
+	if order == Order.readFirst then chunk = pairChunk(p, read: read, first: reader, second: writer)
+	runsPair(b, chunk: chunk, array: array, outlet: outlet, cap: capOf(order))
+end 'loopInOrder'
+
+// racingMain is main whose loop's two iterations are a writer and a reader of an array of arrayLength elements.
+function racingMain(mutates p ast.Project, read WholeRead, writer Act, reader Act, order Order) returns (ir.IrFunction, ir.IrFunctionList)
+	var stage = Stage.make(p, read: read, length: arrayLength)
+	loopInOrder(p, b: stage.net.b, read: read, writer: writer, reader: reader, order: order, array: stage.array, outlet: stage.word)
+	let others = stage.others()
+	return (stage.end(), others)
+end 'racingMain'
+
+// expectSecondToRace checks a loop on one worker, whose iteration of index 1 finds the race with what that of index 0 did.
+function expectSecondToRace(label String, p ast.Project, main ir.IrFunction, others ir.IrFunctionList, does String, did String)
+	expectRaceAtEverySeed(label, p: p, main: main, others: others, fragment: "chunk (iteration 1 of a parallel loop) {does}")
+	expectRaceAtEverySeed(label, p: p, main: main, others: others, fragment: "which chunk (iteration 0 of a parallel loop) {did}")
+end 'expectSecondToRace'
+
+function expectOrderRaces(label String, p ast.Project, main ir.IrFunction, others ir.IrFunctionList, region String, order Order)
+	match order 'order'
+		either then expectRaceAtEverySeed(label, p: p, main: main, others: others, fragment: region)
+		writeFirst then expectSecondToRace(label, p: p, main: main, others: others, does: "reads {region}", did: "wrote")
+		readFirst then expectSecondToRace(label, p: p, main: main, others: others, does: "writes {region}", did: "read")
+	end 'order'
+end 'expectOrderRaces'
+
+function partOfRead(read WholeRead) returns String
+	return "a part of {regionOf(sourceOf(read))}#"
+end 'partOfRead'
+
+function expectLoopRaces(label String, read WholeRead, writer Act, reader Act, order Order, region String)
+	var p = ir.irProject()
+	let (main, others) = racingMain(p, read: read, writer: writer, reader: reader, order: order)
+	expectOrderRaces(label, p: p, main: main, others: others, region: region, order: order)
+end 'expectLoopRaces'
+
+function expectLoopClean(label String, read WholeRead, writer Act, reader Act, order Order)
+	var p = ir.irProject()
+	let (main, others) = racingMain(p, read: read, writer: writer, reader: reader, order: order)
+	expectRaceFreeAtEverySeed(label, p: p, main: main, others: others)
+end 'expectLoopClean'
+
+// expectElementRace checks a loop one of whose iterations writes the last element and the other of which reads all.
+function expectElementRace(read WholeRead, order Order)
+	expectLoopRaces("{read.name}, {order.name}", read: read, writer: Act.writes(lastElement), reader: Act.reads(0, count: arrayLength), order: order, region: partOfRead(read))
+end 'expectElementRace'
+
+test 'an iteration that reads a whole array another writes an element of races with it'
+	for read in wholeReads 'reads'
+		expectElementRace(read, order: Order.either)
+	end 'reads'
+end 'an iteration that reads a whole array another writes an element of races with it'
+
+test 'a whole read that runs after an unordered write of an element races with it'
+	for read in wholeReads 'reads'
+		expectElementRace(read, order: Order.writeFirst)
+	end 'reads'
+end 'a whole read that runs after an unordered write of an element races with it'
+
+test 'a write of an element that runs after an unordered whole read races with it'
+	for read in wholeReads 'reads'
+		expectElementRace(read, order: Order.readFirst)
+	end 'reads'
+end 'a write of an element that runs after an unordered whole read races with it'
+
+test 'a copy of an array that another iteration appends to races with it'
+	for read in [WholeRead.cloneBytes, WholeRead.cloneWords] 'reads'
+		for order in orders 'orders'
+			expectLoopRaces("{read.name}, {order.name}", read: read, writer: Act.appends, reader: Act.reads(0, count: arrayLength), order: order, region: structureOf(sourceOf(read)))
+		end 'orders'
+	end 'reads'
+end 'a copy of an array that another iteration appends to races with it'
+
+// The span of the cases below, the elements 1 and 2: an element at either edge is inside it, and one next to either is not.
+let spanStart = 1 as ir.Word
+
+let spanCount = 2 as ir.Word
+
+test 'a span that covers the element written at either of its edges races with the write'
+	for read in spanReads 'reads'
+		for at in [1 as ir.Word, 2] 'written'
+			for order in orders 'orders'
+				expectLoopRaces("{read.name}, element {at}, {order.name}", read: read, writer: Act.writes(at), reader: Act.reads(spanStart, count: spanCount), order: order, region: partOfRead(read))
+			end 'orders'
+		end 'written'
+	end 'reads'
+end 'a span that covers the element written at either of its edges races with the write'
+
+test 'a span that ends next to the element written does not race with the write'
+	for read in spanReads 'reads'
+		for at in [0 as ir.Word, 3] 'written'
+			for order in orders 'orders'
+				expectLoopClean("{read.name}, element {at}, {order.name}", read: read, writer: Act.writes(at), reader: Act.reads(spanStart, count: spanCount), order: order)
+			end 'orders'
+		end 'written'
+	end 'reads'
+end 'a span that ends next to the element written does not race with the write'
+
+let partLength = 3 as ir.Word
+
+// ownParts is main whose loop's iterations each write every element of a part of their own, read that part and write it again.
+function ownParts(mutates p ast.Project, read WholeRead, count ir.Word) returns ir.IrFunction
+	var w = Walk.start(p)
+	let (array, length, start) = ownPart(w, length: partLength)
+	let nowhere = w.fn.konst(0)
+	writesPart(w.fn, source: sourceOf(read), array: array, start: start)
+	readsWhole(w.fn, read: read, array: array, outlet: nowhere, start: start, count: length)
+	writesPart(w.fn, source: sourceOf(read), array: array, start: start)
+	let chunk = w.done()
+	var b = Fn.main(p)
+	let all = arrayFor(b, source: sourceOf(read), length: try count * partLength otherwise panic("parts past a word"))
+	loopOverArray(b, chunk: chunk, count: count, array: all)
+	b.drop(all)
+	return b.idle()
+end 'ownParts'
+
+function writesPart(mutates f Fn, source Source, array ir.Reg, start ir.Reg)
+	for i in 0 upto partLength 'elements'
+		let offset = f.konst(i)
+		let at = f.binary(ir.BinOp.binAdd, left: start, right: offset, fail: ir.noBlock)
+		writesAt(f, source: source, array: array, at: at)
+	end 'elements'
+end 'writesPart'
+
+test 'iterations that each write and read a span of their own part do not race'
+	for read in spanReads 'reads'
+		for count in sharingCounts 'counts'
+			var p = ir.irProject()
+			let main = ownParts(p, read: read, count: count)
+			expectRaceFreeAtEverySeed("{read.name}, {count} parts", p: p, main: main, others: ir.IrFunctionList.create(0))
+		end 'counts'
+	end 'reads'
+end 'iterations that each write and read a span of their own part do not race'
+
+function openFork(mutates b Fn, idle ir.IrFunction) returns ir.Reg
+	return startAsync(b, target: idle.decl, args: ir.RegList.create(0))
+end 'openFork'
+
+function sideAct(writes bool) returns Act
+	if writes then return Act.writes(lastElement)
+	return Act.reads(0, count: arrayLength)
+end 'sideAct'
+
+// aroundLoop checks that what main does to an array before or after a loop of which one iteration does the other of a
+// write and a whole read does not race with it.
+function aroundLoop(read WholeRead, mainWrites bool, before bool)
+	var p = ir.irProject()
+	var stage = Stage.make(p, read: read, length: arrayLength)
+	let chunk = pairChunk(p, read: read, first: sideAct(not mainWrites), second: Act.nothing)
+	if before then performs(stage.net.b, read: read, act: sideAct(mainWrites), array: stage.array, outlet: stage.word)
+	runsPair(stage.net.b, chunk: chunk, array: stage.array, outlet: stage.word, cap: LoopCap.none)
+	if not before then performs(stage.net.b, read: read, act: sideAct(mainWrites), array: stage.array, outlet: stage.word)
+	let label = "{read.name}, main writes {mainWrites}, before the loop {before}"
+	let others = stage.others()
+	expectRaceFreeAtEverySeed(label, p: p, main: stage.end(), others: others)
+end 'aroundLoop'
+
+test 'a whole read and a write of an element that the end of a loop orders do not race'
+	for read in wholeReads 'reads'
+		for mainWrites in [false, true] 'sides'
+			aroundLoop(read, mainWrites: mainWrites, before: true)
+			aroundLoop(read, mainWrites: mainWrites, before: false)
+		end 'sides'
+	end 'reads'
+end 'a whole read and a write of an element that the end of a loop orders do not race'
+
+// Handover is what orders a coroutine and its caller: a message the coroutine sends and whose service the caller then asks
+// for a reply, or the await of the coroutine.
+enum Handover
+	sent
+	awaited
+end 'Handover'
+
+typealias Handovers = Array with Handover
+
+let handovers = Handovers from [Handover.sent, Handover.awaited]
+
+function handsOver(mutates p ast.Project, mutates b Fn, handover Handover, promise ir.Reg, owner ir.Reg)
+	match handover 'handover'
+		sent then awaitsReply(b, get: giver(p, name: "get"), handle: owner)
+		awaited then awaitPromise(b, promise: promise)
+	end 'handover'
+end 'handsOver'
+
+// handedMain is main whose coroutine does one of a write and a whole read of an array main lends it, and which does the other
+// once the coroutine has run: after what orders the two, or before it, where nothing does.
+function handedMain(mutates p ast.Project, read WholeRead, handover Handover, lentWrites bool, ordered bool) returns (ir.IrFunction, ir.IrFunctionList)
+	var (other, given, outletTo, told) = threeWords(p, name: "lent", conv: ast.Convention.convLet, first: ir.IrKind.kindManaged, second: ir.IrKind.kindScalar, third: ir.IrKind.kindScalar)
+	performs(other, read: read, act: sideAct(lentWrites), array: given, outlet: outletTo)
+	if handover == Handover.sent then other.send(plainMessage(p, name: "sent"), handle: told, captures: ir.RegList.create(0))
+	let lentFn = other.idle()
+	var stage = Stage.make(p, read: read, length: arrayLength)
+	let owner = stage.net.b.service(1)
+	let promise = startedBy(stage.net.b, body: lentFn, args: regs3(stage.array, b: stage.word, c: owner), runsFirst: true)
+	if not ordered then performs(stage.net.b, read: read, act: sideAct(not lentWrites), array: stage.array, outlet: stage.word)
+	handsOver(p, b: stage.net.b, handover: handover, promise: promise, owner: owner)
+	if ordered then performs(stage.net.b, read: read, act: sideAct(not lentWrites), array: stage.array, outlet: stage.word)
+	if handover == Handover.sent then awaitPromise(stage.net.b, promise: promise)
+	shutDown(p, b: stage.net.b, handle: owner)
+	var others = stage.others()
+	others.push(lentFn.clone())
+	return (stage.end(), others)
+end 'handedMain'
+
+test 'a whole read and a write of an element that a message or an await orders do not race'
+	for read in wholeReads 'reads'
+		for handover in handovers 'handovers'
+			for lentWrites in [false, true] 'sides'
+				var p = ir.irProject()
+				let (main, others) = handedMain(p, read: read, handover: handover, lentWrites: lentWrites, ordered: true)
+				expectRaceFreeAtEverySeed("{read.name}, {handover.name}, coroutine writes {lentWrites}", p: p, main: main, others: others)
+			end 'sides'
+		end 'handovers'
+	end 'reads'
+end 'a whole read and a write of an element that a message or an await orders do not race'
+
+test 'a whole read and a write of an element that run before the message or the await that would order them race'
+	for read in wholeReads 'reads'
+		for handover in handovers 'handovers'
+			for lentWrites in [false, true] 'sides'
+				var p = ir.irProject()
+				let (main, others) = handedMain(p, read: read, handover: handover, lentWrites: lentWrites, ordered: false)
+				expectRaceAtEverySeed("{read.name}, {handover.name}, coroutine writes {lentWrites}", p: p, main: main, others: others, fragment: partOfRead(read))
+			end 'sides'
+		end 'handovers'
+	end 'reads'
+end 'a whole read and a write of an element that run before the message or the await that would order them race'
+
+// Movement is a change at the front of an array that moves every element after it to another index.
+enum Movement
+	insert
+	removal
+end 'Movement'
+
+typealias Movements = Array with Movement
+
+let movements = Movements from [Movement.insert, Movement.removal]
+
+let movingLength = 8 as ir.Word
+
+let movedElement = 4 as ir.Word
+
+function indexAfter(movement Movement) returns ir.Word
+	return match movement 'movement'
+		insert gives 5
+		removal gives 3
+	end 'movement'
+end 'indexAfter'
+
+function movesElements(mutates f Fn, source Source, array ir.Reg, movement Movement)
+	let front = f.konst(0)
+	let bytes = source == Source.bytes
+	match movement 'movement'
+		insert then insertsAt(f, symbol: ir.Rt.rtBytesInsert if bytes else ir.Rt.rtArrayInsert, array: array, at: front)
+		removal then _ = f.runtime(ir.Rt.rtBytesRemove if bytes else ir.Rt.rtArrayRemove, kind: ir.IrKind.kindScalar, args: ir.regs2(array, b: front))
+	end 'movement'
+end 'movesElements'
+
+function insertsAt(mutates f Fn, symbol ir.Rt, array ir.Reg, at ir.Reg)
+	let value = f.konst(7)
+	_ = f.runtime(symbol, kind: ir.IrKind.kindScalar, args: regs3(array, b: at, c: value))
+end 'insertsAt'
+
+// movedMain is main that has a loop read a span over an element of an array, writes the element, changes the front of the array so
+// that the element moves, and runs a loop whose writer writes the element where it is now and whose reader is given.
+function movedMain(mutates p ast.Project, read WholeRead, movement Movement, reader Act, order Order) returns (ir.IrFunction, ir.IrFunctionList)
+	var stage = Stage.make(p, read: read, length: movingLength)
+	let around = pairChunk(p, read: read, first: Act.reads(movedElement - 1, count: spanCount), second: Act.nothing)
+	runsPair(stage.net.b, chunk: around, array: stage.array, outlet: stage.word, cap: LoopCap.none)
+	writesOne(stage.net.b, source: sourceOf(read), array: stage.array, at: movedElement)
+	movesElements(stage.net.b, source: sourceOf(read), array: stage.array, movement: movement)
+	loopInOrder(p, b: stage.net.b, read: read, writer: Act.writes(indexAfter(movement)), reader: reader, order: order, array: stage.array, outlet: stage.word)
+	let others = stage.others()
+	return (stage.end(), others)
+end 'movedMain'
+
+test 'a write of an element that moved races with a span read since that covers where it is'
+	for read in [WholeRead.sliceBytes, WholeRead.sliceWords] 'reads'
+		for movement in movements 'movements'
+			for order in orders 'orders'
+				var p = ir.irProject()
+				let (main, others) = movedMain(p, read: read, movement: movement, reader: Act.reads(indexAfter(movement), count: 1), order: order)
+				expectOrderRaces("{read.name}, {movement.name}, {order.name}", p: p, main: main, others: others, region: partOfRead(read), order: order)
+			end 'orders'
+		end 'movements'
+	end 'reads'
+end 'a write of an element that moved races with a span read since that covers where it is'
+
+test 'a write of an element that moved races with no span read since of where it was'
+	for read in [WholeRead.sliceBytes, WholeRead.sliceWords] 'reads'
+		for movement in movements 'movements'
+			for order in pinnedOrders 'orders'
+				var p = ir.irProject()
+				let (main, others) = movedMain(p, read: read, movement: movement, reader: Act.reads(movedElement, count: 1), order: order)
+				expectRaceFreeAtEverySeed("{read.name}, {movement.name}, {order.name}", p: p, main: main, others: others)
+			end 'orders'
+		end 'movements'
+	end 'reads'
+end 'a write of an element that moved races with no span read since of where it was'
+
+// What reads the element that an OS entry stores in: a read of it, or a hash of the whole array.
+let storedReads = [Act.loads(0), Act.reads(0, count: arrayLength)]
+
+test 'a number that an OS entry stores in an element races with an unordered read of the element'
+	for reader in storedReads 'readers'
+		for order in orders 'orders'
+			expectLoopRaces(order.name, read: WholeRead.hashWords, writer: Act.stats(0), reader: reader, order: order, region: "a part of array#")
+		end 'orders'
+	end 'readers'
+end 'a number that an OS entry stores in an element races with an unordered read of the element'
+
+// readingLent is main that lends a slot to a coroutine of storer and reads the slot before the await: where runsFirst says so
+// once the coroutine has run, and else before it has.
+function readingLent(mutates p ast.Project, storer ir.IrFunction, runsFirst bool) returns ir.IrFunction
+	var b = Fn.main(p)
+	let (s, lent) = lentSlot(b)
+	let promise = startedBy(b, body: storer, args: ir.regs1(lent), runsFirst: runsFirst)
+	_ = b.load(s)
+	awaitPromise(b, promise: promise)
+	return b.idle()
+end 'readingLent'
+
+// lentStat checks the race of a caller's read of a slot it lent to a coroutine in which an OS entry stores a number there.
+// The store runs before the read where main sleeps first, and else after it, at the await.
+function lentStat(storesFirst bool, fragment String)
+	var p = ir.irProject()
+	var (w, addr) = oneParam(p, name: "stats", conv: ast.Convention.convMutates, kind: ir.IrKind.kindScalar)
+	statsInto(w, size: addr)
+	let stats = w.idle()
+	let main = readingLent(p, storer: stats, runsFirst: storesFirst)
+	expectRaceAtEverySeed("stores first {storesFirst}", p: p, main: main, others: others1(stats), fragment: fragment)
+end 'lentStat'
+
+test 'a number that an OS entry stores in a lent place races with a read of it before the await'
+	lentStat(true, fragment: "reads slot s0 of main")
+	lentStat(false, fragment: "writes slot s0 of main")
+end 'a number that an OS entry stores in a lent place races with a read of it before the await'
+
+// structureOf is how a report names the structure of an array of a source: that of records held in place is the array's.
+function structureOf(source Source) returns String
+	return "the structure of {regionOf(Source.bytes if source == Source.bytes else Source.words)}#"
+end 'structureOf'
+
+// lentElement is main that lends the address of an element of an array of words to a coroutine that stores through it while
+// main sleeps, then appends to the array and reads it whole, and awaits the coroutine before the read or after it.
+function lentElement(mutates p ast.Project, read WholeRead, awaitsFirst bool) returns (ir.IrFunction, ir.IrFunctionList)
+	let storer = lentWriter(p)
+	var stage = Stage.make(p, read: read, length: arrayLength)
+	let index = stage.net.b.konst(0)
+	let element = stage.net.b.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(stage.array, b: index))
+	let promise = startedBy(stage.net.b, body: storer, args: ir.regs1(element), runsFirst: true)
+	appendsOne(stage.net.b, source: sourceOf(read), array: stage.array)
+	if awaitsFirst then awaitPromise(stage.net.b, promise: promise)
+	performs(stage.net.b, read: read, act: Act.reads(0, count: arrayLength), array: stage.array, outlet: stage.word)
+	if not awaitsFirst then awaitPromise(stage.net.b, promise: promise)
+	var others = stage.others()
+	others.push(storer.clone())
+	return (stage.end(), others)
+end 'lentElement'
+
+// The append changes the structure of the array, which the coroutine that holds the element's address never read.
+test 'a whole read races with an unordered store in an element that an append came after'
+	for read in [WholeRead.cloneWords, WholeRead.hashWords] 'reads'
+		var p = ir.irProject()
+		let (main, others) = lentElement(p, read: read, awaitsFirst: false)
+		expectRaceAtEverySeed(read.name, p: p, main: main, others: others, fragment: "reads a part of array#")
+		expectRaceAtEverySeed(read.name, p: p, main: main, others: others, fragment: "which writer (coroutine) wrote")
+	end 'reads'
+end 'a whole read races with an unordered store in an element that an append came after'
+
+test 'a whole read after the await of a store in an element that an append came after does not race'
+	for read in [WholeRead.cloneWords, WholeRead.hashWords] 'reads'
+		var p = ir.irProject()
+		let (main, others) = lentElement(p, read: read, awaitsFirst: true)
+		expectRaceFreeAtEverySeed(read.name, p: p, main: main, others: others)
+	end 'reads'
+end 'a whole read after the await of a store in an element that an append came after does not race'
+
+// BoxReading is how a coroutine reads the interface value it is lent: by a call of a method that borrows its value, or by a
+// test of its type.
+enum BoxReading
+	calls
+	tests
+end 'BoxReading'
+
+typealias BoxReadings = Array with BoxReading
+
+let boxReadings = BoxReadings from [BoxReading.calls, BoxReading.tests]
+
+// Reached is when main makes the interface value again: before the coroutine has run, once it has, or after its await.
+enum Reached
+	beforeRun
+	afterRun
+	afterAwait
+end 'Reached'
+
+function readsBox(mutates p ast.Project, mutates f Fn, reading BoxReading, box ir.Reg)
+	let got = f.reg(ir.IrKind.kindScalar)
+	match reading 'reading'
+		calls then callsBorrowed(f, got: got, box: box)
+		tests then testsType(f, got: got, box: box, ty: p.builtins.countTy)
+	end 'reading'
+end 'readsBox'
+
+function callsBorrowed(mutates f Fn, got ir.Reg, box ir.Reg)
+	let call = f.b.callWitness(got, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: box, args: ir.RegList.create(0), err: ir.noReg, sig: ir.FloatSignature.words(), owns: table.noArgs, lends: false)
+	f.emit(call)
+end 'callsBorrowed'
+
+function testsType(mutates f Fn, got ir.Reg, box ir.Reg, ty ast.TypeID)
+	let at = f.b.typed(ty)
+	f.emit(ir.newIsType(got, src: box, ty: at))
+end 'testsType'
+
+// boxedMain is main that makes an interface value in a frame box, lends it to a coroutine that reads it, and runs the same
+// instruction again, which writes the same frame box.
+function boxedMain(mutates p ast.Project, reading BoxReading, reached Reached) returns (ir.IrFunction, ir.IrFunctionList)
+	var (method, _) = oneParam(p, name: "method", conv: ast.Convention.convLet, kind: ir.IrKind.kindScalar)
+	let methodFn = method.idle()
+	var (lent, given) = oneParam(p, name: "lent", conv: ast.Convention.convLet, kind: ir.IrKind.kindManaged)
+	readsBox(p, f: lent, reading: reading, box: given)
+	let lentFn = lent.idle()
+	let idle = idleFunction(p, name: "open", convs: ir.convs0())
+	var b = Fn.main(p)
+	let open = openFork(b, idle: idle)
+	let value = b.konst(7)
+	let box = b.reg(ir.IrKind.kindManaged)
+	let witness = ir.WitnessTable.make("table lent", concrete: p.builtins.countTy, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [methodFn.decl])
+	let made = b.b.frameBox(box, t: witness, src: value)
+	b.emit(made.clone())
+	let promise = startedBy(b, body: lentFn, args: ir.regs1(box), runsFirst: reached != Reached.beforeRun)
+	if reached == Reached.afterAwait then awaitPromise(b, promise: promise)
+	b.emit(made)
+	if reached != Reached.afterAwait then awaitPromise(b, promise: promise)
+	awaitPromise(b, promise: open)
+	var others = others1(lentFn)
+	others.push(methodFn.clone())
+	others.push(idle.clone())
+	return (b.idle(), others)
+end 'boxedMain'
+
+test 'an interface value made again in its frame box races with an unordered read of it'
+	for reading in boxReadings 'readings'
+		var p = ir.irProject()
+		let (early, earlyOthers) = boxedMain(p, reading: reading, reached: Reached.beforeRun)
+		expectRaceAtEverySeed(reading.name, p: p, main: early, others: earlyOthers, fragment: "lent (coroutine) reads a part of record#")
+		var q = ir.irProject()
+		let (late, lateOthers) = boxedMain(q, reading: reading, reached: Reached.afterRun)
+		expectRaceAtEverySeed(reading.name, p: q, main: late, others: lateOthers, fragment: "writes a part of record#")
+		expectRaceAtEverySeed(reading.name, p: q, main: late, others: lateOthers, fragment: "which lent (coroutine) read")
+	end 'readings'
+end 'an interface value made again in its frame box races with an unordered read of it'
+
+test 'an interface value made again in its frame box after the await of its reader does not race'
+	for reading in boxReadings 'readings'
+		var p = ir.irProject()
+		let (main, others) = boxedMain(p, reading: reading, reached: Reached.afterAwait)
+		expectRaceFreeAtEverySeed(reading.name, p: p, main: main, others: others)
+	end 'readings'
+end 'an interface value made again in its frame box after the await of its reader does not race'
+
+// The copy of an array of each source, which reads the array whole.
+let copies = WholeReads from [WholeRead.cloneBytes, WholeRead.cloneWords, WholeRead.cloneRecords]
+
+// More room than an array of arrayLength elements holds.
+let moreRoom = 100 as ir.Word
+
+test 'a reserve of more room than an array holds races with a write of an element and with a copy'
+	for read in copies 'reads'
+		for other in [Act.writes(lastElement), Act.reads(0, count: arrayLength)] 'others'
+			for order in orders 'orders'
+				expectLoopRaces("{read.name}, {order.name}", read: read, writer: Act.reserves(moreRoom), reader: other, order: order, region: structureOf(sourceOf(read)))
+			end 'orders'
+		end 'others'
+	end 'reads'
+end 'a reserve of more room than an array holds races with a write of an element and with a copy'
+
+test 'a reserve of room an array has does not race with a write of an element'
+	for read in copies 'reads'
+		for order in orders 'orders'
+			expectLoopClean("{read.name}, {order.name}", read: read, writer: Act.reserves(arrayLength), reader: Act.writes(lastElement), order: order)
+		end 'orders'
+	end 'reads'
+end 'a reserve of room an array has does not race with a write of an element'
+
+// A count of bytes past the end of a buffer of arrayLength.
+let pastBuffer = 100 as ir.Word
+
+test 'a send of a span past its buffer, which is refused, races with an append to the buffer'
+	for order in orders 'orders'
+		expectLoopRaces(order.name, read: WholeRead.socketSend, writer: Act.appends, reader: Act.reads(0, count: pastBuffer), order: order, region: structureOf(Source.bytes))
+	end 'orders'
+end 'a send of a span past its buffer, which is refused, races with an append to the buffer'
+
+test 'a send of a span past its buffer, which is refused, does not race with a write of an element'
+	for order in orders 'orders'
+		expectLoopClean(order.name, read: WholeRead.socketSend, writer: Act.writes(lastElement), reader: Act.reads(0, count: pastBuffer), order: order)
+	end 'orders'
+end 'a send of a span past its buffer, which is refused, does not race with a write of an element'

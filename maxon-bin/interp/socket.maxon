@@ -818,9 +818,9 @@ function sendDatagram(mutates vm Vm, s Count, bytes ByteArray, address ByteArray
 	return sent
 end 'sendDatagram'
 
-// readBytes is one read of up to most bytes of a socket, which most is at least 1: a connection gives a count of what came from
+// readSocket is one read of up to most bytes of a socket, which most is at least 1: a connection gives a count of what came from
 // 1 up to most, or 0 once its peer has ended its sending and all is read, and a datagram socket its next datagram, cut to most.
-function readBytes(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArray)
+function readSocket(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArray)
 	return match vm.machine.loopback.socketAt(s).kind 'kind'
 		listening or
 		connecting gives (Attempt.failed(ast.errorSocketRecvFailed), ByteArray.create(0))
@@ -828,7 +828,7 @@ function readBytes(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArr
 		datagram gives readDatagram(vm, s: s, most: most)
 		closed gives panic("interp: a read of a closed socket")
 	end 'kind'
-end 'readBytes'
+end 'readSocket'
 
 // readStream reads what came to a connection: the read that makes room for a peer that had none is an edge of its sending.
 function readStream(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArray)
@@ -1075,7 +1075,7 @@ function readInto(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, most Coun
 	end 'nothing'
 	var step = resumed(vm)
 	while step == Step.attempt 'attempt'
-		let (got, bytes) = readBytes(vm, s: s, most: most)
+		let (got, bytes) = readSocket(vm, s: s, most: most)
 		if not got.blocks() 'ends'
 			if not bytes.isEmpty() then try appendToBuffer(vm, f: f, x: x, i: 1, bytes: bytes)
 			try finish(vm, f: f, x: x, got: got)
@@ -1127,22 +1127,24 @@ function sendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, bytes Byt
 	return 0
 end 'sendSpan'
 
-// spanOf is the bytes of the buffer of argument 1 from argument 2 for argument 3's count, or none where they run past the
-// buffer, which fails bufferOutOfBounds.
-function spanOf(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with ByteArray throws Halt
-	let buffer = try bytesOf(vm, f: f, x: x, index: 1, what: "a socket's send")
+// spanOf is the bytes of the buffer of argument 1 from argument 2 for argument 3's count, or to its end where the row gives no
+// count, or none where they run past the buffer, which fails bufferOutOfBounds.
+function spanOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, counted bool) returns Option with ByteArray throws Halt
+	let buffer = try bytesArg(vm, f: f, x: x, index: 1, what: "a socket's send")
 	let at = countArg(vm, f: f, x: x, i: 2)
-	let count = countArg(vm, f: f, x: x, i: 3)
-	if at > buffer.count() or count > buffer.count() - at 'past'
+	let length = ir.bitsOfWord(try arrayCount(vm, o: buffer))
+	let rest = length - at if at <= length else 0
+	let count = countArg(vm, f: f, x: x, i: 3) if counted else rest
+	if at > length or count > rest 'past'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
 		return Option.none
 	end 'past'
-	return Option.some(copiedBytes(buffer, start: at, stop: try at + count otherwise panic("interp: a span past memory")))
+	return Option.some(readBytes(vm, b: buffer, start: at, count: count))
 end 'spanOf'
 
 // sendFromBuffer is a send of the span of the buffer of arguments 1 to 3 on s, as sendSpan makes it.
 function sendFromBuffer(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, waits bool) throws Halt
-	let bytes = try spanOf(vm, f: f, x: x)
+	let bytes = try spanOf(vm, f: f, x: x, counted: true)
 	if bytes.isSome() then _ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes.unwrap(), waits: waits)
 end 'sendFromBuffer'
 
@@ -1158,13 +1160,9 @@ end 'entrySocketTrySend'
 // entrySocketSendPair sends the first buffer from an index and then the whole of the second as one send.
 function entrySocketSendPair(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
-	let first = try bytesOf(vm, f: f, x: x, index: 1, what: "a socket's send")
-	let at = countArg(vm, f: f, x: x, i: 2)
-	if at > first.count() 'past'
-		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
-		return
-	end 'past'
-	var bytes = copiedBytes(first, start: at, stop: first.count())
+	let first = try spanOf(vm, f: f, x: x, counted: false)
+	if not first.isSome() then return
+	var bytes = first.unwrap()
 	bytes.append(try bytesOf(vm, f: f, x: x, index: 3, what: "a socket's send"))
 	_ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes, waits: true)
 end 'entrySocketSendPair'
@@ -1194,7 +1192,7 @@ end 'entrySocketSendFile'
 // entrySocketSendTo sends a span of the buffer as one datagram to an address of the loopback and a port, whole.
 function entrySocketSendTo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
-	let bytes = try spanOf(vm, f: f, x: x)
+	let bytes = try spanOf(vm, f: f, x: x, counted: true)
 	if not bytes.isSome() then return
 	let notDatagram = vm.machine.loopback.socketAt(s).kind != SocketKind.datagram
 	let peer = try peerArg(vm, f: f, x: x, at: 4, refused: notDatagram, row: "rt.socket.sendTo", errorCase: ast.errorSocketSendFailed)

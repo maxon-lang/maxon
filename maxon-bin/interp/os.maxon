@@ -348,10 +348,15 @@ function writeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, cont
 	try errorWord(vm, f: f, x: x, word: writeCases().word(refused))
 end 'writeEntry'
 
-// bytesOf is a copy of the bytes of the byte array that the argument at index of an entry's call gives.
+// bytesArg is the byte array that the argument at index of an entry's call gives.
+function bytesArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what String) returns Count throws Halt
+	return try collection(vm, o: argRef(vm, f: f, x: x, i: index), kind: kindBytes, what: what)
+end 'bytesArg'
+
+// bytesOf is a copy of the bytes of the byte array that the argument at index of an entry's call gives, a whole read of it.
 function bytesOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what String) returns ByteArray throws Halt
-	let bytes = try collection(vm, o: argRef(vm, f: f, x: x, i: index), kind: kindBytes, what: what)
-	return vm.h.bufferAt(vm.h.oDataAt(bytes)).clone()
+	let b = try bytesArg(vm, f: f, x: x, index: index, what: what)
+	return readBytes(vm, b: b, start: 0, count: collectionCount(vm, o: b))
 end 'bytesOf'
 
 // pathArg is the path that the string of the call's argument at index spells, as the program gave it.
@@ -421,10 +426,18 @@ let infoDirectoryFlag = 1 as ir.Word
 // The places an entry stores a number at are named in its violation by what the number is.
 let storedWord = "a word an OS entry stores"
 
+// writtenPlace is the place that the argument at index of an entry's call addresses, which what names, held as written: an entry
+// that stores through an address takes the place here.
+function writtenPlace(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what String) returns Count throws Halt
+	let cell = try target(vm, addr: ir.callRuntimeArg(f, x: x, i: index), what: what)
+	raceCell(vm, c: cell, write: true)
+	try changed(vm, c: cell, o: 0)
+	return cell
+end 'writtenPlace'
+
 // storeNumber stores n at the address that the argument at index of an entry's call gives, which what names.
 function storeNumber(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, n ir.Word, what String) throws Halt
-	let cell = try target(vm, addr: ir.callRuntimeArg(f, x: x, i: index), what: what)
-	try changed(vm, c: cell, o: 0)
+	let cell = try writtenPlace(vm, f: f, x: x, index: index, what: what)
 	vm.h.cellWords.set(cell, n: n, r: 0, lent: false)
 end 'storeNumber'
 
@@ -551,8 +564,7 @@ end 'entryOsList'
 
 // output stores what the child wrote to a stream at the address the argument at index gives.
 function output(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, consumes text String) throws Halt
-	let cell = try target(vm, addr: ir.callRuntimeArg(f, x: x, i: index), what: "a child's output")
-	try changed(vm, c: cell, o: 0)
+	let cell = try writtenPlace(vm, f: f, x: x, index: index, what: "a child's output")
 	let o = newString(vm, text: text)
 	try adopt(vm, c: cell, o: o, n: 0, what: "a child's output")
 end 'output'

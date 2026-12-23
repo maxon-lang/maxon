@@ -341,16 +341,24 @@ function receives(mutates p ast.Project, mutates b Fn, crossing Crossing, ends E
 	panic("no crossing {crossing.name}")
 end 'receives'
 
+// threeWords is a new function of three words, the first taken by conv and the others lent, and its parameters, of the
+// kinds.
+function threeWords(mutates p ast.Project, name String, conv ast.Convention, first ir.IrKind, second ir.IrKind, third ir.IrKind) returns (Fn, ir.Reg, ir.Reg, ir.Reg)
+	var convs = convs2(conv, b: ast.Convention.convLet)
+	convs.push(ast.Convention.convLet)
+	var f = Fn.new(p, name: name, convs: convs)
+	let a = f.param(0, kind: first)
+	let b = f.param(1, kind: second)
+	let c = f.param(2, kind: third)
+	return (f, a, b, c)
+end 'threeWords'
+
 // crossingRun is the run, under the oracles, of a coroutine that writes what main reads across a crossing.
 function crossingRun(crossing Crossing, flaw Flaw, seed Count) returns Outcome
 	var p = ir.irProject()
-	var convs = convs2(ast.Convention.convMutates, b: ast.Convention.convLet)
-	convs.push(ast.Convention.convLet)
-	var w = Fn.new(p, name: "writer", convs: convs)
-	let place = w.param(0, kind: ir.IrKind.kindScalar)
-	let first = w.param(1, kind: ir.IrKind.kindScalar)
 	let givesCell = crossing == Crossing.replied or crossing == Crossing.answered or crossing == Crossing.replyDropped
-	let second = w.param(2, kind: ir.IrKind.kindManaged if givesCell else ir.IrKind.kindScalar)
+	let cellKind = ir.IrKind.kindManaged if givesCell else ir.IrKind.kindScalar
+	var (w, place, first, second) = threeWords(p, name: "writer", conv: ast.Convention.convMutates, first: ir.IrKind.kindScalar, second: ir.IrKind.kindScalar, third: cellKind)
 	let seven = w.konst(7)
 	if flaw != Flaw.writesAfter then w.emit(ir.newStoreAt(place, src: seven))
 	passes(p, b: w, crossing: crossing, first: first, second: second)
@@ -359,8 +367,7 @@ function crossingRun(crossing Crossing, flaw Flaw, seed Count) returns Outcome
 	var b = Fn.main(p)
 	let (s, lent) = lentSlot(b)
 	let ends = prepared(p, b: b, crossing: crossing)
-	let promise = startAsync(b, target: writerFn.decl, args: regs3(lent, b: ends.first, c: ends.second))
-	b.sleep(settles)
+	let promise = startedBy(b, body: writerFn, args: regs3(lent, b: ends.first, c: ends.second), runsFirst: true)
 	if flaw == Flaw.readsBefore then _ = b.load(s)
 	receives(p, b: b, crossing: crossing, ends: ends)
 	if flaw != Flaw.readsBefore then _ = b.load(s)

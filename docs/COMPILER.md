@@ -5592,8 +5592,22 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   for its whole life, or a chunk of a parallel loop, which its worker is while it runs it: the chunks one worker takes in turn
   are as unordered as those of two, and a report names a chunk by its indices. A loop of two indices or more is split into two
   chunks or more under every seed, a loop of one worker too, so a race between iterations of different chunks is found under
-  every schedule; two iterations of one chunk are not held apart. What orders two racers
-  is what a program hands a value over by, or waits for a thread's or a service's end by, and that the native runtime orders:
+  every schedule; two iterations of one chunk are not held apart.
+
+  A native read of many elements at once is a **whole read**: a clone, an append of another array or of a span of one, a
+  string made of bytes, a hash, a write of bytes to a file, a stream, a socket or a log, the bytes an entry is given as a
+  name, an address, an argument vector or certificates, a spawn's array of arguments and `awaitAny`'s array of promises. It
+  takes its contents from one door in `race.maxon` (`readBytes`, `readCells`, and `readBox` for the words of a box that is
+  copied), which every new entry that reads contents uses, and which records a read of the array's structure and one span of
+  what was read, not a record for each element. A write of an element, a byte or a word is then held to the spans that cover
+  its index, found by binary search in layers of disjoint spans (`racespans.maxon`), and a whole read is held to the writes before it:
+  each write marks its racer as a writer of the object, and only where a writer is unordered with a later whole read does
+  that read ask the last write of each element of its span. A change of an array's structure forgets its spans, since each
+  whole read read the structure too, and keeps its writers, since a write through a lent address did not. A report names the element's array, byte array or record, as for any
+  access of it. The bytes of a String never change, so a read of them records nothing.
+
+  What orders two racers is what a program hands a value over by, or waits for a thread's or a service's end by, and that
+  the native runtime orders:
 
   | Ordering | From | To | In the runtime |
   |---|---|---|---|
@@ -5619,7 +5633,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   by about 1.1 over the corpus's parallel programs, about 1.25 on a loop over 200000 elements and about 1.36 on 5000 short loops
   one after another, and costs nothing otherwise, so the test runner, the spec run, the
   oracles of `fuzz` and `fuzz --services` run it and `interp` only with `--race`. The tests are in `race.maxtest`, on
-  traces of accesses and on IR that uses a lent place before its await, and in `racepoints.maxtest`, on IR for each
+  traces of accesses and of whole reads and on IR that uses a lent place before its await, in `wholereads.maxtest`, on IR
+  whose whole reads race with a write or do not, and in `racepoints.maxtest`, on IR for each
   ordering: accepted, and reported where the write comes after it or the read before it.
 - **The held wait oracle** (`heldwait.maxon`) checks the checker's claim that no message, factory or finish waits on
   another party while it holds its service (E3221), at the wait itself rather than at the deadlock it can cause (Linux
