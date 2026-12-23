@@ -166,12 +166,9 @@ type SourcePlace
 		if span == ir.noSpan then return SourcePlace.none()
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
 		if m >= p.moduleCount() then return SourcePlace.none()
-		return SourcePlace.at(p, shells: shells, m: m, offset: ir.spanOffset(span), firstFile: firstFile)
+		if p.moduleAt(m).files.count() == 0 and not shells.slotOf(m).isSome() then return SourcePlace.none()
+		return SourcePlace.at(p, shells: shells, m: m, offset: ir.spanPlace(p, origins: origins, s: span), firstFile: firstFile)
 	end 'of'
-
-	static function ofNode(p ast.Project, shells ShellSources, m Count, node ast.NodeID, firstFile project.CountList) returns SourcePlace
-		return SourcePlace.at(p, shells: shells, m: m, offset: p.moduleAt(m).tree.startOf(node), firstFile: firstFile)
-	end 'ofNode'
 
 	// at is the place of offset in the text of module m.
 	static function at(p ast.Project, shells ShellSources, m Count, offset diag.U32, firstFile project.CountList) returns SourcePlace
@@ -451,9 +448,11 @@ type CoveredSpans
 		if span == ir.noSpan then return ast.SpanRole.plain
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
 		if m >= p.moduleCount() then return ast.SpanRole.plain
-		let role = p.moduleAt(m).points.roleOf(ir.spanOffset(span))
+		if p.moduleAt(m).points.points.isEmpty() then return ast.SpanRole.plain
+		let place = ir.spanPlace(p, origins: origins, s: span)
+		let role = p.moduleAt(m).points.roleOf(place)
 		if role == ast.SpanRole.plain then return role
-		let key = spanKey(m, offset: ir.spanOffset(span) as Count)
+		let key = spanKey(m, offset: place as Count)
 		if not firstRows.has(key) then firstRows.insert(key, value: offset)
 		return role
 	end 'noteRow'
@@ -498,7 +497,7 @@ function writeCoverage(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellS
 			var branchLine = 0 as mxdbg.MxdbgIndex
 			var branchColumn = 0 as mxdbg.MxdbgIndex
 			if p.moduleAt(m).points.pointAt(i).isArm() 'arm'
-				let branch = SourcePlace.ofNode(p, shells: shells, m: m, node: p.moduleAt(m).points.pointAt(i).branch, firstFile: firstFile)
+				let branch = SourcePlace.at(p, shells: shells, m: m, offset: p.moduleAt(m).points.pointAt(i).branch, firstFile: firstFile)
 				branchLine = branch.line
 				branchColumn = branch.column
 			end 'arm'

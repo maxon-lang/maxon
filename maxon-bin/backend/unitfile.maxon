@@ -1,8 +1,8 @@
 // A code unit as bytes, which a build cache keeps: the arrays the link reads and the debug info describes, each written
 // straight, and nothing that only the unit's making reads (its labels, which are bound, and where it put what it lays
 // out once in its data). A unit that carries its routines (carryRoutines) asks for none, and one whose locals' types
-// are closed (closeUnitTypes) names them by their keys, so it holds no handle but the module of each origin of its spans,
-// which it names by its path (UnitModules), and means the same in any compile.
+// are closed (closeUnitTypes) names them by their keys, so it holds no handle but the anchor of each origin of its spans, which
+// it names by the path of its module (UnitModules) and its key there (writeAnchor), and means the same in any compile.
 
 // UnitModules are the modules of a compile by their paths, which a kept unit names the module of each origin of its spans by.
 export type UnitModules
@@ -34,9 +34,9 @@ export type UnitModules
 	end 'moduleOf'
 end 'UnitModules'
 
-// writeUnit lays out u, which asks for no routine and whose locals' types are closed, in w, naming modules by their paths in
-// modules.
-export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
+// writeUnit lays out u, the unit of the module own of p, which asks for no routine and whose locals' types are closed, in w, naming
+// modules by their paths in modules.
+export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitModules, p ast.Project, own diag.ModuleID)
 	if u.needed.list.count() > 0 'asks'
 		panic("backend: a unit that asks for routines is kept, which another compile could not make")
 	end 'asks'
@@ -89,7 +89,8 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 	for step in u.steps 'steps'
 		writeStep(w, step: step)
 	end 'steps'
-	writeLines(u, w: w, modules: modules)
+	writeShellAnchors(u, w: w)
+	writeLines(u, w: w, modules: modules, p: p, own: own)
 	writeDebugTypes(w, types: u.debugTypes)
 end 'writeUnit'
 
@@ -131,7 +132,7 @@ function writeFixupPlace(mutates w table.ByteWriter, kind FixupKind, pos Count)
 end 'writeFixupPlace'
 
 // writeLines lays out the rows of u, their origins and sites, its frames and locals, and the data its locals name.
-function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
+function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules, p ast.Project, own diag.ModuleID)
 	w.count(u.lineOffsets.count())
 	for i in 0 upto u.lineOffsets.count() 'rows'
 		w.count(u.lineOffsets.get(i))
@@ -140,7 +141,7 @@ function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 	end 'rows'
 	w.count(u.lineOrigins.count())
 	for origin in u.lineOrigins 'origins'
-		w.text(modules.pathOf(origin.module))
+		writeAnchor(w, origin: origin, modules: modules, p: p, own: own)
 		w.count(origin.site)
 	end 'origins'
 	w.count(u.siteCallees.count())
@@ -275,8 +276,37 @@ function writeSymbols(mutates w table.ByteWriter, defs SymbolDefList)
 	end 'defs'
 end 'writeSymbols'
 
-// readUnit reads back a unit that writeUnit laid out, its modules named in modules; r is broken if what it reads is not one.
-export function readUnit(mutates r table.ByteReader, modules UnitModules) returns CodeUnit
+// writeAnchor names the anchor of origin: one of the unit's own module, whose source the unit's key holds, by its place among
+// the module's, and one of another by the module's path and the anchor's key, since that module may be edited while the unit is
+// kept.
+function writeAnchor(mutates w table.ByteWriter, origin ir.SpanOrigin, modules UnitModules, p ast.Project, own diag.ModuleID)
+	w.flag(origin.module == own)
+	if origin.module == own 'own'
+		w.count(origin.anchor)
+		return
+	end 'own'
+	w.text(modules.pathOf(origin.module))
+	p.moduleAt(ast.modIndex(origin.module)).anchors.writeKey(w, at: origin.anchor)
+end 'writeAnchor'
+
+// readAnchor is the origin in the site site, of the unit of the module own of p, that writeAnchor named.
+function readAnchor(mutates r table.ByteReader, modules UnitModules, p ast.Project, own diag.ModuleID) returns ir.SpanOrigin
+	if r.flag() then return ir.SpanOrigin.make(own, anchor: r.count(), site: ir.ownBody)
+	let module = modules.moduleOf(r.text())
+	return ir.SpanOrigin.make(module, anchor: p.moduleAt(ast.modIndex(module)).anchors.readKey(r, path: p.moduleAt(ast.modIndex(module)).path), site: ir.ownBody)
+end 'readAnchor'
+
+// writeShellAnchors lays out where the anchors of the unit's module start (CodeUnit.shellAnchors).
+function writeShellAnchors(u CodeUnit, mutates w table.ByteWriter)
+	w.count(u.shellAnchors.count())
+	for start in u.shellAnchors 'starts'
+		w.count(start as Count)
+	end 'starts'
+end 'writeShellAnchors'
+
+// readUnit reads back a unit that writeUnit laid out, of the module own of p, its modules named in modules; r is broken if what it
+// reads is not one.
+export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.Project, own diag.ModuleID) returns CodeUnit
 	var u = CodeUnit.new()
 	u.origin = r.text()
 	u.asm.code = r.run()
@@ -323,20 +353,24 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules) return
 	for _ in 0 upto r.items() 'steps'
 		u.steps.push(readStep(r))
 	end 'steps'
-	readLines(u, r: r, modules: modules)
+	for _ in 0 upto r.items() 'shellAnchors'
+		u.shellAnchors.push(try r.count() as diag.U32 otherwise panic("backend: a kept unit whose module's text is past an offset"))
+	end 'shellAnchors'
+	readLines(u, r: r, modules: modules, p: p, own: own)
 	u.debugTypes = readDebugTypes(r)
 	return u
 end 'readUnit'
 
-function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitModules)
+function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitModules, p ast.Project, own diag.ModuleID)
 	for _ in 0 upto r.items() 'rows'
 		u.lineOffsets.push(r.count())
 		u.lineSpans.push(readSpan(r))
 		u.lineContinues.push(r.flag())
 	end 'rows'
 	for _ in 0 upto r.items() 'origins'
-		let module = modules.moduleOf(r.text())
-		u.lineOrigins.push(ir.SpanOrigin.make(module, site: r.count()))
+		var origin = readAnchor(r, modules: modules, p: p, own: own)
+		origin.site = r.count()
+		u.lineOrigins.push(origin)
 	end 'origins'
 	for _ in 0 upto r.items() 'sites'
 		u.siteCallees.push(r.text())

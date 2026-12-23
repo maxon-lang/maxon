@@ -3120,9 +3120,18 @@ or changes a record without naming the store's layout. None of the four makes a 
   the module that meets it is refused. The hidden names of a module itself need not show: the resolve alone meets one, and every
   compile runs the resolve of every module.
 
-  A line of a body that other modules copy, or of a stored value that can panic, goes in with its line number, since a copy's
-  panic names it, and with its offset in the module's text in a build that keeps spans, so an edit that only moves such a body
-  remakes the modules that copy it. The verify of a module stops the compile with an internal error where its surface leaves out
+  Of the lines that another module's code is made of (a body it copies, and stored code that can panic), those whose place that code
+  shows when it runs go in with their line number: a line that holds a panic, or the name of a function that takes the line of its
+  call (`__line__`), and every such line of a module that names a slot array, whose reads panic at an empty slot
+  (`SurfaceDraft.shownLines`). So an edit that moves such a line remakes the modules that copy it, and one of a body that no other
+  module copies, which moves no such line, remakes none. Small bodies are copied and a panic is seldom far below, so many an edit of a
+  private body still remakes the modules that name its own: of 30 lines sampled over the private bodies of the compiler's `table`,
+  `ast` and `driver`, about 1 edit in 6 that added a line, and 2 in 5 that kept the number of lines, lowered the edited module alone.
+  In a build that keeps spans each of those lines also goes in as its span is kept, by the anchor
+  that holds it and how far it is from where that starts (see "Spans in the IR"), which an edit elsewhere in the module does not
+  change; under `--sanitize`, whose report names the statement of a failed access, every one goes in with its line number too
+  (`ast.KeyedPlaces`). A lower that writes a place of another module into its code which that module's surface does not hold stops
+  the compile with an internal error (`ast.holdPlaceToShown`). The verify of a module stops the compile with an internal error where its surface leaves out
   a body that other modules' stages read (`holdToSurface`), and, in a compile that uses the cache, so does the lower of a module
   whose code calls a function that the surface of another module hides (`holdToSurfaces`).
 
@@ -3172,8 +3181,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
   fold in). In a build that keeps spans the leaves' part also holds what a module that copies a leaf copies with it and the IR's
-  text does not print (`addLeafDebug`): the span of each instruction, the module of each of their origins by its path, and the
-  debug list, a type by its link name, so an edit that only moves a leaf in its file changes the summary.
+  text does not print (`addLeafDebug`): the span of each instruction, the anchor of each of their origins by its module's path and
+  its key there, the debug list, a type by its link name, and under `--sanitize` the place of each span. An edit that only moves
+  a leaf in its file changes none of it, and the summary changes only where the leaf's own IR names a line, as a panic's does.
   A leaf of a function that the surface hides, or of an instance, is in the summary only where a leaf that another module copies
   names it, itself or through others, and such a hidden function's signature with it, which a call in the copy is made by
   (`leafDigest`). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
@@ -3226,7 +3236,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   internal error if it keys the runtime's unit with any others (`holdToRuntimeProbe`), so no entry is written that the probe
   could not find. On a hit it links that unit and keeps the runtime's module as a
   shell: its flags, directory, the names of its files and the digest, which the program's keys hold, and no text, declaration,
-  tree, resolution or type, since nothing after the runtime's compile reads them. The files are read and hashed on every build,
+  tree, resolution or type, since nothing after the runtime's compile reads them, but where the anchors of its spans start, which
+  its unit holds (`CodeUnit.shellAnchors`). The files are read and hashed on every build,
   never keyed by their size or time: what decides which code is linked is the hash of its bytes. An entry exists only for a
   compile of the same compiler whose `program` stage (`checkRuntimeFunctions`) passed, so a hit has nothing to check. On a miss
   the runtime is compiled whole, as it is for `--emit-ir`, `--verify-ir` and `--verify-cache` (which compiles it
@@ -3245,8 +3256,10 @@ or changes a record without naming the store's layout. None of the four makes a 
   array written straight), its lint facts and what its stages read whose answer another target may give otherwise
   (`ast.TargetReads`), which a compile that links the entry reads as its own stages' (`loadedReads`). A unit carries its drop and
   copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their link names
-  (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
-  no handle and nothing is relocated when it is read back (`backend.readUnit`).
+  (`backend.closeUnitTypes`), and names the anchor of each origin of its spans by the path of its module (`backend.UnitModules`)
+  and its key there, or, in the module of the unit, whose source the key holds, by its place among the module's. So it holds no
+  handle, and what is read back (`backend.readUnit`) is of the declarations as they stand now: a unit linked after an edit of
+  another module has its rows in that module's text of today.
 - **Builds inside driver tests** use a private cache by default (`TestProcess.options`, `TestCache.run`). The module test
   runner creates one `.build-cache` directory beside its copy of the compiler. All test processes in the run find it
   through `TestCompiler.path()`, and the runner removes it with the scratch directory when the run ends. A test that
@@ -3341,6 +3354,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   case's raw value) is always kept. A stage reads another module's body or expression only through one door
   (`ast.enterBody`, `ast.enterExpr`), which stops the compile with an internal error where the body is one the predicate
   leaves out, whether that module was compiled anew or restored, so a reader the predicate misses fails every build at once.
+  A single node is read through one door too (`Tree.heldRecord`, by every accessor of a node): a read of a node that a restored tree
+  leaves out stops the compile with an internal error naming the module and the node. A walk of all of a tree's nodes asks
+  `Tree.holds` first where it may meet such a tree.
   The state is stored with the digest of its *basis*: what the stages up to its constants published (`ast.ModuleBasis`: those segments, shells,
   instances and parts before the bodies', and the resolve's tree), taken as its bodies begin. `publish` cuts a slot by
   segment and picks shells by stage, so the home as the inline left it gives each of those stages' products exactly. A
@@ -3378,8 +3394,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   found an error never gets one, and every stage that can report an error, before the bodies, always runs.
 - **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
   lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
-  were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `summary` record each lower puts), so they find their entries at once; if its
-  lower then makes another summary (the IR of a leaf or a fact changed), the compile links nothing and is done again without
+  were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `summary` record each lower puts), so they find their entries at once. The
+  record also holds each declaration whose code another module may copy, by its anchor's key, with the digest of its text
+  (`CopiedDeclarations`), and where one is no longer as it was the order takes no summary: the edit changed what others copy, and one
+  compile makes it and them again. If the
+  lower of a module whose summary was taken makes another (a constant that a copied body reads or a fact changed), the compile links nothing and is done again without
   speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of the test and spec runners), as it
   is when an entry fails its digest at its first use (above),
   and its output is that second compile's. A summary is taken only where the keys of a module that names it are made of it
@@ -3528,9 +3547,15 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **Spans in the IR.** The lowering gives every instruction the span of the statement it lowers (`positionAt` in
   `lowerStmt`), and the code of no statement (the parameters taken, the return at the end) the declaration's, through the
   builder's `pos`, which `Builder.emit`, the one place instructions are made, writes into the column. A span is one word
-  (`ir.ownSpan`): the offset in its module's text and its origin, an index into the function's origins (`IrFunction.origins`),
-  each a module and an inline site, 0 for the function's own body, so neither the modules nor the sites have a count a span
-  cannot name. The code unit and the description of the link number their own origins the same way. The passes carry the
+  (`ir.ownSpan`): how far its statement is from where the declaration that holds it starts, and its origin, an index into the
+  function's origins (`IrFunction.origins`), each a module, an *anchor* of it and an inline site, 0 for the function's own body, so
+  neither the modules, the anchors nor the sites have a count a span cannot name. The anchors of a module (`ast.AnchorTable`) are its
+  declarations and their members, made by its parse in a build that keeps spans or uses the cache. An anchor's key is its kind,
+  its name, a member's behind its owner's, and its ordinal among those of one kind and name in the order of the text; its text
+  starts at its line's start, and a place is of the innermost anchor that holds it. So the span of code that another module
+  copied names the same statement after any edit that leaves the declaration itself alone, and `ir.spanPlace` gives where that is
+  in the module's text of this compile. A position in no declaration stops the compile (`AnchorTable.anchorOf`); the code of a
+  function that no declaration stands for is at the start of its module's text. The code unit and the description of the link number their own origins the same way. The passes carry the
   column where they lay instructions out again (`ir.keepSpan`, `ir.takeSpans`): SSA construction, whose zeros of slots have
   no span; the fold, whose rewrites keep the slot and whose instructions put before another take that one's span; the
   expansion of the primitives, whose operations and trap block take the call's; leaf inlining; and the `opt.Editor` that
@@ -3555,7 +3580,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its start, so its prologue is its first statement's code; where the first code is an inlined copy, a row of the call that
   the copy stands for covers what comes before it, so a copy begins no earlier than its own code. The link places each
   unit's rows with its live sections
-  (`describeLines`), and the sidecar writer places each span in its file by the module's line starts (`sidecarBytes`). A row
+  (`describeLines`), and the sidecar writer places each span in its file by where its anchor starts and the module's line starts
+  (`sidecarBytes`). A row
   whose span is not its own code's but that of the statement whose branch enters it (the copies of an edge, or code after a
   jump table with no span) continues that statement (`CodeUnit.lineContinues`) and is no line entry, so a breakpoint on the
   line stops once each time control passes it.
@@ -4719,8 +4745,9 @@ what a later pass such as reference counting or an optimization changes.
   gets a block of its own at the end that jumps there, so the verifier's last rule holds of all lowered IR. A behaviour's body (a service's message) and a closure's body are each an `IrFunction` of its own in `bodies` of the function around it.
 - `--emit-ir` prints a module's IR (`ir.moduleIrText`).
 - **Spans.** A build that writes debug info (`Project.keepsSpans`) keeps the source position of each instruction in a column beside the
-  instructions, `IrFunction.spans`, by instruction index, never in the record: one word, the offset in its module's text and an
-  origin among `IrFunction.origins`, which names the module and the inline site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
+  instructions, `IrFunction.spans`, by instruction index, never in the record: one word, how far it is from where the
+  declaration that holds it starts, and an origin among `IrFunction.origins`, which names the module, that declaration and the inline
+  site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
   each pass carries it.
 - The verifier (`ir.verifyIr`, `maxon-bin/ir/verify.maxon`) checks the rules every pass must keep: the flow is reducible, every
   edge back going to a block that dominates its source, so a loop is entered at its header alone (`Verifier.reducible`;
@@ -6253,18 +6280,24 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   must give one output and exit code; with `--native` (and `--sanitize`) each form's executable must run as the interpreter ran that form. A
   seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails.
 
-  With `--native` each seed also builds the split program **warm** after one drawn edit (`maxon-bin/fuzz/moduleedits.maxon`). Every program
+  With `--native` each seed also builds the split program **warm** after each of two drawn edits, the second made of the program after
+  the first (`maxon-bin/fuzz/moduleedits.maxon`). Every program
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
-  `main` prints, and the edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
-  body changes, a side's leaf body changes, a side's constant changes, or a side's default changes. The split program is built into a
-  build cache of the seed's own, the edited program is built on that cache (warm) and with no cache (clean), and the two executables must be
-  equal byte for byte; where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
+  `main` prints, and a module that names none, which every warm build takes from the cache, and an edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
+  body changes, a side's leaf body changes, a side's constant changes, a side's default changes, or, in a side's body that no other
+  module copies and that stands between two copied ones, whose lines every second program prints, a line and a statement are added, a
+  comment is, a string changes its length, or a condition gains nodes. The split program is built into a
+  build cache of the seed's own, each edited program is built with debug info on that cache (warm) and with no cache (clean), and the
+  two executables, and the two sidecars, must be equal byte for byte, and a third build on the cache holds it to its keys
+  (`--verify-cache`); where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
   build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
-  executable prints and exits as the split program's does. The edited program is not run under the interpreter.
+  executable prints and exits as that of the program before it does. An edit that adds nodes, or that moves lines no program text
+  tells, must print the same, and its warm build must lower the edited module alone. The edited programs are not run under the
+  interpreter.
 
   Under `--keep=DIR` a failed seed is kept as the directory `seed<N>/` (`main.maxon`, `left/left.maxon`, ...), which `maxon build` compiles
-  as it was judged, its twin as `seed<N>-joined.maxon` and the edited program as `seed<N>-edited/`. `--seed=N --count=1` runs the seed
-  alone, and `--dump` and the report write each file under the spec's `// --- file: <path>` marker, the twin after them and then the edited
+  as it was judged, its twin as `seed<N>-joined.maxon` and the program after edit K as `seed<N>-edited<K>/`. `--seed=N --count=1` runs the seed
+  alone, and `--dump` and the report write each file under the spec's `// --- file: <path>` marker, the twin after them and then each edited
   program. The gate runs 100 seeds natively (`fuzz --modules --native --count=100`).
 - **`fuzz --splits`** holds the checker to one verdict on a program however its declarations are placed into modules
   (`maxon-bin/fuzz/splits.maxon`, judged by `maxon-bin/driver/fuzzsplits.maxon`). A program is chains of generic functions and static

@@ -35,10 +35,19 @@ function twiceDeclared(text String) returns StringList
 	return twice
 end 'twiceDeclared'
 
-// writtenOut is every file of the program, its twin and the program after its edit, as one text.
+// splitPrograms are the files of the split program, and of it after each of its edits.
+function splitPrograms(programs ModulePrograms) returns Array with GeneratedFileList
+	var all = [programs.split.clone()]
+	for edited in programs.edits 'edits'
+		all.push(edited.files.clone())
+	end 'edits'
+	return all
+end 'splitPrograms'
+
+// writtenOut is every file of the program, its twin and the program after each edit, as one text.
 function writtenOut(programs ModulePrograms) returns String
 	var parts = StringList.create(0)
-	for files in [programs.split.clone(), programs.edited.clone()] 'programs'
+	for files in splitPrograms(programs) 'programs'
 		for file in files 'files'
 			parts.push("{file.path}\n{file.text}")
 		end 'files'
@@ -71,7 +80,7 @@ test 'main is the first file and no name is declared twice in a module'
 		let programs = generateModules(seed)
 		let entry = try programs.split.get(0) otherwise panic("no file")
 		if entry.path != "main.maxon" then panic("seed {seed}: the first file is {entry.path}")
-		for files in [programs.split.clone(), programs.edited.clone()] 'programs'
+		for files in splitPrograms(programs) 'programs'
 			for file in files 'files'
 				let twice = twiceDeclared(file.text)
 				if not twice.isEmpty() then panic("seed {seed}: {file.path} declares twice {twice.joined(separator: " ")}")
@@ -88,27 +97,34 @@ let editsWithin = 40 as Count
 test 'every kind of edit is drawn within the stated seeds'
 	var drawn = ModuleEditKind.allCases.clone()
 	for seed in 1 upto editsWithin + 1 'seeds'
-		let kind = generateModules(seed).edit
-		drawn = drawn.filter(function(other ModuleEditKind) gives other != kind)
+		for edited in generateModules(seed).edits 'edits'
+			let kind = edited.kind
+			drawn = drawn.filter(function(other ModuleEditKind) gives other != kind)
+		end 'edits'
 	end 'seeds'
 	for kind in drawn 'missing'
 		panic("no seed up to {editsWithin} draws the edit {kind.name}")
 	end 'missing'
 end 'every kind of edit is drawn within the stated seeds'
 
-test 'the edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'
+test 'each edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'
 	for seed in 1 upto modulesTestSeeds 'seeds'
 		let programs = generateModules(seed)
-		if programs.split.count() != programs.edited.count() then panic("seed {seed}: the edit adds or removes a file")
-		var changed = StringList.create(0)
-		for i in 0 upto programs.split.count() 'files'
-			let before = programs.split.get(i)
-			let after = programs.edited.get(i)
-			if before.path != after.path then panic("seed {seed}: the edit moves the file {before.path}")
-			if before.text != after.text then changed.push(before.path.clone())
-		end 'files'
-		let wanted = [moduleFile(relayModule)] if programs.edit == ModuleEditKind.movedCall else [moduleFile(Owner.left.name), moduleFile(Owner.right.name)]
-		let only = try changed.get(0) otherwise ""
-		if changed.count() != 1 or not wanted.contains(only) then panic("seed {seed}: the edit {programs.edit.name} changes {changed.joined(separator: " ")}")
+		if programs.edits.count() != editsOfSeed then panic("seed {seed}: {programs.edits.count()} edits, not {editsOfSeed}")
+		var earlier = programs.split.clone()
+		for edited in programs.edits 'edits'
+			if earlier.count() != edited.files.count() then panic("seed {seed}: the edit {edited.kind.name} adds or removes a file")
+			var changed = StringList.create(0)
+			for i in 0 upto earlier.count() 'files'
+				let before = earlier.get(i)
+				let after = edited.files.get(i)
+				if before.path != after.path then panic("seed {seed}: the edit {edited.kind.name} moves the file {before.path}")
+				if before.text != after.text then changed.push(before.path.clone())
+			end 'files'
+			let wanted = [moduleFile(relayModule)] if edited.kind == ModuleEditKind.movedCall else [moduleFile(Owner.left.name), moduleFile(Owner.right.name)]
+			let only = try changed.get(0) otherwise ""
+			if changed.count() != 1 or not wanted.contains(only) then panic("seed {seed}: the edit {edited.kind.name} changes {changed.joined(separator: " ")}")
+			earlier = edited.files.clone()
+		end 'edits'
 	end 'seeds'
-end 'the edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'
+end 'each edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'

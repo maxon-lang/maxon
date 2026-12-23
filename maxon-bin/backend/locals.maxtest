@@ -25,7 +25,7 @@ function paramFunction(mutates p ast.Project, name String, sets span ir.Word, se
 	let decl = addFunction(p, name: name, errTy: ast.noType)
 	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: 1)
 	b.f.keepsSpans = true
-	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
 	param = b.reg()
 	b.emit(ir.newLoadParam(param, param: 0))
 	return b
@@ -38,7 +38,7 @@ function blocksBuilder(mutates p ast.Project, name String, params Count, sets de
 	var b = ir.Builder.new()
 	b.keepsSpans = true
 	b.start(decl, name: name.clone(), paramCount: params)
-	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
 	b.pos = span
 	return b
 end 'blocksBuilder'
@@ -233,7 +233,7 @@ type HeldCase
 		b.finish(ir.withSpan(ir.newJump(ir.block(1)), span: span))
 		b.finish(ir.withSpan(ir.newJump(ir.block(2)), span: span))
 		ir.spanEach(b.f, span: span)
-		let headerSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: branchSpanOffset)
+		let headerSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
 		diamondBranch(b, v: v, bound: 3 as ir.Word, index: 1, span: headerSpan)
 		ir.spanEach(b.f, span: headerSpan)
 	end 'openLoop'
@@ -297,7 +297,7 @@ function codeOf(sel Selector, offset diag.U32) returns CodeRange
 	var found = false
 	var range = CodeRange.of(0, stop: 0)
 	for row in 0 upto sel.u.lineSpans.count() 'rows'
-		if ir.spanOffset(sel.u.lineSpans.get(row)) != offset then continue 'rows'
+		if ir.spanDelta(sel.u.lineSpans.get(row)) != offset then continue 'rows'
 		if not found then range.start = try sel.u.lineOffsets.get(row) otherwise panic("the line table's row {row} has no offset")
 		range.stop = sel.u.lineOffsets.get(row + 1) if row + 1 < sel.u.lineOffsets.count() else sel.u.asm.pos()
 		found = true
@@ -315,7 +315,7 @@ let branchSpanOffset = 9 as diag.U32
 test 'a binding is not shown before its declaration where the value it is given is already live'
 	var c = HeldCase.start("declared", first: "early")
 	let late = ir.declaredLocal(c.b.f, name: "late", slot: ir.noBinding)
-	let branchSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, offset: branchSpanOffset)
+	let branchSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: branchSpan)
 	ir.holdIn(c.b.f, binding: late, r: c.v, block: 2, offset: 0)
 	var returnAt as Count
@@ -407,7 +407,7 @@ test 'a value given in a loop is shown from its definition, not from the instruc
 	var decl as ast.FuncID
 	var span as ir.Word
 	var b = blocksBuilder(p, name: "grown", params: 2, decl: decl, span: span)
-	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: addedSpanOffset)
+	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: addedSpanOffset)
 	let entry = b.newBlock()
 	let head = b.newBlock()
 	let body = b.newBlock()
@@ -485,7 +485,7 @@ function passedOnFunction(mutates p ast.Project, name String, params Count) retu
 	let callee = addFunction(p, name: "{name}Callee", errTy: ast.noType)
 	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: params)
 	b.f.keepsSpans = true
-	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
 	let first = try params - 2 otherwise panic("passOn takes two parameters at least")
 	let unread = b.reg()
 	b.emit(ir.newLoadParam(unread, param: first))
@@ -739,7 +739,7 @@ test 'the debug data of a unit and the locals that name it survive being stored 
 	var ms = ast.lendProject(p)
 	closeUnitTypes(p, ms: ms, u: u)
 	ast.giveBack(p, ms: ms)
-	let kept = keptUnit(u, modules: UnitModules.of(p))
+	let kept = keptUnit(u, p: p)
 	if kept.debugData.bytes != u.debugData.bytes or kept.debugData.pieces != u.debugData.pieces then panic("the debug data is not the one stored")
 	if u.debugData.pointers.count() == 0 or kept.debugData.pointers.count() != u.debugData.pointers.count() then panic("the debug data keeps {kept.debugData.pointers.count()} of {u.debugData.pointers.count()} pointers")
 	for i in 0 upto u.debugData.pointers.count() 'pointers'
@@ -822,8 +822,8 @@ function requireSwappedRegisters(machine ast.Target)
 	var decl as ast.FuncID
 	var span as ir.Word
 	var b = blocksBuilder(p, name: "swapped", params: 2, decl: decl, span: span)
-	let headSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: branchSpanOffset)
-	let jumpSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: jumpSpanOffset)
+	let headSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
+	let jumpSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: jumpSpanOffset)
 	var bp = ir.BpFn.of(b, decl: decl)
 	let entry = bp.block()
 	let head = bp.block()
@@ -866,7 +866,7 @@ end 'a record follows the value that a jump s copies move out of its register'
 test 'a scope end that a jump makes is taken after the jump s code'
 	var late as Count
 	var c = HeldCase.startScoped("jumped", local: "late", scoped: late)
-	let jumpSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, offset: jumpSpanOffset)
+	let jumpSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: jumpSpanOffset)
 	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	// Each side writes, so that no branch goes past either and the jump past the other is written.
 	c.b.storeWord(c.v, offset: 8, src: c.v)

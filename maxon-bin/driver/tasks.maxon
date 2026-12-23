@@ -854,6 +854,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 		fileDigests = project.parseModule(ms, p: view, memory: memory, digests: c.cache.enabled(), errs: errs)
 	end 'files'
 	noteEarlySites(work, errs: errs)
+	if view.keepsSpans or c.cache.enabled() then ms.parsed.anchors = ast.AnchorTable.of(ms.parsed)
 	if c.options.measuresCompile() then work.lines = sourceLines(ms.parsed.tree.text)
 	let ofProgram = not view.moduleAt(m).tier.isLibrary and not view.moduleAt(m).tier.isRuntime
 	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
@@ -1186,8 +1187,8 @@ end 'makesSurface'
 function closeSurface(c Compile, mutates work ModuleWork, p ast.Project, known Known)
 	let m = ast.modIndex(work.home.module)
 	if p.moduleAt(m).tier.isRuntime then return
-	let surface = freeze(exchange(work.draft, value: ast.SurfaceDraft.none()).closed(known.names, language: check.languageMembers()))
-	if c.cache.enabled() or c.taker.compares() then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, keepsSpans: p.keepsSpans), claims: work.claims, defines: c.options.defines)
+	let surface = freeze(exchange(work.draft, value: ast.SurfaceDraft.none()).closed(known.names, language: check.languageMembers(), t: p.moduleAt(m).tree))
+	if c.cache.enabled() or c.taker.compares() then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, places: ast.KeyedPlaces.of(p, m: p.moduleAt(m))), claims: work.claims, defines: c.options.defines)
 	work.home.setSurface(surface)
 end 'closeSurface'
 
@@ -1420,7 +1421,9 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
 	if c.cache.enabled() 'summary'
-		let summary = summaryOf(c, p: view, m: m, own: work.digests, leaves: leafDigest(view, ms: ms, fns: fns, leaves: work.leaves, surface: view.moduleAt(m).surface), digests: known)
+		var copied = project.CountList.create(0)
+		let leaves = leafDigest(view, ms: ms, fns: fns, leaves: work.leaves, surface: view.moduleAt(m).surface, copied: copied)
+		let summary = summaryOf(c, p: view, m: m, own: work.digests, leaves: leaves, digests: known)
 		if (work.found.isSome() or work.speculated) and not summary.equals(work.digests.summary) 'differs'
 			if not c.cache.speculates 'fault'
 				panic("driver: module {m} ({work.home.display()}) makes another summary than the build cache's entry under its key holds, so its key leaves out something its summary reads")
@@ -1429,7 +1432,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 		end 'differs'
 		if not work.found.isSome() 'kept'
 			match consumes unitNameOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order) 'name'
-				some(name) then writeSpeculation(c.cache, key: name.key, summary: summary)
+				some(name) then writeSpeculation(c.cache, key: name.key, summary: summary, copied: CopiedDeclarations.of(view, ms: ms, fns: fns, places: copied))
 				none then break
 			end 'name'
 		end 'kept'
@@ -1511,7 +1514,7 @@ end 'preemptibleFunctions'
 function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
-		takeFoundUnit(c, work: work)
+		takeFoundUnit(c, work: work, p: taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), rule: readRule(c.options, stage: Stage.emit)))
 		if not work.entryFailed then return Option.none
 		return Option.some(work.product(known.at(c.compiled.slotOf(m)).segments()))
 	end 'kept'
@@ -1523,7 +1526,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			none then break
 		end 'name'
 		if work.found.isSome() and not c.cache.verifies 'hit'
-			takeFoundUnit(c, work: work)
+			takeFoundUnit(c, work: work, p: view)
 			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 		end 'hit'
 	end 'probe'
@@ -1531,22 +1534,23 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, clock: timing.emit, errs: errs)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
+	if compilesRuntimeAlone(c, p: view, m: m) then work.unit.shellAnchors = view.moduleAt(m).anchors.starts.clone()
 	if c.cache.enabled() and errs.count() == 0 and work.digests.place.isKept() 'keep'
 		if work.found.isSome() 'verify'
-			holdToEntry(work.found, unit: work.unit, setup: c.cache, module: work.home.display())
+			holdToEntry(work.found, unit: work.unit, setup: c.cache, p: view, own: work.home.module)
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache, name: work.entryName, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads())
+			writeEntry(c.cache, p: view, own: work.home.module, name: work.entryName, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads())
 		end 'write'
 	end 'keep'
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 end 'emitModule'
 
-// takeFoundUnit sets the unit of the module of work to the one the entry found holds, or marks the entry failed where its
+// takeFoundUnit sets the unit of the module of work, of p, to the one the entry found holds, or marks the entry failed where its
 // contents are not those it was written with (unitOf).
-function takeFoundUnit(c Compile, mutates work ModuleWork)
+function takeFoundUnit(c Compile, mutates work ModuleWork, p ast.Project)
 	verifyFound(work)
-	match consumes unitOf(work.found, setup: c.cache) 'unit'
+	match consumes unitOf(work.found, setup: c.cache, p: p, own: work.home.module) 'unit'
 		some(unit) then work.unit = unit
 		none then work.entryFailed = true
 	end 'unit'

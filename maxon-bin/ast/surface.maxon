@@ -35,16 +35,19 @@ typealias Hideables = Array with Hideable
 
 // SurfaceDraft is what the parse of a module finds of its surface, which closed ends once every module of the compile is
 // parsed: omitted is the text no other module reads whatever names what (directives, the branches the build leaves out and the
-// bodies that stay in the module), placed the text whose place in its file another module's code holds (a body it copies, and
-// stored code that can panic), and named the names of the hideables that the rest of the text writes.
+// bodies that stay in the module), placed the text that another module's code is made of (a body it copies, and stored code that
+// can panic), panics where a panic of the placed text starts, readsSlots whether the module's code may read a slot, which panics
+// at the read where it is empty (slotTypes), and named the names of the hideables that the rest of the text writes.
 export type SurfaceDraft
 	var omitted as Extents
 	var placed as Extents
+	var panics as U32List
+	var readsSlots as bool
 	var hideables as Hideables
 	var named as NameSet
 
 	export static function none() returns SurfaceDraft
-		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), hideables: Hideables.create(0), named: NameSet.new()}
+		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), panics: U32List.create(0), readsSlots: false, hideables: Hideables.create(0), named: NameSet.new()}
 	end 'none'
 
 	export static function of(m ParsedModule) returns SurfaceDraft
@@ -65,10 +68,18 @@ export type SurfaceDraft
 		end 'decls'
 		draft.omitted = merged(draft.omitted)
 		draft.placed = merged(draft.placed)
+		draft.readsSlots = namesSlots(m.tree)
+		draft.addPanics(m.tree)
 		draft.hideables.sortBy(function(a Hideable, b Hideable) gives table.countOrder(a.extent.begin as Count, b: b.extent.begin as Count))
 		draft.nameUses(m)
 		return draft
 	end 'of'
+
+	function addPanics(mutates self, t Tree)
+		for record in t.records 'records'
+			if record.kind == NodeKind.panicExpr and holding(placed, at: record.start as Count).isSome() then panics.push(record.start)
+		end 'records'
+	end 'addPanics'
 
 	function addRecord(mutates self, t Tree, td TypeDecl)
 		for field in td.fields 'fields'
@@ -205,9 +216,9 @@ export type SurfaceDraft
 	end 'nameUses'
 
 	// closed is the surface of the module among the modules whose names are names, where language are the members that the
-	// compiler calls or answers without their names being written. A hideable another module can name shows, and with it each one
-	// that its text names.
-	export function closed(names ProjectNames, language StringList) returns Surface
+	// compiler calls or answers without their names being written, and t is its tree. A hideable another module can name shows, and
+	// with it each one that its text names.
+	export function closed(names ProjectNames, language StringList, t Tree) returns Surface
 		var written = self.named.clone()
 		for hideable in hideables 'members'
 			if hideable.member.isSome() and (names.metsMember(hideable.name) or language.contains(hideable.name)) then written.insert(hideable.name.clone(), value: true)
@@ -234,9 +245,58 @@ export type SurfaceDraft
 			if hideable.member.isSome() then members.push(hideable.member.clone().unwrap())
 		end 'hidden'
 		members.sort()
-		return Surface.make(omitted, hidden: hidden, placed: placed, members: members)
+		return Surface.make(omitted, hidden: hidden, placed: placed, shown: self.shownLines(names, language: language, t: t), members: members)
 	end 'closed'
+
+	// shownLines are the lines of the placed text whose places another module's code shows when it runs: those that hold a panic,
+	// or a name that a function whose parameter's default is the line of its call has, which a call written there may call. A call
+	// that the compiler makes by a name of the language's is not looked for, nor is a read of a slot: either has every line.
+	function shownLines(names ProjectNames, language StringList, t Tree) returns ShownLines
+		if readsSlots then return ShownLines.every
+		for name in language 'language'
+			if names.tellsLine(name) then return ShownLines.every
+		end 'language'
+		var at = panics.clone()
+		for use in t.nameUses 'uses'
+			if holding(placed, at: use.start as Count).isSome() and names.tellsLine(t.text.sliceBytes(use.start as Count, endPos: use.endOffset())) then at.push(use.start)
+		end 'uses'
+		at.sortBy(function(a diag.U32, b diag.U32) gives table.countOrder(a as Count, b: b as Count))
+		return ShownLines.holding(at)
+	end 'shownLines'
 end 'SurfaceDraft'
+
+// slotTypes are the built-in types a read of which panics where the slot is empty (ir.panicUnlessFilled). Only the library tiers and
+// the compiler name them.
+let slotTypes = ["__SlotArray", "__SlotArrayCursor", "__GroupMemory"] as StringList
+
+// namesSlots is whether the module of t names a type of slotTypes.
+function namesSlots(t Tree) returns bool
+	for name in slotTypes 'types'
+		if t.writes(name) then return true
+	end 'types'
+	return false
+end 'namesSlots'
+
+// ShownLines are the lines of a module's placed text whose places another module's code shows: every one, or those that hold one of
+// the offsets, in the order of the text.
+union ShownLines
+	every
+	holding(offsets U32List)
+
+	// holds is whether the line that starts at begin and ends at until is one of them.
+	function holds(begin Count, until Count) returns bool
+		return match self 'lines'
+			every gives true
+			holding(offsets) gives anyWithin(offsets, begin: begin, until: until)
+		end 'lines'
+	end 'holds'
+end 'ShownLines'
+
+// anyWithin is whether one of offsets, in order, is from begin up to until.
+function anyWithin(offsets U32List, begin Count, until Count) returns bool
+	let (at, _) = offsets.binarySearchBy(function(offset diag.U32) gives Ordering.lessThan if (offset as Count) < begin else Ordering.greaterThan)
+	return at < offsets.count() and (offsets.get(at) as Count) < until
+end 'anyWithin'
 
 // shownMember is what a module shows of its hidden member name of the type owner, whose declaration starts with keyword, or none
 // for a declaration of no type.
@@ -248,23 +308,27 @@ function shownMember(keyword String, owner Option with String, name String) retu
 end 'shownMember'
 
 // Surface is what a module shows the others: omitted is the text its public text leaves out, hidden the declarations among it
-// that no other module can name, placed the text whose place in its file another module's code holds, and members what shows of
-// each hidden member of a type (shownMember), in the order of their text, so that moving one shows nothing.
+// that no other module can name, placed the text that another module's code is made of, shown the lines of it whose places that
+// code shows when it runs, and members what shows of each hidden member of a type (shownMember), in the order of their text, so
+// that moving one shows nothing. made is whether the compile made the surface of the module: one that hides and places nothing is
+// not one that it made none of.
 export type Surface
+	var made as bool
 	var omitted as Extents
 	var hidden as Extents
 	var placed as Extents
+	var shown as ShownLines
 	var members as StringList
 
-	static function make(omitted Extents, consumes hidden Extents, placed Extents, consumes members StringList) returns Surface
+	static function make(omitted Extents, consumes hidden Extents, placed Extents, consumes shown ShownLines, consumes members StringList) returns Surface
 		var left = omitted.clone()
 		left.append(hidden.clone())
-		return Surface{omitted: merged(left), hidden: hidden, placed: placed.clone(), members: members}
+		return Surface{made: true, omitted: merged(left), hidden: hidden, placed: placed.clone(), shown: shown, members: members}
 	end 'make'
 
 	// whole hides nothing: the surface of a module that the compile made none of.
 	export static function whole() returns Surface
-		return Surface{omitted: Extents.create(0), hidden: Extents.create(0), placed: Extents.create(0), members: StringList.create(0)}
+		return Surface{made: false, omitted: Extents.create(0), hidden: Extents.create(0), placed: Extents.create(0), shown: ShownLines.every, members: StringList.create(0)}
 	end 'whole'
 
 	// hides is whether what stands at offset of the module's text belongs to a declaration that no other module can name.
@@ -277,13 +341,22 @@ export type Surface
 		return holding(omitted, at: offset as Count).isSome()
 	end 'leavesOut'
 
+	// keysPlace is whether the public text holds the place in its file of the line of t, the module's tree, that holds offset.
+	function keysPlace(t Tree, offset diag.U32) returns bool
+		let begin = logicalLineBegin(t, at: offset as Count)
+		let until = logicalLineEnd(t, at: offset as Count)
+		return meets(placed, index: firstAfter(placed, from: 0, at: begin), until: until) and shown.holds(begin, until: until)
+	end 'keysPlace'
+
 	// addText adds to h the public text of the module whose tree is t and whose files are files, with what shows of its hidden
-	// members and the place of each line that another module's code holds one of: its offset in the module's text where the compile
-	// keeps spans, and its place in its file otherwise, which a panic names.
-	export function addText(mutates h table.Hasher, t Tree, files FileSpanList, keepsSpans bool)
+	// members, and the place of each line that another module's code is made of, as places says: that of a line whose place the code
+	// shows in its file, which a panic names, and, where the compile keeps spans, that of every one by the anchor that holds it, as
+	// its span is kept.
+	export function addText(mutates h table.Hasher, t Tree, files FileSpanList, places KeyedPlaces)
 		var left = 0 as Count
 		var copied = 0 as Count
 		var at = 0 as Count
+		var anchor = noAnchor
 		h.addCount(members.count())
 		for member in members 'members'
 			h.addText(member)
@@ -300,11 +373,54 @@ export type Surface
 				copied = firstAfter(placed, from: copied, at: begin)
 				let holds = meets(placed, index: copied, until: until)
 				h.addBool(holds)
-				if holds then h.addCount(begin if keepsSpans else t.lineTable.placeInFile(f as Count, at: begin))
+				if not holds then continue 'lines'
+				let shows = places.showsEvery or shown.holds(begin, until: until)
+				h.addBool(shows)
+				if shows then h.addCount(t.lineTable.placeInFile(f as Count, at: begin))
+				if places.keepsSpans then anchor = places.addAnchored(h, at: textOffset(begin), last: anchor)
 			end 'lines'
 		end 'files'
 	end 'addText'
 end 'Surface'
+
+// KeyedPlaces is how a compile keys the places of a module's lines that another module's code is made of: keepsSpans is whether
+// it keeps spans, whose positions the anchors of the module name, and showsEvery whether that code shows the place of every
+// statement, as that of a build given --sanitize that keeps spans does where an access of it fails (opt.sanitize).
+export type KeyedPlaces
+	var anchors as frozen with AnchorTable
+	var keepsSpans as bool
+	var showsEvery as bool
+
+	export static function of(p Project, m Module) returns KeyedPlaces
+		return KeyedPlaces{anchors: share(m.anchors), keepsSpans: p.keepsSpans, showsEvery: p.keepsSpans and p.switches.sanitizes}
+	end 'of'
+
+	// unspanned is how a compile that keeps no spans keys them.
+	export static function unspanned() returns KeyedPlaces
+		return KeyedPlaces{anchors: freeze(AnchorTable.empty()), keepsSpans: false, showsEvery: false}
+	end 'unspanned'
+
+	// addAnchored adds to h the place of the line at at by the anchor that holds it, whose key it leaves out where it is last, that of
+	// the line before, and gives that anchor.
+	function addAnchored(mutates h table.Hasher, at diag.U32, last Count) returns Count
+		let anchor = anchors.anchorOf(at)
+		h.addBool(anchor == last)
+		if anchor != last then anchors.addKey(h, at: anchor)
+		h.addCount(anchors.offsetFrom(anchor, offset: at) as Count)
+		return anchor
+	end 'addAnchored'
+end 'KeyedPlaces'
+
+// holdPlaceToShown stops the compile where the code that the task of ms makes shows the place of offset in the text of another
+// module, whose surface does not key it: an edit above it would leave the code in the cache as it was. A reader that sees the
+// module's every declaration has its whole source in its key (holdToShown).
+export function holdPlaceToShown(p Project, ms ModuleState, module diag.ModuleID, offset diag.U32)
+	if module == ms.module then return
+	let owner = p.moduleAt(modIndex(module))
+	if not owner.surface.made or owner.surface.keysPlace(owner.tree, offset: offset) or seesUnexported(owner, from: p.moduleAt(modIndex(ms.module))) then return
+	let at = locateModuleOffset(owner, offset: offset)
+	panic("ast: module {ms.module} shows the place {at.file}:{at.line} of {owner.display()}, which the surface of that module does not key (SurfaceDraft.shownLines)")
+end 'holdPlaceToShown'
 
 // hidesFunction is whether the function f, read through the tables of ms, is one of the module that no other module can name: one
 // whose declaration surface, the module's, hides, or a closure in it or an instance of it.
@@ -519,7 +635,7 @@ function namesPlace(t Tree, id NodeID) returns bool
 end 'namesPlace'
 
 function childrenNamePlace(t Tree, id NodeID) returns bool
-	if t.kindOf(id) == NodeKind.none then return false
+	if not t.holds(id) then return false
 	var children = ChildList.create(0)
 	childrenOf(t, id: id, out: children)
 	for child in children 'children'
@@ -593,3 +709,20 @@ end 'firstAfter'
 function meets(extents Extents, index Count, until Count) returns bool
 	return index < extents.count() and (extents.get(index).begin as Count) < until
 end 'meets'
+
+// copiedText is the digest of the text of the anchor at at of m, as what the code of a function in it that another module copies is
+// made of: its live lines, how far each is from where the anchor starts where the compile keeps spans, and, where showsPlace says
+// that the code shows its place, the line it starts on in its file.
+export function copiedText(m Module, at Count, keepsSpans bool, showsPlace bool) returns table.Digest
+	let extent = m.anchors.anchorAt(at).extent.clone()
+	var h = table.Hasher.new()
+	if showsPlace then h.addCount(locateModuleOffset(m, offset: extent.begin).line)
+	var line = firstLineEndingAt(m.tree, at: extent.begin as Count)
+	while line < m.tree.lines.count() and m.tree.lines.get(line).begin < extent.until 'lines'
+		let begin = m.tree.lines.get(line).begin
+		h.addRange(m.tree.text, begin: begin as Count, finish: m.tree.lines.get(line).until as Count)
+		if keepsSpans then h.addCount(m.anchors.offsetFrom(at, offset: begin) as Count)
+		line = table.successor(line)
+	end 'lines'
+	return h.digest()
+end 'copiedText'

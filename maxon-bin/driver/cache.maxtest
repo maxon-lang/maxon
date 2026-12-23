@@ -421,8 +421,8 @@ function publicOf(text String) returns table.Digest
 		recovered gives panic("a module of the test has a syntax error:\n{text}")
 		err gives panic("a module of the test has a syntax error:\n{text}")
 	end 'parsed'
-	let surface = ast.SurfaceDraft.of(parsed).closed(ast.ProjectNames.unbuilt(), language: check.languageMembers())
-	return publicDigest("m", tree: parsed.tree, files: parsed.files, surface: surface, keepsSpans: false)
+	let surface = ast.SurfaceDraft.of(parsed).closed(ast.ProjectNames.unbuilt(), language: check.languageMembers(), t: parsed.tree)
+	return publicDigest("m", tree: parsed.tree, files: parsed.files, surface: surface, places: ast.KeyedPlaces.unspanned())
 end 'publicOf'
 
 test 'the clause of an interface that requires service is part of the public text of its module'
@@ -510,7 +510,10 @@ test 'a declaration that what another module reads names is part of the public t
 	let quiet = "export type Box\n\tstatic function probe() returns Count\n\t\treturn 3\n\tend 'probe'\nend 'Box'\n"
 	let branches = "#if debugstream(true)\n\tlet trace = 1\n#else\n\tlet trace = 2\n#endif\n\n{copiedReader.replace("limit", with: "trace")}"
 	let stopped = "export let two = 2 if 1 < 2 else panic(\"stopped\")\n"
-	let wrong = wrongEdits([limitNamed("the body of a generic function", rest: copiedReader), limitNamed("the text of a string in the body of a generic function", rest: copiedReader.replace("return limit", with: "print(\"\{limit\}\")")), limitNamed("the default of a parameter", rest: "export function one(n Count = limit) returns Count\n\treturn n\nend 'one'\n"), limitNamed("the default of a field", rest: "export type Box\n\texport var room = limit\nend 'Box'\n"), limitNamed("an exported constant", rest: "export let double = limit + limit\n"), limitNamed("the precondition of a function", rest: "export function one(n Count) returns Count\n\trequires n < limit\n\treturn n\nend 'one'\n"), limitNamed("the body of an extension's method", rest: "extension String\n\texport function one() returns Count\n\t\treturn limit\n\tend 'one'\nend 'String'\n"), limitNamed("another unexported constant, and a generic function through an unexported one,", rest: through), ShownEdit.shown("the header of an unexported function that a generic body names", before: "function helper() returns Count\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}", after: "function helper() returns bool\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}"), ShownEdit.shown("the body of a function that a constant of another module folds", before: factory, after: factory.replace("a: 3", with: "a: 4")), ShownEdit.shown("a parameter on the second line of a header", before: broken, after: broken.replace("b Count", with: "b bool")), ShownEdit.shown("the body of a function with a lazy parameter on the second line of its header", before: lazily, after: lazily.replace("return b", with: "return a")), ShownEdit.shown("an unexported static function that a literal of its type calls", before: initial, after: initial.replace("n Count", with: "n bool")), ShownEdit.shown("the name of an unexported static function of an exported type", before: quiet, after: quiet.replace("probe", with: "prove")), ShownEdit.shown("an unexported static function that becomes a static let of its name", before: quiet, after: "export type Box\n\tstatic let probe = 3\nend 'Box'\n"), ShownEdit.shown("a constant of the branch that the build compiles", before: branches, after: branches.replace("trace = 2", with: "trace = 5")), ShownEdit.shown("the line of a body that another module copies, which names it in a panic", before: copiedReader, after: "// above\n{copiedReader}"), ShownEdit.shown("the line of a constant whose value panics", before: stopped, after: "// above\n{stopped}")])
+	let raws = "export enum EnumStep\n\taddOne = function(n Count) gives try n + 1 otherwise panic(\"stopped\")\nend 'EnumStep'\n"
+	let panicking = copiedReader.replace("return limit", with: "panic(\"stopped\")")
+	let handled = "export let guarded = function(n Count) gives try risky(n) otherwise (e) 'handled'\n\tprint(\"\{e\}\")\n\tpanic(\"stopped\")\nend 'handled'\n"
+	let wrong = wrongEdits([limitNamed("the body of a generic function", rest: copiedReader), limitNamed("the text of a string in the body of a generic function", rest: copiedReader.replace("return limit", with: "print(\"\{limit\}\")")), limitNamed("the default of a parameter", rest: "export function one(n Count = limit) returns Count\n\treturn n\nend 'one'\n"), limitNamed("the default of a field", rest: "export type Box\n\texport var room = limit\nend 'Box'\n"), limitNamed("an exported constant", rest: "export let double = limit + limit\n"), limitNamed("the precondition of a function", rest: "export function one(n Count) returns Count\n\trequires n < limit\n\treturn n\nend 'one'\n"), limitNamed("the body of an extension's method", rest: "extension String\n\texport function one() returns Count\n\t\treturn limit\n\tend 'one'\nend 'String'\n"), limitNamed("another unexported constant, and a generic function through an unexported one,", rest: through), ShownEdit.shown("the header of an unexported function that a generic body names", before: "function helper() returns Count\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}", after: "function helper() returns bool\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}"), ShownEdit.shown("the body of a function that a constant of another module folds", before: factory, after: factory.replace("a: 3", with: "a: 4")), ShownEdit.shown("a parameter on the second line of a header", before: broken, after: broken.replace("b Count", with: "b bool")), ShownEdit.shown("the body of a function with a lazy parameter on the second line of its header", before: lazily, after: lazily.replace("return b", with: "return a")), ShownEdit.shown("an unexported static function that a literal of its type calls", before: initial, after: initial.replace("n Count", with: "n bool")), ShownEdit.shown("the name of an unexported static function of an exported type", before: quiet, after: quiet.replace("probe", with: "prove")), ShownEdit.shown("an unexported static function that becomes a static let of its name", before: quiet, after: "export type Box\n\tstatic let probe = 3\nend 'Box'\n"), ShownEdit.shown("a constant of the branch that the build compiles", before: branches, after: branches.replace("trace = 2", with: "trace = 5")), ShownEdit.shown("the line of a body that another module copies, which names it in a panic", before: panicking, after: "// above\n{panicking}"), ShownEdit.hidden("the line of a body that another module copies, which names it nowhere", before: copiedReader, after: "// above\n{copiedReader}"), ShownEdit.shown("the line of a panic in a block of a closure that a constant holds", before: handled, after: handled.replace("\tpanic", with: "\t// above\n\tpanic")), ShownEdit.shown("the line of a panic in the raw value of a case", before: raws, after: "// above\n{raws}"), ShownEdit.shown("the line of a constant whose value panics", before: stopped, after: "// above\n{stopped}")])
 	if wrong != "" then panic("{wrong}")
 end 'a declaration that what another module reads names is part of the public text of its module'
 
@@ -896,10 +899,10 @@ test 'a build after an edit of one module and then a touch of a module that name
 	if afterEdit != 1 then panic("the build after an edit of base and a touch of top lowered {afterEdit} modules, not top alone: the build that compiled the edited base kept no checked state of it")
 end 'a build after an edit of one module and then a touch of a module that names it lowers the touched module alone'
 
-// base's edit changes the leaf top inlines and nothing base shows. After it and a touch of main, the order takes base's summary
-// from before the edit, finds top's entry under a key made of it, and checks and lowers top, as main changed; the compile then
-// finds base's summary changed and is done again.
-let editedBase = "return 2"
+// base's edit changes an unexported constant that the leaf top inlines reads, and neither the leaf's text nor anything base shows.
+// After it and a touch of main, the order takes base's summary from before the edit, finds top's entry under a key made of it, and
+// checks and lowers top, as main changed; the compile then finds base's summary changed and is done again.
+let constantBase = "let answer = 1\n\nexport function one() returns Count\n\treturn answer\nend 'one'\n"
 
 test 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
 	var made = TestDirectory.make("cache-redo", of: "layered")
@@ -908,10 +911,13 @@ test 'a build done again for a summary it took wrongly keeps the checked states 
 	plain.cacheDir = made.madeBelow("plain")
 	plain.speculates = false
 	var program = LayeredProgram.make(made)
-	program.editedAfterCold(Array from [speculating.clone(), plain.clone()], before: "return 1", after: editedBase, touched: ast.StringList from [layeredMain])
+	program.write("base", text: constantBase)
+	program.editedAfterCold(Array from [plain.clone(), speculating.clone()], before: "answer = 1", after: "answer = 2", touched: ast.StringList from [layeredMain])
+	let compiles = compilesIn(program.metrics)
 	let kept = storedKeys(speculating.cacheDir, kind: SealedKind.checked)
 	let expected = storedKeys(plain.cacheDir, kind: SealedKind.checked)
 	made.ended()
+	if compiles != 2 then panic("the build after an edit of a constant that a copied body reads ran {compiles} compiles, not two: it took no summary wrongly")
 	table.assertEqStr(kept, expected: expected, label: "the checked states of the builds that speculate, against those of the builds that do not")
 end 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
 

@@ -1,0 +1,292 @@
+// The anchors of a module: its declarations and their members, each of which names a place in the module's text by how far the
+// place is from where the declaration starts. A position that only debug info shows leaves a module as an anchor's key and that
+// distance (ir.SpanOrigin), which an edit elsewhere in the module does not change, so that a module that copied the code is
+// linked from the build cache as it was, and the debug info finds the place in the module's text as it is now
+// (docs/COMPILER.md, "Debug info").
+
+// AnchorKind is what an anchor's declaration is. Its case is part of the anchor's key.
+export enum AnchorKind
+	moduleAnchor
+	functionAnchor
+	testAnchor
+	constantAnchor
+	typeAnchor
+	enumAnchor
+	unionAnchor
+	aliasAnchor
+	interfaceAnchor
+	extensionAnchor
+	methodAnchor
+	fieldAnchor
+	caseAnchor
+	staticLetAnchor
+	memberAliasAnchor
+	requirementAnchor
+end 'AnchorKind'
+
+// Anchor is a declaration of a module or a member of one: its key, which is its kind, its name, a member's behind its owner's,
+// and its ordinal among those of the same kind and name in the order of the text; and the text it holds.
+export type Anchor
+	export var kind as AnchorKind
+	export var name as String
+	export var ordinal as Count
+	var extent as Extent
+	// outer is the anchor this one is a member of, and next the one after it that has its name, or noAnchor.
+	var outer as Count
+	var next as Count
+
+	static function make(kind AnchorKind, consumes name String, consumes extent Extent) returns Anchor
+		return Anchor{kind: kind, name: name, ordinal: 0, extent: extent, outer: noAnchor, next: noAnchor}
+	end 'make'
+end 'Anchor'
+
+typealias AnchorList = Array with Anchor
+
+// noAnchor is the place of no anchor of a module.
+let noAnchor = 4294967295 as Count
+
+// moduleTextAnchor is the place among a module's anchors of the one that stands for the module itself: the start of its text, which
+// is where the code of a function that no declaration of the source stands for is placed. It holds no position (anchorOf).
+export let moduleTextAnchor = 0 as Count
+
+// openExtent is the end, until the table is made (AnchorTable.close), of an anchor whose text no `end` closes.
+let openExtent = 0 as diag.U32
+
+// AnchorTable are the anchors of a module by where they start in its text. Its starts are all that the module of a unit without
+// its source has (AnchorTable.placed).
+export type AnchorTable
+	export var starts as U32List
+	var anchors as AnchorList
+	// firsts are, by its name, the first anchor of the name.
+	var firsts as table.StringMap with Count
+
+	export static function empty() returns AnchorTable
+		return AnchorTable.placed(U32List.create(0))
+	end 'empty'
+
+	// placed are the anchors that start at starts, of which nothing more is known.
+	export static function placed(consumes starts U32List) returns AnchorTable
+		return AnchorTable{starts: starts, anchors: AnchorList.create(0), firsts: table.StringMap.new()}
+	end 'placed'
+
+	// of are the anchors of the module m.
+	export static function of(m ParsedModule) returns AnchorTable
+		var made = AnchorTable.empty()
+		for decl in m.decls 'decls'
+			made.addDecl(m.tree, decl: decl)
+		end 'decls'
+		var declared = exchange(made.anchors, value: AnchorList.create(0))
+		declared.sortBy(function(a Anchor, b Anchor) gives table.countOrder(a.extent.begin as Count, b: b.extent.begin as Count))
+		made.anchors.push(Anchor.make(AnchorKind.moduleAnchor, name: "", extent: Extent.make(0, until: 0)))
+		made.anchors.append(declared)
+		made.close(m.files)
+		return made
+	end 'of'
+
+	// addDecl adds a declaration that the source writes and each member it holds. What is filed after a declaration under its name
+	// (syntax's pushDecl) stands for a member, which the declaration adds, or for the declaration itself.
+	function addDecl(mutates self, t Tree, decl Decl)
+		if nestedOwnerLength(decl.name()).isSome() and not decl.isExtension() and decl.testName() == "" then return
+		match decl 'decl'
+			funcDecl(f) then self.addFunction(t, f: f)
+			constDecl(cd) then self.add(t, kind: AnchorKind.constantAnchor, name: cd.name.clone(), node: cd.id, closer: 0)
+			typeDecl(td) then self.addType(t, td: td)
+			enumDecl(ed) then self.addEnum(t, ed: ed)
+			unionDecl(ud) then self.addUnion(t, ud: ud)
+			aliasDecl(ad) then self.add(t, kind: AnchorKind.aliasAnchor, name: ad.name.clone(), node: ad.id, closer: 0)
+			interfaceDecl(ifd) then self.addInterface(t, ifd: ifd)
+			extensionDecl(xd) then self.addExtension(t, xd: xd)
+		end 'decl'
+	end 'addDecl'
+
+	function addFunction(mutates self, t Tree, f FuncDecl)
+		if f.testName == "" 'function'
+			self.add(t, kind: AnchorKind.functionAnchor, name: f.name.clone(), node: f.id, closer: f.closer)
+		end 'function' else 'test'
+			self.add(t, kind: AnchorKind.testAnchor, name: f.testName.clone(), node: f.id, closer: f.closer)
+		end 'test'
+	end 'addFunction'
+
+	function addType(mutates self, t Tree, td TypeDecl)
+		self.add(t, kind: AnchorKind.typeAnchor, name: td.name.clone(), node: td.id, closer: td.closer)
+		for field in td.fields 'fields'
+			self.addMember(t, kind: AnchorKind.fieldAnchor, owner: td.name, name: field.name, node: field.id)
+		end 'fields'
+		self.addMembers(t, owner: td.name, aliases: td.aliases, statics: td.statics, methods: td.methods)
+	end 'addType'
+
+	function addEnum(mutates self, t Tree, ed EnumDecl)
+		self.add(t, kind: AnchorKind.enumAnchor, name: ed.name.clone(), node: ed.id, closer: ed.closer)
+		for each in ed.cases 'cases'
+			self.addMember(t, kind: AnchorKind.caseAnchor, owner: ed.name, name: each.name, node: each.id)
+		end 'cases'
+		self.addMembers(t, owner: ed.name, aliases: AliasDeclList.create(0), statics: ed.statics, methods: ed.methods)
+	end 'addEnum'
+
+	function addUnion(mutates self, t Tree, ud UnionDecl)
+		self.add(t, kind: AnchorKind.unionAnchor, name: ud.name.clone(), node: ud.id, closer: ud.closer)
+		for each in ud.cases 'cases'
+			self.addMember(t, kind: AnchorKind.caseAnchor, owner: ud.name, name: each.name, node: each.id)
+		end 'cases'
+		self.addMembers(t, owner: ud.name, aliases: AliasDeclList.create(0), statics: ud.statics, methods: ud.methods)
+	end 'addUnion'
+
+	function addInterface(mutates self, t Tree, ifd InterfaceDecl)
+		self.add(t, kind: AnchorKind.interfaceAnchor, name: ifd.name.clone(), node: ifd.id, closer: ifd.closer)
+		self.addMembers(t, owner: ifd.name, aliases: ifd.aliases, statics: ConstDeclList.create(0), methods: FuncDeclList.create(0))
+		for each in ifd.methods 'requirements'
+			self.addMember(t, kind: AnchorKind.requirementAnchor, owner: ifd.name, name: each.name, node: each.id)
+		end 'requirements'
+	end 'addInterface'
+
+	function addExtension(mutates self, t Tree, xd ExtensionDecl)
+		let owner = extensionOwnerName(t, xd: xd)
+		self.add(t, kind: AnchorKind.extensionAnchor, name: owner.clone(), node: xd.id, closer: xd.closer)
+		self.addMembers(t, owner: owner, aliases: xd.aliases, statics: xd.statics, methods: xd.methods)
+	end 'addExtension'
+
+	function addMembers(mutates self, t Tree, owner String, aliases AliasDeclList, statics ConstDeclList, methods FuncDeclList)
+		for each in aliases 'aliases'
+			self.addMember(t, kind: AnchorKind.memberAliasAnchor, owner: owner, name: each.name, node: each.id)
+		end 'aliases'
+		for each in statics 'statics'
+			self.addMember(t, kind: AnchorKind.staticLetAnchor, owner: owner, name: each.name, node: each.id)
+		end 'statics'
+		for each in methods 'methods'
+			self.add(t, kind: AnchorKind.methodAnchor, name: nestedAliasName(owner, name: each.name), node: each.id, closer: each.closer)
+		end 'methods'
+	end 'addMembers'
+
+	// addMember adds a member that no `end` closes.
+	function addMember(mutates self, t Tree, kind AnchorKind, owner String, name String, node NodeID)
+		self.add(t, kind: kind, name: nestedAliasName(owner, name: name), node: node, closer: 0)
+	end 'addMember'
+
+	// add adds the declaration at node, from the start of its line, since the lines of a copied body are placed by where they start
+	// (Surface.addText), to its `end` at closer, or open where closer is 0.
+	function add(mutates self, t Tree, kind AnchorKind, consumes name String, node NodeID, closer NodeID)
+		let until = openExtent if closer == 0 else textOffset(table.successor(t.startOf(closer) as Count))
+		anchors.push(Anchor.make(kind, name: name, extent: Extent.make(textOffset(logicalLineBegin(t, at: t.startOf(node) as Count)), until: until)))
+	end 'add'
+
+	// close gives each of the anchors, in the order of the text, the anchor that holds it, its place among those of its name, and
+	// the end of its text where no `end` gives it: where the next anchor starts, or what holds it ends.
+	function close(mutates self, files FileSpanList)
+		var held = noAnchor
+		starts.push(self.anchorAt(moduleTextAnchor).extent.begin)
+		self.fileName(moduleTextAnchor)
+		for at in table.successor(moduleTextAnchor) upto anchors.count() 'anchors'
+			let begin = self.anchorAt(at).extent.begin
+			starts.push(begin)
+			while held != noAnchor and self.anchorAt(held).extent.until <= begin 'ended'
+				held = self.anchorAt(held).outer
+			end 'ended'
+			var until = self.anchorAt(at).extent.until
+			if until == openExtent 'open'
+				until = (try files.get(findFileIndex(files, offset: begin)) otherwise panic("anchors: a file past the module's")).endOff if held == noAnchor else self.anchorAt(held).extent.until
+				let after = table.successor(at)
+				if after < anchors.count() and self.anchorAt(after).extent.begin < until then until = self.anchorAt(after).extent.begin
+			end 'open'
+			self.anchorToChange(at).extent = Extent.make(begin, until: until)
+			self.anchorToChange(at).outer = held
+			self.fileName(at)
+			held = at
+		end 'anchors'
+	end 'close'
+
+	// fileName files the anchor at at under its name, after those of the name before it, whose kind gives it its ordinal.
+	function fileName(mutates self, at Count)
+		var slot as Count
+		if not firsts.find(self.anchorAt(at).name, slot: slot) 'first'
+			firsts.insert(self.anchorAt(at).name.clone(), value: at)
+			return
+		end 'first'
+		var last = firsts.valueAt(slot)
+		var ordinal = 0 as Count
+		while true 'named'
+			if self.anchorAt(last).kind == self.anchorAt(at).kind then ordinal = table.successor(ordinal)
+			if self.anchorAt(last).next == noAnchor then break 'named'
+			last = self.anchorAt(last).next
+		end 'named'
+		self.anchorToChange(last).next = at
+		self.anchorToChange(at).ordinal = ordinal
+	end 'fileName'
+
+	// anchorAt is the anchor at at, by its place in the order of the text.
+	export function anchorAt(at Count) returns borrowed Anchor
+		return try anchors.get(at) otherwise panic("AnchorTable.anchors: an index past the end")
+	end 'anchorAt'
+
+	function anchorToChange(mutates self, at Count) returns borrowed Anchor
+		return try anchors.get(at) otherwise panic("AnchorTable.anchors: an index past the end")
+	end 'anchorToChange'
+
+	// anchorOf is the innermost anchor whose text holds offset. A position that none holds would be keyed by no declaration, and an
+	// edit anywhere above it would leave it wrong in the code of another module.
+	export function anchorOf(offset diag.U32) returns Count
+		let (after, _) = starts.binarySearchBy(function(start diag.U32) gives Ordering.lessThan if start <= offset else Ordering.greaterThan)
+		var at = noAnchor if after == 0 else table.predecessor(after as Count)
+		while at != noAnchor and self.anchorAt(at).extent.until <= offset 'outside'
+			at = self.anchorAt(at).outer
+		end 'outside'
+		if at == noAnchor then panic("ast: the position {offset} of a module's text is in none of its declarations")
+		return at
+	end 'anchorOf'
+
+	// startAt is where the text of the anchor at at starts.
+	export function startAt(at Count) returns diag.U32
+		return try starts.get(at) otherwise panic("AnchorTable.starts: an anchor past the module's")
+	end 'startAt'
+
+	// offsetFrom is how far offset, a position in the text of the anchor at at, is from where that starts.
+	export function offsetFrom(at Count, offset diag.U32) returns diag.U32
+		return try offset - startAt(at) otherwise panic("ast: a position before the declaration that holds it")
+	end 'offsetFrom'
+
+	// offsetAt is the position that is delta from where the text of the anchor at at starts.
+	export function offsetAt(at Count, delta diag.U32) returns diag.U32
+		return try startAt(at) + delta otherwise panic("ast: a position past a module's text")
+	end 'offsetAt'
+
+	// find is the anchor of the name whose kind is the one at kind among the kinds and whose ordinal is ordinal, or none.
+	function find(kind Count, name String, ordinal Count) returns Option with Count
+		var slot as Count
+		if not firsts.find(name, slot: slot) then return Option.none
+		var at = firsts.valueAt(slot)
+		while at != noAnchor 'named'
+			if self.anchorAt(at).kind.ordinal == kind and self.anchorAt(at).ordinal == ordinal then return Option.some(at)
+			at = self.anchorAt(at).next
+		end 'named'
+		return Option.none
+	end 'find'
+
+	// writeKey lays out the key of the anchor at at in w, and readKey reads it back as the place of the anchor that has it among
+	// these, of the module at path. Another module's code names it, which was made while the module had it, and whose key holds what
+	// the module showed then, so the module has it still.
+	export function writeKey(mutates w table.ByteWriter, at Count)
+		w.count(self.anchorAt(at).kind.ordinal)
+		w.text(self.anchorAt(at).name)
+		w.count(self.anchorAt(at).ordinal)
+	end 'writeKey'
+
+	export function readKey(mutates r table.ByteReader, path String) returns Count
+		return match self.findKey(r) 'found'
+			some(at) gives at
+			none gives panic("ast: the build cache's code of another module names a declaration of the module {path} that it does not have")
+		end 'found'
+	end 'readKey'
+
+	// findKey reads back a key that writeKey laid out as the place of the anchor that has it, or none where none has.
+	export function findKey(mutates r table.ByteReader) returns Option with Count
+		let kind = r.count()
+		let name = r.text()
+		return self.find(kind, name: name, ordinal: r.count())
+	end 'findKey'
+
+	// addKey adds to h the key of the anchor at at.
+	export function addKey(mutates h table.Hasher, at Count)
+		h.addCount(self.anchorAt(at).kind.ordinal)
+		h.addText(self.anchorAt(at).name)
+		h.addCount(self.anchorAt(at).ordinal)
+	end 'addKey'
+end 'AnchorTable'

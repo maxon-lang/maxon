@@ -16,14 +16,19 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let own = l.fnModule
 	setModule(l, m: own)
-	let declared = p.moduleAt(l.mi).tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID)
+	let declaration = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
+	let declared = p.moduleAt(l.mi).tree.startOf(declaration)
 	// A row of an arm's span is that arm's code and loses its statement and line-entry flags, so no declaration may carry one;
 	// a statement's may, as the return a closure's body is and the function it makes share a span.
 	if p.moduleAt(l.mi).points.roleOf(declared) == ast.SpanRole.arm 'armSpan'
 		panic("lower: a declaration span is a coverage point's")
 	end 'armSpan'
 	// The code that is no statement's, the parameters taken and the return at the end, is the declaration's.
-	positionAt(l, offset: declared)
+	if declaration != 0 'declared'
+		positionAt(l, p: p, offset: declared)
+	end 'declared' else if l.b.keepsSpans 'made'
+		l.b.pos = ownSpan(l.b.f.origins, module: l.module, anchor: ast.moduleTextAnchor, delta: 0)
+	end 'made'
 	l.bindParams = bindParams.clone()
 	l.bindArgs = bindArgs.clone()
 	l.bindWitnesses = bindWitnesses.clone()
@@ -456,7 +461,7 @@ end 'lowerStmt'
 function lowerOwnedStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let mark = l.pending.count()
 	let around = l.b.pos
-	positionAt(l, offset: p.moduleAt(l.mi).tree.startOf(s))
+	positionAt(l, p: p, offset: p.moduleAt(l.mi).tree.startOf(s))
 	countPoint(l, p: p, at: p.moduleAt(l.mi).points.statementAt(s))
 	pushScope(l, block: false)
 	visitStmt(l, p: p, ms: ms, s: s)
@@ -467,8 +472,8 @@ end 'lowerOwnedStmt'
 
 // positionAt makes the source at offset of the module's text the span of the instructions emitted next, when the function
 // keeps spans.
-function positionAt(mutates l Lowerer, offset diag.U32)
-	if l.b.keepsSpans and l.module >= 0 then l.b.pos = ownSpan(l.b.f.origins, module: l.module, offset: offset)
+function positionAt(mutates l Lowerer, p ast.Project, offset diag.U32)
+	if l.b.keepsSpans and l.module >= 0 then l.b.pos = ownSpanAt(l.b.f.origins, p: p, module: l.module, offset: offset)
 end 'positionAt'
 
 // countPoint counts the coverage point at of the module being lowered, at the point's own span; noPoint counts nothing.
@@ -479,7 +484,7 @@ function countPoint(mutates l Lowerer, p ast.Project, at Count)
 	let owner = p.moduleAt(l.mi).points.pointAt(at).owner
 	let counter = ast.coverageSymbol(p.moduleAt(l.mi).path, owner: p.moduleAt(l.mi).points.ownerAt(owner).name)
 	let around = l.b.pos
-	positionAt(l, offset: span)
+	positionAt(l, p: p, offset: span)
 	tally(l, counter: counter, index: local)
 	l.b.pos = around
 end 'countPoint'

@@ -125,34 +125,37 @@ function laneLibrary(home ast.Home, lane FuzzLane) returns Option with String
 	return libraryText(home, name: file.unwrap())
 end 'laneLibrary'
 
-// EditedProgram is a program of the modules lane after its one edit, and what the edit changed.
+// EditedProgram is a program of the modules lane after an edit, what the edit changed, and whether the program prints otherwise.
 type EditedProgram
 	var program as fuzz.GeneratedProgram
 	var kind as fuzz.ModuleEditKind
+	var prints as bool
 
-	static function make(consumes program fuzz.GeneratedProgram, kind fuzz.ModuleEditKind) returns EditedProgram
-		return EditedProgram{program: program, kind: kind}
+	static function make(consumes program fuzz.GeneratedProgram, kind fuzz.ModuleEditKind, prints bool) returns EditedProgram
+		return EditedProgram{program: program, kind: kind, prints: prints}
 	end 'make'
 end 'EditedProgram'
 
+typealias EditedPrograms = Array with EditedProgram
+
 // SeedPrograms is what the generator of a lane writes for a seed: the program, in the modules lane its one-module twin and the
-// program after its edit, and in the splits lane the other forms of it.
+// program after each of its edits, in the order they are made, and in the splits lane the other forms of it.
 type SeedPrograms
 	var program as fuzz.GeneratedProgram
 	var twin as Option with fuzz.GeneratedProgram
-	var edited as Option with EditedProgram
+	var edits as EditedPrograms
 	var others as FormPrograms
 
 	static function alone(consumes program fuzz.GeneratedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.none, edited: Option.none, others: FormPrograms.create(0)}
+		return SeedPrograms{program: program, twin: Option.none, edits: EditedPrograms.create(0), others: FormPrograms.create(0)}
 	end 'alone'
 
-	static function ofModules(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram, consumes edited EditedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.some(twin), edited: Option.some(edited), others: FormPrograms.create(0)}
+	static function ofModules(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram, consumes edits EditedPrograms) returns SeedPrograms
+		return SeedPrograms{program: program, twin: Option.some(twin), edits: edits, others: FormPrograms.create(0)}
 	end 'ofModules'
 
 	static function ofSplits(consumes program fuzz.GeneratedProgram, consumes others FormPrograms) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.none, edited: Option.none, others: others}
+		return SeedPrograms{program: program, twin: Option.none, edits: EditedPrograms.create(0), others: others}
 	end 'ofSplits'
 
 	// formPrograms are the programs of the seed, each with its form.
@@ -160,7 +163,9 @@ type SeedPrograms
 		var all = FormPrograms.create(0)
 		all.push(FormProgram.make(SeedForm.written, program: program.clone()))
 		if twin.isSome() then all.push(FormProgram.make(SeedForm.twin, program: twin.clone().unwrap()))
-		if edited.isSome() then all.push(FormProgram.make(SeedForm.edited, program: edited.clone().unwrap().program.clone()))
+		for (at, edited) in edits.enumerated() 'edits'
+			all.push(FormProgram.make(SeedForm.afterEdit(at as Count), program: edited.program.clone()))
+		end 'edits'
 		all.append(others.clone())
 		return all
 	end 'formPrograms'
@@ -314,7 +319,7 @@ enum FuzzLane
 			concurrent gives "seed<N>.maxon"
 			waits or
 			ownership gives "seed<N>.maxon, each variant of it that the lane compiled as seed<N>-variant<K>.maxon"
-			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after its edit as the directory seed<N>-edited/"
+			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after each edit K as the directory seed<N>-edited<K>/"
 			splits gives "seed<N>.maxon, its one-module form, with the form that differs beside it under its name, as seed<N>-reversed or seed<N>-placement<K> (a directory where it has modules), and every form where its worker died"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
@@ -618,6 +623,8 @@ function nativeOptions(shared SharedRuntime, lane FuzzLane) returns Options
 	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = lane.stagesInLibrary()
 	options.verifyIr = shared.verifiesIr
+	// The modules lane holds the debug info of a warm build to a clean one's.
+	if lane == FuzzLane.modules then options.debugInfo = true
 	return options
 end 'nativeOptions'
 
@@ -783,7 +790,7 @@ type FuzzTally
 	var proven as Count
 	// judged is what the lanes of units (fuzzjudge.maxon) made of their programs' units.
 	var judged as UnitTally
-	// warmBuilds is how many edited programs of the modules lane built warm and clean to one executable.
+	// warmBuilds is how many seeds of the modules lane built after each edit warm and clean to one executable and one sidecar.
 	var warmBuilds as Count
 	var rejectedCodes as ast.StringList
 	var rejectedCounts as table.StringMap with Count

@@ -336,10 +336,10 @@ function loadArrayOfSpanOrigin(mutates r table.CacheReader) returns Array with S
 	var a as Array with SpanOrigin
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(16, count: n)
+	let first = r.block(24, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		let at = try first + i * 24 otherwise panic("cache: a place past memory")
 		a.push(SpanOrigin.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -656,6 +656,7 @@ export function storeIrFunction(mutates w table.CacheWriter, v IrFunction)
 	w.flag(v.usesArrays)
 	w.flag(v.usesBytes)
 	w.flag(v.usesOs)
+	w.flag(v.showsPlace)
 	storeArrayOfIrFunction(w, v: v.bodies)
 	storeArrayOfAstTypeID(w, v: v.captureTypes)
 	storeArrayOfBool(w, v: v.captureOwned)
@@ -714,6 +715,7 @@ extension IrFunction
 		let theUsesArrays = r.flag()
 		let theUsesBytes = r.flag()
 		let theUsesOs = r.flag()
+		let theShowsPlace = r.flag()
 		let theBodies = loadArrayOfIrFunction(r)
 		let theCaptureTypes = loadArrayOfAstTypeID(r)
 		let theCaptureOwned = loadArrayOfBool(r)
@@ -746,7 +748,7 @@ extension IrFunction
 		let theLetFields = loadArrayOfLetField(r)
 		let theRemovedConstants = loadArrayOfInstr(r)
 		let theLoweredAs = loadLoweredForm(r)
-		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, takesArea: theTakesArea, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
+		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, takesArea: theTakesArea, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
 	end 'cacheLoad'
 end 'IrFunction'
 
@@ -804,14 +806,16 @@ end 'Refusal'
 
 function storeSpanOrigin(mutates w table.CacheWriter, v SpanOrigin)
 	w.word64(v.module as Word64)
+	w.word64(v.anchor as Word64)
 	w.word64(v.site as Word64)
 end 'storeSpanOrigin'
 
 extension SpanOrigin
 	static function cacheLoadAt(r table.CacheReader, at Count) returns SpanOrigin
 		let theModule = try (r.int64At(at, offset: 0) as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
-		let theSite = r.word64At(at, offset: 8) as Count
-		return SpanOrigin{module: theModule, site: theSite}
+		let theAnchor = r.word64At(at, offset: 8) as Count
+		let theSite = r.word64At(at, offset: 16) as Count
+		return SpanOrigin{module: theModule, anchor: theAnchor, site: theSite}
 	end 'cacheLoadAt'
 end 'SpanOrigin'
 

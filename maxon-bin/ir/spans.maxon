@@ -1,7 +1,9 @@
 // Source positions of the instructions, which a build that writes debug info keeps (docs/COMPILER.md, "Debug info"): a span is one
-// word, the offset of the statement an instruction was lowered for in its module's text and the span's origin, which names in
-// the origins of the list the span is in (SpanOrigins) that module and the inline site whose copy of a callee holds it. It is
-// a column beside the instructions (IrFunction.spans, by instruction index), never a field of one, so a build without debug
+// word, how far the statement an instruction was lowered for is from where the declaration that holds it starts, and the span's
+// origin, which names in the origins of the list the span is in (SpanOrigins) that declaration, as an anchor of its module
+// (ast.AnchorTable), and the inline site whose copy of a callee holds it. So a span of code that another module copied stands for
+// the same statement after an edit elsewhere in the module it is of, and its place in the text is asked of that module's anchors
+// as they are now (spanPlace). It is a column beside the instructions (IrFunction.spans, by instruction index), never a field of one, so a build without debug
 // info carries none and no pass reads it; a pass that lays instructions out again carries the column with them (keepSpan),
 // and one that makes an instruction gives it the span of what it stands for.
 
@@ -11,10 +13,10 @@ export typealias SpanList = Array with Word
 // construction reads: it belongs to the statement whose code runs before it.
 export let noSpan = -1 as Word
 
-// A span's fields, from the lowest bit: the offset, then the origin.
-let spanOffsetBits = 32 as Count
+// A span's fields, from the lowest bit: the delta, then the origin.
+let spanDeltaBits = 32 as Count
 
-let spanOffsetMask = 4294967295 as Word
+let spanDeltaMask = 4294967295 as Word
 
 // aheadBit marks the span of an instruction that a pass moved to where it runs though its statement does not, as out of a
 // loop: its code is still the statement's, and no stop of the statement is there.
@@ -32,19 +34,21 @@ end 'isAheadSpan'
 // ownBody is the site of an instruction of the function's own body; sites[s] is s + 1.
 export let ownBody = 0 as Count
 
-// SpanOrigin is what an origin of a span names: the module whose text the offset is in, and the site, ownBody or s + 1 for
-// the inline site s of the function, unit or executable whose spans name it.
+// SpanOrigin is what an origin of a span names: the module whose source the span is of, the declaration there that holds it, by
+// its place among the module's anchors in this compile, and the site, ownBody or s + 1 for the inline site s of the function,
+// unit or executable whose spans name it.
 export type SpanOrigin
 	export var module as diag.ModuleID
+	export var anchor as Count
 	export var site as Count
 
-	export static function make(module diag.ModuleID, site Count) returns SpanOrigin
-		return SpanOrigin{module: module, site: site}
+	export static function make(module diag.ModuleID, anchor Count, site Count) returns SpanOrigin
+		return SpanOrigin{module: module, anchor: anchor, site: site}
 	end 'make'
 end 'SpanOrigin'
 
-// SpanOrigins are the origins a list of spans names. A function's hold each pair once (ownSpan adds its own body's once, and a
-// copy's sites are new), so two of its spans are equal when their module, site and offset are: rows compare them so.
+// SpanOrigins are the origins a list of spans names. A function's hold each once (ownSpan adds its own body's once, and a copy's
+// sites are new), so two of its spans are equal when their module, anchor, site and delta are: rows compare them so.
 export typealias SpanOrigins = Array with SpanOrigin
 
 // InlineSite is a call that leaf inlining replaced by a copy of its callee: the callee, and the span of the call, whose
@@ -60,40 +64,58 @@ end 'InlineSite'
 
 export typealias InlineSiteList = Array with InlineSite
 
-// spanAtOrigin is the span of the source at offset in the text of the origin's module.
-export function spanAtOrigin(origin Count, offset diag.U32) returns Word
-	let field = try (origin as Word) shl spanOffsetBits otherwise panic("ir: an origin of a span past memory")
-	return field or (offset as Word)
+// spanAtOrigin is the span of the source that is delta from where the origin's declaration starts.
+export function spanAtOrigin(origin Count, delta diag.U32) returns Word
+	let field = try (origin as Word) shl spanDeltaBits otherwise panic("ir: an origin of a span past memory")
+	return field or (delta as Word)
 end 'spanAtOrigin'
 
-// ownSpan is the span of the source at offset in the text of module, in the function's own body, whose origin it adds to
-// origins when they do not hold it yet; a module of no source (the built-in declarations') has none.
-export function ownSpan(mutates origins SpanOrigins, module diag.ModuleID, offset diag.U32) returns Word
+// ownSpan is the span of the source that is delta from where the anchor of module starts, in the function's own body, whose
+// origin it adds to origins when they do not hold it yet; a module of no source (the built-in declarations') has none.
+export function ownSpan(mutates origins SpanOrigins, module diag.ModuleID, anchor Count, delta diag.U32) returns Word
 	if module < 0 then return noSpan
 	for o in 0 upto origins.count() 'origins'
-		if origins.get(o).module == module and origins.get(o).site == ownBody then return spanAtOrigin(o, offset: offset)
+		if origins.get(o).module == module and origins.get(o).anchor == anchor and origins.get(o).site == ownBody then return spanAtOrigin(o, delta: delta)
 	end 'origins'
-	origins.push(SpanOrigin.make(module, site: ownBody))
-	return spanAtOrigin(table.predecessor(origins.count()), offset: offset)
+	origins.push(SpanOrigin.make(module, anchor: anchor, site: ownBody))
+	return spanAtOrigin(table.predecessor(origins.count()), delta: delta)
 end 'ownSpan'
+
+// ownSpanAt is ownSpan of the source at offset in the text of module.
+export function ownSpanAt(mutates origins SpanOrigins, p ast.Project, module diag.ModuleID, offset diag.U32) returns Word
+	if module < 0 then return noSpan
+	let anchor = p.moduleAt(ast.modIndex(module)).anchors.anchorOf(offset)
+	return ownSpan(origins, module: module, anchor: anchor, delta: p.moduleAt(ast.modIndex(module)).anchors.offsetFrom(anchor, offset: offset))
+end 'ownSpanAt'
+
+// spanPlace is where a span of a list whose origins are origins is in the text of its module as p has it.
+export function spanPlace(p ast.Project, origins SpanOrigins, s Word) returns diag.U32
+	return p.moduleAt(ast.modIndex(spanModule(origins, s: s))).anchors.offsetAt(originOf(origins, s: s).anchor, delta: spanDelta(s))
+end 'spanPlace'
 
 export function spanOrigin(s Word) returns Count
 	if s == noSpan then panic("ir: the origin of no span")
-	return ((s and (aheadBit - 1)) shr spanOffsetBits) as Count
+	return ((s and (aheadBit - 1)) shr spanDeltaBits) as Count
 end 'spanOrigin'
 
-export function spanOffset(s Word) returns diag.U32
-	return (s and spanOffsetMask) as diag.U32
-end 'spanOffset'
+// spanDelta is how far the source of a span is from where its origin's declaration starts.
+export function spanDelta(s Word) returns diag.U32
+	return (s and spanDeltaMask) as diag.U32
+end 'spanDelta'
 
 function originOf(origins SpanOrigins, s Word) returns borrowed SpanOrigin
 	return try origins.get(spanOrigin(s)) otherwise panic("ir: a span whose origin its list does not hold")
 end 'originOf'
 
-// spanModule is the module of the text a span of a list whose origins are origins is in.
+// spanModule is the module of the source a span of a list whose origins are origins is in.
 export function spanModule(origins SpanOrigins, s Word) returns diag.ModuleID
 	return originOf(origins, s: s).module
 end 'spanModule'
+
+// spanAnchor is the anchor, of its module, of a span of a list whose origins are origins.
+export function spanAnchor(origins SpanOrigins, s Word) returns Count
+	return originOf(origins, s: s).anchor
+end 'spanAnchor'
 
 // spanSite is the site of a span of a list whose origins are origins: ownBody, or s + 1 for the site s.
 export function spanSite(origins SpanOrigins, s Word) returns Count
@@ -120,7 +142,7 @@ end 'movedSpan'
 
 // atOriginOf is s, a span, as a span of the origin in place of its own.
 export function atOriginOf(s Word, origin Count) returns Word
-	let moved = spanAtOrigin(origin, offset: spanOffset(s))
+	let moved = spanAtOrigin(origin, delta: spanDelta(s))
 	return aheadSpan(moved) if isAheadSpan(s) else moved
 end 'atOriginOf'
 
@@ -129,7 +151,7 @@ end 'atOriginOf'
 export function appendOrigins(mutates origins SpanOrigins, from SpanOrigins, siteBase Count, copySite Count) returns Count
 	let base = origins.count()
 	for o in 0 upto from.count() 'origins'
-		origins.push(SpanOrigin.make(from.get(o).module, site: movedSite(from.get(o).site, siteBase: siteBase, copySite: copySite)))
+		origins.push(SpanOrigin.make(from.get(o).module, anchor: from.get(o).anchor, site: movedSite(from.get(o).site, siteBase: siteBase, copySite: copySite)))
 	end 'origins'
 	return base
 end 'appendOrigins'

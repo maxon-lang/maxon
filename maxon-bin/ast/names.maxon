@@ -28,11 +28,14 @@ export type ProjectNames
 	// requirements are the requirements of every interface, by name, instance ones and static ones apart.
 	var requirements as NameSet
 	var staticRequirements as NameSet
+	// lineTellers are the names of the functions, methods and requirements of every module that take the line of their call
+	// where it leaves an argument out (callerLineName).
+	var lineTellers as NameSet
 	export var members as LibraryMembers
 	var noModules as ModuleIDList
 
 	export static function unbuilt() returns ProjectNames
-		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), libraryModules: table.StringMap.new(), metMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0)}
+		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), libraryModules: table.StringMap.new(), metMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), lineTellers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0)}
 	end 'unbuilt'
 
 	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
@@ -90,8 +93,49 @@ export type ProjectNames
 		end 'aliases'
 	end 'addExtensionNames'
 
+	function addLineTellers(mutates self, module Module)
+		for decl in module.decls 'decls'
+			match decl 'decl'
+				funcDecl(f) then self.addLineTeller(module.tree, name: f.name, params: f.params)
+				typeDecl(td) then self.addLineTellingMethods(module.tree, methods: td.methods)
+				enumDecl(ed) then self.addLineTellingMethods(module.tree, methods: ed.methods)
+				extensionDecl(xd) then self.addLineTellingMethods(module.tree, methods: xd.methods)
+				unionDecl(ud) then self.addLineTellingMethods(module.tree, methods: ud.methods)
+				interfaceDecl(ifd) then self.addLineTellingRequirements(module.tree, ifd: ifd)
+				constDecl(_) then continue 'decls'
+				aliasDecl(_) then continue 'decls'
+			end 'decl'
+		end 'decls'
+	end 'addLineTellers'
+
+	function addLineTellingMethods(mutates self, t Tree, methods FuncDeclList)
+		for method in methods 'methods'
+			self.addLineTeller(t, name: method.name, params: method.params)
+		end 'methods'
+	end 'addLineTellingMethods'
+
+	function addLineTellingRequirements(mutates self, t Tree, ifd InterfaceDecl)
+		for each in ifd.methods 'requirements'
+			self.addLineTeller(t, name: each.name, params: each.params)
+		end 'requirements'
+	end 'addLineTellingRequirements'
+
+	function addLineTeller(mutates self, t Tree, name String, params ParamList)
+		for param in params 'params'
+			if param.defaultRef == 0 or callerLocationOf(t, e: param.defaultRef) != CallerLocation.line then continue 'params'
+			lineTellers.insert(name.clone(), value: true)
+			return
+		end 'params'
+	end 'addLineTeller'
+
+	// tellsLine is whether a call of a function of the name may take the line it is written on (lineTellers).
+	function tellsLine(name String) returns bool
+		return lineTellers.has(name)
+	end 'tellsLine'
+
 	function addModule(mutates self, module Module)
 		self.addMetMembers(module)
+		self.addLineTellers(module)
 		let ofLibrary = module.tier.isLibrary
 		// Each name is filed under its own key alone, so the table's order serves.
 		for slot in module.names.inTableOrder() 'names'

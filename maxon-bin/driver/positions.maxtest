@@ -1,0 +1,352 @@
+// The debug info of code that one module copies of another names where that other's source has it now, though the module that
+// copied it was linked from the build cache (docs/COMPILER.md, "Debug info").
+
+// movedFrom starts the private body of base that each edit makes longer: `moved` is a text of the first line of what it writes.
+let movedFrom = "\tnote(\"moved\")\n"
+
+// movedTo is one line and one statement more than movedFrom.
+let movedTo = "\tnote(\"moved\")\n\t// longer\n\tnote(\"longer\")\n"
+
+let spreadHeader = "export function spread(x T, n Count) uses T returns Count\n"
+
+let leafBody = "\treturn n xor 21\n"
+
+// copiedBase is a module whose function long no other copies, and below it a function that two instantiate, of which more is the
+// last statement and which no other module copies in place, as it calls itself, and a leaf.
+function copiedBase(more String) returns String
+	let generic = "{spreadHeader}\tif n > 100 then return spread(x, n: 3)\n\tprint(\"spread\\n\")\n{more}\treturn n\nend 'spread'\n"
+	return "function note(text String)\n\tif text == \"\" then print(\"noted\")\nend 'note'\n\nexport function long(n Count) returns Count\n{movedFrom}{manySteps().replace("note()", with: "note(\"step\")")}\treturn n\nend 'long'\n\nexport function told(line Count = __line__)\n\tprint(\"told \{line\}\\n\")\nend 'told'\n\n{generic}\nexport function leaf(n Count) returns Count\n{leafBody}end 'leaf'\n"
+end 'copiedBase'
+
+let copiedMid = "export function three(n Count) returns Count\n\treturn base.spread(\"text\", n: n)\nend 'three'\n"
+
+let copiedTop = "export function two() returns Count\n\tlet n = base.long(7)\n\tprint(\"leaf \{base.leaf(n)\}\\n\")\n\t_ = mid.three(n)\n\treturn base.spread(true, n: n)\nend 'two'\n"
+
+let copiedMain = "function main() returns ExitCode\n\tif top.two() == 7 then return 0\n\treturn 1\nend 'main'\n"
+
+// lineIn is the line of text that part starts on, the first being 1.
+function lineIn(text String, part String) returns Count
+	let parts = text.split(part)
+	if parts.count() != 2 then panic("positions test: the module holds {parts.count()} times what a line is asked of")
+	return parts.get(0).split("\n").count()
+end 'lineIn'
+
+// CopiedBuild is what a build of the copied program left: the executable and its sidecar, as text that a failure can show, the
+// reader of the sidecar, and what the program answers.
+type CopiedBuild
+	let executable as String
+	let sidecar as String
+	let reader as mxdbg.MxdbgReader
+	let answer as String
+
+	static function of(program LayeredProgram, options Options, what String) returns CopiedBuild
+		let built = settledBuild(program.root.path, output: program.exe, options: program.measured(options))
+		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
+		let reader = match consumes loadSidecar(program.exe) 'loaded'
+			loaded(read, _) gives read
+			refused(reason) gives panic("the sidecar of the {what} is refused: {reason}")
+		end 'loaded'
+		return CopiedBuild{executable: readText(program.exe), sidecar: readText(mxdbg.sidecarPathOf(program.exe)), reader: reader, answer: program.answerOf(built)}
+	end 'of'
+
+	// symbolizedIn is what `debug --symbolize` says of each byte of the code of the functions whose names hold name, by function.
+	function symbolizedIn(name String) returns ast.StringList
+		var said = ast.StringList.create(0)
+		for f in 0 upto reader.functionCount() 'functions'
+			if not reader.displayNameOf(f).contains(name) then continue 'functions'
+			var places = ast.StringList.create(0)
+			for offset in (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) upto (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count) 'code'
+				places.push(symbolized(reader, offset: offset))
+			end 'code'
+			said.push(places.joined(separator: ""))
+		end 'functions'
+		return said
+	end 'symbolizedIn'
+end 'CopiedBuild'
+
+// expectSymbolized holds each of said, what --symbolize says of the code of one function, to naming place.
+function expectSymbolized(said ast.StringList, count Count, place String, what String)
+	if said.count() != count then panic("the program has {said.count()} functions of {what}, not {count}")
+	for each in said 'said'
+		if not each.contains(place) then panic("--symbolize names {place} nowhere in {what}, but\n{each}")
+	end 'said'
+end 'expectSymbolized'
+
+// copiedProgram is the program of copiedBase, whose generic function ends with more, and the modules that copy from it.
+function copiedProgram(made TestDirectory, more String) returns LayeredProgram
+	let program = LayeredProgram.make(made)
+	table.madeDirectory(program.root.join("mid"))
+	program.write("base", text: copiedBase(more))
+	program.write("mid", text: copiedMid)
+	program.write("top", text: copiedTop)
+	program.write(layeredMain, text: copiedMain)
+	return program
+end 'copiedProgram'
+
+// spanOptions are the options of a build that keeps spans, on the build cache of made.
+function spanOptions(made TestDirectory) returns Options
+	var options = cachedOptions(made, name: "cache")
+	options.debugInfo = true
+	return options
+end 'spanOptions'
+
+// EditedBuilds are what a program is after an edit: built on the cache that the builds before it filled, in how many compiles and
+// lowering how many modules, and built with one that keeps nothing.
+type EditedBuilds
+	let warm as CopiedBuild
+	let clean as CopiedBuild
+	let lowered as Count
+	let compiles as Count
+
+	static function of(program LayeredProgram, options Options) returns EditedBuilds
+		let warm = CopiedBuild.of(program, options: options, what: "build after the edit")
+		let lowered = loweredIn(program.metrics)
+		let compiles = compilesIn(program.metrics)
+		var anew = options.clone()
+		anew.cacheDir = ""
+		anew.verifiesReads = true
+		let clean = CopiedBuild.of(program, options: anew, what: "build that keeps nothing")
+		return EditedBuilds{warm: warm, clean: clean, lowered: lowered, compiles: compiles}
+	end 'of'
+
+	// ofMoved builds the program, adds a line to the private body of base, and builds it again.
+	static function ofMoved(program LayeredProgram, options Options) returns EditedBuilds
+		_ = program.lowered(options, what: "cold build")
+		program.edit("base", before: movedFrom, after: movedTo)
+		return EditedBuilds.of(program, options: options)
+	end 'ofMoved'
+
+	function expectEqual()
+		if warm.executable != clean.executable then panic("the executable built from the cache differs from one built from nothing")
+		if warm.sidecar != clean.sidecar then panic("the sidecar built from the cache differs from one built from nothing")
+	end 'expectEqual'
+end 'EditedBuilds'
+
+// expectMoved builds the program whose base ends its generic function with more, edits the private body above it, and holds the
+// build from the cache to one that keeps nothing, and to lowering base alone where remakes does not say otherwise.
+function expectMoved(use String, more String, remakes bool)
+	var made = TestDirectory.make(use, of: "layered")
+	let program = copiedProgram(made, more: more)
+	let builds = EditedBuilds.ofMoved(program, options: spanOptions(made))
+	let source = program.sourceOf("base")
+	let instances = builds.warm.symbolizedIn("spread")
+	let copies = builds.warm.symbolizedIn("two")
+	made.ended()
+	let answer = builds.warm.answer.clone()
+	table.assertEqStr(answer, expected: builds.clean.answer, label: "what the program answers")
+	if more != "" 'shown'
+		let line = lineIn(source, part: more)
+		if not answer.contains("told {line}\n") then panic("the copies say another line than {line}: {answer}")
+		if not answer.contains("base.maxon:{table.successor(line)}") then panic("the copies panic at another line than {table.successor(line)}: {answer}")
+	end 'shown'
+	expectSymbolized(instances, count: 2, place: "base.maxon:{table.successor(lineIn(source, part: spreadHeader))}:", what: "instances of the generic function")
+	expectSymbolized(copies, count: 1, place: "base.maxon:{lineIn(source, part: leafBody)}:", what: "the copy of the leaf")
+	builds.expectEqual()
+	if remakes != (builds.lowered > 1) then panic("the build after the edit lowered {builds.lowered} modules, where the others {"show" if remakes else "do not show"} a place that it moved")
+end 'expectMoved'
+
+test 'an edit of a private body that no module copies, above copied code that shows no line, lowers its module alone, and the debug info of the copies names where the code is now'
+	expectMoved("positions-quiet", more: "", remakes: false)
+end 'an edit of a private body that no module copies, above copied code that shows no line, lowers its module alone, and the debug info of the copies names where the code is now'
+
+test 'an edit of a private body above a copied function that shows its line lowers the modules that copy it'
+	expectMoved("positions-shown", more: "\ttold()\n\tif n > 6 then panic(\"spread out\")\n", remakes: true)
+end 'an edit of a private body above a copied function that shows its line lowers the modules that copy it'
+
+// LeafEdit is an edit of the leaf that top inlines, and what it does.
+type LeafEdit
+	let what as String
+	let after as String
+
+	static function make(what String, after String) returns LeafEdit
+		return LeafEdit{what: what.clone(), after: after.clone()}
+	end 'make'
+end 'LeafEdit'
+
+test 'an edit of a body that other modules copy has their modules compiled once'
+	var made = TestDirectory.make("positions-leaf", of: "layered")
+	let program = copiedProgram(made, more: "")
+	let options = spanOptions(made)
+	_ = program.lowered(options, what: "cold build")
+	for edit in [LeafEdit.make("of the length it had", after: "\treturn n xor 22\n"), LeafEdit.make("that adds a line", after: "\t// a line\n{leafBody}")] 'edits'
+		program.write("base", text: copiedBase("").replace(leafBody, with: edit.after))
+		let lowered = program.lowered(options, what: "build after an edit of the leaf {edit.what}")
+		let compiles = compilesIn(program.metrics)
+		if compiles != 1 then panic("the build after an edit of the leaf {edit.what} ran {compiles} compiles: it took the summary that base made before the edit")
+		if lowered < 2 then panic("the build after an edit of the leaf {edit.what} lowered {lowered} modules, not base and those that name it")
+	end 'edits'
+	made.ended()
+end 'an edit of a body that other modules copy has their modules compiled once'
+
+// placedSteps is how many calls make placedLong too large for another module to copy: each is a call of one argument, at least two of
+// the maxBodyOps that a copied body has at most.
+let placedSteps = 160 as Count
+
+// placedLong is a body that no other module copies.
+function placedLong() returns String
+	return "function long(n Count) returns Count\n{movedFrom}\tif n > 100 then return long(n - 1)\n{"\tnote(\"step\")\n".repeated(placedSteps)}\treturn n\nend 'long'\n\n"
+end 'placedLong'
+
+let placedNote = "function note(text String)\n\tif text == \"\" then print(\"noted\")\nend 'note'\n\n"
+
+let placedLeaf = "export function leaf(n Count) returns Count\n\treturn n xor 21\nend 'leaf'\n\n"
+
+let placedLeft = "export function leftLeaf(n Count) returns Count\n\treturn n xor 9\nend 'leftLeaf'\n\n"
+
+// placedRead is a leaf that reads an element at an index its caller proved, an access that --sanitize tests and names the place of.
+let placedRead = "export typealias Few = Array with Count\n\nexport function element(few Few, at Count) returns Count\n\trequires at < few.count()\n\treturn few.get(at)\nend 'element'\n\n"
+
+let placedGeneric = "export function spread(x T, n Count) uses T returns Count\n\tif n > 100 then return spread(x, n: 3)\n\tprint(\"spread \{n\}\\n\")\n\treturn long(n)\nend 'spread'\n\n"
+
+let placedStored = "export enum Failed implements Error\n\tnow\nend 'Failed'\n\nexport function risky(n Count) returns Count throws Failed\n\tif n > 3 then throw Failed.now\n\treturn n\nend 'risky'\n\nexport let guarded = function(n Count) gives (try risky(n) otherwise (e) 'handled'\n\tprint(\"guarded \{e\}\\n\")\n\tpanic(\"stopped\")\nend 'handled')\n\nexport enum Step\n\tone = function(n Count) gives n xor 5\nend 'Step'\n\nexport enum Side\n\tleft\n\tright\nend 'Side'\n\nexport function picked(n Count = match Side.right 's'\n\tleft gives 1\n\tright gives 7\nend 's', by Count = leaf(4)) returns Count\n\tnote(\"picked\")\n\treturn n xor by\nend 'picked'\n\n"
+
+let placedFirst = "extension Pair\n\texport function low() returns Count\n\t\treturn a xor 1\n\tend 'low'\nend 'Pair'\n\n"
+
+let placedSecond = "extension Pair\n\texport function high() returns Count\n\t\treturn b xor 2\n\tend 'high'\nend 'Pair'\n\n"
+
+let placedPair = "export type Pair\n\texport var a as Count\n\texport var b as Count\n\n\texport static function of(a Count, b Count) returns Pair\n\t\treturn Pair\{a: a, b: b\}\n\tend 'of'\nend 'Pair'\n\n"
+
+let placedMid = "export function three(n Count) returns Count\n\tlet pair = base.Pair.of(n, b: 4)\n\treturn base.spread(\"text\", n: n) xor pair.low() xor pair.high() xor base.leaf(n)\nend 'three'\n"
+
+let placedTop = "export function two(n Count) returns Count\n\tlet few = [n, 4] as base.Few\n\tif n < few.count() then print(\"\{base.element(few, at: n)\}\\n\")\n\tlet step = base.Step.one.rawValue\n\tprint(\"\{base.leaf(n)\} \{base.leftLeaf(n)\} \{step(n)\} \{base.picked()\} \{mid.three(n)\}\\n\")\n\treturn base.spread(true, n: n) xor base.guarded(n)\nend 'two'\n"
+
+// PlacedEdit is an edit of base, as what its two files hold after it, and what it does.
+type PlacedEdit
+	let what as String
+	let file as String
+	let earlier as String
+
+	static function make(what String, file String, earlier String = "") returns PlacedEdit
+		return PlacedEdit{what: what.clone(), file: file.clone(), earlier: earlier.clone()}
+	end 'make'
+end 'PlacedEdit'
+
+// placedBase is base in PlacedEdit's program, whose declarations each edit arranges: an uncopied body, a leaf, a generic function that
+// another instantiates, a constant's closure whose handler is a block, a raw value, a default that holds a block and the members of
+// two extensions of a type.
+function placedBase() returns String
+	return "{placedNote}{placedLong()}{placedLeaf}{placedLeft}{placedGeneric}{placedStored}{placedRead}{placedPair}{placedFirst}{placedSecond}"
+end 'placedBase'
+
+// inBranch is the declaration text as a branch of a directive holds it, one tab deeper.
+function inBranch(text String) returns String
+	return "\t{text.trimEnd().replace("\n", with: "\n\t")}\n"
+end 'inBranch'
+
+// placedEdits are the edits of base's declarations by which an anchor's place, its key or its order among those of its name changes.
+function placedEdits() returns Array with PlacedEdit
+	let above = "{placedNote}{placedLong()}"
+	let below = "{placedGeneric}{placedStored}{placedRead}{placedPair}{placedFirst}{placedSecond}"
+	let longer = placedLong().replace(movedFrom, with: movedTo)
+	let unused = "function unused(n Count) returns Count\n\treturn unused(n)\nend 'unused'\n\n"
+	// The second follows the first (expectPlaced): between them what is below moves and no line does, so a copy that held a place of the
+	// whole file would be taken as it was.
+	return [PlacedEdit.make("a private body made longer", file: "{placedNote}{longer}{placedLeaf}{placedLeft}{below}"), PlacedEdit.make("a line of a private body above made shorter", file: "{placedNote}{longer.replace("longer", with: "")}{placedLeaf}{placedLeft}{below}"), PlacedEdit.make("a declaration moved within its file", file: "{above}{below}{placedLeft}{placedLeaf}"), PlacedEdit.make("two leaves that change places", file: "{above}{placedLeft}{placedLeaf}{below}"), PlacedEdit.make("a declaration moved to another file", file: "{above}{placedLeft}{below}", earlier: placedLeaf), PlacedEdit.make("a generic function moved to another file", file: "{above}{placedLeaf}{placedLeft}{placedStored}{placedRead}{placedPair}{placedFirst}{placedSecond}", earlier: placedGeneric), PlacedEdit.make("a line in another file of the module", file: placedBase(), earlier: unused), PlacedEdit.make("a private declaration above renamed", file: "{placedNote.replace("note", with: "noted")}{placedLong().replace("note(", with: "noted(")}{placedLeaf}{placedLeft}{below.replace("note(", with: "noted(")}"), PlacedEdit.make("a private declaration above written twice", file: "{placedNote}{unused}{unused.replace("unused", with: "unusedToo")}{placedLong()}{placedLeaf}{placedLeft}{below}"), PlacedEdit.make("two extensions of a type that change places", file: "{above}{placedLeaf}{placedLeft}{placedGeneric}{placedStored}{placedRead}{placedPair}{placedSecond}{placedFirst}"), PlacedEdit.make("an extension of the type before the others", file: "{above}{placedLeaf}{placedLeft}{placedGeneric}{placedStored}{placedRead}{placedPair}{placedFirst.replace("low", with: "lowest")}{placedFirst}{placedSecond}"), PlacedEdit.make("a branch the build leaves out above a leaf", file: "{above}#if debugstream(true)\n{inBranch(placedLeaf.replace("21", with: "22"))}#else\n{inBranch(placedLeaf)}#endif\n\n{placedLeft}{below}"), PlacedEdit.make("a comment in a generic function that shows no line", file: placedBase().replace("\tprint(\"spread", with: "\t// longer\n\tprint(\"spread")), PlacedEdit.make("a line in the block of a constant's closure", file: placedBase().replace("\tpanic(\"stopped\")", with: "\t// longer\n\tpanic(\"stopped\")")), PlacedEdit.make("a comment above the raw value of a case", file: placedBase().replace("\tone = ", with: "\t// longer\n\tone = ")), PlacedEdit.make("a value on a later line of a header", file: placedBase().replace("right gives 7", with: "right gives 8"))]
+end 'placedEdits'
+
+// ofGroup is text, of the program of one edit, with the names of its modules base, mid and top those of the group called number.
+function ofGroup(text String, number Count) returns String
+	return text.replace("base.", with: "base{number}.").replace("mid.", with: "mid{number}.")
+end 'ofGroup'
+
+// writeGroup makes base of the group called number what edit leaves of it.
+function writeGroup(program LayeredProgram, number Count, edit PlacedEdit)
+	program.write("base{number}", text: edit.file)
+	let other = program.root.join("base{number}").join("a.maxon")
+	if edit.earlier != "" 'two'
+		try File.writeText(other, content: edit.earlier) otherwise panic("base{number}'s other file cannot be written")
+		return
+	end 'two'
+	if File.exists(other) then try File.delete(other) otherwise panic("base{number}'s other file cannot be deleted")
+end 'writeGroup'
+
+// expectPlaced holds the build after placedEdits, warm on the cache that the builds before them filled, to one that keeps nothing. Each
+// edit has a group of modules of its own, base, mid and top, none of which names another group's, so one build after all of the edits
+// takes from the cache for each what a build after that edit alone would: it holds where it runs one compile, since a compile done
+// again takes no summary of any module. The cache holds a group as placedBase has it and then as the edit before its own leaves it,
+// since each is a state whose units the build after the edit may take: from the first an edit moves text alone, and from the second
+// it undoes another, so a line that shows its place keeps its number and is further from where its declaration starts.
+function expectPlaced(use String, sanitizes bool = false, coverage bool = false)
+	var made = TestDirectory.make(use, of: "layered")
+	var options = spanOptions(made)
+	options.runtimeSwitches.sanitizes = sanitizes
+	options.coverage = coverage
+	let program = LayeredProgram.make(made)
+	let edits = placedEdits()
+	var calls = ast.StringList.create(0)
+	let unedited = PlacedEdit.make("no edit", file: placedBase())
+	for number in 0 upto edits.count() 'groups'
+		for name in ["base", "mid", "top"] 'modules'
+			table.madeDirectory(program.root.join("{name}{number}"))
+		end 'modules'
+		writeGroup(program, number: number, edit: unedited)
+		program.write("mid{number}", text: ofGroup(placedMid, number: number))
+		program.write("top{number}", text: ofGroup(placedTop, number: number))
+		calls.push("top{number}.two(9)")
+	end 'groups'
+	program.write(layeredMain, text: "function main() returns ExitCode\n\tif ({calls.joined(separator: " xor ")}) == 7 then return 0\n\treturn 1\nend 'main'\n")
+	_ = program.lowered(options, what: "cold build")
+	for (at, edit) in edits.enumerated() 'earlier'
+		let after = table.successor(at as Count)
+		if after < edits.count() then writeGroup(program, number: after, edit: edit)
+	end 'earlier'
+	_ = program.lowered(options, what: "build after the edits before")
+	for (number, edit) in edits.enumerated() 'edits'
+		writeGroup(program, number: number as Count, edit: edit)
+	end 'edits'
+	let builds = EditedBuilds.of(program, options: options)
+	made.ended()
+	if builds.compiles != 1 then panic("the build after the edits ran {builds.compiles} compiles, so no edit is told by what it takes from the cache")
+	table.assertEqStr(builds.warm.answer, expected: builds.clean.answer, label: "what the program answers")
+	if builds.warm.executable == builds.clean.executable and builds.warm.sidecar == builds.clean.sidecar then return
+	var differing = ast.StringList.create(0)
+	for (number, edit) in edits.enumerated() 'differing'
+		for name in ["base", "mid", "top"] 'modules'
+			if builds.warm.symbolizedIn("{name}{number}::") != builds.clean.symbolizedIn("{name}{number}::") then differing.push("{edit.what}, in {name}{number}")
+		end 'modules'
+	end 'differing'
+	panic("the {"executable" if builds.warm.executable != builds.clean.executable else "sidecar"} built from the cache differs from one built from nothing. --symbolize differs after:\n{differing.joined(separator: "\n")}")
+end 'expectPlaced'
+
+test 'the debug info of copied code follows its declaration, moved, renamed, doubled or taken out'
+	expectPlaced("positions-placed")
+end 'the debug info of copied code follows its declaration, moved, renamed, doubled or taken out'
+
+test 'a warm build given --sanitize names where copied code is as one that keeps nothing does'
+	expectPlaced("positions-sanitized", sanitizes: true)
+end 'a warm build given --sanitize names where copied code is as one that keeps nothing does'
+
+test 'a warm build given --coverage names where copied code is as one that keeps nothing does'
+	expectPlaced("positions-covered", coverage: true)
+end 'a warm build given --coverage names where copied code is as one that keeps nothing does'
+
+// The bodies of base are in no checked state of it, which the build after the edit of main restores (ast.KeptParts).
+test 'a warm build given --coverage names the branches of a module that no edit touched where one that keeps nothing does'
+	var made = TestDirectory.make("positions-branches", of: "layered")
+	let program = LayeredProgram.make(made)
+	program.write("base", text: "export function pick(n Count) returns Count\n\tprint(\"pick\\n\")\n\tif n > 3 'big'\n\t\tprint(\"big\\n\")\n\tend 'big' else 'small'\n\t\tprint(\"small\\n\")\n\tend 'small'\n\tmatch n 'n'\n\t\t0 then print(\"none\\n\")\n\t\tdefault then print(\"some\\n\")\n\tend 'n'\n\treturn n\nend 'pick'\n")
+	program.write("top", text: "export function two() returns Count\n\treturn base.pick(9)\nend 'two'\n")
+	var options = spanOptions(made)
+	options.coverage = true
+	_ = program.lowered(options, what: "cold build")
+	program.touch(layeredMain, mark: 1)
+	let builds = EditedBuilds.of(program, options: options)
+	made.ended()
+	if builds.lowered != 1 then panic("the build after an edit of main lowered {builds.lowered} modules, so base may not be one that the cache restored")
+	builds.expectEqual()
+end 'a warm build given --coverage names the branches of a module that no edit touched where one that keeps nothing does'
+
+// Nothing of base but the leaf is copied, so only what its summary holds of the leaf's own accesses keys the place that a report of
+// the sanitizer names.
+test 'a build given --sanitize lowers the modules that copy an access whose line an edit above it moved'
+	var made = TestDirectory.make("positions-access", of: "layered")
+	let program = LayeredProgram.make(made)
+	program.write("base", text: "{placedNote}{placedLong().replace("function long", with: "export function long")}{placedRead}")
+	program.write("top", text: "export function two() returns Count\n\tlet n = base.long(1)\n\tlet few = [n, 4] as base.Few\n\tif n < few.count() then return base.element(few, at: n)\n\treturn 0\nend 'two'\n")
+	program.write(layeredMain, text: "function main() returns ExitCode\n\tif top.two() == 4 then return 0\n\treturn 1\nend 'main'\n")
+	var options = spanOptions(made)
+	options.runtimeSwitches.sanitizes = true
+	let builds = EditedBuilds.ofMoved(program, options: options)
+	made.ended()
+	builds.expectEqual()
+end 'a build given --sanitize lowers the modules that copy an access whose line an edit above it moved'

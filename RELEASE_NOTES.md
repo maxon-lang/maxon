@@ -200,6 +200,10 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- `maxon coverage` named each branch of a module that a `--coverage` build took from the build cache at line 1, column 1, and not where
+  its `if` or `match` is.
+- `maxon build` panicked where a call through an interface left out a parameter whose requirement writes a default, which `E2015`
+  refuses.
 - A key checked in a call's own argument, `t.get(try t.check(k) otherwise panic("no"))`, was `E3057` where the same key bound by
   a `let` before the call compiled. What a conditional expression written as an argument has proven by its arms
   (`xs.get(a if a > b else b)`) is known too.

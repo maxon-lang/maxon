@@ -40,7 +40,7 @@ let compilersFolder = "compilers"
 // no entry.
 let entryMagic = "maxon module cache entry"
 
-let entryFormat = 12 as Count
+let entryFormat = 13 as Count
 
 // A segment's time on the file system says when a compile last wrote it: a compile that hits a record only in segments
 // older than usedRefreshSeconds copies it forward into its own segment (a file outside the store is written again), so
@@ -489,11 +489,11 @@ function inTestBuild(path String) returns bool
 end 'inTestBuild'
 
 // publicDigest is the digest of the public text of the module m, whose surface is surface: its path and what it shows another
-// module (ast.Surface), with the places in the text that a compile keeps where it keeps spans.
-function publicDigest(path String, tree ast.Tree, files ast.FileSpanList, surface ast.Surface, keepsSpans bool) returns table.Digest
+// module (ast.Surface), with the places of what another module's code is made of as places keys them.
+function publicDigest(path String, tree ast.Tree, files ast.FileSpanList, surface ast.Surface, places ast.KeyedPlaces) returns table.Digest
 	var h = table.Hasher.new()
 	h.addText(path)
-	surface.addText(h, t: tree, files: files, keepsSpans: keepsSpans)
+	surface.addText(h, t: tree, files: files, places: places)
 	return h.digest()
 end 'publicDigest'
 
@@ -503,7 +503,9 @@ end 'publicDigest'
 //
 // A function that no other module can name, and an instance, which every other module that asks for one makes itself, is in it
 // only where a body that another module copies names it: the copy calls it, and copies it in its turn.
-function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves, surface ast.Surface) returns table.Digest
+//
+// It adds to copied the place in fns of each function whose IR it holds (CopiedDeclarations.of).
+function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves, surface ast.Surface, mutates copied project.CountList) returns table.Digest
 	var h = table.Hasher.new()
 	var named = NamedFunctions.new()
 	for f in fns 'shown'
@@ -525,6 +527,7 @@ function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, le
 		let place = places.expect(fid as Count, what: "a leaf of the module's functions")
 		if place >= fns.count() then panic("driver: a leaf past the module's functions")
 		addCopied(h, p: p, ms: ms, f: fns.get(place))
+		copied.push(place)
 		for callee in fns.get(place).callees 'callees'
 			if waitsOnName(p, ms: ms, surface: surface, fid: callee) then named.add(callee)
 		end 'callees'
@@ -536,6 +539,52 @@ function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, le
 	end 'named'
 	return h.digest()
 end 'leafDigest'
+
+// CopiedDeclarations are the declarations of a module that the functions another module may copy are in, each once, as the module's
+// speculated summary is kept with them (writeSpeculation): the key of its anchor, whether the code shows a place of its file and
+// the digest of its text (ast.copiedText).
+type CopiedDeclarations
+	var laid as table.ByteWriter
+	var count as Count
+	var noted as table.IntMap with bool
+
+	// of are the declarations of the functions of the module of ms that are in fns at places.
+	static function of(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, places project.CountList) returns CopiedDeclarations
+		var copied = CopiedDeclarations{laid: table.ByteWriter.new(), count: 0, noted: table.IntMap.new()}
+		for place in places 'places'
+			copied.add(p, ms: ms, f: try fns.get(place) otherwise panic("driver: a copied function past the module's functions"))
+		end 'places'
+		return copied
+	end 'of'
+
+	// add adds the declaration that f, a function of the module of ms, is in. An instance of another module's function is in none of
+	// the module's: that module's summary holds its text.
+	function add(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f.decl))
+		if entry.module != ms.module or entry.nodeID == 0 then return
+		let m = ast.modIndex(ms.module)
+		let anchor = p.moduleAt(m).anchors.anchorOf(p.moduleAt(m).tree.startOf(entry.nodeID))
+		if noted.has(anchor) then return
+		noted.insert(anchor, value: true)
+		let shows = f.showsPlace
+		p.moduleAt(m).anchors.writeKey(laid, at: anchor)
+		laid.flag(shows)
+		laid.digest(ast.copiedText(p.moduleAt(m), at: anchor, keepsSpans: p.keepsSpans, showsPlace: shows))
+		count = table.successor(count)
+	end 'add'
+
+	// areAsWritten is whether each of the declarations laid out in contents is in m with the text it had.
+	static function areAsWritten(contents ByteArray, count Count, m ast.Module, keepsSpans bool) returns bool
+		var r = table.ByteReader.of(String.from(contents))
+		for _ in 0 upto count 'copied'
+			let found = m.anchors.findKey(r)
+			let shows = r.flag()
+			let text = r.digest()
+			if not found.isSome() or not ast.copiedText(m, at: found.unwrap(), keepsSpans: keepsSpans, showsPlace: shows).equals(text) then return false
+		end 'copied'
+		return true
+	end 'areAsWritten'
+end 'CopiedDeclarations'
 
 // holdToSurfaces stops the compile where the code fns of the module of ms, as its lower made it, names a function of another
 // module that the surface of that module hides: an edit of it would leave this module's unit as it was. It asks it of every
@@ -613,8 +662,9 @@ function addSignature(mutates h table.Hasher, p ast.Project, ms ast.ModuleState,
 end 'addSignature'
 
 // addLeafDebug adds to h what a module that copies the leaf f copies with it where the compile keeps spans, which its IR's text
-// does not print: the span of each instruction, an offset into its module's text that an edit moving the leaf alone changes;
-// the module of each origin by its path, and its site; and its debug list, a type and a function by its link name.
+// does not print: the span of each instruction, which an edit moving the leaf alone does not change; the anchor of each origin by
+// its module's path and its key there, and the site; its debug list, a type and a function by its link name; and in a build given
+// --sanitize the place of each span, which the report of an access that fails in a copy names (opt.sanitize).
 function addLeafDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 	h.addCount(f.spans.count())
 	for span in f.spans 'spans'
@@ -623,8 +673,10 @@ function addLeafDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState,
 	h.addCount(f.origins.count())
 	for origin in f.origins 'origins'
 		h.addText(p.moduleAt(ast.modIndex(origin.module)).path)
+		p.moduleAt(ast.modIndex(origin.module)).anchors.addKey(h, at: origin.anchor)
 		h.addCount(origin.site)
 	end 'origins'
+	if p.switches.sanitizes then addSpanPlaces(h, p: p, f: f)
 	h.addCount(f.debug.count())
 	for entry in f.debug 'debug'
 		h.addCount(entry.kind.ordinal)
@@ -638,6 +690,13 @@ function addLeafDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState,
 		end 'kind'
 	end 'debug'
 end 'addLeafDebug'
+
+// addSpanPlaces adds to h where in its file the source of each span of f is.
+function addSpanPlaces(mutates h table.Hasher, p ast.Project, f ir.IrFunction)
+	for span in f.spans 'spans'
+		if span != ir.noSpan then h.addText(ast.columnLocation(p.moduleAt(ast.modIndex(ir.spanModule(f.origins, s: span))), offset: ir.spanPlace(p, origins: f.origins, s: span)))
+	end 'spans'
+end 'addSpanPlaces'
 
 function addDebugSite(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, entry ir.DebugEntry)
 	h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry.callee))
@@ -987,10 +1046,10 @@ function readEntry(setup CacheSetup, name CacheName, check ContentsCheck) return
 	return CachedEntry.of(file, checked: check == ContentsCheck.onRead)
 end 'readEntry'
 
-// writeEntry keeps unit, effects, references and reads, of a module whose summary is summary, in the cache of setup under name.
-function writeEntry(setup CacheSetup, name CacheName, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences, reads ast.TargetReads)
+// writeEntry keeps unit, effects, references and reads, of the module own of p, whose summary is summary, in the cache of setup under name.
+function writeEntry(setup CacheSetup, p ast.Project, own diag.ModuleID, name CacheName, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences, reads ast.TargetReads)
 	var body = table.ByteWriter.new()
-	backend.writeUnit(unit, w: body, modules: setup.modules)
+	backend.writeUnit(unit, w: body, modules: setup.modules, p: p, own: own)
 	var facts = table.CacheWriter.new()
 	opt.storeModuleEffects(facts, v: effects)
 	check.storeModuleReferences(facts, v: references)
@@ -1065,37 +1124,37 @@ function factsIn(entry CachedEntry, module diag.ModuleID) returns Option with Li
 	return Option.some(LintFacts.make(effects, references: references))
 end 'factsIn'
 
-// unitOf is the unit that the entry found in the cache of setup holds, or none where its contents are not those it was written
+// unitOf is the unit of the module own of p that the entry found in the cache of setup holds, or none where its contents are not those it was written
 // with (unitIn).
-function unitOf(found Option with CachedEntry, setup CacheSetup) returns Option with backend.CodeUnit
+function unitOf(found Option with CachedEntry, setup CacheSetup, p ast.Project, own diag.ModuleID) returns Option with backend.CodeUnit
 	return match found 'f'
-		some(entry) gives unitIn(entry, setup: setup)
+		some(entry) gives unitIn(entry, setup: setup, p: p, own: own)
 		none panic("driver: the unit of an entry that was not found")
 	end 'f'
 end 'unitOf'
 
-// unitIn is the unit that entry holds, or none where its contents are not those it was written with. Contents that held their digest and do not load are a fault of the compiler that wrote or reads them.
-function unitIn(entry CachedEntry, setup CacheSetup) returns Option with backend.CodeUnit
+// unitIn is the unit of the module own of p that entry holds, or none where its contents are not those it was written with. Contents that held their digest and do not load are a fault of the compiler that wrote or reads them.
+function unitIn(entry CachedEntry, setup CacheSetup, p ast.Project, own diag.ModuleID) returns Option with backend.CodeUnit
 	if not entry.holds() then return Option.none
 	var r = table.ByteReader.of(entry.textOf(entry.unit))
-	let unit = backend.readUnit(r, modules: setup.modules)
+	let unit = backend.readUnit(r, modules: setup.modules, p: p, own: own)
 	if r.broken or not r.atEnd() then panic("driver: the build cache's entry {entry.file.path} holds the bytes it was written with and does not load as a unit")
 	return Option.some(unit)
 end 'unitIn'
 
-// holdToEntry holds unit, which the emit of module made where the compile verifies the cache, to the unit of the
+// holdToEntry holds unit, which the emit of the module own of p made where the compile verifies the cache, to the unit of the
 // entry found under its key, which a compile that verifies the cache checked as it read it (ContentsCheck.onRead): a difference
 // is a fault of the key, which leaves out something the unit is made from.
-function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup CacheSetup, module String)
+function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup CacheSetup, p ast.Project, own diag.ModuleID)
 	var body = table.ByteWriter.new()
-	backend.writeUnit(unit, w: body, modules: setup.modules)
+	backend.writeUnit(unit, w: body, modules: setup.modules, p: p, own: own)
 	let made = String.from(body.bytes)
 	let kept = match found 'f'
 		some(entry) gives entry.textOf(entry.unit)
 		none panic("driver: a unit is held to an entry that was not found")
 	end 'f'
 	if made != kept 'differs'
-		panic("driver: {module} compiles to another unit than the build cache's entry under its key, so its key leaves out something its unit is made from")
+		panic("driver: {p.moduleAt(ast.modIndex(own)).display()} compiles to another unit than the build cache's entry under its key, so its key leaves out something its unit is made from")
 	end 'differs'
 end 'holdToEntry'
 
@@ -1180,7 +1239,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
 				try digests.summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
 			end 'hit' else if c.cache.speculates 'speculate'
-				match readSpeculation(c.cache, key: speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))) 'last'
+				match readSpeculation(c.cache, key: speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")), m: p.moduleAt(m), keepsSpans: p.keepsSpans) 'last'
 					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: digests.summaries, slot: slot, summary: summary)
 					none then break
 				end 'last'
@@ -1300,8 +1359,8 @@ function withCache(options Options, makesProgram bool) returns Options
 	return cached
 end 'withCache'
 
-// speculate takes summary, which a module made the last time its shown text and the summaries of the modules it names were what
-// they are, for the summary the module at slot will make.
+// speculate takes summary, which a module made the last time its shown text, the text of what other modules copy of it and the
+// summaries of the modules it names were what they are, for the summary the module at slot will make.
 function speculate(mutates plan CachePlan, mutates summaries Summaries, slot Count, summary table.Digest)
 	plan.speculated = true
 	plan.summary = summary.clone()
@@ -1310,10 +1369,12 @@ end 'speculate'
 
 let speculationMagic = "maxon module cache summary"
 
-let speculationFormat = 1 as Count
+let speculationFormat = 2 as Count
 
-// readSpeculation is the summary kept under key, or nothing.
-function readSpeculation(setup CacheSetup, key table.Digest) returns Option with table.Digest
+// readSpeculation is the summary that the module m made, kept under key, or nothing where none is kept or where the text of a
+// declaration whose code another module may copy is not what it was: the module then makes another summary, and a compile that took
+// this one would be done again.
+function readSpeculation(setup CacheSetup, key table.Digest, m ast.Module, keepsSpans bool) returns Option with table.Digest
 	var file as SealedFile
 	match consumes setup.get(SealedKind.summary, key: key, check: ContentsCheck.onRead) 'read'
 		some(found) then file = found
@@ -1321,14 +1382,19 @@ function readSpeculation(setup CacheSetup, key table.Digest) returns Option with
 	end 'read'
 	var r = file.contents()
 	let summary = r.digest()
+	let count = r.count()
+	let copied = r.run()
 	if r.broken or not r.atEnd() then panic("driver: the build cache's summary under {key.hex()} holds the bytes it was written with and does not load as a summary")
+	if not CopiedDeclarations.areAsWritten(copied, count: count, m: m, keepsSpans: keepsSpans) then return Option.none
 	return Option.some(summary)
 end 'readSpeculation'
 
-// writeSpeculation keeps the summary a module made under key.
-function writeSpeculation(setup CacheSetup, key table.Digest, summary table.Digest)
+// writeSpeculation keeps the summary a module made under key, with the declarations of copied.
+function writeSpeculation(setup CacheSetup, key table.Digest, summary table.Digest, copied CopiedDeclarations)
 	var contents = table.ByteWriter.new()
 	contents.digest(summary)
+	contents.count(copied.count)
+	contents.run(copied.laid.bytes)
 	setup.put(SealedKind.summary, key: key, contents: contents.bytes)
 end 'writeSpeculation'
 
@@ -2293,7 +2359,7 @@ end 'cacheRootCure'
 // place it names and every source it reached is the same, and nothing in it is ever relocated or checked after.
 let checkedMagic = "maxon module cache checked state"
 
-let checkedFormat = 10 as Count
+let checkedFormat = 11 as Count
 
 // CheckedKeyBase is what the checked key of every module of one compile holds alike, made once for the compile: the places of
 // the kept modules, by their paths, which the base holds, and the source of each module, as its parse in known gave it, or

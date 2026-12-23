@@ -774,9 +774,17 @@ function requireInt(p ast.Project, ms ast.ModuleState, t ast.TypeID)
 	end 'range'
 end 'requireInt'
 
+// shownPlace is the place of offset in the text of the module at index module as a panic of the code names it (ast.panicLocation),
+// which the surface of another module than the one compiled is to key.
+function shownPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, module Count, offset diag.U32) returns String
+	l.b.f.showsPlace = true
+	ast.holdPlaceToShown(p, ms: ms, module: p.moduleAt(module).id, offset: offset)
+	return ast.panicLocation(p.moduleAt(module), offset: offset)
+end 'shownPlace'
+
 function visitPanicExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let message = ast.panicExprMessage(p.moduleAt(l.mi).tree, id: e)
-	let location = ast.panicLocation(p.moduleAt(l.mi), offset: p.moduleAt(l.mi).tree.startOf(e))
+	let location = shownPlace(l, p: p, ms: ms, module: l.mi, offset: p.moduleAt(l.mi).tree.startOf(e))
 	let literal = ast.through(p.moduleAt(l.mi).tree, e: message)
 	let interpolated = p.moduleAt(l.mi).tree.kindOf(literal) == ast.NodeKind.strLit and not p.moduleAt(l.mi).tree.strIsPlain(ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal))
 	if p.moduleAt(l.mi).tier.isRuntimeSource() and interpolated 'byParts'
@@ -1471,7 +1479,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let keeping = enterDefault(l, p: p, site: ast.DefaultSite.make(saved, node: node, place: place))
 	var v = match spec.callerLocation 'location'
 		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: ty)
-		line gives callerLineReg(l, p: p, module: callerIndex, node: node)
+		line gives callerLineReg(l, p: p, ms: ms, module: callerIndex, node: node)
 		file gives strReg(l, value: ast.callerFilePath(p.moduleAt(callerIndex), offset: callSiteOffset(p, module: callerIndex, node: node)))
 	end 'location'
 	// The default of a let parameter that an async call's coroutine owns (ast.Typing.asyncOwned) was checked as one the
@@ -1503,8 +1511,11 @@ function callSiteOffset(p ast.Project, module Count, node ast.NodeID) returns di
 end 'callSiteOffset'
 
 // callerLineReg is the line number of the call at node, which is made in the module at index module.
-function callerLineReg(mutates l Lowerer, p ast.Project, module Count, node ast.NodeID) returns Reg
-	let at = ast.locateModuleOffset(p.moduleAt(module), offset: callSiteOffset(p, module: module, node: node))
+function callerLineReg(mutates l Lowerer, p ast.Project, ms ast.ModuleState, module Count, node ast.NodeID) returns Reg
+	let offset = callSiteOffset(p, module: module, node: node)
+	l.b.f.showsPlace = true
+	ast.holdPlaceToShown(p, ms: ms, module: p.moduleAt(module).id, offset: offset)
+	let at = ast.locateModuleOffset(p.moduleAt(module), offset: offset)
 	return konst(l, value: try at.line as Word otherwise panic("ir: a line number is out of range"))
 end 'callerLineReg'
 

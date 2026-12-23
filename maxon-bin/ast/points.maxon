@@ -13,17 +13,18 @@ end 'PointKind'
 // else-if, the byte after the first of the if's `if` for an implicit else (inside a keyword, where no node starts), and a match
 // arm's first pattern or its `default`. place is the offset of the token a report names it at: a statement's first, the if of a then arm or an implicit
 // else, the `else` of a written else, a match arm's first pattern or its `default`; the line of a then arm is the if's, which
-// the coverage tests' branch case holds. branch is the if or the match it is an arm of, and 0 for a statement. owner indexes
+// the coverage tests' branch case holds. branch is where the if or the match it is an arm of starts, and 0 for a statement: a place
+// and no node, since a module that the build cache restores leaves out the nodes of a body and its sidecar names the branch. owner indexes
 // the table's owners, and local is the point's index among its owner's.
 export type Point
 	export var kind as PointKind
 	export var span as diag.U32
 	export var place as diag.U32
-	export var branch as NodeID
+	export var branch as diag.U32
 	export var owner as Count
 	export var local as Count
 
-	static function make(kind PointKind, span diag.U32, place diag.U32, branch NodeID, owner Count, local Count) returns Point
+	static function make(kind PointKind, span diag.U32, place diag.U32, branch diag.U32, owner Count, local Count) returns Point
 		return Point{kind: kind, span: span, place: place, branch: branch, owner: owner, local: local}
 	end 'make'
 
@@ -184,7 +185,7 @@ function ownerNamed(pt PointTable, name String) returns bool
 end 'ownerNamed'
 
 // mint adds a point of the owner being minted, and makes it the node's point in slot.
-function mint(mutates w Minter, kind PointKind, span diag.U32, place diag.U32, branch NodeID, key NodeID, slot PointSlot)
+function mint(mutates w Minter, kind PointKind, span diag.U32, place diag.U32, branch diag.U32, key NodeID, slot PointSlot)
 	if w.table.roleOf(span) != SpanRole.plain then panic("mintPoints: two points share a span")
 	let at = w.table.points.count()
 	let local = w.table.ownerAt(w.owner).count
@@ -197,7 +198,7 @@ function mint(mutates w Minter, kind PointKind, span diag.U32, place diag.U32, b
 end 'mint'
 
 // mintOwn mints the node's own point, its span and its place its start.
-function mintOwn(t Tree, mutates w Minter, kind PointKind, node NodeID, branch NodeID)
+function mintOwn(t Tree, mutates w Minter, kind PointKind, node NodeID, branch diag.U32)
 	mint(w, kind: kind, span: t.startOf(node), place: t.startOf(node), branch: branch, key: node, slot: PointSlot.own)
 end 'mintOwn'
 
@@ -205,7 +206,7 @@ end 'mintOwn'
 function mintBlock(t Tree, mutates w Minter, ref diag.U32)
 	for i in 0 upto t.listLen(ref) 'each'
 		let s = t.listAt(ref, index: i) as NodeID
-		if t.kindOf(s) != NodeKind.requiresStmt then mintOwn(t, w: w, kind: PointKind.statement, node: s, branch: 0 as NodeID)
+		if t.kindOf(s) != NodeKind.requiresStmt then mintOwn(t, w: w, kind: PointKind.statement, node: s, branch: 0)
 		mintNode(t, w: w, id: s)
 	end 'each'
 end 'mintBlock'
@@ -343,22 +344,22 @@ end 'IfParts'
 // mintIf mints an if's arms: an else-if is the else arm, and no statement of the else's block.
 function mintIf(t Tree, mutates w Minter, id NodeID, parts IfParts)
 	mintNode(t, w: w, id: parts.cond)
-	mint(w, kind: PointKind.thenArm, span: parts.thenSpan(t), place: t.startOf(id), branch: id, key: id, slot: PointSlot.thenArm)
+	mint(w, kind: PointKind.thenArm, span: parts.thenSpan(t), place: t.startOf(id), branch: t.startOf(id), key: id, slot: PointSlot.thenArm)
 	mintBlock(t, w: w, ref: parts.thenRef)
 	if not parts.hasElse 'implicit'
 		let insideIf = try (table.successor(t.startOf(id) as Count)) as diag.U32 otherwise panic("mintPoints: an if past a U32")
-		mint(w, kind: PointKind.implicitElse, span: insideIf, place: t.startOf(id), branch: id, key: id, slot: PointSlot.elseArm)
+		mint(w, kind: PointKind.implicitElse, span: insideIf, place: t.startOf(id), branch: t.startOf(id), key: id, slot: PointSlot.elseArm)
 		return
 	end 'implicit'
 	if parts.elseIsIf() 'elseIf'
 		let nested = t.listAt(parts.elseRef, index: 0) as NodeID
 		let elseIfAt = keywordStart(t, word: elseKeyword, after: t.startOf(nested))
-		mint(w, kind: PointKind.elseArm, span: elseIfAt, place: elseIfAt, branch: id, key: id, slot: PointSlot.elseArm)
+		mint(w, kind: PointKind.elseArm, span: elseIfAt, place: elseIfAt, branch: t.startOf(id), key: id, slot: PointSlot.elseArm)
 		mintNode(t, w: w, id: nested)
 		return
 	end 'elseIf'
 	let elseAt = keywordStart(t, word: elseKeyword, after: t.labelStart(parts.elseLabelRef))
-	mint(w, kind: PointKind.elseArm, span: elseAt, place: elseAt, branch: id, key: id, slot: PointSlot.elseArm)
+	mint(w, kind: PointKind.elseArm, span: elseAt, place: elseAt, branch: t.startOf(id), key: id, slot: PointSlot.elseArm)
 	mintBlock(t, w: w, ref: parts.elseRef)
 end 'mintIf'
 
@@ -377,7 +378,7 @@ function mintMatch(t Tree, mutates w Minter, core NodeID)
 	let arms = matchCoreArmsRef(t, id: core)
 	for i in 0 upto t.listLen(arms) 'arms'
 		let arm = t.listAt(arms, index: i) as NodeID
-		mintOwn(t, w: w, kind: PointKind.caseArm, node: arm, branch: core)
+		mintOwn(t, w: w, kind: PointKind.caseArm, node: arm, branch: t.startOf(core))
 		mintChildren(t, w: w, id: arm)
 	end 'arms'
 end 'mintMatch'

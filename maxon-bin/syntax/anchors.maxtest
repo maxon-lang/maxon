@@ -1,0 +1,45 @@
+// anchorAtText is the key of the anchor of m that holds part, the one place of text that part is at.
+function anchorAtText(m ast.ParsedModule, text String, part String) returns String
+	let parts = text.split(part)
+	if parts.count() != 2 then panic("the text holds `{part}` {parts.count()} times over one")
+	let anchors = ast.AnchorTable.of(m)
+	let at = anchors.anchorOf(try parts.get(0).byteLength() as diag.U32 otherwise panic("a text past 32 bits"))
+	return "{anchors.anchorAt(at).kind.name} {anchors.anchorAt(at).name} {anchors.anchorAt(at).ordinal}"
+end 'anchorAtText'
+
+function expectAnchor(m ast.ParsedModule, text String, part String, key String)
+	let got = anchorAtText(m, text: text, part: part)
+	if got != key then panic("`{part}` is in the anchor {got}, not {key}")
+end 'expectAnchor'
+
+// Two declarations of one kind and name parse, and the check refuses them: their keys differ all the same.
+test 'an anchor is the innermost declaration that holds a place, and one of a name declared again has the next ordinal'
+	let text = "// above\nlet limit = 11\n\nfunction one() returns Count\n\treturn 12\nend 'one'\n\ntype Box\n\texport var held = 13\n\n\tstatic let room = 14\n\n\tfunction one() returns Count\n\t\treturn 15\n\tend 'one'\nend 'Box'\n\nextension Box\n\tfunction one() returns Count\n\t\treturn 16\n\tend 'one'\nend 'Box'\n\nenum Step\n\tfirst = 17\nend 'Step'\n\nunion Shape\n\tdot = 18\nend 'Shape'\n\ninterface Maker\n\tfunction make(n Count = 19) returns Count\nend 'Maker'\n\nfunction one() returns Count\n\treturn 20\nend 'one'\n"
+	let m = parsedModule(text)
+	expectAnchor(m, text: text, part: "11", key: "constantAnchor limit 0")
+	expectAnchor(m, text: text, part: "12", key: "functionAnchor one 0")
+	expectAnchor(m, text: text, part: "13", key: "fieldAnchor Box.held 0")
+	expectAnchor(m, text: text, part: "14", key: "staticLetAnchor Box.room 0")
+	expectAnchor(m, text: text, part: "15", key: "methodAnchor Box.one 0")
+	expectAnchor(m, text: text, part: "16", key: "methodAnchor Box.one 1")
+	expectAnchor(m, text: text, part: "17", key: "caseAnchor Step.first 0")
+	expectAnchor(m, text: text, part: "18", key: "caseAnchor Shape.dot 0")
+	expectAnchor(m, text: text, part: "19", key: "requirementAnchor Maker.make 0")
+	expectAnchor(m, text: text, part: "20", key: "functionAnchor one 1")
+end 'an anchor is the innermost declaration that holds a place, and one of a name declared again has the next ordinal'
+
+test 'the key of each anchor of a module reads back as that anchor, and a key it does not have as none'
+	let m = parsedModule("function one() returns Count\n\treturn 1\nend 'one'\n\nfunction one() returns Count\n\treturn 2\nend 'one'\n\ntype Box\n\tfunction one() returns Count\n\t\treturn 3\n\tend 'one'\nend 'Box'\n")
+	let anchors = ast.AnchorTable.of(m)
+	for at in 0 upto anchors.starts.count() 'anchors'
+		var w = table.ByteWriter.new()
+		anchors.writeKey(w, at: at)
+		var r = table.ByteReader.of(String.from(w.bytes))
+		if anchors.readKey(r, path: "m") != at then panic("the key of anchor {at} reads back as another")
+	end 'anchors'
+	let shorter = ast.AnchorTable.of(parsedModule("function one() returns Count\n\treturn 1\nend 'one'\n"))
+	var second = table.ByteWriter.new()
+	anchors.writeKey(second, at: 2)
+	var sought = table.ByteReader.of(String.from(second.bytes))
+	if shorter.findKey(sought).isSome() then panic("a module of one function `one` has the key of a second")
+end 'the key of each anchor of a module reads back as that anchor, and a key it does not have as none'
