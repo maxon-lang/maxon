@@ -854,7 +854,11 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 		fileDigests = project.parseModule(ms, p: view, memory: memory, digests: c.cache.enabled(), errs: errs)
 	end 'files'
 	noteEarlySites(work, errs: errs)
-	if view.keepsSpans or c.cache.enabled() then ms.parsed.anchors = ast.AnchorTable.of(ms.parsed)
+	if keysShown(c) 'keyed'
+		ms.parsed.anchors = ast.AnchorTable.of(ms.parsed)
+	end 'keyed' else if view.keepsSpans 'spanned'
+		ms.parsed.anchors = ast.AnchorTable.whole()
+	end 'spanned'
 	if c.options.measuresCompile() then work.lines = sourceLines(ms.parsed.tree.text)
 	let ofProgram = not view.moduleAt(m).tier.isLibrary and not view.moduleAt(m).tier.isRuntime
 	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
@@ -1182,13 +1186,20 @@ function makesSurface(c Compile, tree ast.Tree) returns bool
 	return c.cache.enabled() or c.options.holdsReads() or (c.taker.compares() and not tree.conditionalOtherwise.isEmpty())
 end 'makesSurface'
 
+// keysShown is whether the compile digests what each module shows the others, with the places it shows by the anchors that hold
+// them: the build cache keys modules by it, and a check of several targets compares it. A compile that does neither keeps each
+// module's spans from the start of its text (ast.AnchorTable.whole).
+function keysShown(c Compile) returns bool
+	return c.cache.enabled() or c.taker.compares()
+end 'keysShown'
+
 // closeSurface makes the surface of the module of work, which waits on the names of every module of the compile, and the digest
 // of the text it shows. The runtime's module has neither: its compile names no module, and no module is keyed by it.
 function closeSurface(c Compile, mutates work ModuleWork, p ast.Project, known Known)
 	let m = ast.modIndex(work.home.module)
 	if p.moduleAt(m).tier.isRuntime then return
 	let surface = freeze(exchange(work.draft, value: ast.SurfaceDraft.none()).closed(known.names, language: check.languageMembers(), t: p.moduleAt(m).tree))
-	if c.cache.enabled() or c.taker.compares() then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, places: ast.KeyedPlaces.of(p, m: p.moduleAt(m))), claims: work.claims, defines: c.options.defines)
+	if keysShown(c) then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, places: ast.KeyedPlaces.of(p, m: p.moduleAt(m))), claims: work.claims, defines: c.options.defines)
 	work.home.setSurface(surface)
 end 'closeSurface'
 

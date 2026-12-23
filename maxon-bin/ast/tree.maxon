@@ -16,6 +16,10 @@ export typealias U32List = Array with diag.U32
 
 export typealias StringList = Array with String
 
+// unreadable is what a place that a checked state leaves out holds where a word of its would be: past every node, list word
+// and offset of a module's text.
+let unreadable = 4294967295 as diag.U32
+
 export type Record
 	export var kind as NodeKind
 	export var flags as Byte
@@ -27,6 +31,13 @@ export type Record
 	export static function make(kind NodeKind, start diag.U32) returns Record
 		return Record{kind: kind, flags: 0 as Byte, aux: 0 as U16, start: start, a: 0 as diag.U32, b: 0 as diag.U32}
 	end 'make'
+
+	// hole stands for a node that a checked state leaves out (KeptParts). Its kind is that of no node, which holds() asks and no test
+	// for a kind accepts, and its words are past every node, list and text, so that reading through one stops at the bounds check
+	// there.
+	export static function hole() returns Record
+		return Record{kind: NodeKind.none, flags: 0 as Byte, aux: 0 as U16, start: unreadable, a: unreadable, b: unreadable}
+	end 'hole'
 end 'Record'
 
 export typealias RecordList = Array with Record
@@ -352,48 +363,35 @@ export type Tree
 		return (try records.get(id as Count) otherwise panic("an AST node past the tree's records")).kind != NodeKind.none
 	end 'holds'
 
-	// heldRecord is the door through which every reader of a node takes its record. A restored tree has an empty record where it leaves
-	// a node out, whose words are no answer to any question, so a read of one stops the compile. Node 0 names no node, and is empty in
-	// every tree.
-	function heldRecord(id NodeID) returns borrowed Record
-		if (try records.get(id as Count) otherwise panic("an AST node past the tree's records")).kind == NodeKind.none then self.refuseHole(id)
-		return try records.get(id as Count) otherwise panic("an AST node past the tree's records")
-	end 'heldRecord'
-
-	function refuseHole(id NodeID)
-		if id == 0 then return
-		panic("ast: a read of node {id} of module {module}, which its checked state leaves out (KeptParts)")
-	end 'refuseHole'
-
 	export function kindOf(id NodeID) returns NodeKind
-		return self.heldRecord(id).kind
+		return (try records.get(id as Count) otherwise panic("records: index out of range")).kind
 	end 'kindOf'
 
 	export function startOf(id NodeID) returns diag.U32
-		return self.heldRecord(id).start
+		return (try records.get(id as Count) otherwise panic("records: index out of range")).start
 	end 'startOf'
 
 	// reportStartOf is where a diagnostic about a node points, as maxon places it: a call at the name it calls (the last name of a
 	// qualified one), a member at its name, a declaration at its name, and any other node at its start.
 	export function reportStartOf(id NodeID) returns diag.U32
-		if isDeclarationKind(self.heldRecord(id).kind) then return self.declNameStart(id)
-		if self.heldRecord(id).kind == NodeKind.memberExpr then return self.memberNameStart(id)
-		if self.heldRecord(id).kind != NodeKind.callExpr then return self.heldRecord(id).start
-		let callee = self.heldRecord(id).a as NodeID
-		if self.heldRecord(callee).kind == NodeKind.memberExpr then return self.memberNameStart(callee)
-		if self.heldRecord(callee).kind == NodeKind.nameExpr then return self.nameExprStart(callee)
-		return self.heldRecord(callee).start
+		if isDeclarationKind((try records.get(id as Count) otherwise panic("records: index out of range")).kind) then return self.declNameStart(id)
+		if (try records.get(id as Count) otherwise panic("records: index out of range")).kind == NodeKind.memberExpr then return self.memberNameStart(id)
+		if (try records.get(id as Count) otherwise panic("records: index out of range")).kind != NodeKind.callExpr then return (try records.get(id as Count) otherwise panic("records: index out of range")).start
+		let callee = (try records.get(id as Count) otherwise panic("records: index out of range")).a as Count
+		if (try records.get(callee) otherwise panic("records: index out of range")).kind == NodeKind.memberExpr then return self.memberNameStart(callee as NodeID)
+		if (try records.get(callee) otherwise panic("records: index out of range")).kind == NodeKind.nameExpr then return self.nameExprStart(callee as NodeID)
+		return (try records.get(callee) otherwise panic("records: index out of range")).start
 	end 'reportStartOf'
 
 	// nameExprStart is where the name of a name expression starts: its own start, or the last name of a qualified one that the
 	// resolver made a name, whose start is the head's.
 	export function nameExprStart(id NodeID) returns diag.U32
-		return try self.heldRecord(id).a - 1 otherwise panic("a name expression names nothing")
+		return try (try records.get(id as Count) otherwise panic("records: index out of range")).a - 1 otherwise panic("a name expression names nothing")
 	end 'nameExprStart'
 
 	// castKeywordStart is where the 'as' before a cast's type starts, which the layout puts a fixed number of bytes before it.
 	export function castKeywordStart(id NodeID) returns diag.U32
-		return try self.heldRecord(id).start - asKeywordToType otherwise panic("a cast's type starts before its 'as'")
+		return try (try records.get(id as Count) otherwise panic("records: index out of range")).start - asKeywordToType otherwise panic("a cast's type starts before its 'as'")
 	end 'castKeywordStart'
 
 	// labelStart is where a block's label starts, which is where a diagnostic about a reused label points.
@@ -409,7 +407,7 @@ export type Tree
 	// declNameStart is where the name of a declaration starts, after its modifiers and its keyword. A case that a character
 	// names is recorded where the lexer's label token starts, after the apostrophe, and its name starts at the apostrophe.
 	export function declNameStart(id NodeID) returns diag.U32
-		var at = self.heldRecord(id).start as Count
+		var at = (try records.get(id as Count) otherwise panic("records: index out of range")).start as Count
 		if at > 0 and text.byteAt(table.predecessor(at)) == apostropheByte then return textOffset(table.predecessor(at))
 		var after = wordEnd(text, at: at)
 		while isReserved(text.sliceBytes(at, endPos: after)) 'leaders'
@@ -430,18 +428,18 @@ export type Tree
 	// memberNameStart is where the name of a member expression starts, or the member itself where the checker made it, of a
 	// call that the source does not write.
 	export function memberNameStart(id NodeID) returns diag.U32
-		let ref = self.heldRecord(id).b
+		let ref = (try records.get(id as Count) otherwise panic("records: index out of range")).b
 		return self.startOf(id) if ref == 0 else ref - 1
 	end 'memberNameStart'
 
 	export function posOf(id NodeID) returns diag.Site
-		return diag.Site.make(module, offset: self.heldRecord(id).start)
+		return diag.Site.make(module, offset: (try records.get(id as Count) otherwise panic("records: index out of range")).start)
 	end 'posOf'
 
 	export function wordAt(id NodeID, word Count) returns diag.U32
-		if word == 0 then return self.heldRecord(id).a
-		let base = self.heldRecord(id).b as Count
-		if word == 1 then return self.heldRecord(id).b
+		if word == 0 then return (try records.get(id as Count) otherwise panic("records: index out of range")).a
+		let base = (try records.get(id as Count) otherwise panic("records: index out of range")).b as Count
+		if word == 1 then return (try records.get(id as Count) otherwise panic("records: index out of range")).b
 		let idx = try base + (word - 1) otherwise panic("AST word index overflow")
 		return try lists.get(idx) otherwise panic("lists: index out of range")
 	end 'wordAt'
@@ -451,17 +449,17 @@ export type Tree
 			(try records.get(id as Count) otherwise panic("records: index out of range")).a = value
 			return
 		end 'w0'
-		let idx = try (self.heldRecord(id).b as Count) + (word - 1) otherwise panic("AST word index overflow")
+		let idx = try ((try records.get(id as Count) otherwise panic("records: index out of range")).b as Count) + (word - 1) otherwise panic("AST word index overflow")
 		try lists.set(idx, value: value) otherwise panic("lists: index out of range")
 	end 'setWordAt'
 
 	export function blockWordAt(id NodeID, offset Count) returns diag.U32
-		let idx = try (self.heldRecord(id).b as Count) + offset otherwise panic("AST block index overflow")
+		let idx = try ((try records.get(id as Count) otherwise panic("records: index out of range")).b as Count) + offset otherwise panic("AST block index overflow")
 		return try lists.get(idx) otherwise panic("lists: index out of range")
 	end 'blockWordAt'
 
 	export function setBlockWordAt(mutates self, id NodeID, offset Count, value diag.U32)
-		let idx = try (self.heldRecord(id).b as Count) + offset otherwise panic("AST block index overflow")
+		let idx = try ((try records.get(id as Count) otherwise panic("records: index out of range")).b as Count) + offset otherwise panic("AST block index overflow")
 		try lists.set(idx, value: value) otherwise panic("lists: index out of range")
 	end 'setBlockWordAt'
 
@@ -584,7 +582,7 @@ export type Tree
 	end 'captureRef'
 
 	export function recordAt(at Count) returns borrowed Record
-		return self.heldRecord(nodeOf(at))
+		return try records.get(at) otherwise panic("Tree.records: an index past the end")
 	end 'recordAt'
 
 	// sameLine is whether no line ends in the text between the offsets a and b.

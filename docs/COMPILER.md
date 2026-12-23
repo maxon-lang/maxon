@@ -3356,9 +3356,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   case's raw value) is always kept. A stage reads another module's body or expression only through one door
   (`ast.enterBody`, `ast.enterExpr`), which stops the compile with an internal error where the body is one the predicate
   leaves out, whether that module was compiled anew or restored, so a reader the predicate misses fails every build at once.
-  A single node is read through one door too (`Tree.heldRecord`, by every accessor of a node): a read of a node that a restored tree
-  leaves out stops the compile with an internal error naming the module and the node. A walk of all of a tree's nodes asks
-  `Tree.holds` first where it may meet such a tree.
+  A node left out loads with the kind of no node and words past every node, list and text (`ast.Record.hole`), and a list word
+  left out loads as such a word, so that a read through one stops the compile at the bounds check there, and a tree that a parse
+  made pays nothing for it; the place of such a node stops the compile where it is located, for a
+  diagnostic or for the sidecar (`ast.locateInFile`). A walk of all of a tree's nodes asks `Tree.holds` first where it may meet a
+  restored tree.
   The state is stored with the digest of its *basis*: what the stages up to its constants published (`ast.ModuleBasis`: those segments, shells,
   instances and parts before the bodies', and the resolve's tree), taken as its bodies begin. `publish` cuts a slot by
   segment and picks shells by stage, so the home as the inline left it gives each of those stages' products exactly. A
@@ -3552,7 +3554,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   (`ir.ownSpan`): how far its statement is from where the declaration that holds it starts, and its origin, an index into the
   function's origins (`IrFunction.origins`), each a module, an *anchor* of it and an inline site, 0 for the function's own body, so
   neither the modules, the anchors nor the sites have a count a span cannot name. The anchors of a module (`ast.AnchorTable`) are its
-  declarations and their members, made by its parse in a build that keeps spans or uses the cache. An anchor's key is its kind,
+  declarations and their members, made by its parse in a compile that digests the places each module shows (one that uses the
+  cache, or a check of several targets, `keysShown`); any other compile that keeps spans gives each module one anchor, which holds
+  all of its text (`AnchorTable.whole`), so a span is as far from its anchor as from the text's start. An anchor's key is its kind,
   its name, a member's behind its owner's, and its ordinal among those of one kind and name in the order of the text; its text
   starts at its line's start, and a place is of the innermost anchor that holds it. So the span of code that another module
   copied names the same statement after any edit that leaves the declaration itself alone, and `ir.spanPlace` gives where that is
