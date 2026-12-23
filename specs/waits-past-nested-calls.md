@@ -1579,10 +1579,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3906: to be minted
-error E3957: to be minted
-```
-```Maxoncstderr:x64-linux
 error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
@@ -1661,10 +1657,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3906: to be minted
-error E3957: to be minted
-```
-```Maxoncstderr:x64-linux
 error E3906: lib/specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:33:14: 'relay' needs a type that nests more than 16 levels deep, so the generic grows its own type argument without end; pass the same type argument on, or end the recursion
 error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:57:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)

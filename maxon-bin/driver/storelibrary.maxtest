@@ -1,0 +1,90 @@
+// A module of the library that no word of the program reaches is not parsed, so nothing but its scan says what an edit of it gives. A
+// declaration that such an edit makes public, or hides, is one that a module of the program may write: the module is checked again, and
+// no other is. Each step is held to a fresh check (EditSequence.step).
+
+// hiddenMark stands in the text of the library's module for the visibility of the declaration that the program writes.
+let hiddenMark = "<mark>"
+
+let markedCore = "public type Marker\n\tpublic var n as Count\n\n\tpublic static function make() returns Marker\n\t\treturn Marker\{n: 1\}\n\tend 'make'\nend 'Marker'\n"
+
+function markedType() returns String
+	return "{hiddenMark}type Kind\n\tpublic var n as Count\n\n\tpublic static function make() returns Kind\n\t\treturn Kind\{n: 1\}\n\tend 'make'\nend 'Kind'\n"
+end 'markedType'
+
+function markedStatic() returns String
+	return "extension core.Marker\n\t{hiddenMark}static function fresh() returns core.Marker\n\t\treturn core.Marker.make()\n\tend 'fresh'\nend 'Marker'\n"
+end 'markedStatic'
+
+// unwrittenNeighbour is a declaration that no module of the program writes, added to the library's module.
+let unwrittenNeighbour = "\npublic function neighbour() returns Count\n\treturn 1\nend 'neighbour'\n"
+
+// asideHome is stagedHome's, whose library's core declares Marker too, and has the modules near, which holds nearText, and aside.
+function asideHome(made TestDirectory, nearText String) returns ast.Home
+	let home = stagedHome(made)
+	let library = made.root.join("stdlib")
+	for name in ["near", "aside"] 'modules'
+		table.madeDirectory(library.join(name))
+	end 'modules'
+	writtenSettled(library.join("core").join("Marker.maxon"), text: markedCore)
+	writtenSettled(library.join("near").join("Near.maxon"), text: nearText)
+	writtenSettled(library.join("aside").join("Aside.maxon"), text: "// Nothing is declared here.\n")
+	return home
+end 'asideHome'
+
+// requireSeen checks a program of the modules idle and writer, whose text is writing, on a library whose module aside holds text, and
+// holds each of its checks to a fresh one: with the declaration that text marks hidden, with a public one added that nobody writes,
+// with the marked one public, and hidden again.
+function requireSeen(what String, writing String, text String, nearText String = "// Nothing is declared here.\n")
+	var made = TestDirectory.make("store", of: "library-words")
+	let home = asideHome(made, nearText: nearText)
+	let aside = made.root.join("stdlib").join("aside").join("Aside.maxon").path.clone()
+	let hidden = text.replace(hiddenMark, with: "")
+	var s = EditSequence.at(home, tier: diag.CodeTier.build)
+	s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\treturn 0 if idle.idle() == writer.written() else 1\nend 'main'\n")
+	s.put("idle", file: "idle.maxon", text: fn("idle", header: "() returns Count", body: "\treturn 1\n", exported: true))
+	s.put("writer", file: "writer.maxon", text: writing)
+	s.putAt(aside, text: hidden)
+	s.step("{what}, hidden", rechecked: ["", "idle", "writer"])
+	if s.said == "" then panic("{what}: the program is told nothing of the name that the library hides")
+	s.putAt(aside, text: "{hidden}{unwrittenNeighbour}")
+	s.step("{what}, hidden beside a new neighbour", rechecked: StringArray.create(0))
+	s.putAt(aside, text: text.replace(hiddenMark, with: "public "))
+	s.step("{what}, public", rechecked: ["", "writer"])
+	s.reported("{what}, public", places: StringArray.create(0))
+	s.putAt(aside, text: hidden)
+	s.step("{what}, hidden again", rechecked: ["", "writer"])
+	s.ended()
+	made.ended()
+end 'requireSeen'
+
+// writtenAs is a module whose function written gives value, below the declarations before.
+function writtenAs(value String, before String = "") returns String
+	return "{before}{fn("written", header: "() returns Count", body: "\treturn {value}\n", exported: true)}"
+end 'writtenAs'
+
+test 'a function that a library module nothing reaches makes public'
+	requireSeen("function", writing: writtenAs("hidden()"), text: "{hiddenMark}{fn("hidden", header: "() returns Count", body: "\treturn 1\n", exported: false)}")
+end 'a function that a library module nothing reaches makes public'
+
+test 'a constant that a library module nothing reaches makes public'
+	requireSeen("constant", writing: writtenAs("hiddenLimit"), text: "{hiddenMark}let hiddenLimit = 1 as Count\n")
+end 'a constant that a library module nothing reaches makes public'
+
+test 'a type that a library module nothing reaches makes public, written as a type and before a static call'
+	requireSeen("type", writing: writtenAs("1", before: "export function taken(k Kind) returns Count\n\treturn k.n\nend 'taken'\n\n"), text: markedType())
+	requireSeen("static call", writing: writtenAs("Kind.make().n"), text: markedType())
+end 'a type that a library module nothing reaches makes public, written as a type and before a static call'
+
+test 'an enum and a typealias that a library module nothing reaches makes public'
+	requireSeen("enum", writing: writtenAs("1 if Colour.red == Colour.red else 2"), text: "{hiddenMark}enum Colour\n\tred\n\tblue\nend 'Colour'\n")
+	requireSeen("typealias", writing: writtenAs("1", before: "export function taken(n Short) returns Count\n\treturn n as Count\nend 'taken'\n\n"), text: "{hiddenMark}typealias Short = int(0 to 9)\n")
+end 'an enum and a typealias that a library module nothing reaches makes public'
+
+test 'a member that an extension of a library module nothing reaches makes public'
+	requireSeen("method", writing: writtenAs("Marker.make().doubled()"), text: "extension core.Marker\n\t{hiddenMark}function doubled() returns Count\n\t\treturn n\n\tend 'doubled'\nend 'Marker'\n")
+	requireSeen("static member", writing: writtenAs("Marker.fresh().n"), text: markedStatic())
+end 'a member that an extension of a library module nothing reaches makes public'
+
+test 'a static member that another module of the library writes, which nothing else reaches'
+	requireSeen("static member written in the library", writing: writtenAs("nearly()"), text: "extension Clock\n\t{hiddenMark}static function fresh() returns Count\n\t\treturn 1\n\tend 'fresh'\nend 'Clock'\n", nearText: "public function nearly() returns Count\n\treturn Clock.fresh()\nend 'nearly'\n")
+end 'a static member that another module of the library writes, which nothing else reaches'

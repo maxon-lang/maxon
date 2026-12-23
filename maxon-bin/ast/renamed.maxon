@@ -4,12 +4,22 @@
 // begins or ceases to give, or gives in another way, is resolved again.
 
 // GivenNames are the names that the declarations of a module give, their members' included, each with how each declaration of it
-// is written: by its keyword, its visibility and the type it is a member of.
+// is written: by its keyword, its visibility and the type it is a member of. A type that the other of the two modules compared does
+// not declare gives its own name alone: a module writes a member of it only where it writes that name, or reaches a module that does.
 type GivenNames
 	var ways as table.StringMap with String
+	var newTypes as NameSet
 
-	static function of(module Module) returns GivenNames
-		var names = GivenNames{ways: table.StringMap.new()}
+	static function of(module Module, other Module) returns GivenNames
+		var declared = NameSet.new()
+		for decl in other.decls 'declared'
+			if decl.isType() and not declared.has(decl.name()) then declared.insert(decl.name(), value: true)
+		end 'declared'
+		var newTypes = NameSet.new()
+		for decl in module.decls 'types'
+			if decl.isType() and not declared.has(decl.name()) and not newTypes.has(decl.name()) then newTypes.insert(decl.name(), value: true)
+		end 'types'
+		var names = GivenNames{ways: table.StringMap.new(), newTypes: newTypes}
 		for decl in module.decls 'decls'
 			names.giveDecl(decl)
 		end 'decls'
@@ -60,7 +70,9 @@ type GivenNames
 
 	function giveDecl(mutates self, decl Decl)
 		let name = decl.name()
+		if self.isMemberOfNewType(name) then return
 		self.give(unqualifiedName(name), way: "{decl.keyword()} {decl.visibility()} {name}")
+		if newTypes.has(name) then return
 		match decl 'decl'
 			typeDecl(td) then self.giveRecord(td)
 			enumDecl(ed) then self.giveEnum(ed)
@@ -72,6 +84,13 @@ type GivenNames
 			aliasDecl(_) then return
 		end 'decl'
 	end 'giveDecl'
+
+	function isMemberOfNewType(name String) returns bool
+		return match nestedAliasOwner(name) 'owner'
+			some(owner) gives newTypes.has(owner)
+			none gives false
+		end 'owner'
+	end 'isMemberOfNewType'
 
 	// addMissing adds to names each name that these give otherwise than other does.
 	function addMissing(mutates names NameSet, other GivenNames)
@@ -104,8 +123,8 @@ export type RenamedNames
 	// note adds the names that module, which was before in the earlier compile, gives otherwise.
 	export function note(mutates self, module Module, before Module)
 		if module.tree.text == before.tree.text then return
-		let given = GivenNames.of(before)
-		let now = GivenNames.of(module)
+		let given = GivenNames.of(before, other: module)
+		let now = GivenNames.of(module, other: before)
 		given.addMissing(names, other: now)
 		now.addMissing(names, other: given)
 		if not module.tier.isLibrary then return

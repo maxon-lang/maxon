@@ -3340,7 +3340,9 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   compiled one gives otherwise than when the module was checked (`ast.RenamedNames`): a declaration may take a name from another
   module that its writer never came to name, so reach does not tell. Where either fails, the compile ends at that
   order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is
-  one compile, or two. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
+  one compile, or two. A module of the library that the check read no text of, as no word of the program reaches it, gives no names to
+  compare: where its source changes, a scan of it gives the words that reach it now, and the modules that write one are compiled with
+  what reaches them (`writersOfNewWords`), so that a call refused as unknown is judged again once the library makes its name public. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
   stay valid beside a compiled neighbour's. The modules that a check of a library it judges whole adds for the uses it reads
   (`stageDiscovered`: the files of tests, the staged spec cases and the staged tests of the library) are kept as any module is, and the spec files are listed
   through the same record of the disk as the modules' files, so a spec file added since a check makes the project due.

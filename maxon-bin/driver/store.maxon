@@ -232,6 +232,62 @@ type StoredCheck
 	end 'transplant'
 end 'StoredCheck'
 
+// writersOfNewWords are the modules of the check stored that a module of the library it read no text of may reach where that
+// module's source is otherwise now, in p, whose sources are now: a declaration that the library hid, or had not, may be one that
+// they write, which neither their reach part nor the names of a module that no compile parses tells (reachPart, renamedIn). An
+// unread module whose source is the same reaches none of them, or the check would have read it.
+function writersOfNewWords(stored StoredCheck, p ast.Project, now ModuleSources, files project.SourceFiles, everyTarget bool) returns project.CountList
+	let words = newWords(stored, p: p, now: now, files: files)
+	var writers = project.CountList.create(0)
+	if words.isEmpty() then return writers
+	var names = WordSet.new()
+	for word in words 'names'
+		let name = project.nameOfWord(word)
+		if not names.has(name) then names.insert(name, value: 1)
+	end 'names'
+	let libraryTier = stagesInLibrary(stored.project)
+	for m in 0 upto stored.project.moduleCount() 'modules'
+		let module = stored.project.moduleAt(m)
+		let writes = writesStatic(module.tree.text, words: words) if module.tier.isLibrary else writesAny(words, written: keptWords(module, library: names, everyTarget: everyTarget), libraryTier: libraryTier)
+		if writes then writers.push(m)
+	end 'modules'
+	return writers
+end 'writersOfNewWords'
+
+// newWords are the words (project.LibraryScan.words) of the modules of the library that the check stored read no text of and
+// whose source is otherwise now. A module with a file that cannot be read gives none: its parse reports the file.
+function newWords(stored StoredCheck, p ast.Project, now ModuleSources, files project.SourceFiles) returns ast.StringList
+	var words = ast.StringList.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(m).tier.isLibrary or stored.project.moduleAt(m).tree.text.byteLength() > 0 then continue 'modules'
+		let was = try stored.sources.get(m) otherwise panic("sources: index out of range")
+		if was.equals(try now.get(m) otherwise panic("sources: index out of range")) then continue 'modules'
+		let scan = project.scanModule(p.moduleAt(m).filePaths, heads: project.LibraryHeads.none(), memory: files)
+		if scan.readable then words.append(scan.words())
+	end 'modules'
+	return words
+end 'newWords'
+
+// keptWords are the words of the library among library that a kept module of the program writes (programWords). One that posts
+// writes PostedMessage, whether or not a module of the program spawns (postedWritten): at worst it is checked again.
+function keptWords(module ast.Module, library WordSet, everyTarget bool) returns WordSet
+	var written = WordSet.new()
+	for word in programWords(module.tree, decls: module.decls, library: library, everyTarget: everyTarget) 'words'
+		if not written.has(word) then written.insert(word.clone(), value: 1)
+	end 'words'
+	if written.has(postsMark) and not written.has(ast.libraryPostedName) then written.insert(ast.libraryPostedName.clone(), value: 1)
+	return written
+end 'keptWords'
+
+// writesStatic is whether text, a module's of the library, writes one of words that is a static member of a type (project.staticWord):
+// by its other words no module of the library reaches another (project.LibraryScan.qualifierNames).
+function writesStatic(text String, words ast.StringList) returns bool
+	for word in staticWordsOf(words) 'statics'
+		if text.contains(project.nameOfWord(word)) then return true
+	end 'statics'
+	return false
+end 'writesStatic'
+
 // putKeptHomes puts into p a copy of the home that from, an earlier compile's project of the same modules, holds of each module that
 // keeps marks.
 function putKeptHomes(mutates p ast.Project, from ast.Project, keeps Placed)
@@ -260,6 +316,15 @@ type Basis
 			none gives false
 		end 'held'
 	end 'fresh'
+
+	// newWriters are those of the check it holds (writersOfNewWords), none where nothing is kept.
+	function newWriters(p ast.Project, now ModuleSources, files project.SourceFiles, everyTarget bool) returns project.CountList
+		if not trusted then return project.CountList.create(0)
+		return match held 'held'
+			some(stored) gives writersOfNewWords(stored, p: p, now: now, files: files, everyTarget: everyTarget)
+			none gives project.CountList.create(0)
+		end 'held'
+	end 'newWriters'
 
 	// holdsModules is whether the check it holds is of a project whose modules have the paths paths, in their order.
 	function holdsModules(paths ast.StringList) returns bool
@@ -324,6 +389,7 @@ type LoadLap
 		let source = readSource(p.moduleAt(sources.count()), files: files, walk: walk)
 		sources.push(source)
 		if sources.count() < p.moduleCount() then return false
+		addReachers(basis.held, stale: basis.newWriters(p, now: sources, files: files, everyTarget: options.everyTarget), added: added)
 		marks = compiledMarks(p, sources: sources, basis: basis, added: added)
 		var kept = Placed.create(0)
 		for compiles in marks 'kept'

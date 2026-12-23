@@ -32,20 +32,27 @@ let sideText = "export function side(n Count) returns Count\n\treturn n\nend 'si
 
 let kText = "typealias NameId = int(0 to 65535)\n\nexport function add(a Count, b Count) returns Count\n\treturn try a + b otherwise a\nend 'add'\n\nexport function bit() returns NameId\n\treturn __DebugStream.nameId(\"k\")\nend 'bit'\n"
 
-// EditSequence is the texts of the edited project, the store that checks them after each edit, the version of the last, and what
-// the store reported of it.
+// EditSequence is the texts of the edited project, and of the library where home has one of its own, the store that checks them after
+// each edit, the version of the last, and what the store reported of it.
 type EditSequence
 	var files as project.SourceFileList
+	var home as ast.Home
+	var tier as diag.CodeTier
 	var store as CheckStore
 	var version as Count
 	var said as String
 	var process as TestProcess
 
 	static function empty() returns EditSequence
-		let process = TestProcess.start()
-		let store = CheckStore.make(lsp.ProjectRoot.directory(editRoot, settings: projectfile.Settings.undescribed()), options: process.options(checkoutHome()), gates: project.WorkGates.none())
-		return EditSequence{files: project.SourceFileList.create(0), store: store, version: 0, said: "", process: process}
+		return EditSequence.at(checkoutHome(), tier: diag.CodeTier.lint)
 	end 'empty'
+
+	// at is the sequence of a project compiled at home for the codes of tier: below lint, a library that is not the shipped one is
+	// read as far as the program reaches it, as the shipped one is (judgesLibraryWhole).
+	static function at(home ast.Home, tier diag.CodeTier) returns EditSequence
+		let process = TestProcess.start()
+		return EditSequence{files: project.SourceFileList.create(0), home: home.clone(), tier: tier, store: editStore(process, home: home, tier: tier), version: 0, said: "", process: process}
+	end 'at'
 
 	static function start() returns EditSequence
 		var s = EditSequence.empty()
@@ -69,15 +76,18 @@ type EditSequence
 
 	// put makes text the file's, which it adds where the module has no such file.
 	function put(mutates self, module String, file String, text String)
-		let path = editPath(module, file: file)
+		self.putAt(editPath(module, file: file), text: text)
+	end 'put'
+
+	function putAt(mutates self, path String, text String)
 		for i in 0 upto files.count() 'files'
 			if files.get(i).path == path 'held'
 				files.get(i).text = text.clone()
 				return
 			end 'held'
 		end 'files'
-		files.push(project.SourceFile.make(path, text: text.clone()))
-	end 'put'
+		files.push(project.SourceFile.make(path.clone(), text: text.clone()))
+	end 'putAt'
 
 	function drop(mutates self, module String, file String)
 		let path = editPath(module, file: file)
@@ -117,7 +127,7 @@ type EditSequence
 	// the program it checked again to rechecked, by their paths, in module order.
 	function step(mutates self, what String, rechecked StringArray)
 		let snapshot = self.checkTexts()
-		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot, settings: projectfile.Settings.undescribed()), options: process.options(checkoutHome()), gates: project.WorkGates.none())
+		var fresh = editStore(process, home: home, tier: tier)
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
 		if snapshot.version != version then panic("{what}: the snapshot is of version {snapshot.version}, not {version}")
 		let got = formattedErrors(snapshot.errors)
@@ -170,6 +180,13 @@ type EditSequence
 		self.editedTo("side", file: "side.maxon", was: was, now: now, what: what, rechecked: ",side".split(commaText), places: places)
 	end 'sideEdited'
 end 'EditSequence'
+
+// editStore is a store of the edited project, compiled at home for the codes of tier.
+function editStore(process TestProcess, home ast.Home, tier diag.CodeTier) returns CheckStore
+	var store = CheckStore.make(lsp.ProjectRoot.directory(editRoot, settings: projectfile.Settings.undescribed()), options: process.options(home.clone()), gates: project.WorkGates.none())
+	store.options.checkedTier = tier
+	return store
+end 'editStore'
 
 // recordedCheck is the store's check of files, which reads the disk through a record of its own.
 function recordedCheck(mutates store CheckStore, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle) returns lsp.CheckAnswer
