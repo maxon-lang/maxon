@@ -1427,7 +1427,9 @@ a monitor), `--emit-map` (the functions of a module are numbered, not named) and
 
 A program of the target is one thread with no scheduler. It writes standard output and standard error, reads its arguments and its environment, the clocks and
 `Random`, sleeps (`sleep` blocks the whole program) and ends with its exit code, through the host's exit-with-code, which `ExitCode`'s range of 0 to 255 needs and the runner's
-`-S cli-exit-with-code=y` allows; a panic prints `panic at <file>:<line>: <message>` and exits with 2, as on every target. Its hash tier is the software one. What the 12
+`-S cli-exit-with-code=y` allows; a panic prints `panic at <file>:<line>: <message>` and exits with 2, as on every target.
+It prints no trace of the calls, since WASI gives a program no way to read its own stack and the host is told of an exit, not of a failure. A trap, such as a
+recursion that outgrows the host's stack, is reported by the host in its own words and with its own exit code: Wasmtime lists the calls by the names of their functions, with no source lines. The hash tier of the target is the software one. What the 12
 imports have no function for is refused at compile time with **E3104**, at the call or construct of the program's own code that lowers to a runtime entry the system has no
 implementation of, or where that code names as a value a function of the library that does, and the message names the entry (`'File.readText(...)' lowers to the runtime entry '<symbol>', which has no wasm32-wasi implementation`): files and
 directories, standard input, process identity and the path of the executable, `Subprocess`, sockets (`TcpClient`, `TcpListener` and what is built on them, TLS and HTTP), shared memory, the processor count and the
