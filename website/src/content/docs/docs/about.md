@@ -57,12 +57,12 @@ the language itself was still taking shape.
   [maxon-lang/maxon-bootstrap](https://github.com/maxon-lang/maxon-bootstrap): a language that
   compiles itself has to have been compiled by something else first, and that is worth being able
   to look at.
-- **v0.1.0 — the first release.** Binaries for Windows, macOS and Linux on x64 and arm64, each
-  built and tested on the architecture it ships for.
+- **v0.1.0 — the first release.** Binaries for x64 Windows, x64 and arm64 Linux and arm64 macOS,
+  each built and tested on the architecture it ships for.
 
 ## Open source
 
 The project is open source under MIT and Apache-2.0, and contributions are
-[welcome](/docs/contributing/). You can find the source and reach the author on
-[GitHub](https://github.com/Stormalong), or email Eric at
+[welcome](/docs/contributing/). The source is on [GitHub](https://github.com/maxon-lang/maxon).
+You can reach the author at [github.com/Stormalong](https://github.com/Stormalong), or email Eric at
 [stormalong@gmail.com](mailto:stormalong@gmail.com).

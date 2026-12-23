@@ -154,8 +154,8 @@ Linux host can. It runs the corpus natively for the host architecture and report
 The x64 Linux gate cross-compiles arm64 Linux programs without running them. Each architecture runs its own fault line test.
 The compiler reads the directory of temporary files
 from `TMPDIR`, and uses `/tmp` when that is unset or empty, as maxon does (the gate's step "TMPDIR unset" holds it to that);
-the build cache is in maxon's cache root, as on every host (see "Build cache"). A Linux host never renews
-the seeds: the renewal runs on x64 Windows, which cross-builds both Linux seeds. Each Linux host runs `gate check` with its own seed and holds it to
+the build cache is in maxon's cache root, as on every host (see "Build cache"). A renewal of the seed runs on any of these
+hosts, each of which cross-builds the others' seeds (`docs/RELEASING.md`, "Renewing the seed"). Each Linux host runs `gate check` with its own seed and holds it to
 reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing"). The host's kernel is Linux 5.3 or later (WSL 2's is), which the corpus's runs of child processes need, and it has `/proc` mounted, which each run's reaper is started through.
 
 A test that starts a program of
@@ -186,7 +186,7 @@ runs: the Mac's gate and CI's macOS jobs hold that target's executables. The gat
 those three targets' programs; the debugger's sessions run on the Mac. `selftest` runs the tests that build and run a program on the host
 with the arm64 test runtime (`arm64RuntimeUnit`); the machine IR's tests of hand-written x64 functions are linked into an
 x64 Linux executable and not run. The compiler reads the directory of temporary files from `TMPDIR`, or `/tmp` when that is
-unset or empty, and keeps its build cache in maxon's cache root as macOS has it (see "Build cache"); a Mac never renews the seeds, and its gate holds the macOS one to reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing").
+unset or empty, and keeps its build cache in maxon's cache root as macOS has it (see "Build cache"), and its gate holds the macOS one to reproducing itself (see `maxon-bin/AGENTS.md`, "Building and testing").
 
 ### Continuous integration
 
@@ -408,6 +408,9 @@ case with e.g. `maxon fuzz --modules --dump --seed=126`, taking the project befo
 
 Review the program before adding an entry to `tools/gate/compare/known.tsv`. Each row names the release, program,
 earlier and current outcomes, evidence and the reason (a release note entry, issue or fault of the named release).
+A program of the documentation is named by its document, the slug of the heading above its block and the block's
+place among the Maxon blocks under that heading (`docs/QUICK_REFERENCE.md#unions/1`), so that an edit elsewhere in
+the document moves no name; a slug that the document repeats is written with the slugs of the headings above it.
 A final `*` matches a program prefix only with literal diagnostic evidence. Use sorted comma-separated codes, or
 `delta:` on both sides to name the exact codes unique to each refusal when the two share a code (`delta:-` for none).
 For two different executions keep both exact `run` keys printed for that program. These include a stamp of the output
@@ -1307,7 +1310,7 @@ shell there, so neither PowerShell nor the start of WSL is in the time. There th
 builds with the same compiler, a program that calls `Wsl.serveLaunch()`, so the launcher's own start and its start of the program
 are in the process time. `.\tools\gate.ps1 selftime` records the `.text` bytes of the compiler it built in `docs/self-compile-times.md`.
 
-Each program also prints the time of its phases as `<phase> ns <nanoseconds>` lines before its `work ns` line, and has a Go counterpart in `tests/bench/go/<name>/main.go` that does the same work and prints the same lines. `tools/benchrun/`, a Maxon program (`bin\benchrun.exe`, which the gate builds), builds both for any target into a batch that a script runs, on arm64 hardware too, the Go counterparts with the `go` command where Go is installed, and reports maxon against Go as Markdown tables (`benchrun report --cpu=<name>` names the CPU of a results file that has none, as a Linux VM on a Mac writes it); `docs/benchmarks.md` has how to run it and the latest tables.
+Each program also prints the time of its phases as `<phase> ns <nanoseconds>` lines before its `work ns` line, and has a Go counterpart in `tests/bench/go/<name>/main.go` that does the same work and prints the same lines. `tools/benchrun/`, a Maxon program (`bin\benchrun.exe`, which the gate builds), builds both for any target into a batch that a script runs, on arm64 hardware too, the Go counterparts with the `go` command where Go is installed, and reports maxon against Go as Markdown tables (`benchrun report --cpu=<name>` names the CPU of a results file that has none, as a Linux VM on a Mac writes it); `docs/benchmarks.md` says how to run it.
 
 Directives in comments say what the program must do:
 
@@ -8630,8 +8633,8 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   (`tools/gen/grammar/grammar.maxtest`) and the converter (`tools/convert/`), which `maxon test tools/convert` finds.
 - **The seed.** The pinned seed (`tools/scripts/seed-tag`) has the language as it was when it was built, and it must compile `maxon-bin/`
   against its own release's `runtime/` and `stdlib/` (C1; "Use"). A change that `maxon-bin/` must follow therefore takes two commits: first the
-  compiler accepts the new form while `maxon-bin/` still uses the old one, and `.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed and its
-  pin is committed; then `maxon-bin/` moves to the new form and the old one goes. `runtime/` and `stdlib/` are compiled by C1 and the
+  compiler accepts the new form while `maxon-bin/` still uses the old one, and `.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed;
+  then the commit of its pin moves `maxon-bin/` to the new form and the old one goes. `runtime/` and `stdlib/` are compiled by C1 and the
   compilers after it alone, so they may use the new form in the commit that adds it. A change that `maxon-bin/` does not use needs no
   new seed, a change of a layout that the code a compiler makes shares with the runtime (a String's two words) included: C1 runs on the
   seed's runtime, with the seed's layout, and builds C2 with its own against the tree's runtime.

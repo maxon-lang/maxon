@@ -342,8 +342,8 @@ end 'main'
 
 ## Cell
 
-`Cell with T` is a named place that holds one `T` or none (maxon's `Slot`). `T` is any type, a noncopyable one included. A cell
-is an ordinary record, so it lives in a field and inside an `isolated` region. It keeps its value in an array of none or one,
+`Cell with T` is a named place that holds one `T` or none. `T` is any type, a noncopyable one included. A cell
+is an ordinary record, so it lives in a field. It keeps its value in an array of none or one,
 so a value that is 0 is a value, and a value moves in with `fill` and out with `take`; `held` lends it in place.
 
 ```maxon

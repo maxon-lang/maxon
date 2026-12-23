@@ -379,7 +379,7 @@ end 'failed'
   [Default Throws and Default Panic](/docs/language/statements/#default-throws-and-default-panic)).
 - A promise from a throwing `async` call is awaited with `try await` (see
   [Concurrency](/docs/language/async/#throwing-async-functions)).
-- A division whose divisor might be zero throws `DivisionByZero` (see
+- An integer division whose divisor might be zero throws `ArithmeticError.divisionByZero` (see
   [Division by Zero](/docs/language/expressions/#division-by-zero)).
 - A function type cannot declare `throws`, so a throwing function cannot be used as a function value
   (**E3101**).
@@ -393,7 +393,7 @@ end 'failed'
 | `IterationError` | `exhausted`, `atStart` | iterators |
 | `StringError` | `notFound`, `invalidIndex` | `String` search and indexing |
 | `ParseError` | `invalidFormat` | `int.fromString`, `float.fromString`, `bool.fromString` |
-| `DivisionByZero` | `divisionByZero` | `/` and `mod` with a divisor that may be zero |
+| `ArithmeticError` | `divisionByZero`, `overflow`, `negativeShift` | arithmetic, a shift or a narrowing cast that can fail |
 | enum lookups | `noSuchCaseName`, `noSuchRawValue` | `fromName`, `fromRawValue` |
 
 The [standard library reference](/docs/stdlib/) lists the error types of each module.

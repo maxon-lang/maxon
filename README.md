@@ -77,12 +77,12 @@ end 'iterate'
 
 ## A serious language underneath
 
-The AI story only holds up because the compiler does. Maxon is a real, fast,
+The AI story only holds up because the compiler does. Maxon is a real,
 statically-typed, compiled language:
 
 - **Native backend** — compiles straight to standalone executables, writing the object format
   itself. No LLVM, no VM, no assembler or linker, no external runtime.
-- **Owned memory** — a value has one owner and is cleaned up deterministically where its owner ends.
+- **Owned memory** — each value has one owner, checked at compile time, and is freed where the owner ends.
   No garbage collector, no pauses.
 - **Strong inference + ranged types** — static typing that stays terse, with ranged type
   aliases that encode real domain bounds into the types themselves.
@@ -117,10 +117,10 @@ curl -fsSL https://maxon.dev/install.sh | sh        # macOS and Linux
 irm https://maxon.dev/install.ps1 | iex             # Windows, in PowerShell
 ```
 
-Both install into `~/.maxon` (`%USERPROFILE%\.maxon` on Windows) and put `maxon` on your PATH, in the
-terminal you ran them from as well as in new ones; `maxon upgrade` updates the install later. There is also `brew install maxon-lang/tap/maxon`, and an image,
-`ghcr.io/maxon-lang/maxon`. Archives, a specific version and uninstalling are on the
-[installation page](https://maxon.dev/docs/getting-started/installation/).
+Both install into `~/.maxon` (`%USERPROFILE%\.maxon` on Windows) and put `maxon` on your PATH; where the current
+terminal cannot see it yet, the script prints the line to run. `maxon upgrade` updates the install later. There is also
+`brew install maxon-lang/tap/maxon`, and an image, `ghcr.io/maxon-lang/maxon`. Archives, a specific version and
+uninstalling are on the [installation page](https://maxon.dev/docs/getting-started/installation/).
 
 ## Building from source
 
@@ -145,7 +145,7 @@ seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS. Once a 
 **Prerequisites for the rest of the repository's commands**
 
 - Git (on Windows, **Git for Windows**, whose `bash` runs the scripts that the gate's other commands start)
-- Node.js 20+ (only needed to build the VS Code extension)
+- Node.js 22+ (only needed to build the VS Code extension)
 
 **Build and run.** Every command of the repository is `.\tools\gate.ps1 <command>` (`./tools/gate.sh <command>`): the launcher fetches
 the seed `tools/scripts/seed-tag` pins for this host into `.bootstrap/maxon` when it is absent or stale (checked via `<seed>.tag`),

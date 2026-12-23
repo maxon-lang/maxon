@@ -7,7 +7,7 @@
 #   distroless  gcr.io/distroless/static-debian12:nonroot — a few MB, no shell, runs as uid 65532.
 #
 # Both install the release as install.sh would, under /opt/maxon: the compiler in bin/, the standard
-# library beside it. Neither sets an ENTRYPOINT, so `docker run <image> maxon …` reads the same in both.
+# library, the examples and the documents beside it. Neither sets an ENTRYPOINT, so `docker run <image> maxon …` reads the same in both.
 #
 # ⭐ THE IMAGE IS BUILT FROM THE RELEASE'S OWN ARCHIVE, CHECKED AGAINST ITS SHA256SUMS, so the compiler
 # inside is byte-for-byte the one `install.sh` and Homebrew install.
@@ -30,7 +30,7 @@ RUN apt-get update \
 # `stdlib/`, and `runtime/` as its sibling, by walking UP from its own executable — so
 # /opt/maxon/bin/maxon reaches /opt/maxon/stdlib and /opt/maxon/runtime. A compiler whose tier is
 # missing from the image cannot compile at all.
-# ⚠ THE ARCHIVE DECIDES WHICH TIERS EXIST, so `runtime/` is placed only when the archive holds one.
+# ⚠ THE ARCHIVE DECIDES WHICH TIERS EXIST, so `runtime/` and `docs/` are placed only when the archive holds them.
 # This image is built from a PUBLISHED RELEASE, and a release older than the runtime tier carries no
 # `runtime/` — its compiler does not look for one either. Requiring it here refuses every such
 # release, which is a build break rather than a safeguard.
@@ -52,7 +52,10 @@ RUN set -eu; \
     tar -xzf "$asset"; \
     mkdir -p /opt/maxon/bin; \
     mv "maxon-$VERSION-$target/maxon" /opt/maxon/bin/maxon; \
-    mv "maxon-$VERSION-$target/stdlib" "maxon-$VERSION-$target/examples" /opt/maxon/;     if [ -d "maxon-$VERSION-$target/runtime" ]; then mv "maxon-$VERSION-$target/runtime" /opt/maxon/; fi
+    mv "maxon-$VERSION-$target/stdlib" "maxon-$VERSION-$target/examples" /opt/maxon/; \
+    for entry in runtime docs; do \
+      if [ -d "maxon-$VERSION-$target/$entry" ]; then mv "maxon-$VERSION-$target/$entry" /opt/maxon/; fi; \
+    done
 # One compile as root, here, leaves the standard library's build cache in /opt/maxon, so a compile by
 # an unprivileged user in the final image reads it instead of needing to write it.
 RUN set -eu; \

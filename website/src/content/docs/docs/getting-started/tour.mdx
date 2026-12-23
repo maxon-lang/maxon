@@ -44,13 +44,14 @@ position states the values it may hold: `Tally = int(0 to u64.max)` is a count, 
 negative. `WorkerCount`, which `workersFor` returns further down, is the library's own: it cannot hold
 `0`, so no code that receives one has to wonder whether it is about to start no workers at all.
 
-The rest are **container aliases**. A generic type is instantiated by naming it — `Array with FilePath`
-— and always through an alias, so every container in the program wears a domain name. `Column` is a
+The rest are **container aliases**. A generic type is instantiated with `with` — `Array with FilePath` —
+and this program gives each instance an alias, so every container wears a domain name. `Column` is a
 **function type**: a value that takes some `Counts` and gives a number. `Counter.owner` names the owner
 of a service that the program has not started yet. See [Collections](/docs/stdlib/collections/).
 
-**Enums can carry a value.** `Outcome` gives the exit codes names; `Whitespace` names the bytes the
-word scanner treats as gaps, so it never compares against a bare `0x20`.
+**Enums can carry a value.** `Outcome` gives the exit codes names. `Whitespace` names the space, the
+line feed and the two ends of the run of control bytes (tab to carriage return) that the word scanner
+treats as gaps, so it never compares against a bare `0x20`.
 </TourStep>
 
 <TourStep from={33} to={67} starts="enum Flag">
@@ -76,7 +77,8 @@ enum, cheap to make and exhaustive to handle. See [Error handling](/docs/languag
 <TourStep from={69} to={90} starts="type Options">
 `Options` is a plain record. Its fields carry **defaults**, so `Self{}` builds a complete value.
 `Self` is how a type names itself; a record literal may only be written inside its own type, which
-keeps construction in the type's hands. `export` on a field makes it readable outside the type.
+keeps construction in the type's hands. Every field is visible to its type's directory; `export` widens
+that beyond the directory.
 
 `args.enumerated()` hands back the position and the value together, so the loop can skip the
 program's own path. Each branch of the `if`/`else` **names what it decides** — `'aFlag'`, `'aFile'` —
@@ -101,30 +103,27 @@ over the bytes, a line at each line feed, a word wherever a non-blank byte follo
 is the only state it needs. `ofFile` reads a file and counts it, and **`throws FileAccessError`** because the
 read can fail.
 
-`content.count()` answers the array's own index type, and the `as Tally` converts it. Two aliases with
-the same range are still two types — a count of bytes and a position in an array do not mix by
-accident.
+`content.count()` answers a `Count`, and every alias is its own type, so `as Tally` converts it.
 
 `add` writes the other count into this one. A method that assigns to `self`'s fields says so with
 `mutates self`, and the caller's `Counts` is the one that changes.
 </TourStep>
 
 <TourStep from={130} to={138} starts="service Counter">
-**`Counter` is a service: a type whose every value runs on a green thread of its own.** `export` on a
+**`Counter` is a service: a type whose values handle messages, one at a time, on green threads.** `export` on a
 method marks the **message API**: what another thread may ask the service to do. `count` reads one file
 and answers its counts, or throws `FileAccessError` when the file cannot be read. `create` is its
 factory, which only a `spawn` calls.
 
-**A message's data crosses to the other thread.** `path FilePath` is a value, so the service reads a
-copy of its own, and the `Counts` of the reply belong to the caller once it arrives.
-See [Concurrency](/docs/language/async/).
+**A message's argument moves to the service**, and the `Counts` of the reply belong to the caller once
+it arrives. See [Concurrency](/docs/language/async/).
 </TourStep>
 
 ## Reporting
 
 <TourStep from={140} to={170} starts="type Report">
 `Report` holds what the run has seen: the columns to print, the running total, and whether anything
-went wrong. `create` takes its columns `consumes`: the report keeps the array its caller hands over. `addCounts` folds a file's counts into the total and prints its row; `addFailure` says on
+went wrong. `addCounts` folds a file's counts into the total and prints its row; `addFailure` says on
 standard error that a file could not be read and records that the run was troubled.
 
 `printRow` is where the closures are spent: `column(counts)` calls whichever function the flag chose.
@@ -132,30 +131,48 @@ standard error that a file could not be read and records that the run was troubl
 eight places. Each column is interpolated onto the row, so the row is printed once.
 </TourStep>
 
+## Who owns what
+
+Each string, record and collection in the program has one owner: a local, a field or an element of an
+array. A parameter borrows its argument unless it says `consumes`, and the compiler checks all of it before
+the program runs. [Ownership and borrowing](/docs/language/ownership-and-borrowing/) has the rules. `wc`
+meets them in four places.
+
+- **`consumes`.** `Report.create` keeps the array of columns, so it takes it `consumes`, and the array
+  moves in. `main` hands over `options.columns.clone()`, a copy, so `options` stays whole.
+- **`path.clone()`.** A message's argument moves to the service. `submitCount` only borrows `path`, which
+  the array of paths still holds and the report prints later, so it sends a copy.
+- **`drain()`.** A promise is awaited by its owner and a service is ended by its owner, and an array only
+  lends what it holds. `drain()` takes each element out and hands it to the loop.
+- **An owner is ended on every path.** `spawn` gives the service's owner, and the scope that holds it ends
+  the service, here with `stop()`, or moves the owner on
+  ([Owners and handles](/docs/language/async/#owners-and-handles)). Delete the loop that stops the counters, or `return` between the spawns and that loop, and the program does not compile (`E3919`).
+
 ## Using the processors
 
 <TourStep from={172} to={211} starts="function workersFor">
-**`spawn` starts a service on its own green thread**, scheduled across the machine's processors.
+**`spawn` starts a service**, whose messages run on green threads scheduled across the machine's processors.
 `spawn Counter.create()` runs the factory over there and hands back a `Counter.owner`, which
-`counters` keeps. `workersFor` starts one per processor, or one per file when there are fewer files,
-and never more than `mostWorkers` — the `as WorkerCount` at the end is checked at run time, and
-`Options.parse` has already guaranteed at least one file.
+`counters` keeps. `workersFor` picks how many: one per processor, or one per file when there are fewer
+files, and never more than `mostWorkers`. The `try … as WorkerCount` at the end checks the number at run
+time, and `Options.parse` has already guaranteed at least one file.
 
 `try counter.count(path.clone())` **returns once the message is queued**. It hands back a promise, so
 every file is in flight before the first answer is read. The files go round the workers by
-`file mod workerCount`, and the service reads its own copy of the path. See the
-[memory model](/docs/language/memory-model/).
+`file mod workerCount`.
 
-A send is a `try` because it can fail on the spot: a stopped service takes no message. Every counter
-runs until `countFiles` ends it, so the `panic` in that arm says why it is unreachable.
+A send is a `try` because it can fail on the spot, with `serviceStopped` or `cancelled`. Neither happens
+here — every counter runs until `countFiles` ends it, and nothing cancels the sender — so both arms
+`panic` and say why.
 
 `for reply in replies.drain()` takes each answer back, **in the order the files were named**, not the
-order the workers finished — so the output is the same at one worker or sixty-four. A message that was
-queued always runs, so its reply carries what the handler returns or throws: a file that could not be
-read reaches the `'unreadable'` block, which reports it and moves on to the next reply.
+order the workers finished — so the output is the same at one worker or sixty-four. `Counter`
+`drains`: a stop runs every queued message first, so each reply carries what the handler returns or
+throws: a file that could not be read reaches the `'unreadable'` block, which reports it and moves on to
+the next reply.
 
-A service runs until its owner ends it, so `countFiles` ends by draining `counters` and shutting each
-one down. See [Concurrency](/docs/language/async/).
+`countFiles` ends by draining `counters` and stopping each service. See
+[Concurrency](/docs/language/async/).
 </TourStep>
 
 ## Finishing

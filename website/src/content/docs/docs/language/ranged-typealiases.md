@@ -260,6 +260,8 @@ there is no run-time range panic for an operation a program wrote.
   (`if b <= a` before `a - b`).
 - `/` and `mod` by a value that may be 0 can fail with `divisionByZero`, and `shl` and `shr` by a negative count with
   `negativeShift`.
+- A count or a length that the library's collections give (`count()`, `byteLength()`) is proven below 2^62, so small
+  arithmetic on it, such as `items.count() + 1`, needs no `try`.
 
 **Reassigning a ranged `var` is a checked place**, so the check names the assignment that can leave the range:
 

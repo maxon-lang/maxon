@@ -84,11 +84,16 @@ a compiler that lives inside the checkout, never one installed on your PATH, whi
 release's library.
 
 The gate (`check`) builds that compiler, runs the generators and fails if a generated file changed, and then has the compiler run its own
-tests (`selftest`), check the runtime and itself, check the formatting of every Maxon source and every Maxon code block of the documents,
-compile every sample of the documentation, run the corpus of whole programs and diagnostics for each target (the Linux corpus under WSL on
-Windows), run every spec test (failing when one that `specs/passed.txt` lists does not pass), and fuzz. It ends by proving that the
+tests (`selftest`), check the runtime and itself, lint each tree of Maxon (`maxon lint`), check the formatting of every Maxon source and
+every Maxon code block of the documents, hold those blocks to what the documents say of them, run the corpus of whole programs and
+diagnostics for each target the host can execute (x64 Linux under WSL on Windows) and compile it for the others, run every spec test
+with the sanitizer's checks (failing when one that `specs/passed.txt` lists does not pass), and fuzz. It ends by proving that the
 compiler reproduces itself: the seed builds C1, C1 builds C2, and C2 builds a C3 that is byte for byte C2. Before a commit, the gate
 passes.
+
+A build by the tree's compiler keeps each module's code in the [build cache](/docs/cli/#the-build-cache), and every build by the seed
+has it off (`MAXON_RUN_CACHE_ROOT=off`). `specs/passed.txt` is the list of the spec tests that pass: `gate specs --record [<file.md>...]`
+writes it again, of every spec file or of those named.
 
 Files named `*_gen.*` are written by the generators of `tools/gen/` from a table or the grammar, and are never edited by hand: the table,
 `Maxon.g4` or a `.tsv` they come from is.
@@ -110,16 +115,18 @@ files under `tools/gate/` that leave the gate's build inputs unchanged allow the
 
 The push is fast-forward only. Origin refuses the push when `main` moved, which is what makes agents on several machines land one at a time,
 and the next round rebases over the new `main` and repeats what that calls for, for at most `--rounds` rounds (default 5).
-Nothing pushes to `main` around it. There is no landing workflow and no bootstrap chain: a tree that the pinned seed cannot build waits for a
+Nothing pushes to `main` around it. A tree that the pinned seed cannot build waits for a
 renewed seed. Continuous integration runs the full gate on every push to `main`, on Linux, macOS and Windows, and natively on arm64
 Linux.
 
-The focused gate is not a list of steps of its own: each step of the full gate has a rule that says which changed paths call for it. A change
-to `maxon-bin/backend/` adds the debug-info step and the benchmarks' compile for every target, a change to `stdlib/` adds the
-library's compile for each target, a change to `tools/gen/` or to a generator's input adds the generators, and a change to a driver file the
-repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the
-repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository (on a host that
-cannot have the extension's VS Code, the task `install-extension` is left to CI).
+The focused gate is not a list of steps of its own: each step of the full gate has a rule that says which changed paths call for it, and
+`./tools/gate.sh check --focused` runs it without landing. A change to `stdlib/` adds the library's compile for each target, a change to
+`tools/gen/` or to a generator's input adds the generators, a change to a tree of Maxon adds that tree's lint, and a change to a driver
+file the repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every
+task of the repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository (on a
+host that cannot have the extension's VS Code, the task `install-extension` is left to CI). The spec files a change touches run with the
+sanitizer's checks, and what passes is recorded in `specs/passed.txt`. The debug-info step and the benchmarks' compile run in a focused
+gate only for a change of their own files; continuous integration runs both.
 
 The self compile time is the time the first compiler built from the seed takes to build the compiler, which the focused gate does when
 it proves that the compiler reproduces itself. For such a change, `gate land` compares that figure with the one recorded for the newest
@@ -141,19 +148,22 @@ Compilation must stay linear in the size of the program, because the compiler co
 It builds a ladder of generated programs with the compiler. The generator has a table of shapes of growth, the knobs (many functions, many files, one
 long chain of `if`, call chains, loops, structs, strings, generics, interfaces and more), each with a base size, and rung r doubles every knob.
 `--rungs=<n>` sets the number of rungs, 3 to 10 and 6 by default, `--knob=<name>` grows one knob alone, to find the shape whose cost bends, and
-`--compiler=<path>` names the compiler under test, the day-to-day compiler by default. Each rung is built twice with `maxon build --timings`, with the
-build cache off, one process, no preemption and a fresh copy of the compiler, and its executable runs and must print the answer the generator computed.
+`--compiler=<path>` names the compiler under test, the day-to-day compiler by default. Each rung is built twice with `maxon build --timings` and
+linted twice with `maxon lint --timings`, with the build cache off, one process, no preemption and a fresh copy of the compiler, and its
+executable runs and must print the answer the generator computed.
 
-The verdict is the difference ratio `g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2))` of the allocations the build made, at the top two rungs, which
-cancels what the build costs at every size: a compile linear in the program gives 2.00, and the run fails above 2.05, which refuses n log n and
-a quadratic stage from about 2.5% of the growth. The two builds of a rung must make the same allocations, or the run fails as nondeterministic.
-Bytes allocated, processor time, peak memory and the time of each stage are printed and never decide.
+The verdict is the difference ratio `g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2))` of the allocations made, at the top two rungs, which
+cancels what a compile costs at every size: a compile linear in the program gives 2.00, and the run fails above 2.05, which refuses n log n
+growth, for the builds or for the lints. The two builds of a rung, and its two lints, must make the same allocations and bytes, or the run
+fails as nondeterministic, and the lint of the top rung may not allocate more than the build of the same program. The growth of the bytes
+allocated, the processor time, the peak memory and the time of each stage are printed and never decide.
 
 ## Renewing the seed
 
-The seed is renewed only when `maxon-bin/` or `runtime/` is to use a language feature that the seed does not compile. Land the feature
-written without using it, renew the seed, and commit the new pin on its own. `.\tools\seed.ps1` is the freeze and the publish in one command,
-run on x64 Windows with Git for Windows' `bash` and an authenticated `gh`:
+The seed is renewed only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature that the seed does not compile
+or a library API that its release's library does not have; `runtime/` and `stdlib/` never wait for a renewal. Land the feature written
+without using it, renew the seed, and commit the new pin with the first use of the feature. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and
+`./tools/seed.sh` on Linux and macOS are the freeze and the publish in one command, each with an authenticated `gh`:
 
 1. `gate chain` proves that the seed that builds the tree reproduces itself.
 2. `gate build` builds the compiler at `maxon-bin/.maxon/`.
@@ -169,5 +179,5 @@ because every `seed-*` release is pinned by some commit, and bisecting and a ben
 ## Where to read more
 
 The compiler's own documents are in the repository: `docs/COMPILER.md` (the pipeline, the IR, the packages, the build cache, the gate and
-its tests), `docs/SUBSET.md` (the language the compiler implements), `docs/DIFFERENCES.md` (every difference from the previous compiler),
+its tests), `docs/SUBSET.md` (the language the compiler implements), `docs/DIFFERENCES.md` (the language changes the compiler records),
 and `docs/RELEASING.md` (how a release is built and published).

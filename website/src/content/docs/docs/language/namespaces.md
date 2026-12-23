@@ -227,10 +227,10 @@ keyword.
 ## Bare Names and Ambiguity
 
 A directory declares each top-level name once, in one namespace for every kind — a `type`, `enum`, `union`,
-`interface`, `typealias`, top-level `let` or `var`, and `function` — whether the declaration is unmarked,
+`interface`, `typealias`, top-level `let` and `function` — whether the declaration is unmarked,
 `export` or `public`. A second declaration of the name in the same directory is
 **E3006**, in one file or across the files of the
-directory (`duplicate definition of 'Point' — already declared as `type Point``), and a typealias against a
+directory (``duplicate definition of 'Point' — already declared as `type Point` ``), and a typealias against a
 typealias is **E3061**. The declaration kept is the earlier one in a file, and across files the one in the
 file whose absolute path, with `/` separators, sorts first byte by byte; each other one is reported at its
 name. Directories are separate scopes, so a name two directories declare is two names. Locals and parameters

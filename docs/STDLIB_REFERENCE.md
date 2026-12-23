@@ -241,6 +241,9 @@ The [numeric builtins](BUILTINS_gen.md#functions) include `abs`, `sqrt`, `floor`
 `min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
 For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
 
+`abs`, `sqrt`, `floor`, `ceil`, `round` and the functions of [Math](#math) take a float or an integer constant. Cast a
+value of an integer alias first: `sqrt(n as FullRangeFloat)`. `trunc`, `min` and `max` take integers as well.
+
 With two integer arguments, `min` and `max` preserve the operands' alias or infer the exact range of the result.
 The result needs neither `trunc` nor a cast back to the alias.
 
@@ -406,7 +409,7 @@ the three slicing methods `slice`, `sliceLength` and `sliceBytes`. To walk backw
 |--------|---------|-------------|
 | `indexBefore(idx StringIndex)` | `StringIndex` | Previous grapheme boundary. Throws `StringError` at `startIndex()`. |
 
-A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
+A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is refused (E3900, or E3901 for a view expression stored straight into a field); copy it with `.clone()` first.
 
 For `charIndex()` and `bytePos()`, see the [StringIndex builtins](BUILTINS_gen.md#stringindex).
 `StringIndex` implements `Equatable` and `Comparable`.
@@ -1166,8 +1169,8 @@ end 'main'
 
 ## Cell
 
-`Cell with T` is a named place that holds one `T` or none (maxon's `Slot`). `T` is any type, a noncopyable one included. A cell
-is an ordinary record, so it lives in a field and inside an `isolated` region. It keeps its value in an array of none or one,
+`Cell with T` is a named place that holds one `T` or none. `T` is any type, a noncopyable one included. A cell
+is an ordinary record, so it lives in a field. It keeps its value in an array of none or one,
 so a value that is 0 is a value, and a value moves in with `fill` and out with `take`; `held` lends it in place.
 
 ```maxon
@@ -1810,6 +1813,9 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `accessedTime` | `Timestamp` | Last access |
 | `isDirectory` | `bool` | The path is a directory |
 | `isReadOnly` | `bool` | The file is read-only |
+
+`File.info` follows a symbolic link on every host: it describes the file that the link names, and a dangling link is
+`notFound`.
 
 A `Timestamp` holds the nanoseconds the file system gives (multiples of 100 ns on Windows). It is `Equatable` and
 `Comparable` by its seconds and then its nanoseconds, and interpolates as the lossless decimal `1600000000.000000500`.
@@ -2549,7 +2555,7 @@ That is the run with no argument. Run as `program 50` it prints `50 rounds`, and
 
 The log library makes no program-wide default: a program makes a `Logger` (or a `LogRoot` that makes them) and passes it to
 the functions that log. A record is a level, a message and typed attributes, and it is written, whole, before the call
-returns. The arguments of a call are lazy (see Lazy parameters in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md)), so a call
+returns. The arguments of a call are lazy (see [Lazy Parameters](LANGUAGE_REFERENCE.md#lazy-parameters)), so a call
 the logger refuses is one compare and a branch, and evaluates neither the message nor the attributes.
 
 ```maxon
@@ -5418,6 +5424,9 @@ share of what is left, at least 2 s while the deadline allows it (Go's `partialD
 is made, the first error of the first family decides what `connect` throws. `TcpListener.bind` binds the first
 IPv4 address of a name, else its first address.
 
+A connected or accepted socket has keepalive on: its first probe comes after 15 s of idle time, then one every 15 s,
+and 9 probes without an answer end the connection. Before Windows 10 version 1709 these settings stay the system's.
+
 Available on `x64-windows`, `arm64-macos`, `arm64-linux` and `x64-linux`; refused at compile time (E3104) on
 `wasm32-wasi`. Windows and macOS resolve host names through the platform resolver (`GetAddrInfoW` and
 `getaddrinfo`, asked for both address families), which returns every address the name has, in the order the
@@ -5467,7 +5476,7 @@ same answer; and it always sends the EDNS0 record.
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a send that waits longer than this throw `timedOut`. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
 | `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
-| `setKeepAlivePeriod(milliseconds KeepAlivePeriodMs)` | — | `NetworkError` | Probe the peer once the connection has been idle for `milliseconds`, rounded up to a whole second, and then every 15 s, ending the connection after 9 probes go unanswered; `0` turns keepalive off. `connectionClosed` where the system refuses the option. |
+| `setKeepAlivePeriod(milliseconds KeepAlivePeriodMs)` | — | `NetworkError` | Set the idle time before the first keepalive probe (above), rounded up to a whole second; `0` turns keepalive off. `connectionClosed` where the system refuses the option. |
 | `sendPair(head String, body String)` | `BytePos` | `NetworkError` | Send all of `head` and then all of `body`, in one vectored send where the socket takes them, and give the byte count. `timedOut` once the write deadline passes, `connectionClosed` where the peer is gone. |
 | `sendFile(consumes reader FileStreamReader, deadlineMs SocketDeadlineMs)` | `BytePos` | `NetworkError` | Send the rest of an open file, what its reader holds unread and then the file from where it is, by the system's file send, a slice at a time, each under a write deadline of `deadlineMs` (`0` for none); the file is closed whether or not the send succeeds. `timedOut` past a slice's deadline, `connectionClosed` where the peer is gone, `sendFailed` otherwise. |
 
@@ -5563,7 +5572,9 @@ thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClien
 | `notifyAcceptable(consumes message PostedMessage)` | — | — | Post `message` to its service once a connection may be waiting to be accepted: once, until it is armed again, as [`TcpClient`](#tcpclient) arms a read. |
 | `tryAccept()` | `AcceptAttempt` | `NetworkError` | The next connection, never waiting: `wouldBlock` where none is waiting. `acceptFailed` when the listener can accept nothing more. |
 
-`SO_REUSEADDR` is not set, so binding a port a live listener holds throws `bindFailed`.
+Binding a port that a live listener holds throws `bindFailed`. A port that a closed connection still holds in
+`TIME_WAIT` binds at once (on Linux and macOS the listener sets `SO_REUSEADDR`). A listener on `::` takes IPv4
+connections too.
 
 ```maxon
 function echoOnce(mutates listener TcpListener)
@@ -5665,8 +5676,12 @@ end 'main'
 
 `TlsListener` accepts TLS connections: a `TcpListener` whose `accept()` returns a [`TlsStream`](#tlsstream) as
 soon as the TCP connection is accepted, and the stream runs the server handshake on its first use. The server presents the chain and key of a [`TlsIdentity`](#tlsidentity). It enables TLS 1.3
-and TLS 1.2 and chooses by its own preference: ChaCha20-Poly1305 first, then AES-128-GCM, then AES-256-GCM, and for
-ALPN the first of its protocols the client lists. Same targets as `TlsClient`.
+and TLS 1.2, and takes the cipher suite by its own order and the first of its ALPN protocols that the client lists.
+Same targets as `TlsClient`.
+
+The default order follows the processor. Where it has the AES instructions and the carry-less product, it is
+AES-128-GCM, AES-256-GCM, then ChaCha20-Poly1305, and a client that puts ChaCha20 first is served ChaCha20. Elsewhere
+ChaCha20-Poly1305 comes first.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -6414,6 +6429,8 @@ public and `var`.
 | `lingerMs`, `lingerBytes` | `SocketDeadlineMs`, `HttpByteCap` | 500, 262144 | A connection closed with bytes still coming reads and drops them for at most this long and this many bytes first, so the close does not reset the answer. |
 | `maxConnections` | `ConnectionCap` | `unlimited` | `unlimited` or `atMost(connections)`: at the cap the server accepts no more until one ends, and the kernel's backlog holds the rest. |
 
+These deadlines bound the waits on a connection. None of them interrupts a running handler.
+
 ### ConnectionCap
 
 How many connections a server keeps open at once. At the cap it accepts no more until one ends, and the kernel's backlog holds the rest.
@@ -6445,6 +6462,10 @@ the handler as it was sent, in `exchange.request.target()`. An absolute-form tar
 host itself (RFC 9112 section 3.2.2): the value of the head's `Host` is then the target's authority, whatever `Host` came.
 An HTTP/1.0 request with such a target may carry no `Host`, and its head then has none: the host is in `target()` alone.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
+
+Framing is strict. Each of these is a 400: a bare CR or LF, a folded header line, whitespace before a colon, two
+`Content-Length` lines even where they are equal, `Content-Length` beside `Transfer-Encoding`, an empty member of a
+`Transfer-Encoding` list, and an HTTP/1.0 request with a `Transfer-Encoding`.
 
 HTTP/1.1 requires exactly one `Host` field. HTTP/1.0 permits it to be absent. The value must contain a nonempty
 host name, an IPv4 address or a bracketed IPv6 or IPvFuture literal. An optional port follows a colon and may be

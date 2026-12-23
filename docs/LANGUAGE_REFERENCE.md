@@ -129,10 +129,10 @@ condition that follows the arm taken is not read, as a condition inside a branch
 
 **Conditions:**
 
-- `os(Windows)`, `os(Linux)`, `os(Macos)` — the target operating system
-- `arch(x64)`, `arch(arm64)` — the target architecture
-- `testing(...)`, `rcSanitize(...)` and `leakReport(...)` name build flags the compiler does not have, so
-  each flag is off: `testing(false)` holds and `testing(true)` never does, including under `maxon test`
+- `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)` — the target operating system
+- `arch(x64)`, `arch(arm64)`, `arch(wasm32)` — the target architecture
+- `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are off in every build, `maxon test` included:
+  `testing(false)` holds and `testing(true)` never does
 - `debugstream(true)` holds in a `--debugstream` build and `debugstream(false)` otherwise
 - `bootstrap(true)` holds in a build by a seed, given `--bootstrap`, and `bootstrap(false)` in every other build
 
@@ -156,8 +156,12 @@ directive is the whole of its `#` word: `#ifos(Windows)` is the unknown directiv
 Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted: the code starts after it, as
 after a shebang line. A U+FEFF anywhere else is **E1010**. Lines end with LF or CRLF. Outside
 string literals and comments, every character belongs to a token. Any other character there — `?`, `;`,
-`|`, `&`, `$`, `%`, `~`, `^`, a backtick, a control character or a non-ASCII character — is **E1010**
-(`Unexpected character`).
+`|`, `&`, `$`, `%`, `~`, `^`, a backtick or a non-ASCII character — is **E1010** (`Unexpected character`).
+
+Some characters are refused wherever they stand, a comment and a literal included: a control character other than a
+tab, a line feed and the CR of a CRLF (**E1900**), the line terminators NEL, LS and PS (**E1901**), and the
+bidirectional controls U+202A to U+202E and U+2066 to U+2069 (**E1902**). A literal writes one as an escape
+(`'\u0085'`).
 
 ### Comments
 
@@ -216,8 +220,8 @@ identifier = [a-zA-Z_][a-zA-Z0-9_]*
 
 - An identifier starts with a letter or underscore, continues with letters, digits and underscores, and is
   case-sensitive.
-- A keyword cannot name a variable (`let type = 3` is **E2010**). A keyword *can* name a function, a
-  parameter, or an enum or union case, since those are always written in a position where the keyword
+- A keyword cannot name a variable (`let type = 3` is **E2010**), except `to` and `from`. A keyword *can* name a
+  function, a parameter, or an enum or union case, since those are always written in a position where the keyword
   reading is impossible.
 - Names beginning with `__` are reserved for the compiler and runtime (**E2051**).
 - `self` is the method receiver and cannot be bound by any declaration.
@@ -226,15 +230,18 @@ identifier = [a-zA-Z_][a-zA-Z0-9_]*
 ### Keywords
 
 ```text
-and        as         async      await      bool       break      continue   countof
-cstring    default    else       end        enum       export     extends    extension
-fallthrough false     float      for        from       function   gives      if
-ignore     implements in         int        interface  is         let        match
-mod        not        or         otherwise  panic      public     return     returns
-self       Self       shl        shr        sizeof     static     then       throw
-throws     to         true       try        type       typealias  union      upto
-uses       var        where      while      with       xor
+and         as          async       await       break       consumes    continue    countof
+default     destructs   else        end         enum        export      extends     extension
+fallthrough false       for         from        function    gives       if          ignore
+implements  in          int         interface   is          let         match       mod
+mutates     noncopyable not         or          otherwise   panic       parallel    public
+requires    return      returns     self        Self        service     sets        shl
+shr         sizeof      static      then        throw       throws      to          true
+try         type        typealias   union       upto        uses        var         where
+while       with        xor
 ```
+
+`bool`, `float` and `cstring` are type names, not keywords.
 
 **Contextual keywords** have a special meaning only in one position and are ordinary identifiers everywhere
 else:
@@ -244,12 +251,12 @@ else:
 | `test` | at the top level, followed by a quoted name (see [Testing](#testing)) |
 | `spawn` | followed by a service's factory call (see [Services](#services--spawn)) |
 | `bits` | followed by `(` on the right-hand side of a typealias |
-| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](#parameter-passing)); `mutates` also before a [`for` variable](#changing-elements-in-a-loop-for-mutates) or a [match binding](#changing-a-payload-in-place) |
-| `service`, `parallel` | a service declaration and a parallel loop (see [Concurrency](#concurrency)) |
 | `freeze`, `share`, `thaw` | built-in operations on frozen values (see [Frozen Values](#frozen-values)) |
-| `requires` | a precondition of a function, or a `while` invariant |
-
-`mutates`, `consumes` and `sets` are reserved where the grammar expects a convention.
+| `frozen` | followed by `with` where a type is written |
+| `lazy` | before a parameter's name (see [Lazy Parameters](#lazy-parameters)) |
+| `borrowed` | after `returns` (see [Returning a Borrowed Place](#returning-a-borrowed-place)) |
+| `captures` | after `mutates` in a function type (see [Function Types](#function-types-and-function-values)) |
+| `min`, `max` | the open end of a `match` range pattern |
 
 `__line__` and `__file__` are valid only as parameter defaults (see
 [Caller-Location Defaults](#caller-location-defaults-__line__-__file__)).
@@ -532,12 +539,10 @@ typealias Tally = int(0 to u64.max)
 - **Arithmetic** is `+ - * / mod`, always computed at 64 bits. `/` truncates toward zero (`-7 / 2` is
   `-3`). A divisor that might be zero makes the division throw — see
   [Division by Zero](#division-by-zero).
-- **Overflow wraps.** Integer arithmetic is two's-complement: `i64.max + 1` is `i64.min`. A range is not
-  enforced on every intermediate result; it is checked where a value reaches a place declared with the
-  alias (see [Range Checks](#range-checks)). The exception is `+`, `-` and `*` over a full-width unsigned
-  alias (`int(0 to u64.max)`, which `Count`, `ElementIndex` and `BytePos` are): each is range-checked where
-  it is computed, so a carry past `u64.max`, a borrow or a product past `u64.max` panics. Arithmetic that
-  is meant to wrap modulo 2^64 is written over a [`bits(64)`](#bit-patterns--bitsn) alias.
+- **Arithmetic never wraps.** An operation whose result can leave the range of the place it goes to, or 64
+  bits, is a compile error (**E3057**) until a `try` or an `if` rules it out (see
+  [Range Checks](#range-checks)); constant arithmetic past 64 bits is **E3005**. Arithmetic that is meant to
+  wrap modulo 2^64 is written over a [`bits(64)`](#bit-patterns--bitsn) alias.
 - **Bitwise** operations use the word operators `and`, `or`, `xor`, `not`, `shl` and `shr` (see
   [Expressions](#logical-and-bitwise-operators)).
 - An alias whose lower bound is `0` is **unsigned**: `shr` zero-fills it, and its range check refuses a
@@ -580,8 +585,8 @@ end 'main'
 - A float prints as the shortest decimal that reads back as the same value, and always shows a fractional
   part (`100.0`).
 - `-x` flips the sign bit, so `-0.0` is distinct from `0.0` when printed.
-- `inf` and `NaN` produced by arithmetic are ordinary IEEE values; only division *by zero* is intercepted.
-  There is no float `mod`.
+- `inf` and `NaN` are ordinary IEEE values, and float division by zero gives one (see
+  [Division by Zero](#division-by-zero)). There is no float `mod`.
 - A float alias bounded by `f32.min to f32.max` is still stored as a double; the bound is a range check.
 - A float constant — a literal, a `let` constant, and arithmetic over them — fits any float alias whose range
   holds it, and `as` of one that fits cannot fail, so it takes no `try`. One the alias does not hold is
@@ -626,8 +631,9 @@ end 'main'
 ### Characters and Strings
 
 `Character` is one user-perceived character — an extended grapheme cluster, which may be several
-Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a `String` yields
-`Character`s and `count()` counts characters, not bytes.
+Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a `String` yields each
+character as a `String`, and `count()` counts characters, not bytes. Grapheme clusters follow UAX #29
+(Unicode 16.0) without its rule GB9c.
 
 ```maxon
 function main() returns ExitCode
@@ -648,7 +654,7 @@ end 'main'
 
 - `Character` and `String` support `==` and ordering (`<`, `>`); a `String` is ordered by its bytes, a shorter one that
   the other starts with first.
-- `+` is not defined on `String`; build text with interpolation (`"{a}{b}"`) or `append`.
+- `+` is not defined on `String`; build text with interpolation (`"{a}{b}"`).
 - A `Character` and a `String` never compare: `'a' == "a"` is **E3005**.
 - A character literal next to an integer operand becomes its codepoint (see
   [Implicit Conversions](#implicit-conversions)); otherwise `c - 1` on a `Character` is **E2004**.
@@ -673,16 +679,15 @@ unsigned width that holds it wherever values are packed: array elements and modu
 fields and local variables use 8 bytes. `sizeof(T)` reports a type's size in bytes (see
 [Expressions](#sizeof-and-countof)).
 
-A `type` whose fields are all `let` and all of packable types, summing to 64 bits or fewer, is itself one
-8-byte word rather than a heap record: `sizeof` is 8, and `Array with T` is a dense 8-byte element. See
-[Inline Packed Records](#inline-packed-records).
+A record whose every field is a scalar or such a record is held in place, in an array's element as anywhere else
+(see [Records of Words](#records-of-words)).
 
 ### Primitive Conformances
 
 The primitives implement the standard interfaces directly: `int` and `float` are `Hashable`, `Equatable`,
 `Comparable`, `Stringable` and `Cloneable`; `bool` is `Equatable`, `Comparable`, `Stringable` and
-`Cloneable`; `Character` is `Hashable`, `Equatable`, `Comparable`, `Stringable` and `Cloneable`; `String`
-is `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Cloneable` and `Iterable`.
+`Cloneable`; `Character` is `Hashable`, `Equatable`, `Comparable` and `Cloneable`; `String` is `Hashable`,
+`Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Cloneable` and `Iterable`.
 Every alias of `int` or `float` conforms as its primitive does. Every integer alias therefore works as a `Map` key or `Set` element. You can add methods to
 a primitive with an [extension](#extensions-over-primitives).
 
@@ -1035,6 +1040,8 @@ there is no run-time range panic for an operation a program wrote.
   (`if b <= a` before `a - b`).
 - `/` and `mod` by a value that may be 0 can fail with `divisionByZero`, and `shl` and `shr` by a negative count with
   `negativeShift`.
+- A count or a length that the library's collections give (`count()`, `byteLength()`) is proven below 2^62, so small
+  arithmetic on it, such as `items.count() + 1`, needs no `try`.
 
 **Reassigning a ranged `var` is a checked place**, so the check names the assignment that can leave the range:
 
@@ -1394,9 +1401,8 @@ cast and no wrapping closure.
 
 ## Composite Types
 
-A `type` declares a record with named fields and methods. A value of a type is a reference to a heap
-record (see [Memory Model](#memory-model)), unless the type's whole shape fits one machine word — see
-[Inline Packed Records](#inline-packed-records).
+A `type` declares a record with named fields and methods. A value of a type is a heap record with one owner (see
+[Memory Model](#memory-model)), except a [record of words](#records-of-words), which is held in place.
 
 ### Declaration
 
@@ -1574,8 +1580,10 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
   does not declare is **E2073**.
 - An initializer is a value known before the program runs, read as though written inside the type's body: a
   literal, an array or map literal, `Type from [...]`, another constant, or a struct literal of the enclosing
-  type. It **calls nothing**: `static let shared = Cache.create()` is **E3220**, and a call in the initializer
-  of a scalar static is **E2045**. A closure literal's body is not part of the initializer, since it runs only
+  type. It **calls nothing but a literal factory**, as a top-level `let`'s does
+  ([Constant Data](#constant-data)): `static let origin = Point.create(1)` is accepted where `create` is one
+  `return Self{...}`. Any other call, of a `create` that does more among them, is **E3220**, and a call in the
+  initializer of a scalar static is **E2045**. A closure literal's body is not part of the initializer, since it runs only
   when the closure is called, but what it names is read for the cycles below
   ([Top-Level Bindings](#top-level-bindings)). A struct literal of *another* type is **E3076**.
 - **A `static let` is image data, laid down before `main`.** Nothing runs to build it, whether or not the field is
@@ -1587,8 +1595,10 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
   and neither is its initializer.
 - A static field is a top-level binding whose name carries the type as a qualifier, so what its initializer
   may reach follows the [Top-Level Bindings](#top-level-bindings) rules: a `spawn` in a global initializer is
-  **E3220** like any call — a [`default` declaration](#shared-state-without-locks) starts a
-  program-wide service before `main`.
+  **E3220** like any call.
+- A `static let` of a generic type whose value names a type parameter (`sizeof(T)`) is one value for each instance,
+  read through an alias of the instance (`Items.width`); through the generic type's own name it is **E2056**. Any
+  other is one value, read through the type.
 - A `let` without `static` in a type body is an ordinary field with a default.
 
 ### Recursive Types
@@ -1672,27 +1682,12 @@ fill it.
 - A type whose fields are all cloneable gets `clone()` automatically, producing an independent deep copy
   (see [Memory Model](#copies-clone)).
 
-### Inline Packed Records
+### Records of Words
 
-A `type` whose whole shape fits one machine word is not a heap record: its value **is** the word. The
-qualification is inferred — there is no syntax and no annotation for it. A type qualifies when:
-
-- **every** field is `let`;
-- **every** field's declared type is an unsigned zero-based ranged alias (`int(0 to N)`), a `bits(n)`
-  alias, or `bool` — resolved as the file declaring the `type` sees the name;
-- it takes no type parameters and carries no `where` clause;
-- it has at least one field;
-- the fields' storage widths sum to **64 bits or fewer**.
-
-A type the program `spawn`s is a heap record whatever its fields: it is the state its service loop owns.
-
-A field's storage width is the array-element ladder under [Storage](#storage): `bool` and `int(0 to 1)`
-take 1 bit, `int(0 to 3)` 2, `int(0 to 15)` 4, `int(0 to u8.max)` 8, `int(0 to u16.max)` 16,
-`int(0 to u32.max)` 32, anything wider 64, and `bits(n)` takes its own `n`.
-
-The word is laid out **first field in the low bits**: the first field occupies bits `0 .. w0-1`, the
-second `w0 .. w0+w1-1`, and so on. A `Self{…}` shifts each field into its place, range-checked at its
-door exactly as a heap record's field is, and a field read extracts it with a shift and a mask.
+A `type` whose every field is a scalar (an integer, a float, a `bool`, a `bits(n)` pattern or a payload-free enum)
+or such a record, and which declares no destructor, is a **record of words**. It is held in place: as a local, a
+parameter, a result, a field or an array element it allocates nothing. The compiler infers it;
+there is no annotation.
 
 ```maxon
 typealias Half = int(0 to u32.max)
@@ -1708,29 +1703,24 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(7, hi: 9)
-	print("{p.lo} {p.hi} {sizeof(Pair)}\n") // 7 9 16
+	print("{p.lo} {p.hi} {sizeof(Pair)}\n")
 	return 0
 end 'main'
 ```
 
-Because the value is a word and not a box:
+```stdout
+7 9 16
+```
 
-- `sizeof(T)` is eight bytes for each field, so `sizeof(Pair)` is 16.
-- A local, a parameter, a return, a field of a record and an element of an array hold the words themselves.
-- Nothing is allocated, retained, released or destroyed. A module-level `let` of one always
-  holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
-  while one it cannot fold runs its factory before `main` and stores the word into that slot.
-- `clone()` is the **identity** — the copy is the same word.
-- `==` is unchanged — it calls the type's own `equals`, and a type without one is **E3005**. `Hashable`
-  and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
-
-**An enum field is not admitted.** A type with one stays a heap record, as does every type that fails any
-part of the rule above — a `var` field, a signed or non-zero-based range, a type parameter, or fields
-summing past 64 bits. Nothing about those types changes.
+- `sizeof` is eight bytes for each field, whatever its range.
+- A field's range is checked where the value arrives, as for any record.
+- In all else it is a record: it has one owner and moves, `clone()` copies it, and `==` calls the type's own
+  `equals`.
 
 ### Interfaces
 
-An interface lists method signatures a type promises to provide:
+An interface lists method signatures a type promises to provide. One with a requirement that is `static` or names
+`Self` only bounds a type parameter: it is never the type of a value (**E3905**).
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1927,7 +1917,7 @@ declaration or in an extension that the module sees, and either may declare the 
 |-----------|---------|-------------|
 | `InitableFromStringLiteral` | `T from "text"` | `static function init(value String) returns Self` |
 
-`Type from 'c'` is not supported: `from` takes a string literal (**E3005**).
+`from` takes a string literal (`Type from 'c'` is **E3005**) with nothing interpolated (**E3971**).
 
 ```maxon
 type Wrapper implements InitableFromStringLiteral
@@ -1990,7 +1980,8 @@ end 'main'
 
 ### Generic Types
 
-`uses` declares type parameters. A generic type is instantiated with `with`, through a typealias:
+`uses` declares type parameters. A generic type is instantiated with `with`, in a typealias or where a type is
+written (`Array with String`); a static is called through the typealias or through the bare name:
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2176,21 +2167,17 @@ A call infers `T` from the arguments whose parameters are declared `T`:
   other argument is an error. A type parameter no parameter is declared with is **E3179**.
 - An inferred type that does not conform to a `where` interface is **E3017**.
 
-Each distinct inferred type compiles its own copy of the function in the declaring file, and the body is
-checked against that type. Every integer and float type, every alias of one, `String`, `bool` and
-`Character` conform to `Equatable` and `Comparable` (see [Primitive Conformances](#primitive-conformances)),
-and a record that implements `Comparable` is ordered by `<`, `>`, `<=` and `>=` through its `compare`.
+A generic body is checked once, against its bounds, not once for each type. Every integer and float type, every
+alias of one, `String`, `bool` and `Character` conform to `Equatable` and `Comparable` (see
+[Primitive Conformances](#primitive-conformances)), and a record that implements `Comparable` is ordered by `<`,
+`>`, `<=` and `>=` through its `compare`.
 
-A copy may call its argument type's `where` requirements — `compare`, `equals`, any method of the
-constraining interface, and a method an extension of that interface declares — whatever their visibility,
-because the caller granted the conformance by passing the type. The grant reaches a closure written inside
-the copy too. The calls the language makes on the author's behalf over a value of a type parameter —
-interpolation's conversion to text (`"{a}"`, `"{a:q}"`), a record's `==` and `<`, and the iteration a `for`
-performs — are judged for the caller that instantiated the copy, so a generic declared in another file, such
-as `Expect.equal`, accepts the caller's unexported type. Every other member of the type, and a `match`,
-accessor or `.rawValue` the body writes over a value of it, needs ordinary visibility from the declaring
-file. A generic
-function is itself visible like any function: an unmarked one called from another directory is **E3008**.
+On a value of `T` the body reaches what the `where` interfaces declare, and what an extension of one of them adds,
+and nothing else of the type behind it: another method is **E2015**, a `match` on the value **E3005**, and `"{a}"`
+needs a bound that declares `toString` (**E3016**). What a bound gives is reached whatever its visibility, a closure
+written inside the body included, because the caller granted the conformance by passing the type. So a generic
+declared in another file, such as `Expect.equal`, accepts the caller's unexported type. A generic function is itself
+visible like any function: an unmarked one called from another directory is **E3008**.
 
 A generic function and a non-generic one of the same name in one directory are two declarations of one name
 (**E3006**); name each its own.
@@ -2310,7 +2297,8 @@ expected, and an element read out of it is a `Self`.
 declares none of these is refused: an unknown name is
 **E3011**, and a `typealias` is **E2015**, to be replaced
 by the declaration it names. An extension of an `enum` or a `union` adds methods and may declare
-`implements`; see [Enum Methods](#enum-methods).
+`implements`; see [Enum Methods](#enum-methods). An extension of a type, an enum, a union or a primitive may add
+`static function`s and `static let`s too.
 
 The target is `int` or a name, with its module in front where another module declares the type, and takes no `with`: an
 extension of a generic type extends every instance of it (`extension Array`), and a `where` limits its methods to the
@@ -2351,6 +2339,7 @@ end 'Shape'
   is **E2015** at that binding and at the library's alias. Bind a concrete type that implements the
   interface.
 - Extensions of a parent interface apply to types conforming to a derived one.
+- A `static let` in an extension of an interface is **E2015**: a static belongs to no value.
 - An extension's member is a default. A conforming type that declares the member keeps its own, and so does
   a conforming type the compiler supplies the member to, which for a `type` is its `clone`. The compiler's
   member is the one every call reaches, whatever layer declares the extension and whatever layer declares
@@ -2408,6 +2397,8 @@ extension Array implements Hashable, Equatable where Element implements Hashable
 	end 'equals'
 end 'Array'
 ```
+
+Two conditional conformances of one type to one interface are **E3941**, even where their conditions only overlap.
 
 The constraint is checked wherever an instantiation is created: an explicit typealias
 (`typealias IntArr = Array with Integer`), a bracketed literal (`[1, 2]`, `["a": 1]`), or a static factory
@@ -3474,7 +3465,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A `var` holding a number names its alias where it is born, locally, at file scope and as a `static`. A bare
+A `var` holding a number names its alias where it is declared. A bare
 number, arithmetic over bare numbers (`16 * 1024`), a plain `let` constant, a number of a range that no alias
 names (arithmetic whose range leaves its operands' alias, as `var v = b * 2` over a `Byte` `b`), and an array, map
 or tuple literal of such numbers are refused as its initializer (**E2004**); cast it
@@ -3498,8 +3489,7 @@ A `let` bound to a bare number, to arithmetic over bare numbers or to a literal 
 **constant**: it acts like the literal it holds, and fits any alias its value fits, checked at compile time
 at each use. A `let` computed from such constants or from a loop counter between two literal bounds carries
 the range its value can have, and each use is checked against it the same way, for integers and floats
-alike. A `let` of a number whose range the compiler cannot know (`let w = 1 shl k`) is **E2004**; write
-`let w = (1 shl k) as Width`. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
+alike. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
 alias (see [Construction](#construction)).
 
 A closure that changes a constant array, map or tuple it captured (see [Closures](#closures)) changes its copy, which the
@@ -3673,9 +3663,8 @@ end 'main'
   [Constant Data](#constant-data) lists: literals, arithmetic, casts, enum and union cases, array, map and tuple
   literals, `Type from "literal"`,
   `ArrayAlias from [...]`, a function name (`let step = countdown`), and another top-level `let`, declared
-  before or after it, in this file or one it can see (`let B = A`). A call is **E3220** (`the initializer of
-  'shared' calls 'Cache.create': a module-level or static `let` initializer calls nothing, so write a literal,
-  or build the value where it is used`), and a call in the initializer of a number, `bool` or enum binding is
+  before or after it, in this file or one it can see (`let B = A`). Any other call is **E3220** (`the initializer of
+  'shared' calls 'Cache.create': ... so write a literal, or build the value where it is used`), and a call in the initializer of a number, `bool` or enum binding is
   **E2045** (`Function calls are not allowed in global variable initializers`). A closure literal's body is not
   part of the initializer: `let total = function(n int) gives helper(n)` builds a function value, and `helper`
   runs when `total` is called. A call that receives the closure, `wrap(function(n int) gives helper(n))`, is
@@ -4031,8 +4020,9 @@ end 'main'
 
 - `consumes n T` takes ownership: the caller's value moves in, and the callee may move it on (store it, return it).
 - `sets n T` is initialised by the callee.
-- A message parameter and a factory parameter take no marker: a message hands its arguments to another green thread
-  and a `spawn` hands the factory's arguments to the service, which owns them.
+- `lazy n T` runs the caller's argument only where the callee reads it (see [Lazy Parameters](#lazy-parameters)).
+- A parameter of a message or a factory is `let` or `consumes`, and its argument moves into the service either way;
+  `mutates` and `sets` are **E3217** (see [What Crosses a Message](#what-crosses-a-message)).
 - Passing a `var` lets the callee's writes propagate. Any place you could assign to at that point may be passed: a
   local `var`, a field of a `var` (`p.x`), a field of the receiver (`count` or `self.count`), and a chain of them.
   A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first.
@@ -4042,6 +4032,52 @@ end 'main'
   variable at a `mutates Wide` parameter is **E3005**, because the callee may write any `Wide` there.
 - Two arguments of one call never reach one place, and a place a call changes is not read by another operand of the
   same statement (**E3186**).
+
+### Lazy Parameters
+
+`lazy` before a parameter's name, where a convention would stand, makes the parameter **lazy**: the argument is an
+expression of the caller that runs only where the function reads the parameter. A message that nothing prints is
+never built:
+
+```maxon
+function report(failed bool, lazy message String)
+	if failed 'failed'
+		print("{message}\n")
+	end 'failed'
+end 'report'
+
+function describe() returns String
+	print("describe runs\n")
+	return "bad input"
+end 'describe'
+
+function main() returns ExitCode
+	report(false, message: describe())
+	report(true, message: describe())
+	return 0
+end 'main'
+```
+
+```stdout
+describe runs
+bad input
+```
+
+- **When and how often.** The argument runs at the callee's read, and not at all where no read is reached. It runs at
+  most once on a path: a second read, one in a loop among them, is **E3985**, so read it once into a copy,
+  `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read, and runs nothing until
+  that callee reads it. A default of a lazy parameter is lazy too.
+- **In the callee** the value is lent, as a `let` parameter's is.
+- **At the call** the argument only reads the caller's places. It moves and consumes none, passes none to a `mutates`
+  or `sets` parameter and calls no function value of the caller's that `mutates captures`, and no other argument, nor
+  the receiver, changes or takes what it reads (**E3983**). It holds no `try`, `await` or closure (**E3984**). Bind
+  such a value with `let` before the call.
+- **The function** is copied into each of its calls. So it is no function value, message of a service or target of
+  `async` (**E3986**), and no requirement of an interface or method that meets one (**E3988**), and it does not call
+  itself, directly or through other such functions (**E3987**). No `returns borrowed` result is lent from a lazy
+  parameter, and no `requires` line reads one (**E3986**).
+
+The [log library](STDLIB_REFERENCE.md#log) takes its message and its attributes this way.
 
 ### Function Types and Function Values
 
@@ -4089,7 +4125,8 @@ static the compiler provides such as `int.fromString` — is **E2078**, and assi
 is **E2013**; pass a closure that calls it, `apply(function(n) gives Ops.twice(n), x: 4)`. A call through a
 function value hands a promise argument over to the callee. A function type spells
 the conventions of its parameters (`function(mutates Row)`) and ends in `mutates captures` when its values may change
-what they captured.
+what they captured. A value of such a type moves and is never copied (**E3918**), and is called only through a place
+the caller may change, so a parameter that calls it is declared `mutates` (**E2013**).
 Function-type aliases are [brands](#generic-instance-and-function-type-aliases-are-brands).
 
 ### Closures
@@ -4148,7 +4185,8 @@ since the closure reads them when it is called. What a `mutates captures` closur
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
 a union payload, and passed to `async`. A plain function is a record that
-lives for the whole program. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure.
+lives for the whole program. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
+type that [`mutates captures`](#function-types-and-function-values).
 A module-level `let` may hold a function value: a function name or a closure that captures nothing.
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the
@@ -4254,19 +4292,18 @@ end 'main'
 | `mod` | remainder | integers |
 
 - Both operands have the same type. An unaliased integer mixed with a float is promoted to float; two
-  different typealiases are **E3005** until one side is cast (see
+  typealiases with no common ancestor are **E3005** until one side is cast (see
   [Arithmetic](#arithmetic)).
-- Integer arithmetic is 64-bit two's complement and **wraps** on overflow, except `+`, `-` and `*` over a
-  full-width unsigned alias, which are range-checked where they are computed (see
+- Integer arithmetic is 64-bit and never wraps: a result that can leave its range is checked (see
   [Range Checks](#range-checks)).
-- `+` is not defined on `String`; use interpolation or `append`.
+- `+` is not defined on `String`; use interpolation.
 - `bool` values do not take part in arithmetic (**E2004**).
 
 ### Division by Zero
 
-Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` whose divisor **might** be zero
-**throw** `ArithmeticError.divisionByZero`, so the failure is part of the type system and behaves identically on
-every target.
+Integer division by zero is not undefined behaviour and does not crash: an integer `/` or `mod` whose divisor
+**might** be zero **throws** `ArithmeticError.divisionByZero`, so the failure is part of the type system and
+behaves identically on every target.
 
 - **The divisor is provably non-zero** — a non-zero literal (`x / 4`), a value whose ranged type excludes 0,
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
@@ -4278,8 +4315,8 @@ every target.
   propagated from a function that `throws`), unless a [`try` block](#try-blocks) or a
   [`test` body](#uncaught-errors-in-tests) handles it. A bare divide anywhere else is **E3057**
   (`throwing division requires try`).
-- **The divisor is always zero** — a literal `0`, `0.0`, a constant bound to one, or a conditional whose branches all are — is **E3103**
-  (`division by zero: the divisor of '/' is always 0`).
+- **The divisor is always zero** — a literal `0`, a constant bound to it, or a conditional whose branches all are
+  — is **E3103** (`division by zero: the divisor of '/' is always 0`).
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -4322,8 +4359,8 @@ end 'handle'
 
 - **`try` covers the whole expression it is written on.** `try 10 + a / b otherwise 0` covers the division and
   the addition, which both fail with `ArithmeticError`, so one handler answers both.
-- **Float division** throws on a zero divisor too, including `-0.0`. `inf` and `NaN` produced any other way
-  are ordinary IEEE values. There is no float `mod`.
+- **Float division** never fails: it follows IEEE 754, so `1.0 / 0.0` is `inf` and `0.0 / 0.0` is `nan`, and
+  a `try` on it is **E3944**. There is no float `mod`.
 - `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with
   `overflow`, which the division's `try` handles, so `try (i64.min / -1) otherwise 77` gives 77.
 
@@ -4717,6 +4754,9 @@ A function with a `returns` clause must return a value on every path; a path tha
 off, so a function whose `return`s are all inside such a loop is missing none. A function without `returns`
 uses a bare `return`, or none.
 
+A function whose every path ends in `panic`, `Process.exit` or a call of such a function never returns. A call of it
+ends its path, so no `return` is needed after it, and it may stand as an `otherwise` value.
+
 ### Variable Declaration and Assignment
 
 ```maxon
@@ -4730,6 +4770,10 @@ end 'main'
 
 Assigning to a `let` is **E2013**. Assigning a variable to itself (`x = x`, `p.x = p.x`) has no effect
 and is **E3067**. See [Variables](#variables) for the full rules.
+
+A `try` before a target covers the call that lends the place, as in `try items.get(i).weight = 0`, and passes its
+failure on before anything is written. Such a `try` takes no `otherwise`: a [`try` block](#try-blocks) handles the
+failure there.
 
 ### Tuple Assignment
 
@@ -4788,6 +4832,8 @@ end 'large'
 ```
 
 - The condition must be `bool`; there is no implicit truthiness.
+- `if <condition> then <statement>` is a one-line `if`, with no label, `end` or `else`. It takes no declaration
+  and no block, and is no `match` arm's action (**E2049**).
 - An empty block is **E3082**. A block holding only a comment is empty too, since a comment is not a
   statement. This applies to every `if`, `else`, `while`, `for` and `try … otherwise` block.
 
@@ -5724,7 +5770,7 @@ end 'failed'
   [Default Throws and Default Panic](#default-throws-and-default-panic)).
 - A promise from a throwing `async` call is awaited with `try await` (see
   [Concurrency](#throwing-async-functions)).
-- A division whose divisor might be zero throws `DivisionByZero` (see
+- An integer division whose divisor might be zero throws `ArithmeticError.divisionByZero` (see
   [Division by Zero](#division-by-zero)).
 - A function type cannot declare `throws`, so a throwing function cannot be used as a function value
   (**E3101**).
@@ -5738,7 +5784,7 @@ end 'failed'
 | `IterationError` | `exhausted`, `atStart` | iterators |
 | `StringError` | `notFound`, `invalidIndex` | `String` search and indexing |
 | `ParseError` | `invalidFormat` | `int.fromString`, `float.fromString`, `bool.fromString` |
-| `DivisionByZero` | `divisionByZero` | `/` and `mod` with a divisor that may be zero |
+| `ArithmeticError` | `divisionByZero`, `overflow`, `negativeShift` | arithmetic, a shift or a narrowing cast that can fail |
 | enum lookups | `noSuchCaseName`, `noSuchRawValue` | `fromName`, `fromRawValue` |
 
 The [standard library reference](STDLIB_REFERENCE.md) lists the error types of each module.
@@ -5964,6 +6010,9 @@ states another root (see [which project a path is in](CLI_REFERENCE.md#which-pro
 Each run draws a new hash seed, and the order in which a `Map` or a `Set` is walked follows it. A failed test names the
 `MAXON_HASH_SEED` and `MAXON_HASH_TIER` that its process ran under, and a report with a failure ends with a `rerun:`
 line that sets both and runs the same command again.
+
+A file of tests with a line `// runs: alone` runs after the others, one process at a time, and so does a
+`*.manual.maxtest` file (run with `--manual`) without a line `// runs: isolated`.
 
 A test that fails is the last that its process runs, and the tests after it run in a new one. So nothing that a failed
 test left in its process reaches another test, be it a pinned thread, a file lock, a listening socket, an environment
@@ -6234,10 +6283,10 @@ keyword.
 ### Bare Names and Ambiguity
 
 A directory declares each top-level name once, in one namespace for every kind — a `type`, `enum`, `union`,
-`interface`, `typealias`, top-level `let` or `var`, and `function` — whether the declaration is unmarked,
+`interface`, `typealias`, top-level `let` and `function` — whether the declaration is unmarked,
 `export` or `public`. A second declaration of the name in the same directory is
 **E3006**, in one file or across the files of the
-directory (`duplicate definition of 'Point' — already declared as `type Point``), and a typealias against a
+directory (``duplicate definition of 'Point' — already declared as `type Point` ``), and a typealias against a
 typealias is **E3061**. The declaration kept is the earlier one in a file, and across files the one in the
 file whose absolute path, with `/` separators, sorts first byte by byte; each other one is reported at its
 name. Directories are separate scopes, so a name two directories declare is two names. Locals and parameters
@@ -6349,8 +6398,8 @@ Maxon has three concurrency tools:
 - **`async` / `await`** start a **coroutine** on the current green thread. Coroutines overlap *waiting*, for a timer, a
   socket or a child process, without creating threads.
 - **`parallel`** is a loop whose iterations run at once on the processors, for work that only computes.
-- **`service`** declares state that handles one message at a time, on a green thread of its own, in parallel with
-  other services. `spawn` starts one, and other code talks to it through messages.
+- **`service`** declares state that handles one message at a time, in parallel with other services. `spawn` starts
+  one, and other code talks to it through messages.
 
 All three run on the runtime's scheduler, which maps green threads onto a pool of OS threads. There are no locks,
 atomics or shared mutable cells in user code. A value belongs to one thread at a time; it reaches another only as the
@@ -6639,9 +6688,29 @@ store into a promise field drops what the field held, so each needs promises who
 other promises is taken apart, and each promise awaited and its value ended. An array, a `List`, a `SlotMap` or a
 `Slots` of them is emptied in the same way and then ended with `dropEmpty()`. A `Map` takes only values that can be
 dropped (**E3017**). A promise leaves an array only by a call that removes it: `pop`,
-`remove(at)`, `swapRemove(at)` or `drain()`. A read such as `get(i)`, `first()` or the variable of a `for` lends the
-element, so awaiting it is **E3901**, whose message names those calls. `Slots with T`, a library collection, keeps
+`remove(at)`, `swapRemove(at)` or `drain()`. A read such as `get(i)` or `first()` lends the element, as the variable of a
+`for` does: an `await` of the read itself is **E3901**, and one of a name that holds what was lent, a `let` or the loop's
+variable, is **E3141**. Both messages name the calls that take a promise out. `Slots with T`, a library collection, keeps
 promises at stable indices and gives one back with `take(at)`.
+
+```maxon error
+typealias Tag = int(0 to 100)
+
+typealias TagPromises = Array with Promise with Tag
+
+function nap(tag Tag) returns Tag
+	return tag
+end 'nap'
+
+function main() returns ExitCode
+	var naps = TagPromises.create(0)
+	naps.push(async nap(1))
+	for p in naps 'each'
+		print("{await p}\n") // E3141: 'p' is or holds a promise the loop only lends
+	end 'each'
+	return 0
+end 'main'
+```
 
 ```maxon
 typealias Tag = int(0 to 100)
@@ -6857,15 +6926,15 @@ The checker proves the body safe from the borrow rules, with no run-time check:
 `@workers n`, on the line above the loop, caps how many of its chunks run at once, the caller's among them. `n` is a
 `WorkerCount`, a count from 1, which `Scheduler.processorCount()` returns, so `@workers Scheduler.processorCount()`
 needs no conversion. A loop of 0 or 1 indices, or one run with one processor, runs on the caller and allocates
-nothing. The first spelling, `parallel for`, is gone: `for` after `parallel` is a syntax error.
+nothing.
 
 ### Services — `spawn`
 
 A **service** is declared with `service`, which takes the body of a `type`: fields, static functions and methods.
 Its `export` and `public` instance methods are its **messages**. `spawn T.factory(args)` starts it: the static
-factory builds the state, and each message runs on the service's own green thread, one at a time, in the order the
-sends were made. The word after its name, `drains` or `discards`, says whether a stop runs the messages still queued
-or drops them ([Stopping a Service](#stopping-a-service)).
+factory builds the state, and the messages run one at a time, in the order the sends were made. A service holds a
+green thread only while one of its messages runs. The word after its name, `drains` or `discards`, says whether a stop
+runs the messages still queued or drops them ([Stopping a Service](#stopping-a-service)).
 
 ```maxon
 typealias Count = int(0 to 1000000)
@@ -7587,7 +7656,6 @@ end 'main'
 
 ### Shared State Without Locks
 
-Maxon has no lock, no `acquire` block, no program-wide registry (`default`, `Key.current()`) and no `SharedValue` cell.
 State that threads share lives in a service, and changing it is a message:
 
 - States that share an invariant are one service, whose message changes them together: a `Bank` that owns its
@@ -8300,7 +8368,8 @@ A closure moves a local it captures that owns its value (using the local afterwa
 parameter, `self`, a match binding or a loop variable; a scalar is copied. A closure that borrows does not escape:
 storing, returning or capturing it where it could outlive what it borrows is **E3925**. See [Closures](#closures).
 An `async` call lends its coroutine what it passes until the promise is awaited, rather than sharing it (see
-[Concurrency](#concurrency)).
+[Concurrency](#concurrency)). A value bound to its thread, a `MachinePin` and on Linux a `SampledProcess`, is
+captured by no closure and passed to no `async` call (**E3217**).
 
 ### Destructors
 
@@ -8483,7 +8552,9 @@ end 'main'
 
 A cursor, an iterator, a view of an array (`ArrayView with T`, an array's `slice`) and a view of a `String` (a slice,
 `trim()`) borrow what they were made from and own nothing. So does every record, union, tuple or collection that holds
-one. Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
+one. A view has fewer places to go: a view of an array is no union's payload and no type argument (**E3927**), and a
+view of a `String` is no field, tuple element or payload (**E3900**, **E3901**); `.clone()` it to keep it there.
+Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
 returned only where everything it borrows was lent by the caller. It does not borrow a temporary, is not captured by a
 closure that escapes, put in an interface value or used as a type argument (**E3927**). A cursor is the buffer and an
 index; nothing is counted. A union case with no payload holds no borrow, though another case of its union does.
@@ -8619,9 +8690,57 @@ and its reply moves back; a frozen value is shared. A reader that needs a settin
 takes changes by message. A `parallel` loop's iterations each change their own element (see
 [Concurrency](#concurrency)).
 
-Maxon's old shared-state forms are not in this compiler and will not return: there is no `acquire` and no cown, no
-`SharedValue`, no program-wide `default` registry, and no `isolated`, `immutable`, `modify`, `swap`/`merge` or
-`unique` (a type opts out of copying with `is noncopyable` and out of dropping with a destructor).
+### Tables
+
+`Table with (K, T)` is a grow-only array whose elements are named by keys of a type of their own, and
+`SideTable with (K, V)` holds one value for each key of a table. A key type is a typealias that implements the
+built-in `TableKey` over `int(0 to i64.max)` (any other range is **E3005**), and `push` gives the keys.
+
+```maxon
+typealias Score = int(0 to 100)
+
+typealias PlayerKey = int(0 to i64.max) implements TableKey
+
+typealias Scores = Table with (PlayerKey, Score)
+
+function main() returns ExitCode
+	var home = Scores.create()
+	var away = Scores.create()
+	let ada = home.push(90)
+	_ = away.push(70)
+	_ = away.push(60)
+	let cy = away.push(50)
+	// print("{home.get(cy)}\n") // E3057: 'home.get(cy)' needs 'cy' to be a key of 'home'
+	print("{home.get(ada)} {away.get(cy)}\n")
+	let key = try home.check(cy) otherwise 'absent'
+		print("home has no key {cy}\n")
+		return 0
+	end 'absent'
+	print("{home.get(key)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+90 50
+home has no key 2
+```
+
+- **Which table a key belongs to.** A key type keeps the keys of one kind of table apart from another's, and two
+  tables may take one key type. So the compiler proves at each `get` and `set` that the key is one of that table's.
+  The call tests nothing at run time and needs no `try`; a key that the compiler cannot prove is **E3057**.
+- **What is proven.** A key is known where the table's `push` gave it, where a `for` over its `keys()` walks it,
+  after `try table.check(key)` whose failure leaves, in a function whose parameters hold one table of its type (a
+  [precondition](#preconditions) that every call proves), and where it is read out of the table's owner.
+- **The owner.** A record that takes no type parameter owns the table of its `Table` field, at most one table of each
+  key type (**E3005**). Every key, `Option` of a key and `KeyRange` of that
+  type that the record holds is a key of its table, proven where it is stored and known where it is read.
+- **Removal.** Nothing removes an element, so a key stays a key of its table while the table lives. Replacing the
+  table whole ends its keys. Where entries come and go, use a [`SlotMap`](STDLIB_REFERENCE.md#slotmap), whose
+  `remove` leaves every key of the entry stale.
+
+[`Table`](STDLIB_REFERENCE.md#table) in the library reference has the methods, and
+[which keys are known](STDLIB_REFERENCE.md#which-keys-are-known) in full.
 
 ### Ownership Errors
 
@@ -8665,7 +8784,7 @@ stepped by one atomic add.
 | Iterator invalidation | A loop or a lend holds its source; changing it meanwhile is **E3186** |
 | Aliased writes, data races | No two names reach one place (**E3186**); mutable state shared by threads lives in a service |
 | Out-of-range access | A compile error unless the range analysis proves the index inside, or a `try` handles the failure |
-| Integer overflow, division by zero | A compile error unless proved impossible or handled with `try` (**E3057**); signed arithmetic never wraps |
+| Integer overflow, integer division by zero | A compile error unless proved impossible or handled with `try` (**E3057**); arithmetic never wraps |
 | Raw memory | Reachable only from the library tier (**E3185**) |
 | Forged values | No integer-to-enum or integer-to-union cast (**E3009**) |
 | Null | There is none: every variable, field and element holds a value |
@@ -8687,7 +8806,7 @@ stepped by one atomic add.
 - **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
   the function's frame and allocates nothing.
 
-Where a value lies is the compiler's choice; there is no attribute that forces it (maxon's `@heap` is not taken).
+Where a value lies is the compiler's choice; there is no attribute that forces it.
 
 ### Scope Cleanup
 
@@ -8769,8 +8888,6 @@ calling green thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees(
 keeps in place, so allocation counts are not something a program may rely on across compilers. Within one compiler they
 are a function of the program's requests: a buffer that grows counts one allocation of its new size and one free of the
 box it leaves, whether the heap grows it in place or moves it.
-
-maxon's slab and census figures (`slab()`, `census(mode)`) have no counterpart.
 
 ### Leaks
 
@@ -9186,9 +9303,9 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 | Event | Behavior |
 |-------|----------|
 | `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **2** |
-| a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
+| a recursion that outgrows its thread's stack | a panic: `stack overflow` |
 | an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
-| division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
+| integer division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
 | a second green thread calling `Scheduler.quiesce()` while another is waiting in it | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` and exit code **2** |
 | a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **2** |
 | deadlock | `fatal error: all green threads are asleep - deadlock!`, a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`), and exit code **2** |
@@ -9248,9 +9365,9 @@ These rules cover the mistakes code generators make most often when writing Maxo
 10. **Match exhaustively.** Name every enum or union case; put several on one arm with `or`, one per line;
     use `default panic("…")` or `default throws` instead of a plain `default`.
 
-11. **Cast between typealiases explicitly.** Two different aliases never mix; write `value as Target`.
+11. **Cast between typealiases explicitly.** Aliases with no common ancestor never mix; write `value as Target`.
 
-12. **Use `clone()` for an independent copy.** Assigning a record shares it.
+12. **Use `clone()` for an independent copy.** Assigning a record moves it.
 
 13. **Keep tests in `*.maxtest` files.** A test body calls assertions without `try`:
 

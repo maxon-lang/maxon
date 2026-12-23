@@ -488,7 +488,8 @@ A closure moves a local it captures that owns its value (using the local afterwa
 parameter, `self`, a match binding or a loop variable; a scalar is copied. A closure that borrows does not escape:
 storing, returning or capturing it where it could outlive what it borrows is **E3925**. See [Closures](/docs/language/functions/#closures).
 An `async` call lends its coroutine what it passes until the promise is awaited, rather than sharing it (see
-[Concurrency](/docs/language/async/)).
+[Concurrency](/docs/language/async/)). A value bound to its thread, a `MachinePin` and on Linux a `SampledProcess`, is
+captured by no closure and passed to no `async` call (**E3217**).
 
 ## Destructors
 
@@ -671,7 +672,9 @@ end 'main'
 
 A cursor, an iterator, a view of an array (`ArrayView with T`, an array's `slice`) and a view of a `String` (a slice,
 `trim()`) borrow what they were made from and own nothing. So does every record, union, tuple or collection that holds
-one. Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
+one. A view has fewer places to go: a view of an array is no union's payload and no type argument (**E3927**), and a
+view of a `String` is no field, tuple element or payload (**E3900**, **E3901**); `.clone()` it to keep it there.
+Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
 returned only where everything it borrows was lent by the caller. It does not borrow a temporary, is not captured by a
 closure that escapes, put in an interface value or used as a type argument (**E3927**). A cursor is the buffer and an
 index; nothing is counted. A union case with no payload holds no borrow, though another case of its union does.
@@ -807,9 +810,57 @@ and its reply moves back; a frozen value is shared. A reader that needs a settin
 takes changes by message. A `parallel` loop's iterations each change their own element (see
 [Concurrency](/docs/language/async/)).
 
-Maxon's old shared-state forms are not in this compiler and will not return: there is no `acquire` and no cown, no
-`SharedValue`, no program-wide `default` registry, and no `isolated`, `immutable`, `modify`, `swap`/`merge` or
-`unique` (a type opts out of copying with `is noncopyable` and out of dropping with a destructor).
+## Tables
+
+`Table with (K, T)` is a grow-only array whose elements are named by keys of a type of their own, and
+`SideTable with (K, V)` holds one value for each key of a table. A key type is a typealias that implements the
+built-in `TableKey` over `int(0 to i64.max)` (any other range is **E3005**), and `push` gives the keys.
+
+```maxon
+typealias Score = int(0 to 100)
+
+typealias PlayerKey = int(0 to i64.max) implements TableKey
+
+typealias Scores = Table with (PlayerKey, Score)
+
+function main() returns ExitCode
+	var home = Scores.create()
+	var away = Scores.create()
+	let ada = home.push(90)
+	_ = away.push(70)
+	_ = away.push(60)
+	let cy = away.push(50)
+	// print("{home.get(cy)}\n") // E3057: 'home.get(cy)' needs 'cy' to be a key of 'home'
+	print("{home.get(ada)} {away.get(cy)}\n")
+	let key = try home.check(cy) otherwise 'absent'
+		print("home has no key {cy}\n")
+		return 0
+	end 'absent'
+	print("{home.get(key)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+90 50
+home has no key 2
+```
+
+- **Which table a key belongs to.** A key type keeps the keys of one kind of table apart from another's, and two
+  tables may take one key type. So the compiler proves at each `get` and `set` that the key is one of that table's.
+  The call tests nothing at run time and needs no `try`; a key that the compiler cannot prove is **E3057**.
+- **What is proven.** A key is known where the table's `push` gave it, where a `for` over its `keys()` walks it,
+  after `try table.check(key)` whose failure leaves, in a function whose parameters hold one table of its type (a
+  [precondition](/docs/language/functions/#preconditions) that every call proves), and where it is read out of the table's owner.
+- **The owner.** A record that takes no type parameter owns the table of its `Table` field, at most one table of each
+  key type (**E3005**). Every key, `Option` of a key and `KeyRange` of that
+  type that the record holds is a key of its table, proven where it is stored and known where it is read.
+- **Removal.** Nothing removes an element, so a key stays a key of its table while the table lives. Replacing the
+  table whole ends its keys. Where entries come and go, use a [`SlotMap`](/docs/stdlib/collections/#slotmap), whose
+  `remove` leaves every key of the entry stale.
+
+[`Table`](/docs/stdlib/collections/#table) in the library reference has the methods, and
+[which keys are known](/docs/stdlib/collections/#which-keys-are-known) in full.
 
 ## Ownership Errors
 

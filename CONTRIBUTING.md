@@ -110,8 +110,8 @@ maxon run build                             # builds maxon-bin/.maxon/maxon (max
 ```
 
 The installed `maxon` compiles none of the tree. `maxon run build` (the root's `maxon.maxtasks`) starts the repository's launcher,
-`tools\gate.ps1 build` on Windows (Windows PowerShell, by its path under the Windows directory) and `tools/gate.sh build` on Linux
-and macOS, which downloads the pinned seed from its public release and builds the compiler through it. The task shows the
+`tools\gate.ps1 build --local` on Windows (Windows PowerShell, by its path under the Windows directory) and `tools/gate.sh build --local`
+on Linux and macOS, which in a fresh clone downloads the pinned seed from its public release and builds the compiler through it. The task shows the
 launcher's output as it runs and exits with its code. Beyond the release and the clone it needs only the system's own tools:
 Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git
 Bash. The seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS.
@@ -123,7 +123,7 @@ Once a compiler is built there, `maxon run build` has it build the next one wher
 For the gate's other commands and the repository's scripts:
 
 - Git (on Windows, **Git for Windows**, which includes Git Bash)
-- Node.js 20+, only if you are building the VS Code extension, and for the gate's step `driver tasks`, which packages and
+- Node.js 22+, only if you are building the VS Code extension, and for the gate's step `driver tasks`, which packages and
   installs it
 - Node.js 22.12+, only if you are building the website (`website/` — Astro 7's minimum)
 - OpenSSL 1.1.1 or later, for the suite's `specs/tls-interop.md` cases, which handshake with a live
@@ -191,10 +191,10 @@ compiler is built and gated, and [docs/RELEASING.md](docs/RELEASING.md) for how 
 ### Landing a change
 
 A change reaches `main` with `.\tools\gate.ps1 land` (`./tools/gate.sh land`), run in the worktree of your branch with the work committed.
-It runs the focused gate on the branch (the compiler through C1, the chain, the layout and the change's own cases), rebases onto
-`origin/main`, runs the focused gate again on the rebased tip when `main` gained more than rows of the self compile times, and
-pushes fast-forward only: origin refuses the push when `main` moved, which is what makes agents on several machines land one
-at a time, and the next round rebases over the new `main`. Never push to `main` around it; the procedure is `.claude/skills/land`. CI runs the full gate on every push,
+It rebases the branch onto `origin/main`, runs the focused gate on the rebased branch (the compiler through C1, the layout, the
+change's own cases and the steps the changed paths call for) and pushes fast-forward only: origin refuses the push when `main`
+moved, which is what makes agents on several machines land one at a time, and the next round rebases over the new `main` and
+runs the focused gate again when `main` gained more than rows of the self compile times. Never push to `main` around it; the procedure is `.claude/skills/land`. CI runs the full gate on every push,
 and a break that only it shows is fixed forward.
 
 ## Tests

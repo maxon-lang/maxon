@@ -47,7 +47,7 @@ match the release's `SHA256SUMS`.
 
 The seed is renewed only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature the seed does not compile
 or a library API its release's library does not have (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written
-without using it, then renew, and commit the new pin on its own. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
+without using it, then renew, and commit the new pin as that section says. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
 publish in one command, the same four steps with the same arguments, each needing an authenticated `gh`:
 
 1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1 against its release's library,

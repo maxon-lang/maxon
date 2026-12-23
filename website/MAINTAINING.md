@@ -130,6 +130,7 @@ build. Run `node website/scripts/sync-docs.mjs` and commit the regenerated pages
 - in `RELEASE_NOTES.md`, a `## ` heading that is neither `## Unreleased` nor `## X.Y.Z — YYYY-MM-DD`,
   sections out of newest-first order, a `### ` heading other than Breaking changes, Added, Changed, Fixed
   or Removed, and a breaking change that is not a `- ` bullet followed by an indented `Fix:` line;
+- a backtick in `docs/**/*.md` that no other of its paragraph, list item or table row closes;
 - a backticked repository path in `docs/**/*.md` (outside fenced code blocks and the append-only historical
   log `docs/optimization-log.md`) or in `maxon-bin/diag/messages.tsv`
   that is not a tracked path in the repository (`git ls-files`, case-sensitive; a directory counts if a

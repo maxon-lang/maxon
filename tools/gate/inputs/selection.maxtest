@@ -44,3 +44,39 @@ end 'topic sampling is stable across enumeration order and includes the other pr
 function candidateNamed(name String) returns Option with Program
 	return Option.some(Program.make(name.clone(), files: splitter.single("// {name}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"), run: true, args: StringArray.create(0)))
 end 'candidateNamed'
+
+// documentNames are the names that the comparison gives the programs of a document of the text.
+function documentNames(text String) returns String
+	let root = try sys.scratchDirectory("compare-documents-") otherwise panic("no scratch directory")
+	let directory = FilePath.joinedSpelling(root, name: docsRoot)
+	let document = FilePath.joinedSpelling(directory, name: "doc.md")
+	try sys.makeDirectories(directory) otherwise panic("cannot make {directory}")
+	try sys.writeText(document, text: text) otherwise panic("cannot write {document}")
+	var pool = Pool.make(docsRoot, seen: Names.create())
+	try collect(root, pool: pool) otherwise panic("the document was not collected")
+	sys.removeTree(root)
+	var names = StringArray.create(0)
+	for item in pool.eligible 'programs'
+		names.push(item.program.name.clone())
+	end 'programs'
+	return names.joined(separator: " ")
+end 'documentNames'
+
+// blockPrinting is a program that prints the word, as a block of a document.
+function blockPrinting(word String) returns String
+	return "```maxon\nfunction main() returns ExitCode\n\tprint(\"{word}\")\n\treturn 0\nend 'main'\n```\n"
+end 'blockPrinting'
+
+test 'a program of a document keeps its name when the document changes above its heading or beside it'
+	let section = "## Generic typealiases\n\n{blockPrinting("one")}\n{blockPrinting("two")}"
+	let before = documentNames("# Doc\n\n{section}")
+	if before != "docs/doc.md#generic-typealiases/1 docs/doc.md#generic-typealiases/2" then panic("the names are {before}")
+	let after = documentNames("# Doc\n\nA new paragraph.\n\n## Another, with `code`: (sic)\n\n{blockPrinting("three")}\n{section.replace("## Generic typealiases\n\n", with: "## Generic typealiases\n\nA paragraph.\n\n")}")
+	if after != "docs/doc.md#another-with-code-sic/1 {before}" then panic("the names are {after}")
+end 'a program of a document keeps its name when the document changes above its heading or beside it'
+
+test 'a heading that a document repeats is named by the headings above it'
+	let text = "# Doc\n\n{blockPrinting("zero")}\n## Arrays\n\n### Example\n\n{blockPrinting("one")}\n## Maps\n\n### Example\n\n{blockPrinting("two")}\n```text\n## not a heading\n```\n\n{blockPrinting("three")}"
+	let names = documentNames(text)
+	if names != "docs/doc.md#doc/1 docs/doc.md#doc/arrays/example/1 docs/doc.md#doc/maps/example/1 docs/doc.md#doc/maps/example/2" then panic("the names are {names}")
+end 'a heading that a document repeats is named by the headings above it'

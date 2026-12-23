@@ -77,19 +77,18 @@ end 'main'
 | `mod` | remainder | integers |
 
 - Both operands have the same type. An unaliased integer mixed with a float is promoted to float; two
-  different typealiases are **E3005** until one side is cast (see
+  typealiases with no common ancestor are **E3005** until one side is cast (see
   [Arithmetic](/docs/language/ranged-typealiases/#arithmetic)).
-- Integer arithmetic is 64-bit two's complement and **wraps** on overflow, except `+`, `-` and `*` over a
-  full-width unsigned alias, which are range-checked where they are computed (see
+- Integer arithmetic is 64-bit and never wraps: a result that can leave its range is checked (see
   [Range Checks](/docs/language/ranged-typealiases/#range-checks)).
-- `+` is not defined on `String`; use interpolation or `append`.
+- `+` is not defined on `String`; use interpolation.
 - `bool` values do not take part in arithmetic (**E2004**).
 
 ## Division by Zero
 
-Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` whose divisor **might** be zero
-**throw** `ArithmeticError.divisionByZero`, so the failure is part of the type system and behaves identically on
-every target.
+Integer division by zero is not undefined behaviour and does not crash: an integer `/` or `mod` whose divisor
+**might** be zero **throws** `ArithmeticError.divisionByZero`, so the failure is part of the type system and
+behaves identically on every target.
 
 - **The divisor is provably non-zero** — a non-zero literal (`x / 4`), a value whose ranged type excludes 0,
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
@@ -101,8 +100,8 @@ every target.
   propagated from a function that `throws`), unless a [`try` block](/docs/language/error-handling/#try-blocks) or a
   [`test` body](/docs/language/testing/#uncaught-errors-in-tests) handles it. A bare divide anywhere else is **E3057**
   (`throwing division requires try`).
-- **The divisor is always zero** — a literal `0`, `0.0`, a constant bound to one, or a conditional whose branches all are — is **E3103**
-  (`division by zero: the divisor of '/' is always 0`).
+- **The divisor is always zero** — a literal `0`, a constant bound to it, or a conditional whose branches all are
+  — is **E3103** (`division by zero: the divisor of '/' is always 0`).
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -138,8 +137,8 @@ end 'handle'
 
 - **`try` covers the whole expression it is written on.** `try 10 + a / b otherwise 0` covers the division and
   the addition, which both fail with `ArithmeticError`, so one handler answers both.
-- **Float division** throws on a zero divisor too, including `-0.0`. `inf` and `NaN` produced any other way
-  are ordinary IEEE values. There is no float `mod`.
+- **Float division** never fails: it follows IEEE 754, so `1.0 / 0.0` is `inf` and `0.0 / 0.0` is `nan`, and
+  a `try` on it is **E3944**. There is no float `mod`.
 - `i64.min mod -1` is `0` on every target. `i64.min / -1` has no representable quotient: it fails with
   `overflow`, which the division's `try` handles, so `try (i64.min / -1) otherwise 77` gives 77.
 

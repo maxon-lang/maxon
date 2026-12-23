@@ -10,7 +10,10 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
   file of your project, or in the standard library, opens that file, and hovering one renders its
   declaration as written, the comment above it and what the compiler made of it (a variable's type, a
   parameter's convention). A member resolves on the type of its receiver, as the compiler typed it.
-  **Completion** after a `.` offers the members of the receiver that the file may name.
+  **Completion** after a `.` offers the members of the receiver that the file may name. Hover also says that a value read
+  there was moved or lent, and at which line, and why a function may wait.
+- **Across the program**: rename, find all references, find implementations, the call hierarchy and a search of the
+  workspace's symbols.
 - **Which project a file is in**: the outermost directory above the file, searched up to the workspace
   folder that contains it, that holds a `.maxproj` file, or the source tier of a Maxon checkout (such as `stdlib/` or
   `runtime/`) that holds it. In a trusted workspace a `.maxproj` that declares targets is run, as `maxon test` runs it, and
@@ -18,7 +21,7 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
   buffer among them, is a program of its own, checked with the standard library. In a multi-root window
   every folder caps the search for its own files, and a folder added to the window does so at once.
 - **Diagnostics that know about your other files**: a project is checked as a whole with your unsaved
-  text, and each file shows what `maxon check` reports on it. Typing stops the check that is running and
+  text, and each file shows what `maxon lint` reports on it. Typing stops the check that is running and
   checks again from the text as it is. Each project check writes an outcome line to the
   **Maxon Language Server** output channel.
 - **Quick fixes**: a diagnostic that names a fix carries a lightbulb that applies it to the unsaved
@@ -32,6 +35,9 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
 - **Compiler Explorer**: View the Target IR the compiler lowers a program to
 - **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`, with a **Debug** profile (**Debug Test**) that debugs a selected test through `maxon dap`'s `test` target and reports its compiler verdict. A listing still running after 180 s is ended, and its folder shows why. A run has no bound unless you set `maxon.testExplorer.runDeadlineSeconds` (whole seconds, at least 1): past it, the compiler is asked for the dump of its runtime's state, then ended by the close of its standard input, which has it end every program it runs and exit (one that has not exited 6 s later is killed), and each test of the run shows the dump
 - **Debugging**: Launch a `.maxon` file, project directory or debug-info executable through `maxon dap` using the compiler `maxon/compiler` names, with source and conditional breakpoints, function breakpoints, green-thread call stacks, Variables, Watch, hover, Debug Console, stepping and pause. Debugging runs only where `maxon debug` runs (x64 Windows, x64 and arm64 Linux and arm64 macOS); on other hosts, launch is refused with `maxon debug`'s message.
+  A `launch.json` configuration of type `maxon` takes `program` (a `.maxon` file, a project directory or an executable built with
+  debug info), `args`, `env`, `cwd`, `stopOnEntry`, `trace` (for the Debug Console's `trace` command), `stopTimeoutSeconds` and
+  `maxProcs`.
 
 The language and debugging features come from the Maxon compiler itself, which serves the Language Server
 Protocol (`maxon lsp`) and the Debug Adapter Protocol (`maxon dap`). This extension is its client.
@@ -193,6 +199,8 @@ The Compiler Explorer panel shows the Target IR the compiler lowers a program to
 
 1. Open the Command Palette (**Ctrl+Shift+P** / **Cmd+Shift+P**)
 2. Run **Maxon: Open Compiler Explorer**
+
+The panel is the view under the **Maxon** icon of the activity bar, which opens it too.
 
 ### Using the Panel
 

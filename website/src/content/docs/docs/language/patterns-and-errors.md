@@ -263,9 +263,9 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 | Event | Behavior |
 |-------|----------|
 | `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **2** |
-| a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
+| a recursion that outgrows its thread's stack | a panic: `stack overflow` |
 | an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
-| division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
+| integer division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
 | a second green thread calling `Scheduler.quiesce()` while another is waiting in it | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` and exit code **2** |
 | a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **2** |
 | deadlock | `fatal error: all green threads are asleep - deadlock!`, a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`), and exit code **2** |
@@ -314,9 +314,9 @@ These rules cover the mistakes code generators make most often when writing Maxo
 10. **Match exhaustively.** Name every enum or union case; put several on one arm with `or`, one per line;
     use `default panic("…")` or `default throws` instead of a plain `default`.
 
-11. **Cast between typealiases explicitly.** Two different aliases never mix; write `value as Target`.
+11. **Cast between typealiases explicitly.** Aliases with no common ancestor never mix; write `value as Target`.
 
-12. **Use `clone()` for an independent copy.** Assigning a record shares it.
+12. **Use `clone()` for an independent copy.** Assigning a record moves it.
 
 13. **Keep tests in `*.maxtest` files.** A test body calls assertions without `try`:
 

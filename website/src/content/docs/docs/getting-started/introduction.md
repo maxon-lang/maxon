@@ -27,7 +27,7 @@ Three things follow from the philosophy:
 - **It breaks compatibility to get better.** A language that refuses breaking changes cannot
   improve, and an agent can fix what a release breaks. Every breaking change ships with its fix
   in the [release notes](/docs/release-notes/), and the first build of a project with a new
-  release lists the ones that apply to it.
+  release lists every breaking change since the release that last built it.
 
 ## What that buys you
 
@@ -36,13 +36,21 @@ The features that make Maxon legible to a model also make it quick to check by h
 - **No null.** Fallible reads use `try … otherwise`, so there is no value you can forget to
   check.
 - **Ranged type aliases.** `typealias Port = int(0 to 65535)` pushes a real bound into the
-  type. A constant out of range is a compile error; a value computed at run time is checked, and
-  an out-of-range one stops the program with a panic instead of wrapping around.
+  type. A constant out of range is a compile error, and so is a value computed at run time that is
+  not proven in range, until a `try` handles the failure.
 - **Explicit block labels.** `while … 'iterate' … end 'iterate'` makes structure unambiguous —
   no counting braces to find where a block ends.
-- **No silent failures and no implicit coercions.** Code says what it does.
+- **No silent failures.** Code says what it does: a conversion between types is written, except in
+  [a few places](/docs/language/types/#implicit-conversions) such as a number-backed enum case used
+  as its number.
 - **Structured diagnostics.** Errors carry stable codes — the exact signal an agent uses to
   read a failure and self-correct.
+
+Each value has one owner, checked at compile time, and is freed where the owner ends, with no
+garbage collector: see [Ownership and borrowing](/docs/language/ownership-and-borrowing/). To use the
+processors, write a [`parallel` loop](/docs/language/async/#the-parallel-loop--parallel), or declare a
+[`service`](/docs/language/async/#services--spawn), which handles one message at a time, each on a
+green thread. A data race is a compile error.
 
 ## A first taste
 
@@ -63,5 +71,5 @@ Every program has a `main()` that returns an `ExitCode`. String interpolation us
 
 - [Installation](/docs/getting-started/installation/) — install Maxon with one command.
 - [Your first program](/docs/getting-started/first-program/) — a guided walk-through.
-- [A tour: building sort](/docs/getting-started/tour/) — a whole real program, read end to end.
+- [A tour: building wc](/docs/getting-started/tour/) — a whole real program, read end to end.
 - [Language Reference](/docs/language/overview/) — the complete language.

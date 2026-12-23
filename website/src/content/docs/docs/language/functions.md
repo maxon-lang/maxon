@@ -303,8 +303,9 @@ end 'main'
 
 - `consumes n T` takes ownership: the caller's value moves in, and the callee may move it on (store it, return it).
 - `sets n T` is initialised by the callee.
-- A message parameter and a factory parameter take no marker: a message hands its arguments to another green thread
-  and a `spawn` hands the factory's arguments to the service, which owns them.
+- `lazy n T` runs the caller's argument only where the callee reads it (see [Lazy Parameters](#lazy-parameters)).
+- A parameter of a message or a factory is `let` or `consumes`, and its argument moves into the service either way;
+  `mutates` and `sets` are **E3217** (see [What Crosses a Message](/docs/language/async/#what-crosses-a-message)).
 - Passing a `var` lets the callee's writes propagate. Any place you could assign to at that point may be passed: a
   local `var`, a field of a `var` (`p.x`), a field of the receiver (`count` or `self.count`), and a chain of them.
   A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first.
@@ -314,6 +315,52 @@ end 'main'
   variable at a `mutates Wide` parameter is **E3005**, because the callee may write any `Wide` there.
 - Two arguments of one call never reach one place, and a place a call changes is not read by another operand of the
   same statement (**E3186**).
+
+## Lazy Parameters
+
+`lazy` before a parameter's name, where a convention would stand, makes the parameter **lazy**: the argument is an
+expression of the caller that runs only where the function reads the parameter. A message that nothing prints is
+never built:
+
+```maxon
+function report(failed bool, lazy message String)
+	if failed 'failed'
+		print("{message}\n")
+	end 'failed'
+end 'report'
+
+function describe() returns String
+	print("describe runs\n")
+	return "bad input"
+end 'describe'
+
+function main() returns ExitCode
+	report(false, message: describe())
+	report(true, message: describe())
+	return 0
+end 'main'
+```
+
+```stdout
+describe runs
+bad input
+```
+
+- **When and how often.** The argument runs at the callee's read, and not at all where no read is reached. It runs at
+  most once on a path: a second read, one in a loop among them, is **E3985**, so read it once into a copy,
+  `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read, and runs nothing until
+  that callee reads it. A default of a lazy parameter is lazy too.
+- **In the callee** the value is lent, as a `let` parameter's is.
+- **At the call** the argument only reads the caller's places. It moves and consumes none, passes none to a `mutates`
+  or `sets` parameter and calls no function value of the caller's that `mutates captures`, and no other argument, nor
+  the receiver, changes or takes what it reads (**E3983**). It holds no `try`, `await` or closure (**E3984**). Bind
+  such a value with `let` before the call.
+- **The function** is copied into each of its calls. So it is no function value, message of a service or target of
+  `async` (**E3986**), and no requirement of an interface or method that meets one (**E3988**), and it does not call
+  itself, directly or through other such functions (**E3987**). No `returns borrowed` result is lent from a lazy
+  parameter, and no `requires` line reads one (**E3986**).
+
+The [log library](/docs/stdlib/io/#log) takes its message and its attributes this way.
 
 ## Function Types and Function Values
 
@@ -361,7 +408,8 @@ static the compiler provides such as `int.fromString` — is **E2078**, and assi
 is **E2013**; pass a closure that calls it, `apply(function(n) gives Ops.twice(n), x: 4)`. A call through a
 function value hands a promise argument over to the callee. A function type spells
 the conventions of its parameters (`function(mutates Row)`) and ends in `mutates captures` when its values may change
-what they captured.
+what they captured. A value of such a type moves and is never copied (**E3918**), and is called only through a place
+the caller may change, so a parameter that calls it is declared `mutates` (**E2013**).
 Function-type aliases are [brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
 
 ## Closures
@@ -420,7 +468,8 @@ since the closure reads them when it is called. What a `mutates captures` closur
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
 a union payload, and passed to `async`. A plain function is a record that
-lives for the whole program. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure.
+lives for the whole program. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
+type that [`mutates captures`](#function-types-and-function-values).
 A module-level `let` may hold a function value: a function name or a closure that captures nothing.
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the

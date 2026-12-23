@@ -11,8 +11,8 @@ Maxon has three concurrency tools:
 - **`async` / `await`** start a **coroutine** on the current green thread. Coroutines overlap *waiting*, for a timer, a
   socket or a child process, without creating threads.
 - **`parallel`** is a loop whose iterations run at once on the processors, for work that only computes.
-- **`service`** declares state that handles one message at a time, on a green thread of its own, in parallel with
-  other services. `spawn` starts one, and other code talks to it through messages.
+- **`service`** declares state that handles one message at a time, in parallel with other services. `spawn` starts
+  one, and other code talks to it through messages.
 
 All three run on the runtime's scheduler, which maps green threads onto a pool of OS threads. There are no locks,
 atomics or shared mutable cells in user code. A value belongs to one thread at a time; it reaches another only as the
@@ -301,9 +301,29 @@ store into a promise field drops what the field held, so each needs promises who
 other promises is taken apart, and each promise awaited and its value ended. An array, a `List`, a `SlotMap` or a
 `Slots` of them is emptied in the same way and then ended with `dropEmpty()`. A `Map` takes only values that can be
 dropped (**E3017**). A promise leaves an array only by a call that removes it: `pop`,
-`remove(at)`, `swapRemove(at)` or `drain()`. A read such as `get(i)`, `first()` or the variable of a `for` lends the
-element, so awaiting it is **E3901**, whose message names those calls. `Slots with T`, a library collection, keeps
+`remove(at)`, `swapRemove(at)` or `drain()`. A read such as `get(i)` or `first()` lends the element, as the variable of a
+`for` does: an `await` of the read itself is **E3901**, and one of a name that holds what was lent, a `let` or the loop's
+variable, is **E3141**. Both messages name the calls that take a promise out. `Slots with T`, a library collection, keeps
 promises at stable indices and gives one back with `take(at)`.
+
+```maxon error
+typealias Tag = int(0 to 100)
+
+typealias TagPromises = Array with Promise with Tag
+
+function nap(tag Tag) returns Tag
+	return tag
+end 'nap'
+
+function main() returns ExitCode
+	var naps = TagPromises.create(0)
+	naps.push(async nap(1))
+	for p in naps 'each'
+		print("{await p}\n") // E3141: 'p' is or holds a promise the loop only lends
+	end 'each'
+	return 0
+end 'main'
+```
 
 ```maxon
 typealias Tag = int(0 to 100)
@@ -519,15 +539,15 @@ The checker proves the body safe from the borrow rules, with no run-time check:
 `@workers n`, on the line above the loop, caps how many of its chunks run at once, the caller's among them. `n` is a
 `WorkerCount`, a count from 1, which `Scheduler.processorCount()` returns, so `@workers Scheduler.processorCount()`
 needs no conversion. A loop of 0 or 1 indices, or one run with one processor, runs on the caller and allocates
-nothing. The first spelling, `parallel for`, is gone: `for` after `parallel` is a syntax error.
+nothing.
 
 ## Services — `spawn`
 
 A **service** is declared with `service`, which takes the body of a `type`: fields, static functions and methods.
 Its `export` and `public` instance methods are its **messages**. `spawn T.factory(args)` starts it: the static
-factory builds the state, and each message runs on the service's own green thread, one at a time, in the order the
-sends were made. The word after its name, `drains` or `discards`, says whether a stop runs the messages still queued
-or drops them ([Stopping a Service](#stopping-a-service)).
+factory builds the state, and the messages run one at a time, in the order the sends were made. A service holds a
+green thread only while one of its messages runs. The word after its name, `drains` or `discards`, says whether a stop
+runs the messages still queued or drops them ([Stopping a Service](#stopping-a-service)).
 
 ```maxon
 typealias Count = int(0 to 1000000)
@@ -1236,7 +1256,6 @@ end 'main'
 
 ## Shared State Without Locks
 
-Maxon has no lock, no `acquire` block, no program-wide registry (`default`, `Key.current()`) and no `SharedValue` cell.
 State that threads share lives in a service, and changing it is a message:
 
 - States that share an invariant are one service, whose message changes them together: a `Bank` that owns its

@@ -1,0 +1,107 @@
+// The name of a program of a document, `docs/x.md#the-heading/2`: the document, the heading above the block and the block's
+// place among those under that heading, which the comparison's table of known differences keys its rows by, so that an edit
+// under another heading moves no name. A heading whose slug the document repeats is named by the slugs from the outermost
+// heading down to it.
+
+let headingByte = 35 as Byte
+
+let spaceByte = 32 as Byte
+
+let deepestHeading = 6
+
+// Heading is a heading of a document: its line, its level, its slug and the slugs from the outermost down to it.
+type Heading
+	var line as Count
+	var level as Count
+	var slug as String
+	var path as String
+
+	static function make(line Count, level Count, slug String, path String) returns Heading
+		return Heading{line: line, level: level, slug: slug.clone(), path: path.clone()}
+	end 'make'
+end 'Heading'
+
+typealias Headings = Array with Heading
+
+// slugOf is the heading's text as GitHub's anchor spells it: in lower case, its ASCII letters, digits, `-` and `_`, and a `-`
+// for each space.
+function slugOf(text String) returns String
+	let lowered = text.trim().toLower()
+	var kept = StringArray.create(0)
+	for at in 0 upto lowered.byteLength() 'bytes'
+		let b = lowered.byteAt(at)
+		if b == spaceByte 'space'
+			kept.push("-")
+		end 'space' else if b == splitter.hyphen or splitter.wordByte(b) 'kept'
+			kept.push(lowered.sliceBytes(at, endPos: at + 1).clone())
+		end 'kept'
+	end 'bytes'
+	return kept.joined(separator: "")
+end 'slugOf'
+
+// headingLevel is how many `#` start the line's heading, or none for a line that is no heading.
+function headingLevel(line String) returns Option with Count
+	var level = 0 as Count
+	while level < line.byteLength() and line.byteAt(level) == headingByte 'marks'
+		level = level + 1
+	end 'marks'
+	if level == 0 or level > deepestHeading or level == line.byteLength() or line.byteAt(level) != spaceByte then return Option.none
+	return Option.some(level)
+end 'headingLevel'
+
+// headingsOf are the headings of the document's text that stand outside every fenced block, in text order.
+function headingsOf(text String) returns Headings
+	let blocks = MarkdownDocument.scan(text).blocks.clone()
+	var all = Headings.create(0)
+	var open = Headings.create(0)
+	for (i, line) in text.lines().enumerated() 'lines'
+		let found = headingLevel(line)
+		if not found.isSome() then continue 'lines'
+		let number = try i + 1 otherwise panic("compare: a line past what a count holds")
+		var fenced = false
+		for block in blocks 'blocks'
+			if number >= block.line and number <= block.closeLine then fenced = true
+		end 'blocks'
+		if fenced then continue 'lines'
+		let level = found.unwrap()
+		var above = Headings.create(0)
+		var slugs = StringArray.create(0)
+		for each in open 'open'
+			if each.level >= level then continue 'open'
+			above.push(each.clone())
+			slugs.push(each.slug.clone())
+		end 'open'
+		let slug = slugOf(line.sliceBytes(level, endPos: line.byteLength()).clone())
+		slugs.push(slug.clone())
+		let heading = Heading.make(number, level: level, slug: slug, path: slugs.joined(separator: "/"))
+		above.push(heading.clone())
+		open = above
+		all.push(heading)
+	end 'lines'
+	return all
+end 'headingsOf'
+
+// sampleNames are the names of the samples of the document of the text, which are in the order of their lines.
+function sampleNames(document String, text String, samples suites.Samples) returns StringArray
+	let headings = headingsOf(text)
+	var keys = StringArray.create(0)
+	var names = StringArray.create(0)
+	for s in samples 'samples'
+		var key = ""
+		for heading in headings 'headings'
+			if heading.line > s.line then break 'headings'
+			var alike = 0 as Count
+			for other in headings 'others'
+				if other.slug == heading.slug then alike = try alike + 1 otherwise panic("compare: more headings than a count holds")
+			end 'others'
+			key = heading.path.clone() if alike > 1 else heading.slug.clone()
+		end 'headings'
+		var place = 1 as Count
+		for earlier in keys 'keys'
+			if earlier == key then place = try place + 1 otherwise panic("compare: more samples than a count holds")
+		end 'keys'
+		keys.push(key.clone())
+		names.push("{document}#{key}/{place}")
+	end 'samples'
+	return names
+end 'sampleNames'

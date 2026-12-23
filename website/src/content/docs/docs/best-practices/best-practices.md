@@ -14,11 +14,14 @@ A practical guide to writing robust, idiomatic, and maintainable Maxon code. Thi
 2. [Error Handling](#error-handling)
 3. [Variables and Mutability](#variables-and-mutability)
 4. [Memory and Ownership](#memory-and-ownership)
-5. [Functions](#functions)
-6. [Pattern Matching](#pattern-matching)
-7. [Collections](#collections)
-8. [Types and Interfaces](#types-and-interfaces)
-9. [Program Structure](#program-structure)
+5. [Views](#views)
+6. [Destructors](#destructors)
+7. [Functions](#functions)
+8. [Pattern Matching](#pattern-matching)
+9. [Collections](#collections)
+10. [Types and Interfaces](#types-and-interfaces)
+11. [Services and Concurrency](#services-and-concurrency)
+12. [Program Structure](#program-structure)
 
 ## Type Safety
 
@@ -426,7 +429,79 @@ end 'main'
 
 ### Bind a `let` Wherever the Name Never Changes
 
-A `let` of a borrowed result (`let first = items.first()`, `let t = text.trim()`) binds the place with no copy and owns nothing; it holds what it borrows from until its last use, so changing the collection while it is still read is E3186. Write `var` only for a name that is reassigned or written through.
+A `let` of a borrowed result (`let first = try items.first() otherwise return`, `let t = text.trim()`) binds the place with no copy and owns nothing; it holds what it borrows from until its last use, so changing the collection while it is still read is E3186. Write `var` only for a name that is reassigned or written through.
+
+## Views
+
+### Read Through a View, and Copy What You Keep
+
+A String's `trim`, `slice` and `sliceBytes` and an array's `slice` give a view: the same storage, with no copy. Pass a view to a function that only reads. Where the value must outlive what it was made from, or what it was made from must change first, copy it: `.clone()` for a String view, `toArray()` for an array view. See [Values That Hold a Borrow](/docs/language/ownership-and-borrowing/#values-that-hold-a-borrow).
+
+```maxon
+typealias Lines = Array with String
+
+function record(mutates log Lines, line String)
+	let message = line.trim() // a view: nothing is copied to test it
+	if not message.isEmpty() then log.push(message.clone()) // the log keeps a String of its own
+end 'record'
+
+function main() returns ExitCode
+	var log = Lines.create(0)
+	record(log, line: "  started  ")
+	record(log, line: "   ")
+	for line in log 'each'
+		print("[{line}]\n")
+	end 'each'
+	return 0
+end 'main'
+```
+
+```stdout
+[started]
+```
+
+## Destructors
+
+### Give a Type a Destructor When a Value Must Not Be Forgotten
+
+A method whose receiver is `destructs self` is a destructor. A value of a type that declares one cannot be dropped: every path out of its scope calls a destructor or moves the value on (E3919). Use it where something has to happen, such as a commit or a close, and name each destructor for the outcome. What a service's state holds is ended by the service's `finish`, through `Ends`. See [Destructors](/docs/language/ownership-and-borrowing/#destructors).
+
+```maxon
+type Draft
+	var title as String
+
+	static function start(consumes title String) returns Self
+		return Self{title: title}
+	end 'start'
+
+	function publish(destructs self)
+		print("publish {title}\n")
+	end 'publish'
+
+	function discard(destructs self)
+		print("discard {title}\n")
+	end 'discard'
+end 'Draft'
+
+function settle(consumes draft Draft, approved bool)
+	if approved 'approved'
+		draft.publish()
+	end 'approved' else 'rejected'
+		draft.discard()
+	end 'rejected'
+end 'settle'
+
+function main() returns ExitCode
+	settle(Draft.start("notes"), approved: true)
+	settle(Draft.start("scratch"), approved: false)
+	return 0
+end 'main'
+```
+
+```stdout
+publish notes
+discard scratch
+```
 
 ## Functions
 
@@ -487,7 +562,7 @@ Discard a result you do not need explicitly with `_ = f()`. The lint rules that 
 
 ### Prefer `match` Over Chained `if` for Enums and Unions
 
-`match` guarantees exhaustiveness. If a new case is added to an enum or union, the compiler forces you to handle it (E2026). For unions, `match` is the only way to inspect values since `==`/`!=` are not available (E3066). An arm names its case bare (`north`), never `Direction.north` (E3075). A block label may not repeat the name of the function that holds it (E2081).
+`match` guarantees exhaustiveness. If a new case is added to an enum or union, the compiler forces you to handle it (E2026). Unions have no `==`/`!=` (E3066): only `match` reads a payload, and the case itself is also readable as `.name`, `.ordinal` or `.rawValue`. An arm names its case bare (`north`), never `Direction.north` (E3075). A block label may not repeat the name of the function that holds it (E2081).
 
 ### Use `default throws` or `default panic` for Partial Matching
 
@@ -798,7 +873,7 @@ end 'main'
 
 ### Use Static Fields for Shared Precomputed Values
 
-A `static let` is image data laid down before `main`, and every read shares the one read-only copy. Use it for lookup tables and precomputed constants, which no call rebuilds. Its initializer calls nothing (E3220): write a literal, or build a value that needs a call in a function where it is used. `.clone()` gives a mutable copy.
+A `static let` is image data laid down before `main`, and every read shares the one read-only copy. Use it for lookup tables and precomputed constants, which no call rebuilds. Its initializer calls nothing but a literal factory (E3220, [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)): build a value that needs another call in a function where it is used. `.clone()` gives a mutable copy.
 
 ```maxon
 type Classifier
@@ -865,6 +940,61 @@ type SortedList uses T where T implements Comparable and Equatable
 		self.items.push(item)
 	end 'insert'
 end 'SortedList'
+```
+
+## Services and Concurrency
+
+### Choose a `parallel` Loop or a Service by What Is Shared
+
+- **`parallel`** runs independent iterations on the processors. Each changes only its own element and what it declares, so results go into a preallocated array and are combined after the loop.
+- **A service** owns state that changes and that several parts of a program use. It handles one message at a time. Data that is only read needs none: `freeze` it.
+- **`async`** overlaps waiting within one green thread. It does not use another processor.
+
+See [Concurrency](/docs/language/async/).
+
+### Say How a Service Ends, and Stop Every Owner
+
+`spawn` gives an owner, which every path stops or moves on (E3919). `o.stop()` in a task returns once the service has ended, so what `main` stops has ended before the process does. Choose `drains` after the service's name for work that must happen, which a stop runs to the end, and `discards` for work whose only point is its answer, which a stop drops. `_ = spawn T.create()` is a one-shot. A message holds its service until it returns, so it never waits on another party (E3221). See [Owners and Handles](/docs/language/async/#owners-and-handles) and [Stopping a Service](/docs/language/async/#stopping-a-service).
+
+```maxon
+typealias Total = int(0 to 1000000)
+
+typealias Totals = Array with Total
+
+service Ledger drains
+	var sum as Total
+
+	static function create() returns Self
+		return Self{sum: 0}
+	end 'create'
+
+	export function add(mutates self, value Total)
+		self.sum = try self.sum + value otherwise self.sum
+	end 'add'
+
+	export function total() returns Total
+		return self.sum
+	end 'total'
+end 'Ledger'
+
+function main() returns ExitCode
+	var squares = Totals.filled(10, value: 0)
+	parallel (i, square) in squares.enumerated() 'square' // independent work, one element each
+		square = try (i as Total) * (i as Total) otherwise 0
+	end 'square'
+	let ledger = spawn Ledger.create()
+	for value in squares 'record'
+		try ledger.add(value) otherwise panic("the ledger is running")
+	end 'record'
+	let total = try await ledger.total() otherwise 0
+	print("{total}\n")
+	ledger.stop()
+	return 0
+end 'main'
+```
+
+```stdout
+285
 ```
 
 ## Program Structure

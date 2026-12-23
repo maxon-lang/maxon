@@ -101,9 +101,56 @@ end 'main'
 This makes nesting unambiguous to read back — for a human reviewer or a model regenerating the
 surrounding code.
 
+## Ownership in one example
+
+Every string, record and collection has one owner. A function **borrows** what it is passed, so the value
+stays the caller's, unless the parameter says `consumes`, which **moves** the value in. `clone()` makes a
+copy with an owner of its own:
+
+```maxon
+typealias Names = Array with String
+
+type Party
+	let guests as Names
+
+	static function create(consumes guests Names) returns Self
+		return Self{guests: guests}
+	end 'create'
+
+	function size() returns Count
+		return self.guests.count()
+	end 'size'
+end 'Party'
+
+function announce(names Names)
+	print("{names.count()} on the list\n")
+end 'announce'
+
+function main() returns ExitCode
+	var names = Names.create(0)
+	names.push("Ada")
+	announce(names) // lends names, which is still here
+	let early = Party.create(names.clone()) // the party gets a copy
+	names.push("Grace")
+	let late = Party.create(names) // names moves into the party
+	print("{early.size()} and {late.size()} guests\n")
+	return 0
+end 'main'
+```
+
+```stdout
+1 on the list
+1 and 2 guests
+```
+
+Reading `names` after it has moved is a compile error (`E3102`). Ownership is also why `guestAt` above ends
+in `.clone()`: `get` lends the string, which the array still owns, so a function that returns it returns a
+copy. Nothing is freed by hand: a value is freed where its owner ends. See
+[Ownership and borrowing](/docs/language/ownership-and-borrowing/).
+
 ## Where to go next
 
-- [A tour: building sort](/docs/getting-started/tour/) — the same ideas at full size, in a working
-  parallel `sort`: keys, coroutines that read the input files at once, and a pool of spawned workers.
+- [A tour: building wc](/docs/getting-started/tour/) — the same ideas at full size, in a working
+  parallel word count: closures as values and a pool of spawned services.
 - [Language Reference](/docs/language/overview/) — the complete language, section by section.
 - [Examples](/examples/) — full, real programs you can compile.

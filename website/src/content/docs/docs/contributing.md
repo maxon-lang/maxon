@@ -102,7 +102,7 @@ arm64 macOS. On Windows the checkout needs `core.longpaths=true`.
 
 Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>`
 in PowerShell on Windows and `./tools/gate.sh <command>` on Linux and macOS. Its other commands start the repository's
-shell scripts, which on Windows need Git for Windows, whose Git Bash runs them. Node.js 20 or later is needed to build
+shell scripts, which on Windows need Git for Windows, whose Git Bash runs them. Node.js 22 or later is needed to build
 the VS Code extension, and 22.12 or later to build the website.
 
 ```bash
@@ -130,10 +130,10 @@ seed and the gate in full.
 ### Landing a change
 
 A change reaches `main` with `gate land` (`.\tools\gate.ps1 land`, `./tools/gate.sh land`), run in the worktree of
-your branch with the work committed. It runs the focused gate on the branch, rebases onto `origin/main`,
-repeats as much of the gate as what `main` gained calls for and pushes fast-forward only: origin
-refuses the push when `main` moved, which is what makes agents on several machines land one at a time, and the
-next round rebases over the new `main`. Never push to `main` around it. A pull request from a fork needs none of this: open it,
+your branch with the work committed. It rebases the branch onto `origin/main`, runs the focused gate on the rebased
+branch and pushes fast-forward only: origin refuses the push when `main` moved, which is what makes agents on several
+machines land one at a time, and the next round rebases over the new `main` and repeats as much of the gate as what
+`main` gained calls for. Never push to `main` around it. A pull request from a fork needs none of this: open it,
 and a maintainer lands it.
 
 ### Tests
@@ -141,11 +141,12 @@ and a maintainer lands it.
 Maxon's tests are of four kinds, all run by the gate:
 
 - **Tests of a part of the compiler**: `test 'name'` declarations in the `.maxtest` files beside its
-  module, run with `maxon test maxon-bin/<module>`.
+  module, run with `maxon test maxon-bin/<module>`, and all of them with `maxon selftest`.
 - **The corpus** under `tests/`: whole programs, diagnostics (with `// expect-error: CODE`), programs
   that must only compile, claims about the optimized IR, and multi-module projects.
 - **Spec tests** in `specs/`: each language feature's documentation and its executable cases together.
-  `maxon spec-test` runs them, and the count that passes may only go up.
+  `maxon spec-test` runs them, and the count that passes may only go up; with `--sanitize` each program that passes runs again
+  with the [sanitizer](/docs/cli/#the-sanitizer)'s checks, as the gate runs them.
 - **Fuzz**: `maxon fuzz`.
 
 Add a test when a bug would otherwise come back, or nothing in the corpus covers a feature, and make
@@ -158,8 +159,9 @@ sure `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes before you open a
   be agreed on.
 - Keep changes focused: one logical change per pull request.
 - Make sure the compiler builds cleanly and `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes.
-- Format Maxon source with `maxon fmt`, and match the style of the surrounding code. Maxon favors
-  explicit, readable code over clever or terse code, in the compiler as much as in the language.
+- Format Maxon source with `maxon fmt`, run `maxon lint` on what you changed (the gate lints every tree), and match the style of
+  the surrounding code. Maxon favors explicit, readable code over clever or terse code, in the compiler as much as in the
+  language.
 
 By contributing, you agree that your contributions are dual-licensed under MIT and Apache-2.0,
 the same terms as the project.

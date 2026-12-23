@@ -6,8 +6,8 @@ sidebar:
 ---
 
 `maxon lsp` is the language server. It speaks the Language Server Protocol over standard input and output, and its
-diagnostics are what [`maxon check`](/docs/cli/) prints for the same texts, because it runs the same compile
-over the texts of the open buffers. `maxon dap` is the Debug Adapter Protocol server, driving the debugger's session
+diagnostics are what [`maxon lint`](/docs/cli/) prints for the same texts: it runs the same compile, the lint
+rules included, over the texts of the open buffers. `maxon dap` is the Debug Adapter Protocol server, driving the debugger's session
 over standard input and output; see [Debugging and Profiling](/docs/cli/debugging/).
 
 ## Starting the server
@@ -30,21 +30,23 @@ past which the compiler is asked for the dump of its runtime's state, then ended
 the dump. Its syntax highlighting does not need the server.
 
 Any other editor needs `maxon` on its `PATH`. When the server is started for a checkout of the compiler (a workspace folder
-that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that checkout's own build, it passes the session to
-`maxon-bin/.maxon/maxon lsp` and replays it whenever that binary is replaced, so a rebuilt compiler is the one that answers.
+that holds `stdlib/`, `runtime/` and `maxon-bin/`) and the workspace is trusted, a compiler other than that checkout's own build
+passes the session to `maxon-bin/.maxon/maxon lsp` and replays it whenever that binary is replaced, so a rebuilt compiler is the one that answers.
 
 ## What it answers
 
 - **Diagnostics**, published for every document of a project after its check, with the code of the error (`E3005`), the place
-  `maxon check` names, and quick fixes where the diagnostic names a fix: the one `maxon fix` makes, and one more action,
+  `maxon lint` names, and quick fixes where the diagnostic names a fix: the one `maxon fix` makes, and one more action,
   "Fix every problem of this file that has one repair", where a document has several that are each the only change.
 - **Hover**, **go to definition**, **find references** and **rename** (throughout the program), **completion** after a `.`, **semantic tokens**,
   **document symbols**, **folding** and **linked editing** of a block's name and its `end` label, and **formatting** (one edit
   that lays the document out as `maxon fmt` does).
+- **Find implementations** of an interface or of a requirement, the **call hierarchy** of a function and a search of the
+  **workspace's symbols**.
 - **Hover** also says what the check found where the cursor is: that a value read there was moved or lent, and at which
   line, why a function may wait, and which capabilities the calls of a parameter that is only read pass it.
-- A buffer that does not parse answers nothing for hover, definition and rename where the syntax error is, never a guess; the
-  outline and the folds are read from a parse that recovers.
+- Hover and definition answer nothing inside what does not parse, never a guess, and rename is refused while any module of the
+  program fails to parse or check; the outline and the folds are read from a parse that recovers.
 
 [The CLI reference](/docs/cli/#the-language-server) lists every request, the capabilities and the messages the server adds
 (`maxon/listProjects`, `maxon/projectLoading`, `maxon/workspaceTrust`, `maxon/compiler` and `maxon/generateIR`).
@@ -53,12 +55,12 @@ that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that chec
 
 The server checks a project as a whole, once for all its open documents, with the open buffers read in place of their files.
 
-- A file under a source tier of a compiler checkout (`runtime/`, `stdlib/` or `maxon-bin/`) is in that tier's
+- A file under a source tier of the compiler (`runtime/`, `stdlib/`, `maxon-bin/` or `scriptlib/`) is in that tier's
   project. Any other file is in the project of the outermost directory above it, up to the workspace folder, that holds a
   `.maxproj` file, as the command line takes it. A `.maxtest` file is checked with the project around it, as
-  `maxon check --tests` checks it.
+  `maxon lint --tests` checks it.
 - A file that no such directory holds, an unsaved buffer among them, is a program of its own, checked with the standard
-  library, as `maxon check <file>` checks it.
+  library, as `maxon lint <file>` checks it.
 - A project's diagnostics come back as its files change: a change to a document stops the check that is running for its
   project, drops what that check found, and checks again from the texts as they are.
 
@@ -101,16 +103,15 @@ running the project file's targets, so the project is the one source root a targ
   buffer, is a program of its own and is not run.
 
 `maxon check <file>.maxproj` checks a project file as a build of its first target compiles it, so a project file whose targets
-are `build` and `test` and which has no `main` is clean; the language server's diagnostics of the project file are the same.
+are `build` and `test` and which has no `main` is clean, and the language server compiles it the same way.
 
 ## Without the server
 
-The commands run from the terminal, or from a task or save hook of an editor, and what they report is what the server
-reports.
+The commands run from the terminal, or from a task or save hook of an editor.
 
 - **Syntax highlighting.** This site highlights Maxon with the grammar of the current syntax, and an editor that reads a TextMate
   grammar can read [the same file](https://github.com/maxon-lang/maxon/blob/main/vscode-extension/syntaxes/maxon.tmLanguage.json).
 - **Formatting.** `maxon fmt <path>` formats Maxon source from the command line, and `maxon fmt --check <path>` reports what would change.
-- **Checking.** `maxon check <file|dir>` reports every diagnostic without producing code, and is fast enough to run on save. Its
-  diagnostics carry the file, line and column.
+- **Checking.** `maxon lint <path>` reports what the server reports, without producing code; `maxon check <file|dir>` leaves the
+  lint rules out. Their diagnostics carry the file, line and column.
 - **Running and testing.** `maxon execute`, `maxon build` and `maxon test` from the terminal, as in [the CLI reference](/docs/cli/).

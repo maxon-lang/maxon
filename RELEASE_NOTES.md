@@ -33,6 +33,14 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- A `var`, and a closure with no `returns`, bound to arithmetic take the nearest alias that the aliases of all its
+  operands are or implement, where 0.7.0 took the first operand's. So over a `count` of a `Count` and an `index` of an
+  `ElementIndex`, `var n = count mod 10 + index mod 10` is an `ElementIndex`. A use that needs the first operand's alias
+  is `E3005`; a `try` that only the first operand's range could fail is `E3944`; a `try` around arithmetic on such a `var`
+  fails at the shared alias's bounds, so a program can give another result; and where the operands' aliases share none,
+  the `var` is `E2004` and the closure returns a bare number.
+  Fix: cast the arithmetic where it is written, to the alias wanted: `var n = (count mod 10 + index mod 10) as Count`,
+  `function(a A, b B) gives (a + b) as A`, or `gives try (a + b) as A otherwise 0`.
 - A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
   (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
   Fix: remove the `try` and its handler, or run `maxon fix`.

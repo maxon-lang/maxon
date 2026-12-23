@@ -1,6 +1,6 @@
 # Memory Management
 
-This document describes how Maxon's compiler manages memory. A value has **one owner**, and the owner's scope ends it: the compiler decides at compile time where every value is dropped and emits the drop there. There is no garbage collector, no scope frames, no tracing and no reference count on ordinary values; the counts that remain are the one count of a frozen value and the services' own bookkeeping. Memory safety is checked by the compiler (regions, ownership and exclusivity), not by run-time checks of the owner's access.
+This document describes how Maxon's compiler manages memory. A value has **one owner**, and the owner's scope ends it: the compiler decides at compile time where every value is dropped and emits the drop there. There is no garbage collector, no scope frames, no tracing and no reference count on ordinary values; the counts that remain are the one count of a frozen value, the count of a function value and the services' own bookkeeping. Memory safety is checked by the compiler (regions, ownership and exclusivity), not by run-time checks of the owner's access.
 
 ## Overview
 
@@ -145,7 +145,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`clone()` is a deep copy that every type has, so no type declares a method `clone`: it allocates a new box for each record inside the value, and each union held in a box, and a new string for each string that is not a literal, so every value has an owner of its own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`). A call that stores its argument moves it in: `Array.append(other)` consumes `other`, and a `Map` or `Set` insert consumes the key, the value and the element; a caller that goes on using them writes `.clone()`. `maxon fix` writes the missing copies.
+`clone()` is a deep copy that every type has, so no type declares a method `clone`: it allocates a new box for each record inside the value, and each union held in a box, and a new string for each string that is not a literal, so every value has an owner of its own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`). A call that stores its argument moves it in: `Array.append(other)` consumes `other`, and a `Map` or `Set` insert consumes the key, the value and the element; a caller that goes on using them writes `.clone()`. `maxon fix --choices` writes the missing copies.
 
 ### Containers
 
@@ -164,9 +164,9 @@ An array's `slice` is a view of the buffer, not a copy, and keeping one past the
 
 ## Strings
 
-A `String` is two words in place: the address of its bytes, and a word that holds its length, an ASCII bit, an owned bit and a view bit. A literal is its bytes in the executable's read-only data; it owns nothing and its drop does nothing. An interpolation makes a new string whose bytes are a heap buffer of its own, freed by the String that owns them. A String of 1 to 15 bytes holds them in the two words and needs no buffer.
+A `String` is two words in place. A String of 1 to 15 bytes holds its bytes in those words and needs no buffer. A longer one holds the address of its bytes, and a word that holds its length, an ASCII bit, an owned bit and a view bit. A longer literal points into the executable's read-only data; it owns nothing and its drop does nothing. A longer interpolation owns a heap buffer, freed by the String that owns it.
 
-`sliceBytes`, `slice`, `sliceLength`, `trim`, `trimStart` and `trimEnd` give a **view** of the bytes of the String they are called on, made with no allocation and no copy. A view is read, compared, interpolated, sliced again and bound to a `let` or a `var`, which holds the String it views until its last use. Storing it in a field or an element, returning it or passing it `consumes` is `E3901`, and changing or moving the String while a view of it lives is `E3186`. The fix of each is `.clone()`, which copies the viewed bytes into a String of its own.
+`sliceBytes`, `slice`, `sliceLength`, `trim`, `trimStart` and `trimEnd` give a **view** of the bytes of the String they are called on, made with no allocation and no copy. A view is read, compared, interpolated, sliced again and bound to a `let` or a `var`, which holds the String it views until its last use. Storing it in a field or an element, returning it or passing it `consumes` is refused (`E3900`, or `E3901` for a view expression stored straight into a field), and changing or moving the String while a view of it lives is `E3186`. The fix of each is `.clone()`, which copies the viewed bytes into a String of its own.
 
 ## Drops
 
@@ -339,7 +339,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-As in Go, the process exits as soon as `main` returns; `stop()` waits, so the services `main` stops have ended before it returns. A message takes and gives only what crosses between threads: a value that moved in, a frozen value or a scalar. There is no `acquire` and no cown: states that share an invariant are one service whose message changes them together, and an answer comes back as a message or a `Reply`. There is no program-wide registry (`default`); a program creates its services and passes their handles to whatever needs them.
+As in Go, the process exits as soon as `main` returns; `stop()` waits, so the services `main` stops have ended before it returns. A message takes and gives only what crosses between threads: a value that moved in, a frozen value or a scalar. States that share an invariant are one service whose message changes them together, and an answer comes back as a message or a `Reply`. A program creates its services and passes their handles to whatever needs them.
 
 ## Debugging Memory
 

@@ -6,14 +6,14 @@ sidebar:
   order: 5
 ---
 
-`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `selftest`, `corpus` and `spec-test`; `execute` takes none, as maxon's) names what a compile is for, as maxon spells it: `x64-windows`, a PE
+`--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `selftest`, `corpus` and `spec-test`; `execute` takes none) names what a compile is for: `x64-windows`, a PE
 executable that imports kernel32 (the one it makes for a program that runs a child process needs Windows 10 or later, whose ntdll
 has the wait completion packets that the run watches the child's exit with: `NtCreateWaitCompletionPacket`,
 `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`; on a system without either, as Wine can be, the run stops with a
-message that says so), or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at maxon's fixed load
+message that says so), or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at the fixed load
 address, 0x400000, with no interpreter, no dynamic section and no relocation, `EM_X86_64` or `EM_AARCH64`) that calls the kernel
 itself; the one it makes for a program that runs a child process needs Linux 5.3 or later, whose `pidfd_open` the run watches the child's exit with (on a kernel without it the run stops with a message that says so, and never polls instead), and `/proc` mounted, since each run's reaper is the program's own executable started again through `/proc/self/exe` (a start fails with `spawnFailed`, naming `/proc/self/exe`, where it is not). A name of no target is refused
-with exit code 1 and the one line `error: unknown --target '<name>' (expected one of: x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi)` on standard error, the targets in that order, as maxon's is. The default is the system the compiler runs on (`hostTarget`, the
+with exit code 1 and the one line `error: unknown --target '<name>' (expected one of: x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi)` on standard error, the targets in that order. The default is the system the compiler runs on (`hostTarget`, the
 `#if`s of `maxon-bin/driver/targets.maxon`: the architecture and the system the compiler was compiled for), and a `build` with no `--output=` names its executable with the target's extension, `.exe` or
 none. The target picks the branches of every `#if` of the compile, the runtime's among them (see "The runtime" in COMPILER.md), and is part of
 the key of every module in the build cache. Code generation is one IR for every target, and on each architecture one
@@ -34,7 +34,7 @@ the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wai
 directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
 compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<launcher under /mnt/>' \"$(printf '\001maxon-launch-deadline')\" '<token>' <deadline ms> <dump grace ms> '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
-the executable, and `exec` leaving no shell in its process tree), as maxon's `targets.tsv` names a runner for each target. WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
+the executable, and `exec` leaving no shell in its process tree). WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
 (its executables run only on an arm64 Linux host).
 
 `test` and `selftest` run module tests only on the host target. For another target, pass `--compile-only`
@@ -67,8 +67,7 @@ exited with code 13 from one that died from SIGPIPE, even when `wsl.exe` returns
 SIGPIPE (128 + 13). A dump requested at the deadline still counts as a timeout.
 The executables' count of workers
 reaches WSL through `WSLENV=MAXON_MAX_PROCS`, which the caller sets, and `--verify-ir` has `test` compile every program with
-it. A program that the target cannot run says so with `// unsupported-targets: x64-linux` (maxon's directive of a spec
-test), and a run for that target prints it as `SKIP` and counts it as not supported; `os-io`, `subprocess`,
+it. A program that the target cannot run says so with `// unsupported-targets: x64-linux`, and a run for that target prints it as `SKIP` and counts it as not supported; `os-io`, `subprocess`,
 `file-permission` and `conditional-compilation` are Windows', `os-io-on-linux`, `subprocess-on-linux` and
 `file-permission-on-linux` Linux's (which macOS runs too, its paths and programs being POSIX's), as
 `children-started-at-once-each-read-their-own-output-on-posix` is the twin of the cmd.exe one that WSL runs too, and the
@@ -86,12 +85,12 @@ address. Each of the two says in its comment how it is run by hand on Windows.
 On macOS a listener on `::` with port 0 may be given a port that another program already listens on at 127.0.0.1, since the
 system chooses the port of a bind of IPv6 among the ports that no IPv6 socket holds, and a listener on a wildcard (`::` or
 `0.0.0.0`) at a port the caller chose binds beside such a listener, as it takes SO_REUSEADDR as Go's does. In both cases an IPv4
-connection to 127.0.0.1 goes to the more specific listener, the other program's, as it does with Go's and maxon's listen. A program
+connection to 127.0.0.1 goes to the more specific listener, the other program's, as it does with Go's listen. A program
 whose clients are local listens on the loopback address; the two programs above accept with a deadline and listen again where the
 port they were given was taken so.
 The compiler cross-compiles itself: `build maxon-bin --target=x64-linux` makes a Linux compiler, which checks and builds programs
 under WSL, and builds itself there to the same bytes. On Linux a compiler finds `runtime/` as on Windows and reads and
-joins paths as the library's `FilePath` does there, `/` their one separator and `\` a byte of a name; its build cache is in maxon's cache root as Linux has it (`HOME`, then `TMPDIR`; see
+joins paths as the library's `FilePath` does there, `/` their one separator and `\` a byte of a name; its build cache is in the cache root as Linux has it (`HOME`, then `TMPDIR`; see
 "Build cache"), and `execute` and `test` put their executables under `TMPDIR`.
 
 `--target=arm64-macos` builds an arm64 macOS executable. Apple's system calls are not a stable interface, so every call of
@@ -113,18 +112,17 @@ stack of the reserve, gives each thread a `sigaltstack` (with a guard page below
 the ABI table marks throw or panic: `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`, `SIGEMT`, `SIGQUIT`) through
 libSystem's `sigaction`, whose trampoline the handlers return through, and exits by `_exit`. A worker starts in
 `rt.threadStart`, which `pthread_create` runs on a stack of the reserve (`pthread_attr_setstacksize`); a parked thread
-waits on a mutex and a condition of its own (macOS 13, maxon's floor, has no futex); preemption is `SIGURG` through
+waits on a mutex and a condition of its own (macOS 13, the oldest it runs on, has no futex); preemption is `SIGURG` through
 `pthread_kill`, as on Linux; the event queue is a kqueue whose user events (`EVFILT_USER`) break its wait and signal each user
 event's event entry, and whose read and write filters (`EV_CLEAR`) report a handle's; a run of a program is `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
 
-The executable is written by `macho.maxon`, after maxon's `MachOWriter.maxon`: a PIE `MH_EXECUTE` for arm64 with 16 KB
+The executable is written by `macho.maxon`: a PIE `MH_EXECUTE` for arm64 with 16 KB
 pages, `__PAGEZERO` over the low 4 GB, `__TEXT` from the start of the file at 0x100000000 (the headers, `__text` and `__const`, the read-only data),
 `__DATA` (`__data`, then `__got` on a page of its own) and `__LINKEDIT`, and 14 load commands: the four segments,
 `LC_SYMTAB` and `LC_DYSYMTAB` (one local symbol of `__text`, `rt.sigreturn`, the trampoline the program's signals are
 delivered through, where the program has one, which the debugger's frame walk steps out of; none otherwise), `LC_LOAD_DYLINKER`, `LC_MAIN`, `LC_UUID` (the first 16 bytes of the code's
 SHA-256), `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (macOS 13.0), `LC_SOURCE_VERSION`, `LC_DYLD_CHAINED_FIXUPS`, an empty
-`LC_DYLD_EXPORTS_TRIE` and `LC_CODE_SIGNATURE`; maxon's `LC_SOURCE_VERSION` is left out, since a program here has no
-version. `buildMachOImage` is given the Mach-O symbols to bind (`_exit`, the C name with the platform's underscore), one 8-byte slot of `__got` each, bound by name
+`LC_DYLD_EXPORTS_TRIE` and `LC_CODE_SIGNATURE`. `buildMachOImage` is given the Mach-O symbols to bind (`_exit`, the C name with the platform's underscore), one 8-byte slot of `__got` each, bound by name
 through chained fixups (`DYLD_CHAINED_PTR_64_OFFSET`, `DYLD_CHAINED_IMPORT`), and `writePointers` makes each word of the
 data that holds an address a chained rebase of the target's offset from the base, each page of `__DATA` a chain of its
 own. `writeImage` signs a Mach-O image under its file's name, as ld64 does (`codesign.maxon`): an ad-hoc CodeDirectory

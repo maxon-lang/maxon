@@ -59,6 +59,9 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `isDirectory` | `bool` | The path is a directory |
 | `isReadOnly` | `bool` | The file is read-only |
 
+`File.info` follows a symbolic link on every host: it describes the file that the link names, and a dangling link is
+`notFound`.
+
 A `Timestamp` holds the nanoseconds the file system gives (multiples of 100 ns on Windows). It is `Equatable` and
 `Comparable` by its seconds and then its nanoseconds, and interpolates as the lossless decimal `1600000000.000000500`.
 `Timestamp.create(seconds, nanos:)`, `Timestamp.fromUnixSeconds(seconds)` and `Timestamp.fromUnixNanos(nanos)` make one;
@@ -797,7 +800,7 @@ That is the run with no argument. Run as `program 50` it prints `50 rounds`, and
 
 The log library makes no program-wide default: a program makes a `Logger` (or a `LogRoot` that makes them) and passes it to
 the functions that log. A record is a level, a message and typed attributes, and it is written, whole, before the call
-returns. The arguments of a call are lazy (see Lazy parameters in [LANGUAGE_REFERENCE.md](/docs/language/overview/)), so a call
+returns. The arguments of a call are lazy (see [Lazy Parameters](/docs/language/functions/#lazy-parameters)), so a call
 the logger refuses is one compare and a branch, and evaluates neither the message nor the attributes.
 
 ```maxon

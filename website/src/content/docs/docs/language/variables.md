@@ -25,7 +25,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A `var` holding a number names its alias where it is born, locally, at file scope and as a `static`. A bare
+A `var` holding a number names its alias where it is declared. A bare
 number, arithmetic over bare numbers (`16 * 1024`), a plain `let` constant, a number of a range that no alias
 names (arithmetic whose range leaves its operands' alias, as `var v = b * 2` over a `Byte` `b`), and an array, map
 or tuple literal of such numbers are refused as its initializer (**E2004**); cast it
@@ -49,8 +49,7 @@ A `let` bound to a bare number, to arithmetic over bare numbers or to a literal 
 **constant**: it acts like the literal it holds, and fits any alias its value fits, checked at compile time
 at each use. A `let` computed from such constants or from a loop counter between two literal bounds carries
 the range its value can have, and each use is checked against it the same way, for integers and floats
-alike. A `let` of a number whose range the compiler cannot know (`let w = 1 shl k`) is **E2004**; write
-`let w = (1 shl k) as Width`. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
+alike. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
 alias (see [Construction](/docs/language/ranged-typealiases/#construction)).
 
 A closure that changes a constant array, map or tuple it captured (see [Closures](/docs/language/functions/#closures)) changes its copy, which the
@@ -224,9 +223,8 @@ end 'main'
   [Constant Data](/docs/language/ownership-and-borrowing/#constant-data) lists: literals, arithmetic, casts, enum and union cases, array, map and tuple
   literals, `Type from "literal"`,
   `ArrayAlias from [...]`, a function name (`let step = countdown`), and another top-level `let`, declared
-  before or after it, in this file or one it can see (`let B = A`). A call is **E3220** (`the initializer of
-  'shared' calls 'Cache.create': a module-level or static `let` initializer calls nothing, so write a literal,
-  or build the value where it is used`), and a call in the initializer of a number, `bool` or enum binding is
+  before or after it, in this file or one it can see (`let B = A`). Any other call is **E3220** (`the initializer of
+  'shared' calls 'Cache.create': ... so write a literal, or build the value where it is used`), and a call in the initializer of a number, `bool` or enum binding is
   **E2045** (`Function calls are not allowed in global variable initializers`). A closure literal's body is not
   part of the initializer: `let total = function(n int) gives helper(n)` builds a function value, and `helper`
   runs when `total` is called. A call that receives the closure, `wrap(function(n int) gives helper(n))`, is

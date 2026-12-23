@@ -191,6 +191,9 @@ Each run draws a new hash seed, and the order in which a `Map` or a `Set` is wal
 `MAXON_HASH_SEED` and `MAXON_HASH_TIER` that its process ran under, and a report with a failure ends with a `rerun:`
 line that sets both and runs the same command again.
 
+A file of tests with a line `// runs: alone` runs after the others, one process at a time, and so does a
+`*.manual.maxtest` file (run with `--manual`) without a line `// runs: isolated`.
+
 A test that fails is the last that its process runs, and the tests after it run in a new one. So nothing that a failed
 test left in its process reaches another test, be it a pinned thread, a file lock, a listening socket, an environment
 variable or a running service; what it left outside the process, as a file it wrote, stays. The report is one run's all

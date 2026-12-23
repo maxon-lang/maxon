@@ -1429,7 +1429,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if isVar then refusal = varStartRefusal(p, ms: ms, t: t)
 	if refusal.isSome() 'bareNumber'
 		var fix = diag.Fix.none()
-		let alias = operandAlias(c, p: p, ms: ms, e: initNode)
+		let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
 		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
 			fix = integerReturnFix(c.typing, p: p, ms: ms, fn: c.rootFn, e: initNode, target: alias, proven: ast.NodeBoolMap.new())
 		end 'named'
@@ -1519,11 +1519,11 @@ function refuseAwaitedLets(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	c.awaitedWideLets.truncate(0)
 end 'refuseAwaitedLets'
 
-// arithmeticAlias is the type of the value of e, of type t, where arithmetic keeps the alias of its operands, as maxon's
-// does: arithmetic of an unnamed range over an operand of an alias is of that alias (`t + 7` over a Tally t is a Tally,
-// held to its range as a value given where a Tally is declared), and so is a try over it whose fallback the alias holds, a
-// conditional whose two branches are of one alias so, and a tuple literal's element so (`(a + 1, b)` over Nums a and b is a
-// `(Num, Num)`), recorded at e and at what it is made of. Any other value keeps its type.
+// arithmeticAlias is the type of the value of e, of type t, where arithmetic keeps the alias of its operands: arithmetic of
+// an unnamed range is of the alias its operands share (`t + 7` over a Tally t is a Tally, held to its range as a value given
+// where a Tally is declared), and so is a try over it whose fallback the alias holds, a conditional whose branches' aliases
+// so kept share one, and a tuple literal's element (`(a + 1, b)` over Nums a and b is a `(Num, Num)`), recorded at e and at
+// what it is made of. Any other value keeps its type.
 function arithmeticAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.TypeID
 	let kept = keptAlias(c, p: p, ms: ms, e: e, t: t)
 	if kept != t then recordKeptAlias(c, p: p, ms: ms, e: e, t: t, kept: kept)
@@ -1554,15 +1554,17 @@ function keptAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		let thenNode = ast.condExprThen(ms.tree(), id: node)
 		let elseNode = ast.condExprElse(ms.tree(), id: node)
 		let a = keptAlias(c, p: p, ms: ms, e: thenNode, t: ast.nodeType(c.typing, node: thenNode))
-		if a != keptAlias(c, p: p, ms: ms, e: elseNode, t: ast.nodeType(c.typing, node: elseNode)) or not typeIsNamedInt(ms.types, reads: p.types, t: a) then return t
-		return a
+		let b = keptAlias(c, p: p, ms: ms, e: elseNode, t: ast.nodeType(c.typing, node: elseNode))
+		if not typeIsNamedInt(ms.types, reads: p.types, t: a) or not typeIsNamedInt(ms.types, reads: p.types, t: b) then return t
+		let joined = ast.commonSupertype(ms.types, reads: p.types, a: a, b: b)
+		return t if joined == ast.noType else joined
 	end 'conditional'
 	var arithmetic = node
 	if k == ast.NodeKind.tryExpr then arithmetic = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: node))
 	if ms.tree().kindOf(arithmetic) != ast.NodeKind.binaryExpr or not ast.isArithmetic(ast.binaryExprOp(ms.tree(), id: arithmetic)) 'notArithmetic'
 		return t
 	end 'notArithmetic'
-	let alias = operandAlias(c, p: p, ms: ms, e: arithmetic)
+	let alias = sharedAlias(c, p: p, ms: ms, e: arithmetic)
 	if alias == ast.noType then return t
 	if arithmetic != node 'fallback'
 		let value = ast.tryFallback(ms.tree(), e: node)
@@ -1577,7 +1579,8 @@ end 'keptAlias'
 // recordKeptAlias records kept, the type keptAlias gave the value of e in place of its type t, at e and at the parts of it
 // that keep an alias: the branches of a conditional, the elements of a tuple literal and the arithmetic under a try.
 function recordKeptAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, kept ast.TypeID)
-	if kept == t then return
+	// A branch that already has an alias keeps it: it widens to kept as any value of a subtype does.
+	if kept == t or typeIsNamedInt(ms.types, reads: p.types, t: t) then return
 	let node = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(node)
 	if k == ast.NodeKind.tupleExpr 'tuple'
@@ -1603,14 +1606,14 @@ function recordKeptAlias(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if node != e then recordType(c, e: e, t: kept)
 end 'recordKeptAlias'
 
-// varAlias is the type of a var bound to the value of initNode, of type t: a value of arithmetic over an operand of an
-// integer alias is of that alias, as in maxon, where the range the arithmetic computes is inside it ('var w = i mod 7' over
-// a Count i is a Count). Any other value keeps its type.
+// varAlias is the type of a var bound to the value of initNode, of type t: a value of arithmetic is of the alias its
+// operands share, where the range the arithmetic computes is inside it ('var w = i mod 7' over a Count i is a Count). Any
+// other value keeps its type.
 function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, isVar bool, initNode ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if not isVar then return t
 	if ast.isSpannedFloat(ms.types, reads: p.types, t: t) then return storedType(p, ms: ms, t: t)
 	if not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
-	let alias = operandAlias(c, p: p, ms: ms, e: initNode)
+	let alias = sharedAlias(c, p: p, ms: ms, e: initNode)
 	if alias == ast.noType or not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t, targetReads: c.reads) then return t
 	if not coerce(c, p: p, ms: ms, node: initNode, at: offsetOf(c, p: p, ms: ms, node: initNode), src: t, target: alias, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
 		return t
@@ -1618,61 +1621,53 @@ function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return alias
 end 'varAlias'
 
-// operandAlias is the integer alias of the first operand of the arithmetic e that has one, which maxon gives the result of
-// the arithmetic, or none: the type a var bound to it is cast to by the fix of starting from an anonymous range. A name is the
-// alias of what its own let was bound to.
-function operandAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// sharedAlias is the integer alias of the arithmetic e, which a var, a constant and a closure that names no result keep:
+// the nearest one that the alias of every operand that has one is or implements, or none.
+function sharedAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	var aliases = ast.TypeIDList.create(0)
+	var read = ast.NodeBoolMap.new()
+	_ = addOperandAliases(c, p: p, ms: ms, e: e, aliases: aliases, read: read)
+	if aliases.count() == 0 then return ast.noType
+	var shared = aliases.get(0)
+	for i in 1 upto aliases.count() 'rest'
+		shared = ast.commonSupertype(ms.types, reads: p.types, a: shared, b: aliases.get(i))
+	end 'rest'
+	return shared
+end 'sharedAlias'
+
+// addOperandAliases adds to aliases that of each operand of the arithmetic e that has one, and says whether e has one. A
+// shift's count counts only where the shifted value has none. A name that a let bound to arithmetic holds has the aliases
+// of that arithmetic: read says of each such let whether it has one, so that each is walked once.
+function addOperandAliases(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates aliases ast.TypeIDList, mutates read ast.NodeBoolMap) returns bool
 	let node = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(node)
 	if k == ast.NodeKind.binaryExpr and ast.isArithmetic(ast.binaryExprOp(ms.tree(), id: node)) 'binary'
-		let left = operandAlias(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node))
-		if left != ast.noType then return left
-		return operandAlias(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node))
+		let left = addOperandAliases(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node), aliases: aliases, read: read)
+		if left and isShift(ast.binaryExprOp(ms.tree(), id: node)) then return true
+		let right = addOperandAliases(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node), aliases: aliases, read: read)
+		return left or right
 	end 'binary'
 	if k == ast.NodeKind.unaryExpr and ast.unaryExprOp(ms.tree(), id: node) == "-" 'negation'
-		return operandAlias(c, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: node))
+		return addOperandAliases(c, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: node), aliases: aliases, read: read)
 	end 'negation'
-	return leafAlias(c, p: p, ms: ms, node: node)
-end 'operandAlias'
-
-// agreedAlias is the integer alias that the arithmetic e is of where the aliases of its operands agree, as maxon folds a
-// constant: the nearest alias that the alias of every operand that has one is or implements, or none.
-function agreedAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	return aliasMeet(c, p: p, ms: ms, e: e, acc: operandAlias(c, p: p, ms: ms, e: e))
-end 'agreedAlias'
-
-// aliasMeet is the nearest alias that acc and the alias of every operand of the arithmetic e that has one are or implement,
-// or none.
-function aliasMeet(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, acc ast.TypeID) returns ast.TypeID
-	if acc == ast.noType then return acc
-	let node = ast.through(ms.tree(), e: e)
-	let k = ms.tree().kindOf(node)
-	if k == ast.NodeKind.binaryExpr and ast.isArithmetic(ast.binaryExprOp(ms.tree(), id: node)) 'binary'
-		let left = aliasMeet(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node), acc: acc)
-		return aliasMeet(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node), acc: left)
-	end 'binary'
-	if k == ast.NodeKind.unaryExpr and ast.unaryExprOp(ms.tree(), id: node) == "-" 'negation'
-		return aliasMeet(c, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: node), acc: acc)
-	end 'negation'
-	let leaf = leafAlias(c, p: p, ms: ms, node: node)
-	if leaf == ast.noType then return acc
-	return ast.commonSupertype(ms.types, reads: p.types, a: acc, b: leaf)
-end 'aliasMeet'
-
-// leafAlias is the integer alias of an operand that is no arithmetic: its type's, or that of what a name's own let was bound
-// to.
-function leafAlias(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
 	let t = ast.nodeType(c.typing, node: node)
-	if typeIsNamedInt(ms.types, reads: p.types, t: t) then return t
-	if isTypedName(c, ms: ms, e: node) 'local'
-		let info = nameInfoOf(c.typing, node: node)
-		let defined = c.typing.localAt(info.local as Count).definedAt
-		if info.kind == ast.NameKind.nameLocal and defined != 0 and ms.tree().kindOf(defined) == ast.NodeKind.letStmt and ast.letStmtInit(ms.tree(), id: defined) != 0 'bound'
-			return operandAlias(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: defined))
-		end 'bound'
-	end 'local'
-	return ast.noType
-end 'leafAlias'
+	if typeIsNamedInt(ms.types, reads: p.types, t: t) 'named'
+		aliases.push(t)
+		return true
+	end 'named'
+	if not isTypedName(c, ms: ms, e: node) then return false
+	let info = nameInfoOf(c.typing, node: node)
+	if info.kind != ast.NameKind.nameLocal then return false
+	let defined = c.typing.localAt(info.local as Count).definedAt
+	if defined == 0 or ms.tree().kindOf(defined) != ast.NodeKind.letStmt then return false
+	var seen as Count
+	if read.find(defined as Count, slot: seen) then return read.valueAt(seen)
+	let init = ast.letStmtInit(ms.tree(), id: defined)
+	if init == 0 then return false
+	let named = addOperandAliases(c, p: p, ms: ms, e: init, aliases: aliases, read: read)
+	read.insert(defined as Count, value: named)
+	return named
+end 'addOperandAliases'
 
 // bindsLent is whether a let or a var bound to e borrows it rather than owning it: e is a call that returns a borrowed
 // place of a managed type, such as a view of a String's bytes that a slicing method lends, so the binding holds what the

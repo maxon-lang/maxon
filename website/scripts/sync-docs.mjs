@@ -266,7 +266,8 @@ function codeSpanRanges(line) {
 
   while (i < line.length) {
     if (line[i] !== '`') {
-      i += 1;
+      // A backslash escapes a backtick outside a code span; inside one it is text.
+      i += line[i] === '\\' ? 2 : 1;
       continue;
     }
 
@@ -985,6 +986,50 @@ export function citedRepoPathOf(rawSpan) {
   return null;
 }
 
+// The documents whose text the checks below read: every one below docs/ but the append-only logs.
+const checkedDocs = (files) =>
+  [...files].sort().filter((path) => path.startsWith(`${SOURCES_DIR}/`) && path.endsWith('.md') && !HISTORICAL_DOCS.has(path));
+
+const STARTS_BLOCK = /^\s*(?:[-*+] |\d+\. |\||#)/;
+
+// Check that every backtick of a paragraph, list item or table row is one of a pair: one that is not swaps code and prose for the
+// rest of its block.
+export function checkCodeSpansIn(root) {
+  const found = [];
+
+  for (const relPath of checkedDocs(trackedRepoPaths(root).files)) {
+    const lines = readText(join(root, relPath)).split('\n');
+    const { fenced } = scanMarkdown(lines);
+    let block = [];
+    let first = 0;
+
+    const endBlock = () => {
+      const text = block.join('\n');
+      const ranges = codeSpanRanges(text);
+      for (let i = 0; i < text.length; i += 1) {
+        const inside = ranges.find(([start, end]) => i >= start && i < end);
+        if (inside) i = inside[1] - 1;
+        else if (text[i] === '\\') i += 1;
+        else if (text[i] === '`') {
+          found.push(`${relPath}:${first + text.slice(0, i).split('\n').length}: a backtick that no other closes`);
+          break;
+        }
+      }
+      block = [];
+    };
+
+    lines.forEach((line, index) => {
+      if (fenced[index] || line.trim() === '' || STARTS_BLOCK.test(line)) endBlock();
+      if (fenced[index] || line.trim() === '') return;
+      if (block.length === 0) first = index;
+      block.push(line);
+    });
+    endBlock();
+  }
+
+  return found;
+}
+
 // Check every backticked repository path in `docs/**/*.md` (outside fenced code blocks and historical logs)
 // and in `maxon-bin/diag/messages.tsv` under `root`, returning a list of problem messages.
 export function checkCitedRepoPathsIn(root) {
@@ -1018,17 +1063,13 @@ export function checkCitedRepoPathsIn(root) {
     });
   };
 
-  for (const relPath of [...files].sort()) {
-    if (relPath.startsWith(`${SOURCES_DIR}/`) && relPath.endsWith('.md') && !HISTORICAL_DOCS.has(relPath)) {
-      checkFile(relPath, true);
-    }
-  }
+  for (const relPath of checkedDocs(files)) checkFile(relPath, true);
   checkFile(ERROR_MESSAGES_SOURCE, false);
   return found;
 }
 
-function checkCitedRepoPaths() {
-  for (const problem of checkCitedRepoPathsIn(repoRoot)) fail(problem);
+function checkDocs() {
+  for (const problem of [...checkCitedRepoPathsIn(repoRoot), ...checkCodeSpansIn(repoRoot)]) fail(problem);
 }
 
 const RUNTIME_VARIABLES_TABLE = 'maxon-bin/backend/abi.tsv';
@@ -1256,7 +1297,7 @@ async function main() {
     resolveLinks(page.body, { route: page.route, model: undefined }, (index) => `${contentFromRepo}/${page.contentRel}:${page.firstLine + index}`, site);
   }
 
-  checkCitedRepoPaths();
+  checkDocs();
   checkRuntimeVariables();
   checkHaltReasons();
 

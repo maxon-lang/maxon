@@ -19,6 +19,8 @@ in it.
 ## Reference
 
 - [Language Reference](/docs/language/overview/) — the complete language, section by section.
+- [Ownership and Borrowing](/docs/language/ownership-and-borrowing/) — one owner for each value, what moves and what is borrowed.
+- [Concurrency](/docs/language/async/) — `async` and `await`, `parallel` loops and services.
 - [Testing](/docs/language/testing/) — writing and running a project's own tests.
 - [Standard Library](/docs/stdlib/) — strings, collections, files, networking, and more.
 - [CLI Reference](/docs/cli/) — every `maxon` command and flag.

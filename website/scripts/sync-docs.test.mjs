@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assemblePages,
   checkCitedRepoPathsIn,
+  checkCodeSpansIn,
   checkHaltReasonsIn,
   checkRuntimeVariablesIn,
   embedGeneratedBlock,
@@ -296,5 +298,21 @@ test('a generated page keeps a comment that is not surroundings', async () => {
 
   for (const lines of comments) {
     assert.equal((await bodyOfSample(lines)).body, lines.join('\n'));
+  }
+});
+
+test('checkCodeSpansIn names the line of a backtick that no other closes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sync-docs-spans-'));
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(
+      join(root, 'docs/SAMPLE.md'),
+      ['A span over `two', 'lines`, one of `\\`, ``one of `another` ``, and an escaped \\` stand.', '', '- `item`', '- an `open', '  item', '', '```bash', 'echo `', '```'].join('\n') + '\n',
+    );
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    assert.deepEqual(checkCodeSpansIn(root), ['docs/SAMPLE.md:5: a backtick that no other closes']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

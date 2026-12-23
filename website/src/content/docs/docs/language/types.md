@@ -84,12 +84,10 @@ typealias Tally = int(0 to u64.max)
 - **Arithmetic** is `+ - * / mod`, always computed at 64 bits. `/` truncates toward zero (`-7 / 2` is
   `-3`). A divisor that might be zero makes the division throw — see
   [Division by Zero](/docs/language/expressions/#division-by-zero).
-- **Overflow wraps.** Integer arithmetic is two's-complement: `i64.max + 1` is `i64.min`. A range is not
-  enforced on every intermediate result; it is checked where a value reaches a place declared with the
-  alias (see [Range Checks](/docs/language/ranged-typealiases/#range-checks)). The exception is `+`, `-` and `*` over a full-width unsigned
-  alias (`int(0 to u64.max)`, which `Count`, `ElementIndex` and `BytePos` are): each is range-checked where
-  it is computed, so a carry past `u64.max`, a borrow or a product past `u64.max` panics. Arithmetic that
-  is meant to wrap modulo 2^64 is written over a [`bits(64)`](#bit-patterns--bitsn) alias.
+- **Arithmetic never wraps.** An operation whose result can leave the range of the place it goes to, or 64
+  bits, is a compile error (**E3057**) until a `try` or an `if` rules it out (see
+  [Range Checks](/docs/language/ranged-typealiases/#range-checks)); constant arithmetic past 64 bits is **E3005**. Arithmetic that is meant to
+  wrap modulo 2^64 is written over a [`bits(64)`](#bit-patterns--bitsn) alias.
 - **Bitwise** operations use the word operators `and`, `or`, `xor`, `not`, `shl` and `shr` (see
   [Expressions](/docs/language/expressions/#logical-and-bitwise-operators)).
 - An alias whose lower bound is `0` is **unsigned**: `shr` zero-fills it, and its range check refuses a
@@ -132,8 +130,8 @@ end 'main'
 - A float prints as the shortest decimal that reads back as the same value, and always shows a fractional
   part (`100.0`).
 - `-x` flips the sign bit, so `-0.0` is distinct from `0.0` when printed.
-- `inf` and `NaN` produced by arithmetic are ordinary IEEE values; only division *by zero* is intercepted.
-  There is no float `mod`.
+- `inf` and `NaN` are ordinary IEEE values, and float division by zero gives one (see
+  [Division by Zero](/docs/language/expressions/#division-by-zero)). There is no float `mod`.
 - A float alias bounded by `f32.min to f32.max` is still stored as a double; the bound is a range check.
 - A float constant — a literal, a `let` constant, and arithmetic over them — fits any float alias whose range
   holds it, and `as` of one that fits cannot fail, so it takes no `try`. One the alias does not hold is
@@ -178,8 +176,9 @@ end 'main'
 ## Characters and Strings
 
 `Character` is one user-perceived character — an extended grapheme cluster, which may be several
-Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a `String` yields
-`Character`s and `count()` counts characters, not bytes.
+Unicode codepoints and several UTF-8 bytes. `String` is UTF-8 text; iterating a `String` yields each
+character as a `String`, and `count()` counts characters, not bytes. Grapheme clusters follow UAX #29
+(Unicode 16.0) without its rule GB9c.
 
 ```maxon
 function main() returns ExitCode
@@ -200,7 +199,7 @@ end 'main'
 
 - `Character` and `String` support `==` and ordering (`<`, `>`); a `String` is ordered by its bytes, a shorter one that
   the other starts with first.
-- `+` is not defined on `String`; build text with interpolation (`"{a}{b}"`) or `append`.
+- `+` is not defined on `String`; build text with interpolation (`"{a}{b}"`).
 - A `Character` and a `String` never compare: `'a' == "a"` is **E3005**.
 - A character literal next to an integer operand becomes its codepoint (see
   [Implicit Conversions](#implicit-conversions)); otherwise `c - 1` on a `Character` is **E2004**.
@@ -225,16 +224,15 @@ unsigned width that holds it wherever values are packed: array elements and modu
 fields and local variables use 8 bytes. `sizeof(T)` reports a type's size in bytes (see
 [Expressions](/docs/language/expressions/#sizeof-and-countof)).
 
-A `type` whose fields are all `let` and all of packable types, summing to 64 bits or fewer, is itself one
-8-byte word rather than a heap record: `sizeof` is 8, and `Array with T` is a dense 8-byte element. See
-[Inline Packed Records](/docs/language/composite-types/#inline-packed-records).
+A record whose every field is a scalar or such a record is held in place, in an array's element as anywhere else
+(see [Records of Words](/docs/language/composite-types/#records-of-words)).
 
 ## Primitive Conformances
 
 The primitives implement the standard interfaces directly: `int` and `float` are `Hashable`, `Equatable`,
 `Comparable`, `Stringable` and `Cloneable`; `bool` is `Equatable`, `Comparable`, `Stringable` and
-`Cloneable`; `Character` is `Hashable`, `Equatable`, `Comparable`, `Stringable` and `Cloneable`; `String`
-is `Hashable`, `Equatable`, `Comparable` (byte order, a shorter prefix first), `Cloneable` and `Iterable`.
+`Cloneable`; `Character` is `Hashable`, `Equatable`, `Comparable` and `Cloneable`; `String` is `Hashable`,
+`Equatable`, `Comparable` (byte order, a shorter prefix first), `Stringable`, `Cloneable` and `Iterable`.
 Every alias of `int` or `float` conforms as its primitive does. Every integer alias therefore works as a `Map` key or `Set` element. You can add methods to
 a primitive with an [extension](/docs/language/composite-types/#extensions-over-primitives).
 

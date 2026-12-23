@@ -6,7 +6,8 @@ sidebar:
 ---
 
 `maxon mcp` is the compiler's Model Context Protocol server. An agent starts it and calls its tools instead of running the
-compiler's commands itself; each tool runs the command it is named for and answers what the command printed and its exit code. The
+compiler's commands itself. Most tools run a command of the compiler and answer what it printed and its exit code; the lookup of an
+error code, the questions about a program's symbols and the debug tools work otherwise. The
 server speaks protocol revision 2025-11-25 on standard input and standard output (one JSON message per line) or over MCP Streamable
 HTTP on `127.0.0.1` (`--http`), and it answers a client that asks for another revision with that one.
 
@@ -29,8 +30,9 @@ By default `maxon mcp` serves on standard input and standard output. Claude Code
 `maxon` must be on the `PATH` of the agent. The compiler repository's own `.mcp.json` is this file, so that no agent session holds
 a checkout's compiler open while it is rebuilt.
 
-On `initialize` the server sends the agent the rules for writing Maxon, the opening of
-[Writing Maxon Code](/docs/best-practices/writing-maxon-code/), as the server's instructions.
+On `initialize` the server sends, as its instructions, the opening of
+[Writing Maxon Code](/docs/best-practices/writing-maxon-code/): which document to read before writing Maxon, where an install
+holds it, and the commands that check the code.
 
 ## HTTP transport
 
@@ -58,14 +60,18 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 
 | Tool | What it does |
 |------|--------------|
-| `build` | `maxon build`: builds a file or a project directory; `output`, `target`, `emitIr` and `rebuild` are `--output=`, `--target=`, `--emit-ir` and `--rebuild` |
-| `execute` | `maxon execute`: compiles and runs a program, with `arguments` as its command line |
+| `build` | `maxon build`: builds a file, a project directory or an inline `source`; `output`, `target`, `emitIr` and `rebuild` are `--output=`, `--target=`, `--emit-ir` and `--rebuild` |
+| `execute` | `maxon execute`: compiles and runs a program, a `path` or an inline `source`, with `arguments` as its command line |
 | `test` | `maxon test --json`: runs a project's tests, selected by `filter`, and answers the report as `report` |
-| `spec_test` | `maxon spec-test --save-results=<scratch>`: runs spec tests, selected by `filter`, `only` or `shard`, and answers pass/fail counts, `failures` and optional `cases` |
-| `fmt` | `maxon fmt`: formats the source under `path` in place |
+| `spec_test` | `maxon spec-test --save-results=<scratch>`: runs spec tests, selected by `filter`, `only` or `shard`, and answers pass/fail counts, `failures` and, with `cases`, each case; `sanitize` and `network` are `--sanitize` and `--network` |
+| `fmt` | `maxon fmt`: formats the source under `path` in place, or answers an inline `source` formatted |
 | `check` | `maxon check`: reports the diagnostics of a program and writes nothing |
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
 | `references` | the language server's answer for the symbol at the zero-based `line` and `character` of the source file `path`: its uses, and with `includeDeclaration` its declarations |
+| `incoming_calls` | the callers of the function, method or requirement at `line` and `character` of `path` |
+| `outgoing_calls` | what the function, method or requirement there calls |
+| `implementations` | the types that conform to the interface there, or the methods that meet the requirement there |
+| `workspace_symbols` | the declarations of the project of `path` whose names contain `query` |
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
 | `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
@@ -83,6 +89,8 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `debug_threads` | `threads`: the program's OS threads and its green threads by id, each with its status, whether it is held, and its innermost frame in program code |
 | `debug_gt` | `action` `backtrace` (`gt-backtrace`: the frames of a green thread), `select` (`gt`: `debug_backtrace`, `debug_locals` and `debug_eval` answer about it until the program runs; no `id` clears it), `park` (`gt-park`: the scheduler never runs it until it is let go) or `resume` (`gt-resume`), of the green thread `id` that `debug_threads` lists; every hold is let go when the session detaches or ends |
 | `debug_stop` | ends the session: the program is ended and the answer holds its last output and the debugger's `exitCode` |
+
+`lint`, `fix`, `init`, `coverage`, `profile` and `heap` have no tool: run those commands in a shell.
 
 Every tool also takes `timeoutSeconds`, from 1 to 3600 (default 600). An argument a tool does not take, one of the wrong kind, or
 a missing required one is refused by name before anything runs. The answer of a tool carries the same JSON as `structuredContent`

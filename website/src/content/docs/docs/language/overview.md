@@ -125,10 +125,10 @@ condition that follows the arm taken is not read, as a condition inside a branch
 
 **Conditions:**
 
-- `os(Windows)`, `os(Linux)`, `os(Macos)` — the target operating system
-- `arch(x64)`, `arch(arm64)` — the target architecture
-- `testing(...)`, `rcSanitize(...)` and `leakReport(...)` name build flags the compiler does not have, so
-  each flag is off: `testing(false)` holds and `testing(true)` never does, including under `maxon test`
+- `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)` — the target operating system
+- `arch(x64)`, `arch(arm64)`, `arch(wasm32)` — the target architecture
+- `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are off in every build, `maxon test` included:
+  `testing(false)` holds and `testing(true)` never does
 - `debugstream(true)` holds in a `--debugstream` build and `debugstream(false)` otherwise
 - `bootstrap(true)` holds in a build by a seed, given `--bootstrap`, and `bootstrap(false)` in every other build
 
@@ -150,8 +150,12 @@ directive is the whole of its `#` word: `#ifos(Windows)` is the unknown directiv
 Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted: the code starts after it, as
 after a shebang line. A U+FEFF anywhere else is **E1010**. Lines end with LF or CRLF. Outside
 string literals and comments, every character belongs to a token. Any other character there — `?`, `;`,
-`|`, `&`, `$`, `%`, `~`, `^`, a backtick, a control character or a non-ASCII character — is **E1010**
-(`Unexpected character`).
+`|`, `&`, `$`, `%`, `~`, `^`, a backtick or a non-ASCII character — is **E1010** (`Unexpected character`).
+
+Some characters are refused wherever they stand, a comment and a literal included: a control character other than a
+tab, a line feed and the CR of a CRLF (**E1900**), the line terminators NEL, LS and PS (**E1901**), and the
+bidirectional controls U+202A to U+202E and U+2066 to U+2069 (**E1902**). A literal writes one as an escape
+(`'\u0085'`).
 
 ### Comments
 
@@ -210,8 +214,8 @@ identifier = [a-zA-Z_][a-zA-Z0-9_]*
 
 - An identifier starts with a letter or underscore, continues with letters, digits and underscores, and is
   case-sensitive.
-- A keyword cannot name a variable (`let type = 3` is **E2010**). A keyword *can* name a function, a
-  parameter, or an enum or union case, since those are always written in a position where the keyword
+- A keyword cannot name a variable (`let type = 3` is **E2010**), except `to` and `from`. A keyword *can* name a
+  function, a parameter, or an enum or union case, since those are always written in a position where the keyword
   reading is impossible.
 - Names beginning with `__` are reserved for the compiler and runtime (**E2051**).
 - `self` is the method receiver and cannot be bound by any declaration.
@@ -220,15 +224,18 @@ identifier = [a-zA-Z_][a-zA-Z0-9_]*
 ### Keywords
 
 ```text
-and        as         async      await      bool       break      continue   countof
-cstring    default    else       end        enum       export     extends    extension
-fallthrough false     float      for        from       function   gives      if
-ignore     implements in         int        interface  is         let        match
-mod        not        or         otherwise  panic      public     return     returns
-self       Self       shl        shr        sizeof     static     then       throw
-throws     to         true       try        type       typealias  union      upto
-uses       var        where      while      with       xor
+and         as          async       await       break       consumes    continue    countof
+default     destructs   else        end         enum        export      extends     extension
+fallthrough false       for         from        function    gives       if          ignore
+implements  in          int         interface   is          let         match       mod
+mutates     noncopyable not         or          otherwise   panic       parallel    public
+requires    return      returns     self        Self        service     sets        shl
+shr         sizeof      static      then        throw       throws      to          true
+try         type        typealias   union       upto        uses        var         where
+while       with        xor
 ```
+
+`bool`, `float` and `cstring` are type names, not keywords.
 
 **Contextual keywords** have a special meaning only in one position and are ordinary identifiers everywhere
 else:
@@ -238,12 +245,12 @@ else:
 | `test` | at the top level, followed by a quoted name (see [Testing](/docs/language/testing/)) |
 | `spawn` | followed by a service's factory call (see [Services](/docs/language/async/#services--spawn)) |
 | `bits` | followed by `(` on the right-hand side of a typealias |
-| `mutates`, `consumes`, `sets` | before a parameter's name or `self`: its convention (see [Parameter Passing](/docs/language/functions/#parameter-passing)); `mutates` also before a [`for` variable](/docs/language/ownership-and-borrowing/#changing-elements-in-a-loop-for-mutates) or a [match binding](/docs/language/enums-unions/#changing-a-payload-in-place) |
-| `service`, `parallel` | a service declaration and a parallel loop (see [Concurrency](/docs/language/async/)) |
 | `freeze`, `share`, `thaw` | built-in operations on frozen values (see [Frozen Values](/docs/language/ownership-and-borrowing/#frozen-values)) |
-| `requires` | a precondition of a function, or a `while` invariant |
-
-`mutates`, `consumes` and `sets` are reserved where the grammar expects a convention.
+| `frozen` | followed by `with` where a type is written |
+| `lazy` | before a parameter's name (see [Lazy Parameters](/docs/language/functions/#lazy-parameters)) |
+| `borrowed` | after `returns` (see [Returning a Borrowed Place](/docs/language/ownership-and-borrowing/#returning-a-borrowed-place)) |
+| `captures` | after `mutates` in a function type (see [Function Types](/docs/language/functions/#function-types-and-function-values)) |
+| `min`, `max` | the open end of a `match` range pattern |
 
 `__line__` and `__file__` are valid only as parameter defaults (see
 [Caller-Location Defaults](/docs/language/functions/#caller-location-defaults-__line__-__file__)).

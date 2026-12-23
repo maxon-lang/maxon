@@ -32,6 +32,6 @@ Native targets are x64 (Windows, Linux) and arm64 (macOS, Linux), defined in `ma
 - [Names and Values](names-and-values.md) — AST lowering, SSA construction, register numbering, union layout and link names
 - [Register Allocation](register-allocation.md) — spilling, colouring, verification and SSA destruction on x64 and arm64
 - [Memory Allocator](memory-allocator.md) — per-thread heaps, the page heap, zeroing and scavenging
-- [Cown Runtime](cown-runtime.md) — how a service runs as a cown: the service table, the request chain, the gate word, the turn, slowed senders, stops
+- [Service Runtime](service-runtime.md) — how a service runs: the service table, the request chain, the gate word, the turn, slowed senders, stops
 - [Debug Stream](debug-stream.md) — the shared-memory event ring behind `--debugstream` and `maxon monitor`
 - [Debugger](debugger.md) — the parts of `maxon debug`

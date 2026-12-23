@@ -6,14 +6,15 @@ sidebar:
   order: 1
 ---
 
-ALWAYS read this document, `WRITING_MAXON_CODE.md`, before writing or modifying Maxon code. An install
-holds it in `docs/`, beside `stdlib/`, with the documents it links.
-For the full specification see [LANGUAGE_REFERENCE.md](/docs/language/overview/) and [BNF_SYNTAX.md](/docs/spec/bnf-syntax/);
-for the standard library's API see [STDLIB_REFERENCE.md](/docs/stdlib/).
+ALWAYS read `WRITING_MAXON_CODE.md`, the rules for writing Maxon, before writing or modifying Maxon code. A Maxon
+install holds it in `docs/`, beside `stdlib/` (by default `~/.maxon/docs/`, on Windows `%USERPROFILE%\.maxon\docs\`),
+with `LANGUAGE_REFERENCE.md` and `BNF_SYNTAX.md` (the full specification) and `STDLIB_REFERENCE.md` (the standard
+library's API).
 
 Before handing code back, run `maxon lint <file or directory>` (and `maxon lint --tests` for a project's tests) and
-`maxon fmt --check <path>`: the rules below are diagnostics of the compiler, `lint` is `check` with the lint rules
-too, and `fmt --check` holds the layout, which the compiler does not check (see [Layout](#layout)).
+`maxon fmt --check <path>` in a shell: `lint` reports what `check` does and the lint rules too, and `fmt --check` holds
+the layout, which the compiler does not check. The MCP server's `check` tool leaves the lint rules out, and its `fmt`
+tool rewrites the files.
 
 ## Syntax that DOES NOT EXIST in Maxon
 
@@ -38,7 +39,7 @@ a >> 4                         a shr 4
 if (x > 0) { ... }             if x > 0 'label' ... end 'label'
 } else {                       end 'label' else 'label2'
 "hello " + name                "hello {name}"
-null / nil / None              (does not exist: use try...otherwise, or declare a union)
+null / nil / None              (does not exist: use try...otherwise, or `Option with T`)
 a / b   (b may be zero)        try a / b otherwise ...   (`/` and `mod` throw ArithmeticError.divisionByZero)
 xs[i]                          xs.get(i)   (there is no subscript: `a[i]` is a syntax error)
 ;                              (no semicolons: newline-delimited; a line break inside brackets is whitespace)
@@ -139,7 +140,7 @@ The aliases the compiler and the library declare: `ExitCode`, `Count`, `ElementI
 takes (a `Count` goes where an `ElementIndex` is taken). For per-domain quantities (tallies, byte offsets, math values), declare a typealias local to your file
 with a name that describes the *purpose* (`Score`, `BytePos`, `Coord`).
 
-An alias of your own that shares a stdlib alias's name is a second type, and every value crossing between the two needs a cast: use the stdlib alias where it fits, and otherwise give yours a different name. Every typealias declaration is its own type, so two files declaring one name over one range declare two types too. Two different aliases never meet in one operator (`E3005`: cast one side with `as`).
+An alias of your own that shares a stdlib alias's name is a second type, and every value crossing between the two needs a cast: use the stdlib alias where it fits, and otherwise give yours a different name. Every typealias declaration is its own type, so two files declaring one name over one range declare two types too. Two aliases with no common ancestor never meet in one operator (`E3005`: cast one side with `as`), and a result of arithmetic takes the type of the place it goes to ([Arithmetic](/docs/language/ranged-typealiases/#arithmetic)).
 
 Wide ranges like `int(0 to u64.max)` are fine when no concrete upper bound exists. Use tight ranges only for concrete domain limits (`Port = int(0 to 65535)`).
 
@@ -237,7 +238,7 @@ end 'firstOrZero'
 ### 9. Calls that can fail MUST be covered by `try`
 
 A function that `throws`, an interface method that throws, and an integer operation that can fail (`+`, `-`, `*`, `shl`,
-unary `-`, `/`, `mod`, and an `as` whose value may leave the target's range) need `try` (E3057). A `try` that covers
+unary `-`, `not`, `/`, `mod`, and an `as` whose value may leave the target's range) need `try` (E3057). A `try` that covers
 nothing that can fail is **E3944**: the code says a failure is possible where it is not. A `try` expression covers failures
 of **one** error type, whatever its handler: `try parse(s) as Byte otherwise panic("out of range")` mixes `parse`'s error with
 the cast's `ArithmeticError` and is **E3991**. Bind the call (`let n = try parse(s)`), then `try n as Byte otherwise …`; or give
@@ -401,8 +402,9 @@ end 'main'
 ```
 
 A comment is on a line of its own, indented like the line after it, or after code, one space away. A `/* */` comment
-is an error (E2001). Comments say why, never how, describe the code as it is now (no "used to", no history), and are
-rare: the default is no comment. See the compiler repository's style guide.
+is whitespace to the compiler (unterminated: E1007), and `fmt` writes it as `//` lines. Comments say why, never how,
+describe the code as it is now (no "used to", no history), and are rare: the default is no comment.
+See the compiler repository's style guide.
 
 ### 16. Blocks MUST NOT be empty (E3082)
 
@@ -506,10 +508,11 @@ end 'shift'
 - A `let`, a `let` parameter or a `let` field, one that a method lends included, is never changed through: assigning it,
   a store into its field, a `mutates` method on it or passing it to a `mutates` parameter is **E2013**. Declare it
   `var`.
-- A name is declared once per module (E3006): a `type`, `enum`, `union`, `interface`, `typealias`, top-level `let` and `function` share one namespace, and a method name is declared once per type. Maxon has no overloading.
+- A name is declared once per module (E3061 for two typealiases, E3006 otherwise): a `type`, `enum`, `union`, `interface`, `typealias`, top-level `let` and `function` share one namespace, and a method name is declared once per type. Maxon has no overloading.
 - A cast of a cast (`x as A as B`) is **E2079**: cast directly to `B`.
 - A float never becomes an integer by `as` (E3009): use `trunc`, `round`, `floor` or `ceil`.
-- The initializer of a module-level `let` or `static let` calls no function (E3220).
+- The initializer of a module-level `let` or `static let` calls nothing but a literal factory (E3220):
+  [Constant Data](/docs/language/ownership-and-borrowing/#constant-data).
 
 ## Ownership: owners, lends and moves
 
@@ -1225,8 +1228,8 @@ end 'main'
 ```
 
 `Set with T` has `create()`, `insert`, `contains`, `remove` and `count()`. A `SlotMap` hands out a key for each value it
-stores; a `Cell with T` holds one value that is filled and taken (it replaces maxon's `Slot`). There is no `Option`: a
-program that wants one declares a generic union (`union Option uses T`).
+stores; a `Cell with T` holds one value that is filled and taken. `Option with T` (`some`, `none`, `isSome()`,
+`holds()`, `unwrap()`) is in the library, for a value that may be missing.
 
 ### Prefer iterators over indexed access
 
@@ -1363,7 +1366,7 @@ end 'main'
 | | `if`...`else` | Conditional (ternary) expression |
 | Lowest | `try` | Covers the whole expression after it |
 
-`and` and `or` short-circuit on `bool` operands (the right-hand side is skipped when the left already determines the result). On `int` operands they are bitwise and always evaluate both sides. `+`, `-`, `*`, `/`, `mod`, `shl` and unary `-` on integers are checked (see [Checked arithmetic](#checked-arithmetic)).
+`and` and `or` short-circuit on `bool` operands (the right-hand side is skipped when the left already determines the result). On `int` operands they are bitwise and always evaluate both sides. `+`, `-`, `*`, `/`, `mod`, `shl`, `not` and unary `-` on integers are checked (see [Checked arithmetic](#checked-arithmetic)).
 
 Type casting:
 
@@ -1582,8 +1585,8 @@ end 'Greeter'
 - A long message stops itself by testing `self.handle.isStopRequested()`, which never waits, as Go code tests `ctx.Err()`.
 - A mailbox has no capacity: a message kind may name an overload policy with `@policy` on the line above it.
 - A value that several threads read is `frozen with T`: `freeze(x)` consumes `x`, `share(f)` is another owner and `thaw(f)`
-  a mutable deep copy. Reading a frozen value lends its contents; changing it is E3197. There is no `SharedValue`, no
-  `acquire`/cown and no `@heap`: shared state is a service.
+  a mutable deep copy. Reading a frozen value lends its contents; changing it is E3197. State that threads share and
+  change is a service.
 
 ### Visibility
 
@@ -1650,7 +1653,7 @@ Operators: `and`, `or`, `not`, plus parentheses for grouping.
 - Primitives and enums are copied by value. Records, unions, `String`s and collections have one owner: binding, storing,
   returning and passing to `consumes` move them (E3102 on a later read), and `.clone()` is the copy.
 - Everything else is a borrow of the owner's place: it cannot outlive the call or match that made it, cannot be moved on
-  (E3900, E3901), and ends at its last use. There are no shared pointers, no reference counts, no region words and no `@heap`.
+  (E3900, E3901), and ends at its last use. There are no shared pointers and no reference counts that a program sees.
 - **`let` is a read-only place, `var` a changeable one** (E2013 for a change through a `let`, a `let` parameter or a match
   binding).
 - A parameter is a `let` unless it says `mutates`, `consumes` or `sets`. A `mutates` argument is a `var`, a `mutates`

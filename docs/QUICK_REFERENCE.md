@@ -86,9 +86,10 @@ typealias BlockId = int(0 to u64.max) implements ElementIndex // indexes any Arr
 
 typealias LoopHead = int(0 to 1000) implements BlockId // range fits the parent's (E3178)
 ```
-An ancestor narrows to a subtype only by cast; two subtypes of one parent are different types. Arithmetic
-over two subtypes lands in a destination either operand's alias satisfies; elsewhere it is their nearest
-common ancestor. `Array` indexes are `ElementIndex`; `count()` is a `Count`, which implements `ElementIndex`.
+An ancestor narrows to a subtype only by cast; two subtypes of one parent are different types. A result of
+arithmetic takes the type of the place it goes to, and is otherwise an unnamed range
+([Arithmetic](LANGUAGE_REFERENCE.md#arithmetic)). `Array` indexes are `ElementIndex`; `count()` is a `Count`,
+which implements `ElementIndex`.
 
 Every typealias declaration is its own type — two files declaring one name over one range included — and
 `as` converts between them.
@@ -121,7 +122,7 @@ function main() returns ExitCode
 	let padded = "{n:04}" // format specifier: zero-pad to width 4
 	let places = "{f:.2}" // format specifier: 2 decimal places
 	let quoted = "{name:q}" // quoted and escaped as a Maxon literal (String or Character); "{name:8q}" pads the quoted text
-	let escapes = "Line1\nLine2" // escape sequences: \n \t \r \0 \ \" \{ \} \xNN \uXXXX
+	let escapes = "Line1\nLine2" // escape sequences: \n \t \r \0 \\ \" \{ \} \xNN \uXXXX
 	// Byte strings (ByteArray, one byte per char)
 	let data = b"data" // chars up to U+00FF encode as a single Latin-1 byte
 	let raw = b"\xFF\x00" // \xNN for raw bytes; chars above U+00FF are rejected (E1004)
@@ -135,15 +136,17 @@ end 'main'
 
 | Precedence | Operators |
 |------------|-----------|
-| Highest | `.` `as` `()` |
+| Highest | `.` `()` |
 | Unary | `-` `not` |
+| Cast | `as` (`-x as Small` is `(-x) as Small`) |
 | Multiplicative | `*` `/` `mod` |
 | Additive | `+` `-` |
 | Shift | `shl` `shr` |
 | Comparison | `==` `!=` `<` `>` `<=` `>=` |
 | AND | `and` |
 | XOR | `xor` |
-| | `or` |
+| OR | `or` |
+| Range | `to` `upto` |
 | Lowest | `if`...`else` (conditional) |
 
 `and`, `or`, `xor`, `not` are context-dependent: logical on `bool`, bitwise on `int`.
@@ -151,8 +154,8 @@ Bool `and`/`or` short-circuit: `false and _` skips the right side; `true or _` s
 `==` on a record type requires the type to implement `Equatable` (error E3005 if not).
 `==`/`!=` on Equatable types — including generic collections like `Array`/`ByteArray` — compare by content (dispatch to `equals()`); two distinct arrays with equal elements are `==`.
 There is no identity operator: a record has one owner, so two names never reach one record.
-Integer `+`, `-`, `*`, `/`, `mod`, unary `-`, `shl` and `as` can fail with an `ArithmeticError` (`overflow`, `divisionByZero`, `negativeShift`) and are covered by a `try`, or the compiler refuses them (E3057): `try a / b otherwise 0`, or give the operands ranges that rule the failure out, or guard with an `if` the range analysis can read (`if b != 0`). A `try` over operations that cannot fail is E3944 (it says nothing can fail there). A constant-0 divisor is a compile error (E3103). Float `/` never fails (`1.0 / 0.0` is infinity); `mod` takes integers only.
-`shl`, `shr` work on integers only. `shr` fills by the **left** operand's signedness — arithmetic (sign-fill) on a signed operand, logical (zero-fill) on an unsigned one (`int(0 to u64.max)`) or a `bits(n)` pattern. The count is not masked and has no upper limit — `a shl 64` shifts every bit out and is `0`, legal, not an error. A **negative** count is the error (E2054 when folded, `ArithmeticError.negativeShift` otherwise, covered by a `try`).
+Integer `+`, `-`, `*`, `/`, `mod`, unary `-`, `not`, `shl` and `as` can fail with an `ArithmeticError` (`overflow`, `divisionByZero`, `negativeShift`) and are covered by a `try`, or the compiler refuses them (E3057): `try a / b otherwise 0`, or give the operands ranges that rule the failure out, or guard with an `if` the range analysis can read (`if b != 0`). A `try` over operations that cannot fail is E3944 (it says nothing can fail there). A constant-0 divisor is a compile error (E3103). Float `/` never fails (`1.0 / 0.0` is infinity); `mod` takes integers only.
+`shl`, `shr` work on integers only. `shr` fills by the **left** operand's signedness — arithmetic (sign-fill) on a signed operand, logical (zero-fill) on an unsigned one (`int(0 to u64.max)`) or a `bits(n)` pattern. The count is not masked. A `shl` that moves bits out fails with `overflow` over a quantity (an integer alias or an unnamed range), drops them over a `bits(n)` pattern, and between two constants of no alias is folded in 64 bits (`1 shl 64` is `0`); `shr` never fails for a large count. A **negative** count is an error (E2054 when constant, `ArithmeticError.negativeShift` otherwise, covered by a `try`). See [Shift Operators](LANGUAGE_REFERENCE.md#shift-operators).
 
 ## Conditional Expression
 
@@ -250,8 +253,9 @@ receiver is `self`, `mutates self`, `consumes self` or `destructs self`. A place
 result is E2013, so bind it to a `var` first.
 
 **Read-only data:** a constant (a `let` bound to a literal or another constant), a `freeze` result and the contents of a
-frozen value (see "Frozen values") are read, never written: a write through them is E3197. A module-level `let`
-and a `static let` are initialised by a literal, a struct literal of the type or an array literal, calling nothing (E3220).
+frozen value (see "Frozen values") are read, never written: a write through them is E3197. The initializer of a
+module-level `let` or a `static let` calls nothing but a literal factory (E3220):
+[Constant Data](LANGUAGE_REFERENCE.md#constant-data).
 
 **Auto-conformance:** the compiler gives a record `Cloneable` and `Equatable` where its fields have them; numbers,
 `String` and `Array` have both. A type that holds a value that cannot be dropped declares a destructor and is
@@ -259,9 +263,6 @@ and a `static let` are initialised by a literal, a struct literal of the type or
 
 **Self-field shadowing:** inside an instance method, a local, parameter, match binding or loop variable cannot have the
 name of a field of the type (E3006).
-
-Function return values must be used where the function is declared pure; discarding one is `_ = f()`, and `_ =` takes a
-value something made (`_ = x` of an existing value is E3067).
 
 ## Tuples
 
@@ -341,16 +342,43 @@ a parameter's whole default, including a struct field default, either is E2060.
 reach the caller's place, which must be a `var`, a `mutates` parameter or a field of one), `consumes` (the callee owns
 the value; a place passed there moves) or `sets` (the callee initialises it). The marker comes before the name
 (`mutates total Tally`). Passing a `let` to a `mutates` parameter is E2013. A parameter that is not `mutates` or
-`sets` may have a default. A default is a parameter's, never a field's.
+`sets` may have a default.
 
-**Discarded results:** `_ = f()` discards a result; the rules that a pure function's result must be used (E3064) and an
-impure one's discarded on purpose (E3065) are lint rules, which `maxon lint` checks and `build` leaves out.
+**Discarded results:** `_ = f()` discards a result, and `_ =` takes a value something made (`_ = x` of an existing value
+is E3067). The rules that a pure function's result must be used (E3064) and an impure one's discarded on purpose (E3065)
+are lint rules, which `maxon lint` checks and `build` and `check` leave out.
 
 **One declaration per name:** a function name is declared once per directory, a method name once per type, and a
 requirement name once per interface; a second declaration is E3006. Give each function its own name, or use a default
 parameter for an optional argument.
 
 **Discarding parameters:** use `_` as a parameter name for one the function does not read: `function onClick(_ MouseEvent)`.
+
+**Lazy parameters:** `lazy` in place of a convention runs the argument only where the callee reads the parameter. It is
+read at most once on each path (E3985), and the argument holds no `try`, `await` or closure (E3984) and moves nothing of
+the caller's (E3983). See [Lazy Parameters](LANGUAGE_REFERENCE.md#lazy-parameters).
+
+```maxon
+function report(verbose bool, lazy message String)
+	if verbose then print("{message}\n")
+end 'report'
+
+function describe() returns String
+	print("describing\n")
+	return "details"
+end 'describe'
+
+function main() returns ExitCode
+	report(false, message: describe()) // describe() does not run
+	report(true, message: describe())
+	return 0
+end 'main'
+```
+
+```stdout
+describing
+details
+```
 
 **Generic functions:** a free function or `static` method declares type parameters with `uses` and constrains them
 with `where T implements Bound`; a call infers them from its arguments (two aliases give their nearest common ancestor,
@@ -462,7 +490,7 @@ An unmarked declaration is visible to its directory. Maxon has three visibility 
 
 At most one modifier may be written.
 
-No surface a declaration exposes — a signature, a `let` or `var`'s type, a marked field (its default's type where it writes none), a union payload, a typealias's target, an `implements`, `where` or `extends` clause, an enum's backing record — may name a type less visible than the declaration; the tiers order default < `export` < `public`, and naming a narrower type is **E3167**. An `export` that nothing outside its module's directory names is **E3092**, and where there is none, an unexported declaration that nothing live names is **E3219**.
+No surface a declaration exposes — a signature, a `let` or `var`'s type, a marked field (its default's type where it writes none), a union payload, a typealias's target, an `implements`, `where` or `extends` clause, an enum's backing record — may name a type less visible than the declaration; the tiers order default < `export` < `public`, and naming a narrower type is **E3167**. `maxon lint` refuses an `export` that nothing outside its module's directory names (**E3092**) and, in a program with no such `export`, an unexported declaration that nothing live names (**E3219**).
 
 ```maxon
 export typealias Score = int(0 to 100) // visible to the tree rooted at this directory's parent
@@ -574,8 +602,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`break 'lab'` / `continue 'lab'` naming the innermost enclosing loop is an error where the bare form says it; a label
-reaches an *outer* loop (for `break`, across an intervening `match`).
+A label may name the construct that a bare `break` or `continue` already leaves. It is needed to reach an outer loop,
+including from inside a `match` arm, where a bare `break` leaves the `match`.
 
 ### For (iterator)
 ```maxon
@@ -736,9 +764,9 @@ interface Describable
 end 'Describable'
 
 type Point implements Hashable, Equatable, Describable // interface conformance
-	export var x as Coord // public mutable field
+	export var x as Coord // exported mutable field
 	export var y as Coord
-	export let name = "point" // public immutable with default
+	export let name = "point" // exported, read-only, with a default
 	var internal = 0 as Coord // visible to this directory
 	static let MAX = 100 as Coord // static immutable constant
 
@@ -793,7 +821,7 @@ share lives in a service.
 
 **Field initialization rules.** Every field must be initialized at construction — via a
 default, the literal, or `self.field = expr` on every path of a static factory.
-`Self{}` with any non-default field is **E3086**.
+A field with no default that is neither in the literal nor assigned on every path is **E3086**.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1182,6 +1210,37 @@ end 'main'
 
 Same rules as struct-backed enums: every variant must provide a backing value of the same struct type, all field values are compile-time constants.
 
+## Option
+
+`Option with T` is a value that may be missing: a union of the library with the cases `some(value)` and `none`, named
+through a typealias. `match` it, or use `isSome()`, `holds(value)` and `unwrap()`, which panics on `none`. See
+[Option](STDLIB_REFERENCE.md#option).
+
+```maxon
+typealias Age = int(0 to 150)
+
+typealias MaybeAge = Option with Age
+
+function ageOf(name String) returns MaybeAge
+	if name == "ann" then return MaybeAge.some(30)
+	return MaybeAge.none
+end 'ageOf'
+
+function main() returns ExitCode
+	match ageOf("ann") 'age'
+		some(years) then print("{years}\n")
+		none then print("unknown\n")
+	end 'age'
+	print("{ageOf("bob").isSome()} {ageOf("ann").holds(30)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+30
+false true
+```
+
 ## Error Handling
 
 ```maxon
@@ -1313,10 +1372,9 @@ program with the message and its source location and are unrecoverable.
 
 ## Frozen Values
 
-There are no `isolated` regions, `modify` blocks, `swap`/`merge` or capability words: data is owned (see Variables),
-lent under the parameter conventions, and shared between threads in two ways. State that threads share lives in a
-service and is reached by messages (see Async/Await). Data that many threads only read is **frozen**: an immutable value
-with its own type, `frozen with T`.
+Data is owned (see Variables), lent under the parameter conventions, and shared between threads in two ways. State
+that threads share lives in a service and is reached by messages (see Async/Await). Data that many threads only read is
+**frozen**: an immutable value with its own type, `frozen with T`.
 
 | Written | Means |
 |---|---|
@@ -1447,9 +1505,20 @@ end 'main'
 ### Services
 
 A `service` is a `type` whose export instance methods are its **messages**; it owns its state, handles one message at a
-time, and is the unit of shared state (there is no shared mutable cell, `acquire` or cown). `spawn T.create()` starts it
-through a static factory and gives its **owner**, a `T.owner`; `o.handle` is a `T.handle`, one word that owns nothing, that
-any thread may send through. The owner is linear: end it with `o.stop()` on every path out, or move it on.
+time, and is the unit of shared state. `spawn T.create()` starts it through a static factory and gives its **owner**, a
+`T.owner`; `o.handle` is a `T.handle`, one word that owns nothing, that any thread may send through.
+
+**Ending a service.** The owner is linear: end it with `o.stop()` on every path out of its scope, or move it on (E3919).
+
+- `service T drains` runs the messages still queued at a stop, and `service T discards` drops them.
+- `o.stop()` in a task returns once the service has ended; in a service's own code it returns at once.
+- `h.requestStop()`, on any handle, asks for the end and waits for nothing. The owner still calls `stop()`.
+- `_ = spawn T.create()` is a one-shot, stopped once it has run what it was sent.
+- A state that holds a value that cannot be dropped implements `Ends`, whose `finish` ends it (E3956).
+
+The process exits when `main` returns. See [Owners and Handles](LANGUAGE_REFERENCE.md#owners-and-handles) and
+[Stopping a Service](LANGUAGE_REFERENCE.md#stopping-a-service).
+
 
 **How a service ends** is said on its declaration: `service Log drains` runs the queued messages at a stop,
 `service Cache discards` drops them, and a service that says neither drains. `o.stop()` gives that end and waits for it:
@@ -1536,7 +1605,8 @@ end 'operate'
 
 function main() returns ExitCode
 	var arr = Amounts from [1, 2, 3] // array literal
-	let empty = Amounts.create(0) // typed empty array (the argument is the capacity)
+	// create(n) makes n zero elements; create(n, zeroed: false) is empty, with room for n
+	let empty = Amounts.create(0)
 	print("{operate(arr)} {empty.count()}\n")
 	return 0
 end 'main'
@@ -1545,7 +1615,71 @@ end 'main'
 Reading an element lends it (the array still owns it): a value that owns nothing (a number) is read as a value, and a
 copy of a record or `String` is written `.clone()`. A `try` over an access the range analysis proves inside the
 collection is E3944; guard with `if i < arr.count()` or `for i in 0 upto arr.count()` and the access needs none. `slice`
-of an array is a view that owns nothing; keep one with `.clone()`. `swapRemove(at)` removes in O(1).
+of an array is a view (see [Views](#views-and-clone)). `swapRemove(at)` removes in O(1).
+
+## Maps and Sets
+
+`Map with (K, V)` is a hash table and `Set with T` a hash set; keys and elements are `Hashable` and `Equatable`. Both
+take what they store (`consumes`), so a caller that goes on using a key writes `key.clone()`, and both walk in an
+unspecified order. See [Map](STDLIB_REFERENCE.md#map) and [Set](STDLIB_REFERENCE.md#set).
+
+```maxon
+typealias Score = int(0 to 100)
+
+typealias Scores = Map with (String, Score)
+
+typealias Cities = Set with String
+
+function main() returns ExitCode
+	var scores = Scores.create()
+	scores.upsert("ann", value: 90) // insert or replace
+	try scores.insert("bob", value: 80) otherwise ignore // throws where the key is present
+	let ann = try scores.get("ann") otherwise 0 // lends the value; throws where the key is missing
+	let had = scores.remove("bob")
+	var seen = Cities from ["Oslo"]
+	seen.insert("Oslo") // a present element changes nothing
+	for (name, score) in scores 'each'
+		print("{name} {score}\n")
+	end 'each'
+	print("{ann} {had} {scores.count()} {seen.contains("Oslo")} {seen.count()}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+ann 90
+90 true 1 true 1
+```
+
+## Tables
+
+`Table with (K, T)` is a grow-only array whose elements are named by keys. `K` is a typealias of its own,
+`int(0 to i64.max) implements TableKey`. `push` gives a key, and `get` and `set` need no `try`: they take only a key that
+the compiler knows is the table's, and refuse any other (E3057) until `try table.check(k)` has proved it.
+`table.side(value)` makes a `SideTable`, one more value for each key.
+[`SlotMap`](STDLIB_REFERENCE.md#slotmap) is the keyed store that removes elements. See
+[Table](STDLIB_REFERENCE.md#table).
+
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, String)
+
+function main() returns ExitCode
+	var nodes = Nodes.create()
+	let a = nodes.push("root")
+	var marks = nodes.side(false)
+	marks.set(a, value: true)
+	for k in nodes.keys() 'each'
+		print("{nodes.get(k)} {marks.get(k)}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+
+```stdout
+root true
+```
 
 ## Strings
 
@@ -1586,6 +1720,34 @@ function main() returns ExitCode
 	end 'cp'
 	return 0
 end 'main'
+```
+
+## Views and `.clone()`
+
+A String's `trim`, `slice` and `sliceBytes` and an array's `slice` give a view: the same storage, with no copy. A view
+is read and passed to a `let` parameter, and what it borrows is not changed while the view is still to be read (E3186).
+To keep one, copy it: `.clone()` for a String view, `toArray()` for an array view. See
+[Values That Hold a Borrow](LANGUAGE_REFERENCE.md#values-that-hold-a-borrow).
+
+```maxon
+typealias Words = Array with String
+
+function main() returns ExitCode
+	var line = "  one two  "
+	let trimmed = line.trim() // a view of line
+	var kept = trimmed.clone() // a String of its own
+	line = "three" // trimmed is not read again, so line may change
+	kept = "{kept}!"
+	let words = ["a", "b", "c"] as Words
+	let head = try words.slice(0, endIndex: 2) otherwise panic("three words") // a view of words
+	let copy = head.toArray()
+	print("{kept} {line} {head.count()} {copy.count()}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+one two! three 2 2
 ```
 
 ## Builtin Functions
@@ -1737,8 +1899,8 @@ maxon init [dir]             # Scaffold a new project
 maxon spec-test              # Run spec fragment tests (the COMPILER's own suite)
 ```
 
-`maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol (on x64
-Windows and arm64 macOS), and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
+`maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol,
+and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
 lines and branch arms a program runs, `maxon profile run` where its CPU time goes, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. `maxon build --target=wasm32-wasi` writes a WebAssembly component (see [CLI_REFERENCE.md](CLI_REFERENCE.md#targets)), which Wasmtime runs.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 
@@ -1767,7 +1929,7 @@ Full flags and a worked example: `docs/CLI_REFERENCE.md`.
 | Option | Description |
 |--------|-------------|
 | `--output=PATH` | Output executable path |
-| `--target=ARCH-OS` | Compile for another target: `x64-windows`, `x64-linux`, `arm64-linux`, `arm64-macos` (default: the host) |
+| `--target=ARCH-OS` | Compile for another target: `x64-windows`, `x64-linux`, `arm64-linux`, `arm64-macos`, `wasm32-wasi` (default: the host) |
 | `--define=NAME=VALUE` | Replace a top-level `String` constant's written-out default |
 | `--emit-ir` | Also write the lowered IR beside the executable, as `<output>.ir` |
 | `--no-debug-info` | Do not write the `<output>.mxdbg` debug-info sidecar (`build`, `run` and `test` write it by default) |

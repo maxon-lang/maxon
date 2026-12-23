@@ -247,6 +247,9 @@ The [numeric builtins](/docs/stdlib/builtins/#functions) include `abs`, `sqrt`, 
 `min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
 For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
 
+`abs`, `sqrt`, `floor`, `ceil`, `round` and the functions of [Math](/docs/stdlib/runtime/#math) take a float or an integer constant. Cast a
+value of an integer alias first: `sqrt(n as FullRangeFloat)`. `trunc`, `min` and `max` take integers as well.
+
 With two integer arguments, `min` and `max` preserve the operands' alias or infer the exact range of the result.
 The result needs neither `trunc` nor a cast back to the alias.
 

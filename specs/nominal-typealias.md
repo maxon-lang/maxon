@@ -56,8 +56,10 @@ of one operator are still two names to be compared: aliases that are unrelated a
 range-checked at the operation: a sum that may pass the range of its place is E3057, handled by a `try` or an
 `if` that rules it out. Where no place expects a type (the initialiser of a `let`, an operand of another
 operator) the result is an anonymous range, the exact interval of the operation, which goes into any alias that
-holds all of it. A `var` and a file-scope constant bound to arithmetic keep the nearest alias their operands'
-aliases share. A shift is of the type of its LEFT operand only, so `n shl w` is `n`'s type whatever `w` is.
+holds all of it. A `var`, a file-scope constant and a closure with no `returns` bound to arithmetic keep the
+nearest alias that the alias of every operand that has one is or implements, where that alias holds the computed
+range; operands that share none give none. A shift is of the type of its LEFT operand only, so `n shl w` is `n`'s
+type whatever `w` is.
 
 **`ExitCode` is an alias like any other.** `x as ExitCode` is legal for any alias-typed `x` and, where the
 alias provably fits, emits no guard; `main`'s `return` converts the same way without it.
@@ -2077,6 +2079,333 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/nominal-typealias/error.a-loop-variable-carries-the-element-alias.maxon:17:15: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+```
+
+### Arithmetic keeps the alias that its operands share
+
+<!-- test: a-var-over-two-siblings-is-their-parent -->
+A `var` bound to arithmetic over two subtypes of one alias is that alias, whose range holds a sum that neither
+subtype does, and takes any value of it.
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function total(a Left, b Right) returns Base
+	var v = a + b
+	print("{v} ")
+	v = 500
+	return v
+end 'total'
+
+function main() returns ExitCode
+	print("{total(60, b: 70)}")
+	return 0
+end 'main'
+```
+```stdout
+130 500
+```
+
+<!-- test: error.a-var-over-two-siblings-is-not-its-first-operands-alias -->
+The first operand's alias holds the whole range here, and the `var` is the parent all the same.
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function takesLeft(l Left) returns Left
+	return l
+end 'takesLeft'
+
+function main() returns ExitCode
+	let a = 60 as Left
+	let b = 70 as Right
+	var v = (a mod 10) + (b mod 10)
+	print("{takesLeft(v)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/nominal-typealias/error.a-var-over-two-siblings-is-not-its-first-operands-alias.maxon:16:10: argument type mismatch for 'l': expected 'Left', got 'Base' — 'Left' does not hold every value of 'Base': cast it with 'as Left', which fails or converts a value outside 'Left', or give it a type that 'Left' holds
+```
+
+<!-- test: a-var-of-a-mod-over-two-siblings-is-their-parent -->
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function wrapped(a Left, b Right) returns Base
+	var v = b mod (a + 1)
+	print("{v} ")
+	v = 900
+	return v
+end 'wrapped'
+
+function main() returns ExitCode
+	print("{wrapped(6, b: 40)}")
+	return 0
+end 'main'
+```
+```stdout
+5 900
+```
+
+<!-- test: a-var-takes-the-nearest-ancestor-its-operands-share -->
+`leaf + other` share `Mid`, and `side` shares only `Root` with them: as an operand of its own, or through the
+`let` that holds the sum.
+```maxon
+typealias Root = int(0 to 1000)
+
+typealias Mid = int(0 to 500) implements Root
+
+typealias Leaf = int(0 to 100) implements Mid
+
+typealias Other = int(0 to 100) implements Mid
+
+typealias Side = int(0 to 100) implements Root
+
+function takesMid(n Mid) returns Mid
+	return n
+end 'takesMid'
+
+function takesRoot(n Root) returns Root
+	return n
+end 'takesRoot'
+
+function report(leaf Leaf, other Other, side Side)
+	var near = leaf + other
+	print("{takesMid(near)} ")
+	near = 400
+	var far = leaf + other + side
+	print("{takesMid(near)} {takesRoot(far)} ")
+	far = 900
+	let sum = leaf + other
+	var held = sum + side
+	print("{takesRoot(far)} {takesRoot(held)} ")
+	held = 800
+	print("{takesRoot(held)}")
+end 'report'
+
+function main() returns ExitCode
+	report(60, other: 70, side: 80)
+	return 0
+end 'main'
+```
+```stdout
+130 400 210 900 210 800
+```
+
+<!-- test: error.a-var-is-the-nearest-ancestor-its-operands-share -->
+```maxon
+typealias Root = int(0 to 1000)
+
+typealias Mid = int(0 to 500) implements Root
+
+typealias Leaf = int(0 to 100) implements Mid
+
+typealias Other = int(0 to 100) implements Mid
+
+function takesLeaf(n Leaf) returns Leaf
+	return n
+end 'takesLeaf'
+
+function main() returns ExitCode
+	let leaf = 6 as Leaf
+	let other = 7 as Other
+	var v = leaf + other
+	print("{takesLeaf(v)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/nominal-typealias/error.a-var-is-the-nearest-ancestor-its-operands-share.maxon:18:10: argument type mismatch for 'n': expected 'Leaf', got 'Mid' — 'Leaf' does not hold every value of 'Mid': cast it with 'as Leaf', which fails or converts a value outside 'Leaf', or give it a type that 'Leaf' holds
+```
+
+<!-- test: error.a-var-over-operands-that-share-no-alias-starts-from-a-bare-range -->
+Each operator here meets an operand of no alias, so none is refused for the two names, and the `var` has
+neither.
+```maxon
+typealias Small = int(0 to 1000)
+
+typealias Tally = int(0 to 5)
+
+function count(a Small, m Tally)
+	var v = (a mod 10) + 1 + m
+	print("{v}")
+end 'count'
+
+function main() returns ExitCode
+	count(30, m: 2)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: specs/nominal-typealias/error.a-var-over-operands-that-share-no-alias-starts-from-a-bare-range.maxon:7:10: A var cannot start from a number of 'int(1 to 15)', a range that no alias names: write 'var name = expr as Type'.
+```
+
+<!-- test: error.a-var-over-a-let-whose-operands-share-no-alias-starts-from-a-bare-range -->
+A `let` that holds arithmetic gives a `var` the aliases of its operands.
+```maxon
+typealias Small = int(0 to 1000)
+
+typealias Tally = int(0 to 5)
+
+function count(a Small, m Tally)
+	let sum = (a mod 10) + m
+	var w = sum + 1
+	print("{w}")
+end 'count'
+
+function main() returns ExitCode
+	count(30, m: 2)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: specs/nominal-typealias/error.a-var-over-a-let-whose-operands-share-no-alias-starts-from-a-bare-range.maxon:8:10: A var cannot start from a number of 'int(1 to 15)', a range that no alias names: write 'var name = expr as Type'.
+```
+
+<!-- test: a-closure-over-two-siblings-gives-their-parent -->
+A closure that names no result gives the alias its operands share, and is checked against that: a sum, and a
+`try` whose fallback only the parent holds.
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function takesBase(n Base) returns Base
+	return n
+end 'takesBase'
+
+function main() returns ExitCode
+	let add = function(a Left, b Right) gives a + b
+	let scaled = function(a Left, b Right) gives try a * b otherwise 999
+	print("{takesBase(add(60, b: 70))} {takesBase(scaled(60, b: 70))}")
+	return 0
+end 'main'
+```
+```stdout
+130 999
+```
+
+<!-- test: error.a-try-in-a-closure-that-the-parent-cannot-fail -->
+`Left` does not hold every sum of the two, and `Base` does: the closure's `try` handles a failure that never
+happens.
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function main() returns ExitCode
+	let add = function(a Left, b Right) gives try a + b otherwise 0
+	print("{add(60, b: 70)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: specs/nominal-typealias/error.a-try-in-a-closure-that-the-parent-cannot-fail.maxon:9:44: 'a + b' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+```
+
+<!-- test: error.a-closure-over-two-siblings-does-not-give-its-first-operands-alias -->
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function takesLeft(l Left) returns Left
+	return l
+end 'takesLeft'
+
+function main() returns ExitCode
+	let add = function(a Left, b Right) gives (a mod 10) + (b mod 10)
+	print("{takesLeft(add(60, b: 70))}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/nominal-typealias/error.a-closure-over-two-siblings-does-not-give-its-first-operands-alias.maxon:14:10: argument type mismatch for 'l': expected 'Left', got 'Base' — 'Left' does not hold every value of 'Base': cast it with 'as Left', which fails or converts a value outside 'Left', or give it a type that 'Left' holds
+```
+
+<!-- test: a-closure-over-a-conditional-of-sums-gives-their-parent -->
+The two branches of a conditional are operands of the closure's result alike.
+```maxon
+typealias Base = int(0 to 1000)
+
+typealias Left = int(0 to 100) implements Base
+
+typealias Right = int(0 to 100) implements Base
+
+function takesBase(n Base) returns Base
+	return n
+end 'takesBase'
+
+function main() returns ExitCode
+	let apart = function(a Left, b Right, up bool) gives (a + 1) if up else (b + 1)
+	let above = function(a Left, b Right, up bool) gives (a + b) if up else (a + a)
+	print("{takesBase(apart(60, b: 70, up: false))} {takesBase(above(60, b: 70, up: true))}")
+	return 0
+end 'main'
+```
+```stdout
+71 130
+```
+
+<!-- test: error.a-closure-over-operands-that-share-no-alias-gives-none -->
+The closure's result is a bare number, which no alias takes without a cast.
+```maxon
+typealias Small = int(0 to 1000)
+
+typealias Tally = int(0 to 5)
+
+function takesSmall(n Small) returns Small
+	return n
+end 'takesSmall'
+
+function main() returns ExitCode
+	let count = function(a Small, m Tally) gives (a mod 10) + 1 + m
+	print("{takesSmall(count(30, m: 2))}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/nominal-typealias/error.a-closure-over-operands-that-share-no-alias-gives-none.maxon:12:10: Value -9223372036854775808 is outside the range of 'Small' (int(0 to 1000)) — 'Small' does not hold every value of 'int(-9223372036854775808 to 9223372036854775807)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+```
+
+<!-- test: a-shift-count-takes-no-alias-from-the-shifted-value -->
+A shift is of its left operand's alias, so a count of an unrelated alias takes nothing from a `var`.
+```maxon
+typealias Small = int(0 to 1000)
+
+typealias Tally = int(0 to 3)
+
+function shifted(a Small, m Tally) returns Small
+	var v = (a mod 3) shl m
+	print("{v} ")
+	v = 900
+	return v
+end 'shifted'
+
+function main() returns ExitCode
+	print("{shifted(5, m: 2)}")
+	return 0
+end 'main'
+```
+```stdout
+8 900
 ```
 
 ### What still flows — the legal side of every door above

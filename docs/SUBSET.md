@@ -727,7 +727,7 @@ span that a count of runs decides.
 
 ### Ownership
 
-Layer 1 of [docs/regions.md](docs/regions.md), checked in one pass over each function after typing
+The rules of [owned values](regions.md#owned-values), checked in one pass over each function after typing
 (`maxon-bin/check/ownership*.maxon`, with places in `paths.maxon` and `parts.maxon`). A value of a record, union, `String` or
 type-parameter type has one owner; every other access is a borrow that cannot outlive the call or match that made it.
 
@@ -1163,10 +1163,10 @@ if `takeR` takes a `Ratio` and `runR` takes a `function() returns Ratio`, both `
 `E3005`. Write `function() returns Ratio gives 0.5`
 or pass the closure directly as `runR(function() gives 0.5)`.
 
-Arithmetic keeps the alias of its operands, as maxon's does.
+The inferred result of a closure keeps the alias that its operands share.
 `function(n Tally) gives n + 7` returns a `Tally` and fits `function(Tally) returns Tally`, its arithmetic held to the
 alias as any value given where one is declared (`E3057` where it may leave it, without a `try`). The alias reaches through
-a conditional whose two branches keep one alias and through each element of a tuple literal (`check.keptAlias`), so
+a conditional whose branches' aliases share one and through each element of a tuple literal (`check.keptAlias`), so
 `function(a Num, b Num) gives (a + 1, b + 2 if a > 5 else b)`, with a `try` on each sum, returns a `(Num, Num)`.
 
 **Brands.** A typealias of a function type at the top of a module is a type of its own, a brand, as in Maxon: two of one
@@ -1375,8 +1375,7 @@ result is shared.
 
 ### Generics
 
-Layer 1's generics ([docs/regions.md](docs/regions.md), step 2): a generic body is checked once, against its bounds,
-and each instance is lowered once.
+[Generics](regions.md#generics): a generic body is checked once, against its bounds, and each instance is lowered once.
 
 ```maxon
 interface Shape
@@ -2524,7 +2523,7 @@ not meet one stops in its lowering (see "Where it differs from Maxon" in DIFFERE
 
 ### Primitives
 
-Layer 2 of [docs/regions.md](docs/regions.md), as far as step 3 goes: their signatures and ownership rules. An
+The signatures and ownership rules of the [primitives](regions.md#primitives-and-slot-keys). An
 `Array with T` owns its elements.
 Their operations are generic methods that no source declares (`maxon-bin/ast/builtins_library.tsv`), typed, borrowed and moved
 like any other method from the signature below, so none of the ownership rules has a special case for them. They are
@@ -2608,8 +2607,8 @@ closure's (`arr.map(function(x Integer) gives x)`) or a named function's (`arr.m
 fits the constant as an array of that alias, checked at compile time. A closure that leaves its first parameter's type
 out fits the constant, or an array literal of bare numbers it is given to (`[1, 2, 3].map(function(x) gives ...)`), as an
 array of the 64-bit word, so what it gives is not held to the range the numbers span, which maxon's unnamed range is
-not either; its arithmetic then needs a `try` where it may overflow the word. A `var` is no constant and is unchanged. A `var` bound to arithmetic over an operand of an alias
-is of that alias where the range the arithmetic computes is inside it, as maxon's arithmetic keeps its operands' alias:
+not either; its arithmetic then needs a `try` where it may overflow the word. A `var` is no constant and is unchanged. A `var` bound to arithmetic
+is of the alias that its operands share, where the range the arithmetic computes is inside it:
 `var w = i mod 7` over a `Count` `i` is a `Count`; arithmetic over bare numbers alone, or whose range leaves the alias
 (`var v = b * 2` over a `Byte` `b`), is still `E2004`. `Items{}` over an alias of an array is maxon's
 literal of an `Array` with every field at its default: a new empty array of the alias's element, as `Items.create(0)` is,
@@ -3423,7 +3422,7 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
 
 ### Immutable values
 
-Layer 3 of [docs/regions.md](docs/regions.md), step 5: how data crosses between threads. A value reaches another thread
+How data crosses [between threads](regions.md#between-threads). A value reaches another thread
 as the argument of a message or its reply (see "Services"), as what the iterations of a `parallel` read (see "The
 parallel loop"), or frozen: an immutable value that any number of threads hold at once. A program keeps state that
 threads share in a service and sends it messages: states that share an invariant are one service, whose messages change
@@ -3684,7 +3683,7 @@ The loop's spellings, one for each need:
 - `parallel i in a upto b` (or `to`) runs the body for each integer of the range;
 - `parallel x in xs` over an `Array` lends each iteration its own element, `x`, to change: parts of it as a plain
   `for` lets them change, and, where the function may change `xs` (a `var` or a `mutates` parameter or receiver),
-  the whole element too (`x = f(x)`, or `f(x)` to a `mutates` parameter, which is given the element itself and after which`n  `x` reads what it left), which stores into the array;
+  the whole element too (`x = f(x)`, or `f(x)` to a `mutates` parameter, which is given the element itself and after which `x` reads what it left), which stores into the array;
 - `parallel (i, x) in xs.enumerated()` adds the index of each element. Results are written into a preallocated
   array's own elements (`var out = Nums.filled(n, value: 0)` and `parallel (i, r) in out.enumerated()`), since
   Maxon has no loop that gives values to collect.
@@ -3987,7 +3986,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   record where it took a place, which the message's behaviour names, and else the case of `SendError` plus 1, every one
   below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Every take and free of a record takes the table's one lock, and the retired records are not counted against the table's 64M (#443).
 - A call through the handle of an export or public instance method of `T` is a **message** (`E3136` for any other method): the
-  service runs it on its own green thread, one at a time, in the order the sends were made, so a handler that sleeps or
+  service runs it on a green thread, one at a time, in the order the sends were made, so a handler that sleeps or
   is preempted still holds the service. A send fails, with `SendError`, as `serviceStopped` once the service has been asked
   to stop (see "Stops"), and as `cancelled` where its
   sender is a task's cancelled coroutine that the service's backpressure would park (see "Backpressure"); the arguments it was given are dropped with it,
@@ -5120,7 +5119,7 @@ an `#elseif` after the arm taken is not read, and an `#elseif` after the `#else`
 `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)` and `arch(wasm32)` (an argument of another
 name is false, and the case of the argument does not matter) with `not`, `and`, `or` and parentheses (`or` binds loosest).
 The target is `ast.Target` (`maxon-bin/ast/target.maxon`), the one place that names it, which a project holds as its
-`target`: x64 Windows, until another target is added there. `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are
+`target`: the one `--target` names, or the compiler's own host. `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are
 flags this compiler does not have, so each holds for `false` only; `debugstream(true)` holds in a build given
 `--debugstream` and `debugstream(false)` in any other, as maxon's. `bootstrap(true)` holds in a build by a seed, given
 `--bootstrap`, and `bootstrap(false)` in any other: where the seed's library and the tree's differ in something the

@@ -1,6 +1,6 @@
 ---
-title: Cown Runtime
-description: How a service runs as a cown - the service record and table, a message as a behaviour, the request chain, the gate word, the turn, slowed senders, stops, and the end of a program.
+title: Service Runtime
+description: How a service runs - the service record and table, a message as a behaviour, the request chain, the gate word, the turn, slowed senders, stops, and the end of a program.
 sidebar:
   order: 9
 ---

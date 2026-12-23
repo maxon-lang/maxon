@@ -12,7 +12,7 @@ it clearly does not apply.
 The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"): the seed builds C1 against its own
 release's `runtime/` and `stdlib/`, and C1 builds every compiler after it against the tree's. The seed has the old language, so a change
 that `maxon-bin/` must follow takes two commits: first the compiler accepts the new form while `maxon-bin/` still uses the old one, and
-`.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed and its pin is committed; then `maxon-bin/` moves to the new form, and the
+`.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed; then `maxon-bin/` moves to the new form in the commit of its pin, and the
 old one goes. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, so they may use a new row, intrinsic or
 language form in the commit that adds it. A change that `maxon-bin/` does not use needs no new seed, a change of a layout that the code
 a compiler makes shares with the runtime (a String's two words) included. `maxon-bin/` may use a library API only once a seed's library

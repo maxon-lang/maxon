@@ -142,8 +142,8 @@ function processData(input String, offset Count, length Count) returns Count
 end 'processData'
 ```
 
-A line break comes only where the grammar has one, never inside parentheses, so a parameter list and a call
-stay on one line however long they are; `maxon fmt` writes them so, and a list broken over several lines is `E2001`.
+A line break inside `()`, `[]` or `{}` is whitespace, so a parameter list or a call may be written across lines;
+`maxon fmt` writes it on one line ([Line Breaks Inside Brackets](LANGUAGE_REFERENCE.md#line-breaks-inside-brackets)).
 
 ### Single Responsibility
 
@@ -223,9 +223,7 @@ function main() returns ExitCode
 	var n = 0 as Count
 	while true 'processLoop'
 		n = try n + 1 otherwise 6
-		if n > 5 'check'
-			break
-		end 'check'
+		if n > 5 then break
 	end 'processLoop'
 	return 0
 end 'main'
@@ -294,9 +292,9 @@ while index < count 'scan'
 
 ### Comment style
 
-Use `//` only: a `/* ... */` comment is an error (`E2001`). A comment is on a line of its own, indented like the
-line after it, or after code, separated from it by one space. A comment-only block is still an empty block
-(`E3082`): give the block a statement or delete it.
+Write `//`. A `/* ... */` comment is whitespace to the compiler, and `maxon fmt` rewrites it as `//` lines. A comment
+is on a line of its own, indented like the line after it, or after code, separated from it by one space. A comment-only
+block is still an empty block (`E3082`): give the block a statement or delete it.
 
 ```maxon
 function main() returns ExitCode
@@ -360,8 +358,8 @@ leaves the file alone.
 
 ### Line Length
 
-Keep lines reasonably short for readability. A line break is allowed only where the grammar has one, never inside
-parentheses, so a long parameter list or call stays on one line; bind a long argument to a name first.
+Keep lines reasonably short for readability. `maxon fmt` writes what a bracket holds on one line, so bind a long
+argument to a name first.
 
 ```maxon
 function squared(x Count) returns Count throws ArithmeticError

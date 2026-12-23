@@ -8,9 +8,8 @@ sidebar:
 
 ## Composite Types
 
-A `type` declares a record with named fields and methods. A value of a type is a reference to a heap
-record (see [Memory Model](/docs/language/memory-model/#memory-model)), unless the type's whole shape fits one machine word — see
-[Inline Packed Records](#inline-packed-records).
+A `type` declares a record with named fields and methods. A value of a type is a heap record with one owner (see
+[Memory Model](/docs/language/memory-model/#memory-model)), except a [record of words](#records-of-words), which is held in place.
 
 ### Declaration
 
@@ -188,8 +187,10 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
   does not declare is **E2073**.
 - An initializer is a value known before the program runs, read as though written inside the type's body: a
   literal, an array or map literal, `Type from [...]`, another constant, or a struct literal of the enclosing
-  type. It **calls nothing**: `static let shared = Cache.create()` is **E3220**, and a call in the initializer
-  of a scalar static is **E2045**. A closure literal's body is not part of the initializer, since it runs only
+  type. It **calls nothing but a literal factory**, as a top-level `let`'s does
+  ([Constant Data](/docs/language/ownership-and-borrowing/#constant-data)): `static let origin = Point.create(1)` is accepted where `create` is one
+  `return Self{...}`. Any other call, of a `create` that does more among them, is **E3220**, and a call in the
+  initializer of a scalar static is **E2045**. A closure literal's body is not part of the initializer, since it runs only
   when the closure is called, but what it names is read for the cycles below
   ([Top-Level Bindings](/docs/language/variables/#top-level-bindings)). A struct literal of *another* type is **E3076**.
 - **A `static let` is image data, laid down before `main`.** Nothing runs to build it, whether or not the field is
@@ -201,8 +202,10 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
   and neither is its initializer.
 - A static field is a top-level binding whose name carries the type as a qualifier, so what its initializer
   may reach follows the [Top-Level Bindings](/docs/language/variables/#top-level-bindings) rules: a `spawn` in a global initializer is
-  **E3220** like any call — a [`default` declaration](/docs/language/async/#shared-state-without-locks) starts a
-  program-wide service before `main`.
+  **E3220** like any call.
+- A `static let` of a generic type whose value names a type parameter (`sizeof(T)`) is one value for each instance,
+  read through an alias of the instance (`Items.width`); through the generic type's own name it is **E2056**. Any
+  other is one value, read through the type.
 - A `let` without `static` in a type body is an ordinary field with a default.
 
 ### Recursive Types
@@ -286,27 +289,12 @@ fill it.
 - A type whose fields are all cloneable gets `clone()` automatically, producing an independent deep copy
   (see [Memory Model](/docs/language/ownership-and-borrowing/#copies-clone)).
 
-### Inline Packed Records
+### Records of Words
 
-A `type` whose whole shape fits one machine word is not a heap record: its value **is** the word. The
-qualification is inferred — there is no syntax and no annotation for it. A type qualifies when:
-
-- **every** field is `let`;
-- **every** field's declared type is an unsigned zero-based ranged alias (`int(0 to N)`), a `bits(n)`
-  alias, or `bool` — resolved as the file declaring the `type` sees the name;
-- it takes no type parameters and carries no `where` clause;
-- it has at least one field;
-- the fields' storage widths sum to **64 bits or fewer**.
-
-A type the program `spawn`s is a heap record whatever its fields: it is the state its service loop owns.
-
-A field's storage width is the array-element ladder under [Storage](/docs/language/types/#storage): `bool` and `int(0 to 1)`
-take 1 bit, `int(0 to 3)` 2, `int(0 to 15)` 4, `int(0 to u8.max)` 8, `int(0 to u16.max)` 16,
-`int(0 to u32.max)` 32, anything wider 64, and `bits(n)` takes its own `n`.
-
-The word is laid out **first field in the low bits**: the first field occupies bits `0 .. w0-1`, the
-second `w0 .. w0+w1-1`, and so on. A `Self{…}` shifts each field into its place, range-checked at its
-door exactly as a heap record's field is, and a field read extracts it with a shift and a mask.
+A `type` whose every field is a scalar (an integer, a float, a `bool`, a `bits(n)` pattern or a payload-free enum)
+or such a record, and which declares no destructor, is a **record of words**. It is held in place: as a local, a
+parameter, a result, a field or an array element it allocates nothing. The compiler infers it;
+there is no annotation.
 
 ```maxon
 typealias Half = int(0 to u32.max)
@@ -322,29 +310,24 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(7, hi: 9)
-	print("{p.lo} {p.hi} {sizeof(Pair)}\n") // 7 9 16
+	print("{p.lo} {p.hi} {sizeof(Pair)}\n")
 	return 0
 end 'main'
 ```
 
-Because the value is a word and not a box:
+```stdout
+7 9 16
+```
 
-- `sizeof(T)` is eight bytes for each field, so `sizeof(Pair)` is 16.
-- A local, a parameter, a return, a field of a record and an element of an array hold the words themselves.
-- Nothing is allocated, retained, released or destroyed. A module-level `let` of one always
-  holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
-  while one it cannot fold runs its factory before `main` and stores the word into that slot.
-- `clone()` is the **identity** — the copy is the same word.
-- `==` is unchanged — it calls the type's own `equals`, and a type without one is **E3005**. `Hashable`
-  and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
-
-**An enum field is not admitted.** A type with one stays a heap record, as does every type that fails any
-part of the rule above — a `var` field, a signed or non-zero-based range, a type parameter, or fields
-summing past 64 bits. Nothing about those types changes.
+- `sizeof` is eight bytes for each field, whatever its range.
+- A field's range is checked where the value arrives, as for any record.
+- In all else it is a record: it has one owner and moves, `clone()` copies it, and `==` calls the type's own
+  `equals`.
 
 ### Interfaces
 
-An interface lists method signatures a type promises to provide:
+An interface lists method signatures a type promises to provide. One with a requirement that is `static` or names
+`Self` only bounds a type parameter: it is never the type of a value (**E3905**).
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -541,7 +524,7 @@ declaration or in an extension that the module sees, and either may declare the 
 |-----------|---------|-------------|
 | `InitableFromStringLiteral` | `T from "text"` | `static function init(value String) returns Self` |
 
-`Type from 'c'` is not supported: `from` takes a string literal (**E3005**).
+`from` takes a string literal (`Type from 'c'` is **E3005**) with nothing interpolated (**E3971**).
 
 ```maxon
 type Wrapper implements InitableFromStringLiteral
@@ -604,7 +587,8 @@ end 'main'
 
 ### Generic Types
 
-`uses` declares type parameters. A generic type is instantiated with `with`, through a typealias:
+`uses` declares type parameters. A generic type is instantiated with `with`, in a typealias or where a type is
+written (`Array with String`); a static is called through the typealias or through the bare name:
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -790,21 +774,17 @@ A call infers `T` from the arguments whose parameters are declared `T`:
   other argument is an error. A type parameter no parameter is declared with is **E3179**.
 - An inferred type that does not conform to a `where` interface is **E3017**.
 
-Each distinct inferred type compiles its own copy of the function in the declaring file, and the body is
-checked against that type. Every integer and float type, every alias of one, `String`, `bool` and
-`Character` conform to `Equatable` and `Comparable` (see [Primitive Conformances](/docs/language/types/#primitive-conformances)),
-and a record that implements `Comparable` is ordered by `<`, `>`, `<=` and `>=` through its `compare`.
+A generic body is checked once, against its bounds, not once for each type. Every integer and float type, every
+alias of one, `String`, `bool` and `Character` conform to `Equatable` and `Comparable` (see
+[Primitive Conformances](/docs/language/types/#primitive-conformances)), and a record that implements `Comparable` is ordered by `<`,
+`>`, `<=` and `>=` through its `compare`.
 
-A copy may call its argument type's `where` requirements — `compare`, `equals`, any method of the
-constraining interface, and a method an extension of that interface declares — whatever their visibility,
-because the caller granted the conformance by passing the type. The grant reaches a closure written inside
-the copy too. The calls the language makes on the author's behalf over a value of a type parameter —
-interpolation's conversion to text (`"{a}"`, `"{a:q}"`), a record's `==` and `<`, and the iteration a `for`
-performs — are judged for the caller that instantiated the copy, so a generic declared in another file, such
-as `Expect.equal`, accepts the caller's unexported type. Every other member of the type, and a `match`,
-accessor or `.rawValue` the body writes over a value of it, needs ordinary visibility from the declaring
-file. A generic
-function is itself visible like any function: an unmarked one called from another directory is **E3008**.
+On a value of `T` the body reaches what the `where` interfaces declare, and what an extension of one of them adds,
+and nothing else of the type behind it: another method is **E2015**, a `match` on the value **E3005**, and `"{a}"`
+needs a bound that declares `toString` (**E3016**). What a bound gives is reached whatever its visibility, a closure
+written inside the body included, because the caller granted the conformance by passing the type. So a generic
+declared in another file, such as `Expect.equal`, accepts the caller's unexported type. A generic function is itself
+visible like any function: an unmarked one called from another directory is **E3008**.
 
 A generic function and a non-generic one of the same name in one directory are two declarations of one name
 (**E3006**); name each its own.
@@ -924,7 +904,8 @@ expected, and an element read out of it is a `Self`.
 declares none of these is refused: an unknown name is
 **E3011**, and a `typealias` is **E2015**, to be replaced
 by the declaration it names. An extension of an `enum` or a `union` adds methods and may declare
-`implements`; see [Enum Methods](/docs/language/enums-unions/#enum-methods).
+`implements`; see [Enum Methods](/docs/language/enums-unions/#enum-methods). An extension of a type, an enum, a union or a primitive may add
+`static function`s and `static let`s too.
 
 The target is `int` or a name, with its module in front where another module declares the type, and takes no `with`: an
 extension of a generic type extends every instance of it (`extension Array`), and a `where` limits its methods to the
@@ -965,6 +946,7 @@ end 'Shape'
   is **E2015** at that binding and at the library's alias. Bind a concrete type that implements the
   interface.
 - Extensions of a parent interface apply to types conforming to a derived one.
+- A `static let` in an extension of an interface is **E2015**: a static belongs to no value.
 - An extension's member is a default. A conforming type that declares the member keeps its own, and so does
   a conforming type the compiler supplies the member to, which for a `type` is its `clone`. The compiler's
   member is the one every call reaches, whatever layer declares the extension and whatever layer declares
@@ -1022,6 +1004,8 @@ extension Array implements Hashable, Equatable where Element implements Hashable
 	end 'equals'
 end 'Array'
 ```
+
+Two conditional conformances of one type to one interface are **E3941**, even where their conditions only overlap.
 
 The constraint is checked wherever an instantiation is created: an explicit typealias
 (`typealias IntArr = Array with Integer`), a bracketed literal (`[1, 2]`, `["a": 1]`), or a static factory

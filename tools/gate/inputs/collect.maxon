@@ -95,22 +95,26 @@ end 'examples'
 
 // docs takes the whole programs of the documents of docs/ itself: a fragment and a shown refusal are no program to run.
 function docs(root String, mutates pool Pool) throws sys.Failure
-	var documents = StringArray.create(0)
-	for name in try sys.sortedNames(sys.inRoot(root, path: docsRoot)) 'names'
-		if name.endsWith(suites.markdownExtension) then documents.push("{docsRoot}/{name}")
-	end 'names'
-	let found = try suites.documentSamples(root, documents: suites.Documents.only(documents))
-	if found.refusals.count() > 0 then throw sys.fail(found.refusals.joined(separator: "\n"))
 	var marked = 0 as Count
-	for block in found.samples 'samples'
-		if not block.isWholeProgram() 'marked'
-			marked = try marked + 1 otherwise panic("gate: more marked blocks than a count holds")
-		end 'marked' else if block.isTest() 'test'
-			pool.add(Option.none)
-		end 'test' else 'program'
-			pool.add(Option.some(Program.make(block.name(), files: splitter.single(splitter.normalized(suites.wholeProgramOf(block))), run: true, args: StringArray.create(0))))
-		end 'program'
-	end 'samples'
+	var refusals = StringArray.create(0)
+	for name in try sys.sortedNames(sys.inRoot(root, path: docsRoot)) 'names'
+		if not name.endsWith(suites.markdownExtension) then continue 'names'
+		let document = "{docsRoot}/{name}"
+		let found = try suites.documentSamples(root, documents: suites.Documents.only([document.clone()]))
+		refusals.append(found.refusals.clone())
+		let names = sampleNames(document, text: try sys.readText(sys.inRoot(root, path: document)), samples: found.samples)
+		for (i, block) in found.samples.enumerated() 'samples'
+			if not block.isWholeProgram() 'marked'
+				marked = try marked + 1 otherwise panic("gate: more marked blocks than a count holds")
+			end 'marked' else if block.isTest() 'test'
+				pool.add(Option.none)
+			end 'test' else 'program'
+				let program = try names.get(i) otherwise panic("gate: a sample without its name")
+				pool.add(Option.some(Program.make(program.clone(), files: splitter.single(splitter.normalized(suites.wholeProgramOf(block))), run: true, args: StringArray.create(0))))
+			end 'program'
+		end 'samples'
+	end 'names'
+	if refusals.count() > 0 then throw sys.fail(refusals.joined(separator: "\n"))
 	pool.excluded = marked
 end 'docs'
 

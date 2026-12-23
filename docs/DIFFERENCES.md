@@ -283,7 +283,7 @@
   is refused too. `service` is a reserved word, so the library's module that held the overload policies is `services` and
   the conversion warns of a Maxon name `service`, and writes `service` for the `type` of each type that a converted program
   spawns, by its name (the files of one run are all read for the spawns, and the code of a spec test is one program), a generic
-  type excepted, which a service cannot be yet.
+  type excepted, which it leaves a `type`.
   `spawn` starts a `service` alone, where maxon's starts any type, so a `spawn` of a `type` is `E3134`.
 - **An interface may say `requires service`, which maxon does not have.** The methods that meet its requirements are held to
   a message's rules, so a message may call one through a value of the interface (see "Services" in SUBSET.md); the types that implement it
@@ -685,8 +685,7 @@
 
 - Conditional compilation and tests (see "Conditional compilation, tests and annotations" in SUBSET.md): a branch of `#if` is indented a tab deeper than its
   directives and each branch holds whole declarations, members or statements (Maxon lets the layout be what it likes and a branch
-  be any run of tokens); the targets are x64 Windows and x64 Linux, so `os(Windows)` or `os(Linux)` and `arch(x64)` are the conditions
-  that hold, `debugstream(true)` holds only in a build given `--debugstream`, and `bootstrap(true)`, a condition Maxon does not have, only
+  be any run of tokens); `os(...)` and `arch(...)` hold for the target that the program is built for, `debugstream(true)` holds only in a build given `--debugstream`, and `bootstrap(true)`, a condition Maxon does not have, only
   in a build by a seed, given `--bootstrap`. A `test` of a module's `.maxtest` file runs under `maxon test`, which takes maxon's
   `maxon test [target] [<directory> | <file.maxtest>]` (`maxon-bin/driver/unittests.maxon`) with its runner's options, outcome states
   and process per file (see "Tests" in COMPILER.md and the `test` command; the differences are the entries on `test` above). A test of a program is checked and
@@ -717,7 +716,7 @@
   count, so a cursor, an iterator and a record that holds one go anywhere, where here they borrow what they were made from and
   stay in its scope. An iterator that escapes, returned past the collection it walks, stored in a field of a value that may
   outlive it, captured, boxed, or given to a type parameter, is refused (`E3927`), and a collection is held while an iterator
-  of it lives (`E3186`) where maxon re-reads the live length. A cursor's `peek` gives a copy where maxon lends the element.
+  of it lives (`E3186`) where maxon re-reads the live length.
 - An interface may bound its associated types with `where` (see "Generics" in SUBSET.md), which maxon's grammar has no place for: maxon
   checks an extension of an interface again for each conformer, so it never needs `Iterable`'s `Iter` to be known as an
   `Iterator`, which an extension checked once does. `stdlib/core/Interfaces.maxon`, which has graduated, writes the `where`
@@ -813,7 +812,7 @@
   map is held while the body runs, so a body that changes it is `E3186` where maxon re-reads it; so is a `List` or a
   `String` that the body changes, where maxon's loop over a list ends when it finds no next node. A loop over a `String`
   gives each grapheme cluster as a `String`, a view of the walked String's bytes, where maxon's gives a `Character`. `E.allCases`
-  and `E.allCaseNames` are a new array each time they are read, since an array has one owner. Not supported, and left as it is by the converter: a loop over `graphemes()`, `characters()` or `lines()`; a loop over `split(delimiter)` walks the array of its pieces. maxon's `for (iter, x) in xs.withIterator()`, whose iterator the
+  and `E.allCaseNames` are a new array each time they are read, since an array has one owner. Not supported, and left as it is by the converter: a loop over `graphemes()` or `characters()`; a loop over `split(delimiter)` walks the array of its pieces. maxon's `for (iter, x) in xs.withIterator()`, whose iterator the
   body asks for `iter.index()`, is `for (i, x) in xs.enumerated()` here, as in Hylo and Swift: the loop binds the index
   itself and there is no iterator object, so an array is walked with its indexes at the cost of the plain loop, and any
   other collection with the count of its passes, which is what a range's `index()` gives in maxon. The
@@ -1019,7 +1018,7 @@
   it (`x = x + 1` of a `Score` fails above its maximum); where no place expects a type (the initialiser of a `let`, an operand of
   another operator, a comparison) the result is an anonymous range, the exact interval of the operation, which goes into an alias
   that holds all of it and is `E3005` at the place where it does not (see "Integers" in SUBSET.md). A `var` and a constant bound
-  to arithmetic keep the operands' alias, as maxon's do.
+  to arithmetic keep the nearest alias that their operands share, where maxon's keep the first operand's.
 - **An integer beside a float converts to the float.** maxon refuses one in `+ - * /` or a comparison (`E3005`, `cannot compare int
   with float`); here the integer is its double, and an integer constant where a float is expected is its double too. Two different
   float aliases are still `E3005`, and a float never becomes an integer implicitly (`E3009`; see "Floats" in SUBSET.md).
@@ -1731,8 +1730,7 @@
   that does at a plain function type (`E3210`); here a closure mutates its captures when it is written where a `mutates
   captures` type is expected, and a write in any other is `E3210`. Maxon's closures are shared whatever their type; here
   a value of a `mutates captures` type moves, is never copied (`E3918`), and is called only through a place the caller
-  may change (`E2013`), so a borrowing parameter of such a type is declared `mutates`. The collections have no methods that take a closure (`map`,
-  `filter`, `sortBy`).
+  may change (`E2013`), so a borrowing parameter of such a type is declared `mutates`.
 - An inferred closure result widens bare numbers to the unnamed type of their family, including inside tuples,
   arrays and maps (see "Function values" in SUBSET.md). To keep a numeric alias, give the closure a result type
   or write it where a function type is expected.
@@ -1771,8 +1769,7 @@
   point a whole number does not need (`100`), a negative zero's sign (`-0`), an exponent when the first digit would stand
   more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`), and an infinity
   or a NaN as its bits in hexadecimal (`0x7ff0000000000000`).
-  There is no float `match` pattern or map key, no `Math`, no format
-  specifier for a float, and no `f32` storage. `trunc` of a NaN or of a double past the word gives `i64.min`, as x64's
+  There is no `f32` storage. `trunc` of a NaN or of a double past the word gives `i64.min`, as x64's
   `cvttsd2si` does.
 - A type takes no capability word in a nested position: the converter leaves out maxon's `immutable` (or `isolated`)
   before a type argument (`Array with immutable Key`), a tuple's element (`(immutable Key, Value)`), a field's or a
@@ -1845,12 +1842,12 @@
   terminal test but not yet the environment, which a libc-less image reaches only through what its entry stub captured
   (maxon's `TerminalRuntime.maxon`), a gap rather than a decision, which this runtime has not, reading the environment from
   the words the process started with, which a change of the environment publishes again.
-- No alias subtyping (an alias implementing another), characters, region capabilities (`isolated` and `immutable` of a
-  local, a payload or a receiver, the `modify` block and the `merge` expression), static fields, default parameters. The memory model of [docs/regions.md](docs/regions.md) is implemented: owned
+- No region capabilities (`isolated` and `immutable` of a local, a payload or a receiver, the `modify` block and the
+  `merge` expression). The memory model of [regions.md](regions.md) is implemented: owned
   values, the primitives and frozen values (see "Ownership" in SUBSET.md, "Primitives" and "Immutable values" in SUBSET.md), with an
-  interpreter that runs all of it and a native backend that runs all but the list. `freeze` is a function here, and a
+  interpreter and a native backend that both run all of it. `freeze` is a function here, and a
   frozen value is a type, `frozen with T`, where Maxon recovers immutability from facts about a value's history.
-  The grammar has none of the rest, so each is a syntax error. A `modify x 'l'` block, which opens an `isolated` local, parameter or field for
+  The grammar has none of them, so each is a syntax error. A `modify x 'l'` block, which opens an `isolated` local, parameter or field for
   its statements and holds them to the rules of that window, has nothing to open here: its statements are ordinary code, written in
   its place with neither the `modify` line nor the `end` of it. `merge x`, which hands an isolated value over to the region
   that a statement opens, is `x`: the move is what it did.
@@ -1954,14 +1951,11 @@
   A character's `bytes()` is a `ByteView` of the built-in bytes, as a byte string is the built-in `ByteArray`, where maxon
   types it as an array of the reading file's own `Byte` and refuses it (`E3117`) where that `Byte` cannot hold every byte.
 - The OS functions (see "The OS" in SUBSET.md) have maxon's names, signatures and errors, but are a subset, built in rather than
-  stdlib code: `FilePath`'s built-in `from` does not resolve a `file://` URL (one is taken as a path); `File` has no `openRead`,
+  stdlib code: `FilePath`'s built-in `from` does not resolve a `file://` URL (one is taken as a path);
   `Directory.exists`, `removeTree` and `removeContents` are maxon's (`stdlib/system/directory` extends the built-in with the last two), and
   `Directory.list` lists in the order the system gives; `Process` has `environmentVariable`, `executablePath`, `id`, `setExitCode` and `exit` built in, and the library's environment functions (see "The OS" in SUBSET.md); `Subprocess.run`
   takes no `workingDirectory:` (`runInDirectory` takes a directory) and requires a finite `deadline:`, and `CollectedOutput` has no `status`, `pid` or `durationMs`;
-  `SubprocessError` is an enum without maxon's payloads (the name, the reason, the output). Natively the runtime uses
-  the `A` Win32 calls, so a path or an argument is bytes in the system's code page rather than UTF-8 turned into
-  UTF-16, and `CommandLine.args()` splits only a token quoted whole, not by every `CommandLineToArgvW` rule; the port
-  of the runtime to `maxon-bin/` does what maxon does.
+  `SubprocessError` is an enum without maxon's payloads (the name, the reason, the output).
 - The runtime's source (see "The runtime" in COMPILER.md) is written on a `__Raw` of this compiler's own: the old compiler's `loadByte`, `loadWord`,
   `storeByte` and `storeWord` with the 2- and 4-byte widths beside them, unchecked arithmetic, the addresses of the
   stub's globals and a call of any DLL function by name, where maxon has a row for each OS operation, a scratch area and
@@ -1973,8 +1967,7 @@
 - Generics are checked once against their bounds, never per instantiation; maxon checks a generic function per inferred
   type. A write that only an instance reaches is not seen in the body: a comparison method that calls a requirement whose
   declaration writes nothing is no write by reference (`E3187`) here, where maxon follows the conformer's own write in each
-  instance. Interfaces are bounds only: no default method, no existential
-  value; a type implements one by saying so, and an integer, a float, `String` and `bool` implement what an extension declares (the
+  instance. A type implements an interface by saying so, and an integer, a float, `String` and `bool` implement what an extension declares (the
   library's `PrimitiveExtensions.maxon`) and nothing else.
 - A generic interface's associated types are bound as type arguments are: one bare, several in parentheses (`implements
   Duo with (Score, Weight)`), where maxon also takes a bare list as long as the interface's arity and ignores a surplus
@@ -2020,8 +2013,8 @@
   await"), so assigning one to a variable declared before it is `E3212`, beside the overwrite of an unawaited one that
   maxon refuses alone.
 - `Type from value` (see "Primitives" in SUBSET.md) is written from a literal only: an array literal for an `Array`, a `List`, or a type that implements `InitableFromArrayLiteral`, a string
-  literal for a type with `init`. Not supported: `FixedArray`, `List from <an array value>` and `Set from <an array
-  value>` (the elements are written as a literal), a map literal under an
+  literal for a type with `init`. Not supported: `from` an array value for a `FixedArray`, a `List` or a `Set` (the
+  elements are written as a literal), a map literal under an
   alias, and `Type from 'c'`. The expression after `from` is a postfix expression,
   where Maxon takes a literal whole: `Alias from [1, 2].count()` is `E3005`, since a call on the literal is not an array
   literal, and the conversion is parenthesized to call on it: `(Alias from [1, 2]).count()`. `from` is still a name where a
@@ -2065,7 +2058,9 @@
   number whose range it cannot know (`E2004`) and asks for a cast.
   So an arithmetic result keeps the range it computes, and an alias applies where the program names it: `i64.max + 1` given
   to a parameter of `int(0 to u64.max)` fits, and `[s + 1, s + 2]` of a `Small` `s` is an array of the results' range, where
-  maxon folds the first in a signed word and gives the second `Small`, and range-checks both to a panic.
+  maxon folds the first in a signed word and gives the second `Small`, and range-checks both to a panic. A `var`, a
+  file-scope constant and a closure with no `returns` are the exception: they keep the nearest alias their operands share,
+  where that alias holds the computed range.
 - **The reserved words are exactly the keywords the grammar uses**, so a word Maxon reserves for a feature this compiler
   lacks is an ordinary name, and a word that could be read by context, such as `mutates`, `consumes` or `sets`, is
   reserved where Maxon reserves it, except `from` and `to`, which Maxon's programs use as names and are names wherever a
@@ -2282,8 +2277,9 @@
   its own tiers alone, each with the calls the library makes (`__ManagedDirectory` the one `resolve`, which `FilePath.resolvedPhysically`
   makes; `__ManagedFile` has `readAppending` and `readAppendingAt` where maxon's has `read(managed, size)`), and a program that names one
   is refused (`E3185`), with the type that replaces it.
-- **A shift past the width overflows.** `shl` whose result is past the range of its type fails with `overflow`, as `+`
-  does (see "Checked arithmetic" in SUBSET.md), so `7 shl 65` is a failure a `try` handles, where maxon's gives 0. A shift is also done in its left operand's type: `b shl 10` of a
+- **A shift past the width overflows.** `shl` of a value whose result is past the range of its type fails with `overflow`,
+  as `+` does (see "Checked arithmetic" in SUBSET.md), so `7 shl n` with an `n` of 65 is a failure a `try` handles, where
+  maxon's gives 0; a shift of two constants, and of a `bits(n)` pattern, drops the bits and never fails. A shift is also done in its left operand's type: `b shl 10` of a
   `Byte` 200 is past `Byte` and fails, where maxon's computes it in the 64-bit word and checks only the value's
   destination. A wider destination does not make one operation wider, so a program that means the wider shift widens the
   operand (`(b as Count) shl 10`).

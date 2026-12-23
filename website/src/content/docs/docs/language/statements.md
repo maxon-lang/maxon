@@ -59,6 +59,9 @@ A function with a `returns` clause must return a value on every path; a path tha
 off, so a function whose `return`s are all inside such a loop is missing none. A function without `returns`
 uses a bare `return`, or none.
 
+A function whose every path ends in `panic`, `Process.exit` or a call of such a function never returns. A call of it
+ends its path, so no `return` is needed after it, and it may stand as an `otherwise` value.
+
 ## Variable Declaration and Assignment
 
 ```maxon
@@ -72,6 +75,10 @@ end 'main'
 
 Assigning to a `let` is **E2013**. Assigning a variable to itself (`x = x`, `p.x = p.x`) has no effect
 and is **E3067**. See [Variables](/docs/language/variables/) for the full rules.
+
+A `try` before a target covers the call that lends the place, as in `try items.get(i).weight = 0`, and passes its
+failure on before anything is written. Such a `try` takes no `otherwise`: a [`try` block](/docs/language/error-handling/#try-blocks) handles the
+failure there.
 
 ## Tuple Assignment
 
@@ -111,6 +118,8 @@ end 'large'
 ```
 
 - The condition must be `bool`; there is no implicit truthiness.
+- `if <condition> then <statement>` is a one-line `if`, with no label, `end` or `else`. It takes no declaration
+  and no block, and is no `match` arm's action (**E2049**).
 - An empty block is **E3082**. A block holding only a comment is empty too, since a comment is not a
   statement. This applies to every `if`, `else`, `while`, `for` and `try … otherwise` block.
 

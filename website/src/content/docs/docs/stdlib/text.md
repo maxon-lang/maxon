@@ -80,7 +80,7 @@ the three slicing methods `slice`, `sliceLength` and `sliceBytes`. To walk backw
 |--------|---------|-------------|
 | `indexBefore(idx StringIndex)` | `StringIndex` | Previous grapheme boundary. Throws `StringError` at `startIndex()`. |
 
-A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
+A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is refused (E3900, or E3901 for a view expression stored straight into a field); copy it with `.clone()` first.
 
 For `charIndex()` and `bytePos()`, see the [StringIndex builtins](/docs/stdlib/builtins/#stringindex).
 `StringIndex` implements `Equatable` and `Comparable`.

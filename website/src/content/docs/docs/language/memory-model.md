@@ -25,7 +25,7 @@ stepped by one atomic add.
 | Iterator invalidation | A loop or a lend holds its source; changing it meanwhile is **E3186** |
 | Aliased writes, data races | No two names reach one place (**E3186**); mutable state shared by threads lives in a service |
 | Out-of-range access | A compile error unless the range analysis proves the index inside, or a `try` handles the failure |
-| Integer overflow, division by zero | A compile error unless proved impossible or handled with `try` (**E3057**); signed arithmetic never wraps |
+| Integer overflow, integer division by zero | A compile error unless proved impossible or handled with `try` (**E3057**); arithmetic never wraps |
 | Raw memory | Reachable only from the library tier (**E3185**) |
 | Forged values | No integer-to-enum or integer-to-union cast (**E3009**) |
 | Null | There is none: every variable, field and element holds a value |
@@ -47,7 +47,7 @@ stepped by one atomic add.
 - **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
   the function's frame and allocates nothing.
 
-Where a value lies is the compiler's choice; there is no attribute that forces it (maxon's `@heap` is not taken).
+Where a value lies is the compiler's choice; there is no attribute that forces it.
 
 ### Scope Cleanup
 
@@ -129,8 +129,6 @@ calling green thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees(
 keeps in place, so allocation counts are not something a program may rely on across compilers. Within one compiler they
 are a function of the program's requests: a buffer that grows counts one allocation of its new size and one free of the
 box it leaves, whether the heap grows it in place or moves it.
-
-maxon's slab and census figures (`slab()`, `census(mode)`) have no counterpart.
 
 ### Leaks
 
