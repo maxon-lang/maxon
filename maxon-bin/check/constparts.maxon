@@ -1,0 +1,258 @@
+// A read of a part of a constant, `pair.0` or `info.inner.n`, takes what the check knows of the part as a name of a constant
+// takes what it knows of the whole (ast.constantHeld). The constants stage records the parts from what made each value: a
+// tuple or record literal, a literal factory's literal filled by its arguments, another constant or a part of one, and a
+// conditional or a match whose arms agree. Anything else has none.
+
+// noteInlineParts records what the check knows of each part that the value of a constant or of a case reads out of a literal or
+// a factory's call written in it, where the range analysis and the raw values look (ast.constantHeld). An object is read
+// before what holds it, so a part of a part is found. It asks quietly: the analysis of the whole value reports what fails.
+function noteInlineParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID)
+	var nodes = ast.NodeIDList.create(0)
+	ast.nodesOutsideClosures(ms.tree(), root: value, out: nodes)
+	var i = nodes.count()
+	while i > 0 'nodes'
+		i = i - 1
+		let n = try nodes.get(i) otherwise panic("check: a node past the last")
+		if ms.tree().kindOf(n) != ast.NodeKind.memberExpr then continue 'nodes'
+		var slot as Count
+		if not c.typing.members.find(n as Count, slot: slot) then continue 'nodes'
+		if c.typing.members.valueAt(slot).kind != ast.MemberKind.memberField or ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n).isSome() then continue 'nodes'
+		let index = c.typing.members.valueAt(slot).fieldIndex
+		var probe = diag.ErrorList.create(0)
+		let parts = constantParts(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n), errs: probe)
+		if probe.count() == 0 and index < parts.count() then c.typing.partReads.insert(n as Count, value: parts.get(index).clone())
+	end 'nodes'
+end 'noteInlineParts'
+
+// constantParts are the parts of the value e of a constant, or of a part of one. It is asked of a value that was checked.
+function constantParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.ConstPartList
+	let n = ast.throughPanicTry(ms.tree(), e: ast.through(ms.tree(), e: e))
+	var slot as Count
+	if c.typing.structLits.find(n as Count, slot: slot) then return literalParts(c, p: p, ms: ms, e: n, errs: errs)
+	let held = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n)
+	if held.isSome() then return held.unwrap().parts.clone()
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.castExpr then return unfolded(constantParts(c, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: n), errs: errs))
+	if k == ast.NodeKind.callExpr then return callParts(c, p: p, ms: ms, e: n, errs: errs)
+	if k == ast.NodeKind.condExpr 'condition'
+		let first = constantParts(c, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: n), errs: errs)
+		return agreedParts(first, second: constantParts(c, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: n), errs: errs))
+	end 'condition'
+	if k == ast.NodeKind.matchExpr then return matchParts(c, p: p, ms: ms, e: n, errs: errs)
+	return ast.ConstPartList.create(0)
+end 'constantParts'
+
+// constantPartOf is what the check knows of the expression e, a part of a constant's value.
+function constantPartOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.ConstPart
+	let held = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: e)
+	if held.isSome() then return held.unwrap()
+	let t = ast.nodeType(c.typing, node: e)
+	var span = anySpan()
+	if ast.isIntType(ms.types, reads: p.types, t: t) then span = rangeConstant(c, p: p, ms: ms, value: e, errs: errs)
+	var part = ast.ConstPart.unknown()
+	part.number = constantNumber(c, p: p, ms: ms, e: e, t: t, s: span)
+	match literalKindOf(p, ms: ms, t: t) 'k'
+		float or
+		string or
+		character then keepFolded(part, found: foldedLiteralOf(c, p: p, ms: ms, e: e, t: t))
+		integer or
+		value then break
+	end 'k'
+	part.parts = constantParts(c, p: p, ms: ms, e: e, errs: errs)
+	return part
+end 'constantPartOf'
+
+function keepFolded(mutates part ast.ConstPart, found Option with ast.FoldedValue)
+	if not found.isSome() then return
+	part.folded = found.clone().unwrap()
+	part.hasFolded = true
+end 'keepFolded'
+
+// literalParts are the parts of the tuple or record literal e. A field that it leaves to its default is known where the
+// default is a literal, since it may be another module's, which is not typed here.
+function literalParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.ConstPartList
+	let lit = c.typing.structLits.expect(e as Count, what: "record literal")
+	let ty = lit.ty
+	let ordered = lit.ordered.clone()
+	var parts = ast.ConstPartList.create(0)
+	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinArray then return parts
+	let origin = ast.originOf(ms.types, reads: p.types, t: ty)
+	for i in 0 upto ordered.count() 'each'
+		let value = ordered.get(i)
+		if value != 0 'given'
+			parts.push(constantPartOf(c, p: p, ms: ms, e: value, errs: errs))
+			continue 'each'
+		end 'given'
+		parts.push(defaultPart(p, ms: ms, record: origin, index: i))
+	end 'each'
+	// A tuple literal cast to a tuple type converts each element to its column.
+	return unfolded(parts) if c.typing.castLiterals.has(e as Count) else parts
+end 'literalParts'
+
+// unfolded are the parts as a cast leaves them: an integer keeps its number, and a cast of anything else is no literal.
+function unfolded(consumes parts ast.ConstPartList) returns ast.ConstPartList
+	var out = ast.ConstPartList.create(0)
+	for part in parts 'each'
+		out.push(unfoldedPart(part.clone()))
+	end 'each'
+	return out
+end 'unfolded'
+
+function unfoldedPart(consumes part ast.ConstPart) returns ast.ConstPart
+	return ast.ConstPart.make(part.number.clone(), hasFolded: false, folded: part.folded.clone(), parts: unfolded(part.parts.clone()))
+end 'unfoldedPart'
+
+// callParts are the parts of what a call in a constant's value gives: a copy's, or those of a literal factory's literal with
+// the arguments written in.
+function callParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.ConstPartList
+	var slot as Count
+	if not c.typing.calls.find(e as Count, slot: slot) then return ast.ConstPartList.create(0)
+	let info = c.typing.calls.valueAt(slot).clone()
+	if info.kind == ast.CallKind.callCopy then return constantParts(c, p: p, ms: ms, e: ast.callReceiver(ms.tree(), e: e, kind: info.kind), errs: errs)
+	if info.kind != ast.CallKind.callStatic or info.fn == ast.noFunc or not ast.isLiteralFactory(p, ms: ms, fn: info.fn) then return ast.ConstPartList.create(0)
+	var ordered as ast.NodeIDList
+	if not writtenOrder(c, p: p, ms: ms, e: e, info: info, ordered: ordered) then return ast.ConstPartList.create(0)
+	var args = ast.ConstPartList.create(0)
+	for i in 0 upto ordered.count() 'args'
+		let arg = ordered.get(i)
+		if arg != 0 'given'
+			args.push(constantPartOf(c, p: p, ms: ms, e: arg, errs: errs))
+			continue 'args'
+		end 'given'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
+		args.push(writtenPart(p.moduleAt(ast.modIndex(entry.module)).tree, e: (try entry.params.get(i) otherwise panic("check: a call of more arguments than the factory has parameters")).defaultExpr))
+	end 'args'
+	return factoryParts(p, ms: ms, fn: info.fn, args: args)
+end 'callParts'
+
+// writtenOrder is the arguments of the call info at e by parameter. A call of another module's function has them ordered
+// only once its module is checked, so it is ordered here as written, and not at all where that refuses it.
+function writtenOrder(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, sets ordered ast.NodeIDList) returns bool
+	ordered = info.ordered.clone()
+	if ordered.count() > 0 then return true
+	var probe = diag.ErrorList.create(0)
+	let callee = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name.clone()
+	var written as ast.NodeIDList
+	if not orderArgs(c, p: p, ms: ms, call: e, callee: callee, names: ParamNames.declared(info.fn), specs: info.paramSpecs, ordered: written, errs: probe) then return false
+	ordered = written
+	return true
+end 'writtenOrder'
+
+// factoryParts are the fields of the record that the literal factory fn returns when given args.
+function factoryParts(p ast.Project, ms ast.ModuleState, fn ast.FuncID, args ast.ConstPartList) returns ast.ConstPartList
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+	var parts = ast.ConstPartList.create(0)
+	let literal = ast.returnedLiteral(p.moduleAt(ast.modIndex(entry.module)).tree, body: entry.bodyRef)
+	if not literal.isSome() then return parts
+	let record = ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: record).fields.count() 'fields'
+		parts.push(factoryFieldPart(p, ms: ms, fn: fn, literal: literal.clone().unwrap(), record: record, index: i, args: args))
+	end 'fields'
+	return parts
+end 'factoryParts'
+
+// factoryFieldPart is the field at index of record, which the literal that fn returns makes. The body is another module's
+// perhaps, and not typed yet, so a field is known where it is written as a parameter or a literal.
+function factoryFieldPart(p ast.Project, ms ast.ModuleState, fn ast.FuncID, literal ast.NodeID, record ast.TypeID, index Count, args ast.ConstPartList) returns ast.ConstPart
+	let module = ast.modIndex(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module)
+	let field = ast.typeEntry(ms.types, reads: p.types, t: record).fieldAt(index).name.clone()
+	let written = writtenFieldValue(p.moduleAt(module).tree, literal: literal, field: field)
+	if not written.isSome() then return defaultPart(p, ms: ms, record: record, index: index)
+	let value = written.unwrap()
+	let param = parameterNamed(p, ms: ms, fn: fn, tree: p.moduleAt(module).tree, e: value)
+	if not param.isSome() then return writtenPart(p.moduleAt(module).tree, e: value)
+	return (try args.get(param.unwrap()) otherwise panic("check: a parameter of a factory that no argument was made for")).clone()
+end 'factoryFieldPart'
+
+// defaultPart is the field at index of a record that leaves it to its default, which the record's declaration writes.
+function defaultPart(p ast.Project, ms ast.ModuleState, record ast.TypeID, index Count) returns ast.ConstPart
+	let module = ast.typeEntry(ms.types, reads: p.types, t: record).decl.module
+	return writtenPart(p.moduleAt(ast.modIndex(module)).tree, e: ast.typeEntry(ms.types, reads: p.types, t: record).fieldAt(index).defaultExpr)
+end 'defaultPart'
+
+// writtenFieldValue is the value that the record literal writes for the field, or none where it leaves it out.
+function writtenFieldValue(tree ast.Tree, literal ast.NodeID, field String) returns Option with ast.NodeID
+	let fields = ast.structLitExprFieldsRef(tree, id: literal)
+	for i in 0 upto tree.listLen(fields) 'each'
+		let written = tree.listAt(fields, index: i) as ast.NodeID
+		if ast.structFieldName(tree, id: written) == field then return Option.some(ast.structFieldValue(tree, id: written))
+	end 'each'
+	return Option.none
+end 'writtenFieldValue'
+
+// parameterNamed is the place of the parameter of fn that the expression e of its body names, or none where it is no name of
+// one.
+function parameterNamed(p ast.Project, ms ast.ModuleState, fn ast.FuncID, tree ast.Tree, e ast.NodeID) returns Option with Count
+	if tree.kindOf(e) != ast.NodeKind.nameExpr then return Option.none
+	let name = ast.nameExprName(tree, id: e)
+	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() 'params'
+		if (try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.get(i) otherwise panic("check: a parameter past the last")).name == name then return Option.some(i)
+	end 'params'
+	return Option.none
+end 'parameterNamed'
+
+// writtenPart is what the text of the expression e of tree says of it, which no check of it is needed for: a literal's
+// value, or a tuple's of literals, and either cast. e is 0 where nothing is written.
+function writtenPart(tree ast.Tree, e ast.NodeID) returns ast.ConstPart
+	var part = ast.ConstPart.unknown()
+	if e == 0 then return part
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.castExpr then return unfoldedPart(writtenPart(tree, e: ast.castExprE(tree, id: e)))
+	if k == ast.NodeKind.intLit 'int'
+		let value = ast.intLitValue(tree, id: e)
+		part.number = ast.ConstNumber.between(value.clone(), high: value)
+	end 'int' else if k == ast.NodeKind.floatLit 'float'
+		keepFolded(part, found: Option.some(ast.FoldedValue.ofFloat(ast.floatLitBits(tree, id: e))))
+	end 'float' else if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit 'text'
+		keepFolded(part, found: foldedText(tree, e: e))
+	end 'text' else if k == ast.NodeKind.tupleExpr 'tuple'
+		let elements = ast.tupleExprElemsRef(tree, id: e)
+		for i in 0 upto tree.listLen(elements) 'elements'
+			part.parts.push(writtenPart(tree, e: tree.listAt(elements, index: i) as ast.NodeID))
+		end 'elements'
+	end 'tuple'
+	return part
+end 'writtenPart'
+
+// matchParts are the parts that every arm of the match expression e that gives a value agrees on.
+function matchParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.ConstPartList
+	let arms = ast.matchCoreArmsRef(ms.tree(), id: ast.matchExprMatch(ms.tree(), id: e))
+	var parts = ast.ConstPartList.create(0)
+	var first = true
+	for i in 0 upto ms.tree().listLen(arms) 'arms'
+		let arm = ms.tree().listAt(arms, index: i) as ast.NodeID
+		if ast.matchArmForm(ms.tree(), id: arm) != ast.ArmKind.armGives then continue 'arms'
+		let given = constantParts(c, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), errs: errs)
+		parts = given if first else agreedParts(parts, second: given)
+		first = false
+	end 'arms'
+	return parts
+end 'matchParts'
+
+// agreedParts are the parts of a value that is first or second: what both say of each, and nothing of one they differ on.
+function agreedParts(first ast.ConstPartList, second ast.ConstPartList) returns ast.ConstPartList
+	var parts = ast.ConstPartList.create(0)
+	if first.count() != second.count() then return parts
+	for i in 0 upto first.count() 'each'
+		let a = first.get(i)
+		let b = second.get(i)
+		var part = ast.ConstPart.unknown()
+		if sameNumber(a.number, b: b.number) then part.number = a.number.clone()
+		if a.hasFolded and b.hasFolded and a.folded.kind == b.folded.kind and a.folded.value.eq(b.folded.value) and a.folded.text == b.folded.text then keepFolded(part, found: Option.some(a.folded.clone()))
+		part.parts = agreedParts(a.parts, second: b.parts)
+		parts.push(part)
+	end 'each'
+	return parts
+end 'agreedParts'
+
+function sameNumber(a ast.ConstNumber, b ast.ConstNumber) returns bool
+	return match a 'a'
+		between(low, high) gives match b 'b'
+			between(otherLow, otherHigh) gives low.eq(otherLow) and high.eq(otherHigh)
+			noNumber or
+			rawsRefused gives false
+		end 'b'
+		noNumber or
+		rawsRefused gives false
+	end 'a'
+end 'sameNumber'

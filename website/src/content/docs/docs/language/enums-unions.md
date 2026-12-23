@@ -326,6 +326,11 @@ A raw value of an integer, float, string or character backing may be a named con
 rule a literal has: two cases whose constants hold the same value are a duplicate (**E3031**), a constant `"x"` beside a
 literal `"x"` too; `fromRawValue` finds the case; and interpolating it writes the raw value.
 
+A part of a constant is as known as a constant that holds it alone: an element of a tuple, a field of a record that a
+literal factory fills from its parameters and literals, and the parts of those (`pair.0`, `info.n`, `nest.0.1`,
+`Info.of(7).n`). So `first = pair.0` is that number whatever alias the element has, and a cast, an index or a `requires`
+that the number meets needs no `try`.
+
 ```maxon
 let json = "application/json"
 

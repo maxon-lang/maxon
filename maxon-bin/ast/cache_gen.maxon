@@ -214,6 +214,24 @@ function loadArrayOfConformanceHead(mutates r table.CacheReader) returns Array w
 	return a
 end 'loadArrayOfConformanceHead'
 
+function storeArrayOfConstPart(mutates w table.CacheWriter, v Array with ConstPart)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeConstPart(w, v: item)
+	end 'items'
+end 'storeArrayOfConstPart'
+
+function loadArrayOfConstPart(mutates r table.CacheReader) returns Array with ConstPart
+	let n = r.items()
+	var a as Array with ConstPart
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(ConstPart.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfConstPart'
+
 function storeArrayOfConvention(mutates w table.CacheWriter, v Array with Convention)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1299,6 +1317,23 @@ function loadConstNumber(mutates r table.CacheReader) returns ConstNumber
 	panic("cache: a stored ConstNumber has no case {tag}")
 end 'loadConstNumber'
 
+function storeConstPart(mutates w table.CacheWriter, v ConstPart)
+	storeConstNumber(w, v: v.number)
+	w.flag(v.hasFolded)
+	storeFoldedValue(w, v: v.folded)
+	storeArrayOfConstPart(w, v: v.parts)
+end 'storeConstPart'
+
+extension ConstPart
+	static function cacheLoad(mutates r table.CacheReader) returns ConstPart
+		let theNumber = loadConstNumber(r)
+		let theHasFolded = r.flag()
+		let theFolded = FoldedValue.cacheLoad(r)
+		let theParts = loadArrayOfConstPart(r)
+		return ConstPart{number: theNumber, hasFolded: theHasFolded, folded: theFolded, parts: theParts}
+	end 'cacheLoad'
+end 'ConstPart'
+
 function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.word64(v.ty as Word64)
 	storeConstNumber(w, v: v.number)
@@ -1309,6 +1344,8 @@ function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.flag(v.runsCode)
 	w.flag(v.runsWhereRead)
 	w.flag(v.known)
+	w.word64(v.inPlaceSize as Word64)
+	storeArrayOfConstPart(w, v: v.parts)
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
 	w.word64(v.brand as Word64)
@@ -1326,11 +1363,13 @@ extension ConstValue
 		let theRunsCode = r.flag()
 		let theRunsWhereRead = r.flag()
 		let theKnown = r.flag()
+		let theInPlaceSize = r.word64() as Count
+		let theParts = loadArrayOfConstPart(r)
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
 		let theBrand = r.word64() as Brand
 		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -2416,6 +2455,7 @@ function storeKeptTyping(mutates w table.CacheWriter, v Typing, keep KeptParts)
 	storeKeptTypingKeptInDefaults(w, v: v.keptInDefaults, keep: keep)
 	storeKeptTypingDefaultKeeps(w, v: v.defaultKeeps, keep: keep)
 	storeKeptTypingRebrands(w, v: v.rebrands, keep: keep)
+	storeKeptTypingPartReads(w, v: v.partReads, keep: keep)
 	storeKeptTypingCastLiterals(w, v: v.castLiterals, keep: keep)
 	storeKeptTypingBoxes(w, v: v.boxes, keep: keep)
 	storeKeptTypingStaticInstances(w, v: v.staticInstances, keep: keep)
@@ -2467,6 +2507,7 @@ extension Typing
 		let theKeptInDefaults = loadKeptTypingKeptInDefaults(r)
 		let theDefaultKeeps = loadKeptTypingDefaultKeeps(r)
 		let theRebrands = loadKeptTypingRebrands(r)
+		let thePartReads = loadKeptTypingPartReads(r)
 		let theCastLiterals = loadKeptTypingCastLiterals(r)
 		let theBoxes = loadKeptTypingBoxes(r)
 		let theStaticInstances = loadKeptTypingStaticInstances(r)
@@ -2488,7 +2529,7 @@ extension Typing
 		let theRangeSteps = 0 as Count
 		let theReadings = 0 as Count
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, matchSubjects: theMatchSubjects, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, valueLocals: theValueLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, awaitedLends: theAwaitedLends, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, keptInDefaults: theKeptInDefaults, defaultKeeps: theDefaultKeeps, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, rangeSteps: theRangeSteps, readings: theReadings, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, matchSubjects: theMatchSubjects, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, valueLocals: theValueLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, awaitedLends: theAwaitedLends, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, keptInDefaults: theKeptInDefaults, defaultKeeps: theDefaultKeeps, rebrands: theRebrands, partReads: thePartReads, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, rangeSteps: theRangeSteps, readings: theReadings, declared: theDeclared}
 	end 'cacheLoadKept'
 end 'Typing'
 
@@ -3307,6 +3348,32 @@ function loadKeptTypingRebrands(mutates r table.CacheReader) returns table.IntMa
 	end 'entries'
 	return m
 end 'loadKeptTypingRebrands'
+
+function storeKeptTypingPartReads(mutates w table.CacheWriter, v table.IntMap with ConstPart, keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeConstPart(w, v: v.valueAt(i))
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingPartReads'
+
+function loadKeptTypingPartReads(mutates r table.CacheReader) returns table.IntMap with ConstPart
+	let n = r.items()
+	var m as table.IntMap with ConstPart
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: ConstPart.cacheLoad(r))
+	end 'entries'
+	return m
+end 'loadKeptTypingPartReads'
 
 function storeKeptTypingCastLiterals(mutates w table.CacheWriter, v table.IntMap with bool, keep KeptParts)
 	var kept = 0 as Count

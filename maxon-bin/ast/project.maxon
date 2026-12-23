@@ -9,7 +9,44 @@ export union ConstNumber
 	// between is an integer, or the raw value of a value of an enum whose cases are integers, from low to high, as the range
 	// analysis gave it, which a name of the constant has wherever it is used.
 	between(low I128, high I128)
+
+	export function span() returns Option with NumberSpan
+		return match self 'number'
+			between(low, high) gives Option.some(NumberSpan.make(low.clone(), high: high.clone()))
+			noNumber or
+			rawsRefused gives Option.none
+		end 'number'
+	end 'span'
 end 'ConstNumber'
+
+export type NumberSpan
+	export var low as I128
+	export var high as I128
+
+	static function make(consumes low I128, consumes high I128) returns NumberSpan
+		return NumberSpan{low: low, high: high}
+	end 'make'
+end 'NumberSpan'
+
+// ConstPart is what the check knows before the program runs of a part of a constant: what it would know of a constant that
+// held the part's expression alone.
+export type ConstPart
+	export var number as ConstNumber
+	export var hasFolded as bool
+	export var folded as FoldedValue
+	export var parts as ConstPartList
+
+	export static function make(consumes number ConstNumber, hasFolded bool, consumes folded FoldedValue, consumes parts ConstPartList) returns ConstPart
+		return ConstPart{number: number, hasFolded: hasFolded, folded: folded, parts: parts}
+	end 'make'
+
+	// unknown is a part that nothing is known of.
+	export static function unknown() returns ConstPart
+		return ConstPart{number: ConstNumber.noNumber, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), parts: ConstPartList.create(0)}
+	end 'unknown'
+end 'ConstPart'
+
+export typealias ConstPartList = Array with ConstPart
 
 // ConstValue is a constant's type and what the check knows of its value.
 export type ConstValue
@@ -33,6 +70,13 @@ export type ConstValue
 	// known is whether the value is one integer, the low end of number, that runs nothing: stored code that reads the constant
 	// takes the integer, where it would compute it again.
 	export var known as bool
+	// inPlaceSize is how many expressions stored code evaluates where it computes the value in the place that reads it, and 0
+	// where it does not: a value that runs, builds a box or is large there is read through its stub, and a word or a datum needs
+	// no computing.
+	export var inPlaceSize as Count
+	// parts are what the check knows of the elements of a tuple or the fields of a record that the value is, by the field's
+	// index, and none where it is neither or the check cannot tell what made it.
+	export var parts as ConstPartList
 	// caseIndex, where namesCase, is the case of an enum or a union that the value names (namedCase).
 	export var namesCase as bool
 	export var caseIndex as Count
@@ -42,7 +86,7 @@ export type ConstValue
 	var fn as FuncID
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: noBrand, fn: noFunc}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: noBrand, fn: noFunc, inPlaceSize: 0, parts: ConstPartList.create(0)}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.

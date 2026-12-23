@@ -16,63 +16,100 @@ export function constantRuns(p Project, ms ModuleState, t Tree, typing Typing, e
 	return asked.of(p, ms: ms, t: t, typing: typing, e: e)
 end 'constantRuns'
 
-// ConstantRuns is constantRuns asked over and over, as of the operands of each level of a nest. It keeps the expressions found
-// to run, below which alone a caller asks again, so that a nest is looked at once and not once a level.
+// ConstantHold is what evaluating an expression does, in rising order: nothing that shows; a choice between expressions that
+// each do nothing, which the range analysis judges all the same; or something that runs, or builds a box.
+export enum ConstantHold
+	plain
+	branches
+	runs
+
+	// joined is what an expression that holds both does.
+	function joined(other ConstantHold) returns ConstantHold
+		return self if self.ordinal > other.ordinal else other
+	end 'joined'
+end 'ConstantHold'
+
+// maxInPlace is the most expressions of a value that stored code computes where it reads it. It bounds what a chain of values
+// that each read the one before twice costs, which would otherwise double at every link.
+let maxInPlace = 32 as Count
+
+// ConstantRuns is constantRuns asked over and over, as of the operands of each level of a nest. It keeps each answer, so that a
+// nest is looked at once and not once a level.
 export type ConstantRuns
-	// running are the expressions found to run, each by module and node.
-	var running as table.IntMap with bool
+	// held are the answers, each by module and node.
+	var held as table.IntMap with ConstantHold
 	// looked is how many expressions, and cases of an enum or a union, it looked at.
 	export var looked as Count
+	// expanded is what the values that the constants it looked at name add where they are computed in place
+	// (ConstValue.inPlaceSize).
+	var expanded as Count
 
 	export static function new() returns ConstantRuns
-		return ConstantRuns{running: table.IntMap.new(), looked: 0 as Count}
+		return ConstantRuns{held: table.IntMap.new(), looked: 0 as Count, expanded: 0 as Count}
 	end 'new'
 
 	export function of(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
-		let key = nodeWideKey(modIndex(typing.module), low: e as Count)
-		if running.has(key) then return true
-		if not self.walk(p, ms: ms, t: t, typing: typing, e: e) then return false
-		running.insert(key, value: true)
-		return true
+		return self.holds(p, ms: ms, t: t, typing: typing, e: e) == ConstantHold.runs
 	end 'of'
 
-	function walk(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
+	export function holds(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns ConstantHold
+		let key = nodeWideKey(modIndex(typing.module), low: e as Count)
+		var slot as Count
+		if held.find(key, slot: slot) then return held.valueAt(slot)
+		let found = self.walk(p, ms: ms, t: t, typing: typing, e: e)
+		held.insert(key, value: found)
+		return found
+	end 'holds'
+
+	// inPlaceSize is how many expressions stored code evaluates where it computes in place the one value that was asked about,
+	// which runs nothing, and 0 where it is past maxInPlace.
+	export function inPlaceSize() returns Count
+		let size = try looked + expanded otherwise panic("ast: more expressions than a count holds")
+		return size if size <= maxInPlace else 0 as Count
+	end 'inPlaceSize'
+
+	function walk(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns ConstantHold
 		var cur = e
+		var found = ConstantHold.plain
 		while t.kindOf(cur) == NodeKind.binaryExpr 'chain'
 			looked = table.successor(looked)
-			if self.of(p, ms: ms, t: t, typing: typing, e: binaryExprR(t, id: cur)) then return true
+			// A comparison that is a call of 'equals' or 'compare'.
+			if typing.calls.has(cur as Count) or buildsBox(p, ms: ms, typing: typing, e: cur) then return ConstantHold.runs
+			found = found.joined(self.holds(p, ms: ms, t: t, typing: typing, e: binaryExprR(t, id: cur)))
+			if found == ConstantHold.runs then return found
 			cur = binaryExprL(t, id: cur)
 		end 'chain'
 		looked = table.successor(looked)
+		if buildsBox(p, ms: ms, typing: typing, e: cur) then return ConstantHold.runs
 		// A value of an enum read as its number is the raw value of its case, which its type does not say.
-		if typing.rawReads.has(cur as Count) and self.rawOfValue(p, ms: ms, t: t, typing: typing, e: cur, owner: contentType(ms.types, reads: p.types, t: nodeType(typing, node: cur))) then return true
-		return match t.kindOf(cur) 'kind'
+		if typing.rawReads.has(cur as Count) and self.rawOfValue(p, ms: ms, t: t, typing: typing, e: cur, owner: contentType(ms.types, reads: p.types, t: nodeType(typing, node: cur))) then return ConstantHold.runs
+		let here = match t.kindOf(cur) 'kind'
 			intLit or
 			floatLit or
 			boolLit or
 			byteStrLit or
 			charLit or
 			selfExpr or
-			typeQueryExpr gives false
-			nameExpr gives nameRuns(p, ms: ms, typing: typing, e: cur)
+			typeQueryExpr gives ConstantHold.plain
+			strLit gives ConstantHold.plain if t.strIsPlain(strLitPartsRef(t, id: cur)) else ConstantHold.runs
+			nameExpr gives self.name(p, ms: ms, typing: typing, e: cur)
 			memberExpr gives self.member(p, ms: ms, t: t, typing: typing, e: cur)
-			unaryExpr gives self.of(p, ms: ms, t: t, typing: typing, e: unaryExprE(t, id: cur))
-			castExpr gives self.of(p, ms: ms, t: t, typing: typing, e: castExprE(t, id: cur))
+			unaryExpr gives self.holds(p, ms: ms, t: t, typing: typing, e: unaryExprE(t, id: cur))
+			castExpr gives self.holds(p, ms: ms, t: t, typing: typing, e: castExprE(t, id: cur))
 			callExpr gives self.call(p, ms: ms, t: t, typing: typing, e: cur)
-			strLit or
+			condExpr gives self.condition(p, ms: ms, t: t, typing: typing, e: cur)
+			matchExpr gives self.choice(p, ms: ms, t: t, typing: typing, core: matchExprMatch(t, id: cur))
 			fromExpr or
 			asyncExpr or
 			awaitExpr or
 			rangeExpr or
-			condExpr or
 			tryExpr or
 			tupleExpr or
 			structLitExpr or
 			collectionLitExpr or
 			spawnExpr or
 			panicExpr or
-			matchExpr or
-			closureExpr gives true
+			closureExpr gives ConstantHold.runs
 			binaryExpr or
 			none or
 			blockEnd or
@@ -126,21 +163,66 @@ export type ConstantRuns
 			arg or
 			closureParam panic("ast: the node {cur} is no expression of a constant type")
 		end 'kind'
+		return found.joined(here)
 	end 'walk'
 
+	function condition(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns ConstantHold
+		let asked = self.holds(p, ms: ms, t: t, typing: typing, e: condExprCond(t, id: e))
+		let first = self.holds(p, ms: ms, t: t, typing: typing, e: condExprThen(t, id: e))
+		let second = self.holds(p, ms: ms, t: t, typing: typing, e: condExprElse(t, id: e))
+		return ConstantHold.branches.joined(asked).joined(first).joined(second)
+	end 'condition'
+
+	// choice is what the match core does, one whose arms give values. A subject that the match takes moves, and an arm that is a
+	// statement runs it.
+	function choice(mutates self, p Project, ms ModuleState, t Tree, typing Typing, core NodeID) returns ConstantHold
+		if matchCoreConsumes(t, id: core) then return ConstantHold.runs
+		var found = ConstantHold.branches.joined(self.holds(p, ms: ms, t: t, typing: typing, e: matchCoreSubject(t, id: core)))
+		let arms = matchCoreArmsRef(t, id: core)
+		for i in 0 upto t.listLen(arms) 'arms'
+			let arm = t.listAt(arms, index: i) as NodeID
+			if matchArmForm(t, id: arm) == ArmKind.armThen then return ConstantHold.runs
+			found = found.joined(self.holds(p, ms: ms, t: t, typing: typing, e: matchArmValue(t, id: arm)))
+		end 'arms'
+		return found
+	end 'choice'
+
+	// name is what a name does, whose value may be of any type where a part of it is read: a constant's value runs where it is
+	// read, a function named as a value is a closure, and anything else a name reads has run.
+	function name(mutates self, p Project, ms ModuleState, typing Typing, e NodeID) returns ConstantHold
+		var slot as Count
+		if not typing.names.find(e as Count, slot: slot) then return ConstantHold.plain
+		let info = typing.names.valueAt(slot)
+		if info.kind == NameKind.nameFunc then return ConstantHold.runs
+		if info.kind != NameKind.nameConst then return ConstantHold.plain
+		match consumes declConst(p, ms: ms, ref: info.decl) 'value'
+			some(value) then return self.constantHolds(value)
+			none then return ConstantHold.plain
+		end 'value'
+	end 'name'
+
+	function constantHolds(mutates self, value ConstValue) returns ConstantHold
+		if value.runsWhereRead then return ConstantHold.runs
+		expanded = try expanded + value.inPlaceSize otherwise panic("ast: more expressions than a count holds")
+		return ConstantHold.plain
+	end 'constantHolds'
+
 	// member is constantRuns of a member: a name of a constant, a case or a raw value, which runs what the case's number
-	// does, and any other member read from a type, which has no object to run.
-	function member(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
-		if isNameRead(t, typing: typing, e: e) then return nameRuns(p, ms: ms, typing: typing, e: e)
+	// does, or builds the value where the raw values are no literals, and any other member read from a type, which has no
+	// object to run but for the arrays of a type's cases, each built where it is read.
+	function member(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns ConstantHold
+		if isNameRead(t, typing: typing, e: e) then return self.name(p, ms: ms, typing: typing, e: e)
 		let member = typing.members.expect(e as Count, what: "member")
+		if member.kind == MemberKind.memberAllCases or member.kind == MemberKind.memberAllCaseNames then return ConstantHold.runs
+		if readsRawValues(member.kind) and rawKindOf(p, ms: ms, t: typeEntry(ms.types, reads: p.types, t: member.ownerTy).effectiveOrigin()) == RawKind.value then return ConstantHold.runs
 		if member.kind == MemberKind.memberEnumCase or member.kind == MemberKind.memberUnionCase or member.kind == MemberKind.memberCaseRaw 'case'
-			return rawNumberRuns(p, ms: ms, t: member.ownerTy, index: member.enumCase).isSome()
+			return ConstantHold.runs if rawNumberRuns(p, ms: ms, t: member.ownerTy, index: member.enumCase).isSome() else ConstantHold.plain
 		end 'case'
-		if memberOfType(member.kind) then return false
+		if memberOfType(member.kind) then return ConstantHold.plain
 		let obj = memberExprObj(t, id: e)
 		let raw = member.kind == MemberKind.memberEnumRaw or member.kind == MemberKind.memberUnionRaw
-		if raw and self.rawOfValue(p, ms: ms, t: t, typing: typing, e: obj, owner: member.ownerTy) then return true
-		return self.of(p, ms: ms, t: t, typing: typing, e: obj)
+		if raw and self.rawOfValue(p, ms: ms, t: t, typing: typing, e: obj, owner: member.ownerTy) then return ConstantHold.runs
+		return self.holds(p, ms: ms, t: t, typing: typing, e: obj)
 	end 'member'
 
 	// rawOfValue is whether a read of the raw value of e, a value of the enum or union owner, runs anything: that of the
@@ -155,25 +237,12 @@ export type ConstantRuns
 	end 'rawOfValue'
 
 	// call is constantRuns of a call: a copy is what it copies, and any other call runs.
-	function call(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns bool
+	function call(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID) returns ConstantHold
 		let kind = typing.calls.expect(e as Count, what: "call").kind
-		if kind != CallKind.callCopy then return true
-		return self.of(p, ms: ms, t: t, typing: typing, e: callReceiver(t, e: e, kind: kind))
+		if kind != CallKind.callCopy then return ConstantHold.runs
+		return self.holds(p, ms: ms, t: t, typing: typing, e: callReceiver(t, e: e, kind: kind))
 	end 'call'
 end 'ConstantRuns'
-
-// nameRuns is constantRuns of a name, whose value may be of any type where a part of it is read: a constant's value runs where
-// it is read, and anything else a name reads has run.
-function nameRuns(p Project, ms ModuleState, typing Typing, e NodeID) returns bool
-	var slot as Count
-	if not typing.names.find(e as Count, slot: slot) then return false
-	let name = typing.names.valueAt(slot)
-	if name.kind != NameKind.nameConst then return false
-	return match consumes declConst(p, ms: ms, ref: name.decl) 'value'
-		some(value) gives value.runsWhereRead
-		none gives false
-	end 'value'
-end 'nameRuns'
 
 // knownInteger is the integer that the constant ref is, where a read of it has nothing to run (ConstValue.known).
 function knownInteger(p Project, ms ModuleState, ref DeclRef) returns Option with I128
@@ -186,6 +255,44 @@ function knownInteger(p Project, ms ModuleState, ref DeclRef) returns Option wit
 		none gives Option.none
 	end 'value'
 end 'knownInteger'
+
+// constantHeld is what the check knows of the constant that e names, or of the part of one that e reads, `pair.0` or
+// `info.inner.n`, and none where e reads neither.
+export function constantHeld(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns Option with ConstPart
+	let read = through(tree, e: e)
+	if isNameRead(tree, typing: typing, e: read) 'name'
+		var slot as Count
+		if not typing.names.find(read as Count, slot: slot) or typing.names.valueAt(slot).kind != NameKind.nameConst then return Option.none
+		return match consumes declConst(p, ms: ms, ref: typing.names.valueAt(slot).decl) 'value'
+			some(value) gives Option.some(ConstPart.make(value.number.clone(), hasFolded: value.hasFolded, folded: value.folded.clone(), parts: value.parts.clone()))
+			none gives Option.none
+		end 'value'
+	end 'name'
+	if tree.kindOf(read) != NodeKind.memberExpr then return Option.none
+	var written as Count
+	if typing.partReads.find(read as Count, slot: written) then return Option.some(typing.partReads.valueAt(written).clone())
+	var member as Count
+	if not typing.members.find(read as Count, slot: member) or typing.members.valueAt(member).kind != MemberKind.memberField then return Option.none
+	let index = typing.members.valueAt(member).fieldIndex
+	return match consumes constantHeld(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: read)) 'holder'
+		some(holder) gives Option.some(holder.parts.get(index).clone()) if index < holder.parts.count() else Option.none
+		none gives Option.none
+	end 'holder'
+end 'constantHeld'
+
+// buildsBox is whether the value of e is boxed into an interface where it is computed. One number is the word that its type
+// says, which whatever takes it boxes.
+function buildsBox(p Project, ms ModuleState, typing Typing, e NodeID) returns bool
+	return boxedTo(typing, node: e) != noType and not isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: e))
+end 'buildsBox'
+
+// computesInPlace is whether stored code computes the value of the constant ref where it reads it (ConstValue.inPlaceSize).
+function computesInPlace(p Project, ms ModuleState, ref DeclRef) returns bool
+	return match consumes declConst(p, ms: ms, ref: ref) 'value'
+		some(value) gives value.inPlaceSize > 0
+		none gives false
+	end 'value'
+end 'computesInPlace'
 
 // rawNumbersRun is whether a read of the raw value of any case of the enum or union t, an origin, runs an expression
 // (rawNumberRuns).

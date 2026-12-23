@@ -2793,7 +2793,9 @@ whose value is a literal, or another constant's name, known before the program r
 the constant's value: two cases whose constants hold equal values are `E3031`, a constant `"x"` beside a literal `"x"` included;
 `fromRawValue` finds it, and interpolating the case writes it. The constants stage reads the value (the check of a constant that
 is a float, a String or a Character keeps the literal it holds; an integer constant's value is its span), so a raw value that
-names a constant is a literal of the type in everything after it. A raw value that is neither a literal of one of those types
+names a constant is a literal of the type in everything after it. A part of a constant, an element of a tuple or a field of a
+record that a literal factory fills and the parts of those, is what a constant that held its expression alone would be, to a
+raw value and to the range analysis alike; a field is known where the factory's body writes it as a parameter or a literal. A raw value that is neither a literal of one of those types
 nor a constant holding one, such as a cast of a float or a Character (`0.5 as Ratio`) or an integer that the range analysis cannot give a single value, is `E2045`. Only a raw value
 that is no literal type (a record, a function) is a value: where any case writes one, every case that writes a raw value writes
 a value, typed as that one is, and a case that writes none stays an integer, `E3032` by its type, with no duplicate check, since

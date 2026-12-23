@@ -183,7 +183,7 @@ function offsetBy(consumes place Option with Place, node ast.NodeID, consumes by
 	end 'place'
 end 'offsetBy'
 
-// rangeConstantOf is the value of an integer expression that is a constant: a literal or the name of a constant.
+// rangeConstantOf is the value of an integer expression that is a constant: a literal, the name of a constant or a part of one.
 function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with ast.I128
 	let bare = unwrapNeedless(r, ms: ms, e: e)
 	let t = bareTypeOf(r, ms: ms, e: e)
@@ -201,7 +201,10 @@ function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.Node
 		if not operand.isSome() or not everyTargetFitSpan(ms.types, reads: p.types, t: t).has(operand.clone().unwrap()) then return Option.none
 		return operand
 	end 'cast' else 'other'
-		return Option.none
+		match consumes partSpan(r, p: p, ms: ms, e: bare) 'part'
+			some(span) then v = span
+			none then return Option.none
+		end 'part'
 	end 'other'
 	if not isOneValue(v) then return Option.none
 	return Option.some(v.lo.clone())
@@ -359,8 +362,19 @@ function rangeKnownSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e 
 	if r.typing.names.find(e as Count, slot: slot) and r.typing.names.valueAt(slot).kind == ast.NameKind.nameConst 'constant'
 		return Option.some(constSpan(p, ms: ms, ref: r.typing.names.valueAt(slot).decl, t: t))
 	end 'constant'
-	return Option.none
+	return partSpan(r, p: p, ms: ms, e: e)
 end 'rangeKnownSpan'
+
+// partSpan is the number of the part of a constant that e reads, or none where e reads no part whose number is known.
+function partSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Span
+	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return Option.none
+	let part = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: r.typing, e: e)
+	if not part.isSome() then return Option.none
+	let number = part.unwrap().number.span()
+	if not number.isSome() then return Option.none
+	let bounds = number.unwrap()
+	return Option.some(Span.make(bounds.low.clone(), hi: bounds.high.clone()).clamp(heldSpan(ms.types, reads: p.types, t: typeOf(r, e: e))))
+end 'partSpan'
 
 // rangeReadSpan is the span of a name or a member that reads a value in the current state.
 function rangeReadSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
@@ -401,11 +415,12 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let t = typeOf(r, e: e)
 	let k = ms.tree().kindOf(e)
 	if ast.isNumberConstant(ms.types, reads: p.types, t: t) 'constant'
-		let runs = r.constantRuns.of(p, ms: ms, t: ms.tree(), typing: r.typing, e: e)
-		if not runs and isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
-		// What lowering runs of a constant operator is its operands, and the operator is the check's.
+		let held = r.constantRuns.holds(p, ms: ms, t: ms.tree(), typing: r.typing, e: e)
+		if held == ast.ConstantHold.plain and isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
+		// What lowering runs of a constant operator is its operands, and the operator is the check's. A branch among them is
+		// judged whether or not it is run.
 		let operands = ast.operatorOperands(ms.tree(), e: e)
-		if runs and operands.count() > 0 'operator'
+		if held != ast.ConstantHold.plain and operands.count() > 0 'operator'
 			for operand in operands 'each'
 				_ = rangeEval(r, p: p, ms: ms, e: operand)
 			end 'each'

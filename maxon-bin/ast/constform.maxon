@@ -124,8 +124,8 @@ end 'StoredRead'
 
 // storedRead is how a read of code takes its value, where inStored says that the reader is stored code itself. The finder of
 // instances and lowering both ask here, so that each stub that lowering calls is one that the finder made. A function's own
-// code has every value in place, and so has stored code a default, and a value that costs no more there than a call does: a
-// word, a box of the data or a number converted. It is asked where every module the value reads is checked.
+// code has every value in place, and so has stored code a default, a word, a box of the data and a small value that runs and
+// builds nothing (ConstValue.inPlaceSize). It is asked where every module the value reads is checked.
 export function storedRead(p Project, ms ModuleState, code StoredCode, inStored bool) returns StoredRead
 	if not inStored or not code.isValue then return StoredRead.inPlace
 	match code.known 'known'
@@ -133,25 +133,17 @@ export function storedRead(p Project, ms ModuleState, code StoredCode, inStored 
 		none then break
 	end 'known'
 	if code.params.count() > 0 then return StoredRead.stub
+	if code.computedInPlace then return StoredRead.inPlace
 	enterExpr(p, module: code.module, node: code.node)
 	let at = modIndex(code.module)
 	var w = FormWalk.make(true)
 	return match formOf(w, p: p, ms: ms, typing: p.typingAt(at), tree: p.moduleAt(at).tree, e: code.node) 'form'
-		built gives StoredRead.inPlace if convertsNumber(p, ms: ms, typing: p.typingAt(at), tree: p.moduleAt(at).tree, e: code.node) else StoredRead.stub
+		built gives StoredRead.stub
 		word or
 		box gives StoredRead.inPlace
 		assumed gives panic("ast: a value read whole has an assumed form")
 	end 'form'
 end 'storedRead'
-
-// convertsNumber is whether e is a cast of one number that runs nothing.
-function convertsNumber(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns bool
-	var cur = e
-	while tree.kindOf(cur) == NodeKind.castExpr 'casts'
-		cur = castExprE(tree, id: cur)
-	end 'casts'
-	return cur != e and isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: cur)) and not constantRuns(p, ms: ms, t: tree, typing: typing, e: cur)
-end 'convertsNumber'
 
 // formIn is formOf for e, of module, walked from typing and tree: theirs while it is their module's, and the products of
 // module otherwise.

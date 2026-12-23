@@ -558,6 +558,11 @@ function enumConstantNumber(c Checker, p ast.Project, mutates ms ast.ModuleState
 			none then panic("check: a constant read before it has a value")
 		end 'constant'
 	end 'named'
+	let part = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n)
+	if part.isSome() 'part'
+		let number = part.unwrap().number.clone()
+		if number.span().isSome() then return number
+	end 'part'
 	let written = caseRawConstant(c, p: p, ms: ms, e: n, kind: ast.MemberKind.memberEnumCase)
 	let held = heldSpan(ms.types, reads: p.types, t: written.unwrap() if written.isSome() else raw)
 	return ast.ConstNumber.between(held.lo.clone(), high: held.hi.clone())
@@ -619,6 +624,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	// analysis reads a value that failed, as none reads the body of a function that did.
 	let failed = failedSince(errs, mark: mark)
 	if t == ast.noType or (not failed and c.typing.unsoundValues.has(cd.value as Count)) then return
+	if not failed then noteInlineParts(c, p: p, ms: ms, value: cd.value)
 	var s = anySpan()
 	var ranged = false
 	var refused = failed
@@ -661,9 +667,12 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
 		let integer = ast.isIntType(ms.types, reads: p.types, t: t)
 		let number = integer or ast.isFloatType(ms.types, reads: p.types, t: t)
-		value.runsWhereRead = ast.constantRuns(p, ms: ms, t: ms.tree(), typing: c.typing, e: cd.value) if number else value.form.mayBeBuilt()
+		var asked = ast.ConstantRuns.new()
+		value.runsWhereRead = (number or value.form.mayBeBuilt()) and asked.of(p, ms: ms, t: ms.tree(), typing: c.typing, e: cd.value)
 		value.known = integer and value.instanceOf == ast.noType and not value.runsWhereRead and s.lo.eq(s.hi)
+		if value.form == ast.ConstForm.built and not value.runsWhereRead and not value.known then value.inPlaceSize = asked.inPlaceSize()
 		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
+		if value.instanceOf == ast.noType then value.parts = constantParts(c, p: p, ms: ms, e: cd.value, errs: errs)
 		ast.setDeclConst(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), value: value)
 	end 'typed'
 end 'checkConst'

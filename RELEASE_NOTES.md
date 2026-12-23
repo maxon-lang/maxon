@@ -28,6 +28,11 @@ release's version as its heading when the release is cut.
 - A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
   (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
   Fix: remove the `try` and its handler, or run `maxon fix`.
+- The number of a part of a constant is known as a constant's is, where its alias was all that was known of it. So with
+  `let pair = (9 as Small, 1)` a `try` around what that number cannot fail (`try 100 / (pair.0 as Count) otherwise 0`) is
+  `E3944`, and a constant index past a fixed array (`try slots.set(pair.0 as Count, value: 3) otherwise panic("x")` of a
+  `FixedArray with 8`) is `E3005`, as both are where the constant is that number itself.
+  Fix: remove the `try` and its handler, or run `maxon fix`; index inside the array.
 - A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
   `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
   of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound
@@ -303,13 +308,15 @@ release's version as its heading when the release is cut.
 - An `exchange` whose value takes what its place reads, or changes the index that names its place
   (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
 - An assignment whose value takes what the call in its target reads, `board.at(length(name)).n = keep(name)`, was `E3102`.
-- A raw value that is a number whose expression compares values of a generic type
-  (`add = 1 if Pair{l: "a"} == Pair{l: "b"} else panic("add")`) stopped the compiler, "was not found among the instances of the
-  module".
 - A default that a message or a `consumes` parameter owns leaked where the call was never made: a send that its service refused,
   or a later argument that threw, `try joined(n: given(3)) otherwise 0` with the first argument left out.
 - A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module makes
-  (`let one = (Rec.of(1), 2)`), leaked the tuple, and in a loop read one that was freed.
+  (`let one = (Rec.of(1), 2)`), freed an address that the heap never gave when its block ended, so the program could crash,
+  as in a loop.
+- A raw value read from a part of a constant whose type is an alias was `E2045`: with `let pair = (7 as Small, 1)`,
+  `first = pair.0 as Small`, and so an element of a tuple inside one, a field of a record that a literal factory fills
+  (`first = Info.of(7 as Small).n`), and the same of a static or of another module's constant. The range analysis knows
+  these numbers too, so a cast, an index or a `requires` that such a part meets needs no `try`.
 - A `Map` or `Set` holding about 900 or more keys that all gave one `hash()` value, or a handful of values, took memory
   without bound until the program ended with `out of memory`, and keys whose hashes were much alike left empty tables
   behind. Such keys now share a table that grows in place. A program needs no change.

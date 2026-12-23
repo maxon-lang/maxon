@@ -156,30 +156,27 @@ function foldedInteger(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 end 'foldedInteger'
 
 // foldedLiteralOf is the float, String or Character that the expression e, of type t, is before the program runs: a literal, a float
-// whose type holds its value, or the constant that e names where that is one, and none for any other expression.
+// whose type holds its value, or the constant or the part of one that e reads where that is one, and none for any other
+// expression.
 function foldedLiteralOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Option with ast.FoldedValue
 	if isConstFloat(p, ms: ms, t: t) then return Option.some(ast.FoldedValue.ofFloat(ast.floatLowBits(ms.types, reads: p.types, t: t)))
 	let n = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(n)
 	if k == ast.NodeKind.floatLit then return Option.some(ast.FoldedValue.ofFloat(ast.floatLitBits(ms.tree(), id: n)))
-	if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit 'text'
-		let text = ast.rawLiteralText(ms.tree(), id: n)
-		if not text.isSome() then return Option.none
-		if k == ast.NodeKind.charLit then return Option.some(ast.FoldedValue.ofCharacter(text.unwrap()))
-		return Option.some(ast.FoldedValue.ofString(text.unwrap()))
-	end 'text'
-	if not c.typing.names.has(n as Count) or nameInfoOf(c.typing, node: n).kind != ast.NameKind.nameConst then return Option.none
-	match consumes ast.declConst(p, ms: ms, ref: nameInfoOf(c.typing, node: n).decl) 'constant'
-		some(named) then return foldedOfConstant(named)
+	if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit then return foldedText(ms.tree(), e: n)
+	match consumes ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n) 'constant'
+		some(held) then return Option.some(held.folded.clone()) if held.hasFolded else Option.none
 		none then return Option.none
 	end 'constant'
 end 'foldedLiteralOf'
 
-// foldedOfConstant is the value that the constant holds before the program runs, or none where it holds none.
-function foldedOfConstant(constant ast.ConstValue) returns Option with ast.FoldedValue
-	if not constant.hasFolded then return Option.none
-	return Option.some(constant.folded.clone())
-end 'foldedOfConstant'
+// foldedText is the String or Character that the literal e writes, or none where it interpolates.
+function foldedText(tree ast.Tree, e ast.NodeID) returns Option with ast.FoldedValue
+	let text = ast.rawLiteralText(tree, id: e)
+	if not text.isSome() then return Option.none
+	if tree.kindOf(e) == ast.NodeKind.charLit then return Option.some(ast.FoldedValue.ofCharacter(text.unwrap()))
+	return Option.some(ast.FoldedValue.ofString(text.unwrap()))
+end 'foldedText'
 
 // foldConstant gives the constant value, whose value is the expression e of the type t, the float, String or Character that e is
 // where it is one known before the program runs, which a raw value that names the constant takes. An integer holds its value in
@@ -213,6 +210,7 @@ function checkRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	finishUses(c)
 	keepValueLocals(c, node: raw)
 	_ = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs)
+	if not failedSince(errs, mark: mark) then noteInlineParts(c, p: p, ms: ms, value: raw)
 	c.inRawValue = false
 	c.rawCase = 0 as ast.NodeID
 	c.rawOwner = ast.noType

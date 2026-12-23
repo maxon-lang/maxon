@@ -5158,11 +5158,16 @@ to its caller to own. So each value is lowered once in place for each function t
 place in one another a chain of constants that each read the one before twice would double the code at every link. Every read
 runs the value: one that prints prints at each, and a panic in it lists a call for each constant between it and the function.
 The search for instances makes the stubs in the reader's module (`ir.noteValueStub`), keyed by the module and the node of the
-value, its type arguments and its conformances, and the link keeps one of each name. A word, a datum, a cast of one number and an
-integer that the check knows and that runs nothing (`ConstValue.known`) have no stub, and a default is built in place wherever
-it is left out: `ast.storedRead` says which, to the search for instances and to lowering alike. Whether a value runs where it is
-read, though the check knows what the read gives, is asked of a constant of any type (`ConstValue.runsWhereRead`): a part of a
-pair or a record that has to be built, `pair.0`, builds it.
+value, its type arguments and its conformances, and the link keeps one of each name. A word, a datum, an integer that the check
+knows and that runs nothing (`ConstValue.known`) and a small value that runs and builds nothing (`ConstValue.inPlaceSize`,
+bounded so that a chain of them does not double) have no stub, and a default is built in place wherever it is left out:
+`ast.storedRead` says which, to the search for instances and to lowering alike. Whether a value runs where it is read, though
+the check knows what the read gives, is asked of a constant of any type (`ConstValue.runsWhereRead`): a conditional or a match
+runs only where something in it does (`ast.ConstantRuns`), and a part of a pair or a record that has to be built, `pair.0`,
+builds it.
+
+The constants stage also records what it knows of each part of a tuple or a record (`ConstValue.parts`, `check/constparts.maxon`),
+which every read of a part takes as a name of a constant takes the whole (`ast.constantHeld`).
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
